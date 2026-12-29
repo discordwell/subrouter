@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -42,9 +43,6 @@ import (
 // with no retry, and its answer is read to the end and thrown away.
 
 const (
-	// SelfStartDefaultModel is the model of the turn: that of the smallest
-	// request the Codex backend was measured to accept, 2026-11-22.
-	SelfStartDefaultModel = "gpt-6.2-sol"
 	// selfStartPath is the client path the turn is built for. The account's
 	// upstream path is derived from it as a forwarded turn's is.
 	selfStartPath = "/v1/responses"
@@ -226,7 +224,7 @@ func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time
 		run.sends++
 		run.lastSendAt = now
 		run.sending = true
-		s.startSelfStart(ctx, starts, run, account, SelfStartDefaultModel, until)
+		s.startSelfStart(ctx, starts, run, account, until)
 	}
 }
 
@@ -258,14 +256,22 @@ func (s Server) selfStartAllowed(account accounts.Account, provider accounts.Pro
 
 // startSelfStart runs one send in the background and logs how it ended. The
 // caller holds starts.mu and has counted the send in run.
-func (s Server) startSelfStart(ctx context.Context, starts *selfStarts, run *selfStartRun, account accounts.Account, model string, priorityOffUntil time.Time) {
+func (s Server) startSelfStart(ctx context.Context, starts *selfStarts, run *selfStartRun, account accounts.Account, priorityOffUntil time.Time) {
 	sends, timeout := run.sends, starts.timeout
 	nextSendAfter := run.lastSendAt.Add(selfStartWait(sends))
 	starts.sends.Add(1)
 	started := s.Lifecycle.StartBackground(func() {
 		defer starts.sends.Done()
 		began := time.Now()
-		status, err := s.sendSelfStart(ctx, account, model, timeout)
+		var model string
+		var status int
+		var err error
+		for _, version := range models.Versions(models.ForWeek) {
+			model = version.ID
+			if status, err = s.sendSelfStart(ctx, account, model, timeout); !errors.Is(err, errModelGone) {
+				break
+			}
+		}
 		outcome := strconv.Itoa(status)
 		if status == 0 && err != nil {
 			outcome = "error: " + err.Error()
@@ -302,7 +308,7 @@ func (s Server) startSelfStart(ctx context.Context, starts *selfStarts, run *sel
 // when none arrived). It refreshes the credential as a pinned forward does and
 // sends one round trip to the account's own upstream with the auth headers a
 // forward adds: no retry, no other account, no peer and no fallback. The
-// answer is read to its end and thrown away.
+// answer is read to its end and tells no more than whether the model is gone.
 func (s Server) sendSelfStart(ctx context.Context, account accounts.Account, model string, timeout time.Duration) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -334,8 +340,18 @@ func (s Server) sendSelfStart(ctx context.Context, account accounts.Account, mod
 		return 0, err
 	}
 	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+	answer, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	if err == nil {
+		_, err = io.Copy(io.Discard, response.Body)
+	}
+	switch {
+	case err != nil:
 		return response.StatusCode, fmt.Errorf("read the answer: %w", err)
+	case response.StatusCode == http.StatusNotFound, response.StatusCode == http.StatusBadRequest && codexChatGPTModelUnsupportedJSON(answer):
+		return response.StatusCode, errModelGone
 	}
 	return response.StatusCode, nil
 }
+
+// errModelGone: OpenAI does not serve the model that was asked. The one before it is asked.
+var errModelGone = errors.New("the provider does not serve this model any more")

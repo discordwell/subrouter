@@ -174,7 +174,7 @@ func TestAClaudeClaimRecordsEachMeterBeforeAndAfter(t *testing.T) {
 		return out
 	}
 	before, after := used(claims[0].Before), used(claims[0].After)
-	if !maps.Equal(before, map[string]float64{usageMeterWeek: 1, usageMeterFable: 1.16}) || !maps.Equal(after, map[string]float64{usageMeterWeek: 0.42, usageMeterFable: 0}) {
+	if !maps.Equal(before, map[string]float64{usageMeterWeek: 1, "fable": 1.16}) || !maps.Equal(after, map[string]float64{usageMeterWeek: 0.42, "fable": 0}) {
 		t.Fatalf("the claim is written with %v before it and %v after", before, after)
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"maps"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // Tape is what the outside saw, in order: turns and commands with their answers, provider calls that cost something,
@@ -70,11 +72,16 @@ func (t *Tape) call(path, account string, r *http.Request, body []byte) {
 	}
 	var notes []string
 	var got, sent map[string]json.RawMessage
-	if json.Unmarshal(body, &got) == nil && got["model"] != nil {
-		notes = append(notes, "model "+strings.Trim(string(got["model"]), `"`))
-	}
 	t.mu.Lock()
-	if json.Unmarshal(t.sent, &sent) == nil && len(body) > 0 {
+	known := json.Unmarshal(t.sent, &sent) == nil
+	if json.Unmarshal(body, &got) == nil && got["model"] != nil {
+		model := strings.Trim(string(got["model"]), `"`)
+		if known && string(sent["model"]) != string(got["model"]) || strings.Contains(string(body), `"content":"."`) { // the daemon's own question
+			model = chosen(model)
+		}
+		notes = append(notes, "model "+model)
+	}
+	if known && len(body) > 0 {
 		for _, k := range slices.Sorted(maps.Keys(got)) {
 			if string(sent[k]) != string(got[k]) {
 				notes = append(notes, "changed "+k)
@@ -91,6 +98,17 @@ func (t *Tape) call(path, account string, r *http.Request, body []byte) {
 		notes = append(notes, "has x-api-key")
 	}
 	t.line("  provider %s as %s%s", path, account, joined(notes))
+}
+
+// chosen is a model that no agent named. The program takes the one in use of a family, and a tape is not written anew when that
+// changes.
+func chosen(model string) string {
+	for _, family := range models.Families() {
+		if versions := models.Versions(family.Name); len(versions) > 0 && versions[0].ID == model {
+			return "the newest " + family.Title
+		}
+	}
+	return model
 }
 
 func joined(notes []string) string {

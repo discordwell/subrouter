@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -272,8 +272,8 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		windowSeconds := int64(7 * 24 * 60 * 60)
 		feature := ""
 		if status.Provider == accounts.ProviderClaude {
-			name = agentclaude.FableWindowName
-			feature = agentclaude.FableModel
+			fable, _ := models.Of(models.Fable)
+			name, feature = fable.Window, fable.Name
 		}
 		exhausted := accounts.UsageWindow{
 			Name:               name,
@@ -309,13 +309,4 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		}
 	}
 	return out
-}
-
-func usageWindowNamed(windows []accounts.UsageWindow, name string) bool {
-	for _, window := range windows {
-		if window.Name == name {
-			return true
-		}
-	}
-	return false
 }

@@ -7,13 +7,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 )
-
-// claudeFableModel reports whether a Claude request targets a Fable model.
-func claudeFableModel(model string) bool {
-	return strings.Contains(strings.ToLower(model), "fable")
-}
 
 // claudeFableEnabled reports whether a Fable fallback route is configured (the
 // Bedrock gateway or a dedicated Anthropic API key). Fable routing order is
@@ -24,6 +20,16 @@ func (s Server) claudeFableEnabled() bool {
 		return true
 	}
 	return s.Bedrock != nil && s.Bedrock.configured()
+}
+
+// claudeFableRequest reports whether this is a Claude Messages call for a model
+// that another one stands in for. ExtractModel restores the request body after probing it.
+func (s Server) claudeFableRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/v1/messages") {
+		return false
+	}
+	_, ok := models.StandIn(session.ExtractModel(r, s.MaxBodyBytes))
+	return ok
 }
 
 // serveClaudeFableBedrockPrimary serves a Fable request from AWS Bedrock before

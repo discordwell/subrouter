@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -336,7 +335,7 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 	}
 	// The next reading leaves the Fable meter out too, and its row does not go
 	// back to the figure from before the claim.
-	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim(agentclaude.FableWindowName) {
+	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim(fableWindow) {
 		t.Fatalf("after the claim held's row reads %+v, want the Fable meter as the claim left it", row.Windows)
 	}
 	// Never twice (§93.2): only a reading that shows the meter back settles a claim, and

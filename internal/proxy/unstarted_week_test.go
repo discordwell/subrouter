@@ -63,7 +63,7 @@ func jsonLogLines(logs *syncBuffer, message string) []map[string]any {
 // published whatever the start marks say.
 func TestUsageStatusPublishesWhetherTheWeekHasStarted(t *testing.T) {
 	spark := append(codexWeek(30, 400000), accounts.UsageWindow{
-		Name: "primary", Feature: sparkFeature, LimitWindowSeconds: 604800, ResetAfterSeconds: 604800,
+		Name: "primary", Feature: "GPT-5.3-Codex-Spark", LimitWindowSeconds: 604800, ResetAfterSeconds: 604800,
 	})
 	sparkScore := scoreFromUsageWindows(accounts.ProviderCodex, "spark-unstarted", spark)
 	sparkScore.Fresh = true
@@ -110,7 +110,7 @@ func TestUsageStatusPublishesWhetherTheWeekHasStarted(t *testing.T) {
 			}
 		}
 		pools, _ := rows["spark-unstarted"]["pools"].(map[string]any)
-		pool, _ := pools[selectacct.ModelKey(sparkFeature)].(map[string]any)
+		pool, _ := pools[selectacct.ModelKey("GPT-5.3-Codex-Spark")].(map[string]any)
 		if got := pool["weekly_unstarted"]; got != true {
 			t.Fatalf("the Spark pool: weekly_unstarted = %v, want true: its own week has not started (%v)", got, pools)
 		}

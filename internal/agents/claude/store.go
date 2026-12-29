@@ -30,6 +30,7 @@ import (
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -44,24 +45,6 @@ const (
 
 // messagesURL is a var so probe tests can point it at a local server.
 var messagesURL = "https://api.anthropic.com/v1/messages"
-
-const (
-	FableModel        = "claude-fable-5"
-	primaryUsageModel = "claude-sonnet-5"
-	FableWindowName   = "oauth-apps-weekly"
-	// Quota-pool family keys stamped on Claude usage windows and matched
-	// against canonicalized request models ("claude-opus-4-8[1m]" and
-	// "claude-opus-4-8" both belong to the opus pool).
-	FableFeature  = "claude-fable"
-	OpusFeature   = "claude-opus"
-	SonnetFeature = "claude-sonnet"
-	// OtherFeature is the pool of every Claude model outside those three
-	// families (Haiku today). Anthropic meters it on the account-wide windows
-	// but admits it where the families are refused: with the week read as
-	// spent, it answered Haiku "allowed_warning" at 7d utilization 0.99 and
-	// Opus and Sonnet 429 (PATCHES §130).
-	OtherFeature = "claude-other"
-)
 
 var oauthTokenURL = "https://platform.claude.com/v1/oauth/token"
 
@@ -424,46 +407,28 @@ func (l *UsageLimits) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// FableLimit is the Fable weekly meter: the limits[] Fable row when the
-// answer has one, else seven_day_oauth_apps. Claude Code never reads
-// seven_day_oauth_apps, and its reset vocabulary names it as a limit apart
-// from the Fable one (seven_day_overage_included).
-func (u *UsageResponse) FableLimit() *RateLimit {
-	if row := u.FableLimitRow(); row != nil {
-		return row
-	}
-	if u == nil {
-		return nil
-	}
-	return u.SevenDayOAuthApps
-}
-
-// FableLimitRow is the limits[] Fable row as a RateLimit, or nil: a
-// weekly_scoped row whose model is named Fable-something, as Claude Code
-// classifies rows by kind and model name. Of several, the most used one,
-// since every Fable model spends the one pool.
-func (u *UsageResponse) FableLimitRow() *RateLimit {
-	if u == nil {
-		return nil
-	}
-	var best *UsageLimit
-	for i := range u.Limits {
-		row := &u.Limits[i]
+// ModelLimits is the weekly limit of each family of models that the answer shows
+// one for, by the family's name: a weekly_scoped row, as Claude Code classifies
+// rows by kind and model name, else the older field. Of several rows the most
+// used one, since every model of a family spends the one limit.
+func (u *UsageResponse) ModelLimits() map[string]*RateLimit {
+	limits := map[string]*RateLimit{}
+	for _, row := range u.Limits {
 		if row.Kind != "weekly_scoped" || row.Percent == nil || row.Scope == nil || row.Scope.Model == nil {
 			continue
 		}
-		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(row.Scope.Model.DisplayName)), "fable") {
-			continue
-		}
-		if best == nil || *row.Percent > *best.Percent {
-			best = row
+		if family, ok := models.Limited(row.Scope.Model.DisplayName); ok {
+			if limit := limits[family.Name]; limit == nil || *row.Percent > *limit.Utilization {
+				limits[family.Name] = &RateLimit{Utilization: row.Percent, ResetsAt: row.ResetsAt}
+			}
 		}
 	}
-	if best == nil {
-		return nil
+	for family, field := range map[string]*RateLimit{models.Fable: u.SevenDayOAuthApps, models.Opus: u.SevenDayOpus, models.Sonnet: u.SevenDaySonnet} {
+		if limits[family] == nil {
+			limits[family] = field
+		}
 	}
-	percent := *best.Percent
-	return &RateLimit{Utilization: &percent, ResetsAt: best.ResetsAt}
+	return limits
 }
 
 // ExtraUsageInfoFromUsage maps the OAuth usage response onto the shared
@@ -2679,7 +2644,7 @@ func FetchUsage(ctx context.Context, client *http.Client, accessToken string) (*
 		return nil, &UsageThrottleError{
 			Status:  res.Status,
 			RetryAt: usageThrottleRetryAt(res.Header.Get("Retry-After"), now),
-			Windows: usageWindowsFromFableHeaders(res.Header, now),
+			Windows: usageWindowsFromHeaders(res.Header, now),
 		}
 	}
 	if res.StatusCode == http.StatusForbidden {
@@ -2698,17 +2663,17 @@ func FetchUsage(ctx context.Context, client *http.Client, accessToken string) (*
 	return &usage, nil
 }
 
-// FableProbeResult is one Messages probe answer. Failure is set for a 401,
+// Answer is what became of a question of one token. Failure is set for a 401,
 // and for a 403 whose body is a credential death (see
 // ClassifyCredentialDeath); other statuses keep the probe's historical
 // "no windows, no error" meaning.
-type FableProbeResult struct {
+type Answer struct {
 	StatusCode int
 	Windows    []accounts.UsageWindow
-	// CreditsRequired: the plan has no Fable, which says nothing about the
-	// account's other models.
-	CreditsRequired bool
-	Failure         *ProbeError
+	// Refused: the account can't have the model, by its plan or because nobody
+	// can any more. That says nothing about its other models.
+	Refused bool
+	Failure *ProbeError
 	// quotaHeaders is set when the answer carried anthropic-ratelimit-unified-*
 	// headers, which only an authenticated credential gets.
 	quotaHeaders bool
@@ -2718,7 +2683,7 @@ type FableProbeResult struct {
 // or a 429 that carries the account's unified quota headers. A headerless
 // 429 can come from an edge limit before authentication, so it proves
 // nothing.
-func (r FableProbeResult) Alive() bool {
+func (r Answer) Alive() bool {
 	return (r.StatusCode >= 200 && r.StatusCode < 300) ||
 		(r.StatusCode == http.StatusTooManyRequests && r.quotaHeaders)
 }
@@ -2732,37 +2697,23 @@ func hasUnifiedQuotaHeaders(header http.Header) bool {
 	return false
 }
 
-// FableProbe sends the Claude Code shaped Messages probe and reports its
-// status, its quota headers, and the provider's error envelope on failure.
-func FableProbe(ctx context.Context, client *http.Client, accessToken string) (FableProbeResult, error) {
-	return messagesUsageProbe(ctx, client, accessToken, FableModel)
-}
-
-// PrimaryUsageProbe is FableProbe on a model that every plan has.
-func PrimaryUsageProbe(ctx context.Context, client *http.Client, accessToken string) (FableProbeResult, error) {
-	return messagesUsageProbe(ctx, client, accessToken, primaryUsageModel)
-}
-
-func messagesUsageProbe(ctx context.Context, client *http.Client, accessToken, model string) (FableProbeResult, error) {
-	if accessToken == "" {
-		return FableProbeResult{}, nil
+// Ask sends a model of the family a question of one token in Claude Code's shape,
+// and reports its status, its quota headers, and the provider's error envelope on
+// failure.
+func Ask(ctx context.Context, client *http.Client, accessToken, family string) (Answer, error) {
+	if accessToken == "" || len(models.Versions(family)) == 0 {
+		return Answer{}, nil
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	req, err := newMessagesProbeRequest(ctx, accessToken, model)
+	res, body, err := askModel(ctx, client, accessToken, family)
 	if err != nil {
-		return FableProbeResult{}, err
+		return Answer{}, err
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		return FableProbeResult{}, err
-	}
-	defer res.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	result := FableProbeResult{
-		StatusCode: res.StatusCode, Windows: usageWindowsFromFableHeaders(res.Header, time.Now()),
-		quotaHeaders: hasUnifiedQuotaHeaders(res.Header),
+	result := Answer{
+		StatusCode: res.StatusCode, Windows: usageWindowsFromHeaders(res.Header, time.Now()),
+		quotaHeaders: hasUnifiedQuotaHeaders(res.Header), Refused: modelGone(res.StatusCode),
 	}
 	if res.StatusCode == http.StatusTooManyRequests {
 		var rejection struct {
@@ -2774,7 +2725,7 @@ func messagesUsageProbe(ctx context.Context, client *http.Client, accessToken, m
 			} `json:"error"`
 		}
 		if json.Unmarshal(body, &rejection) == nil {
-			result.CreditsRequired = rejection.Error.Type == "rate_limit_error" && rejection.Error.Details.Code == "credits_required"
+			result.Refused = rejection.Error.Type == "rate_limit_error" && rejection.Error.Details.Code == "credits_required"
 		}
 	}
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
@@ -2786,34 +2737,29 @@ func messagesUsageProbe(ctx context.Context, client *http.Client, accessToken, m
 	return result, nil
 }
 
-// WithUnusedFableWindow is the null-means-unused fallback for the Fable
-// meter: a non-empty window set with no Fable window gains one at 0% used.
-// Callers apply it only after the probe declined to supply a real one. Beyond
-// Fable routing, this window carries scheduling weight: it is how the
-// scheduler recognizes a Claude-family account (Opus and Sonnet publish no
-// placeholder pool to do it). Without it the account would lose the Fable
-// reservation on its non-Fable weekly headroom when that is on (PATCHES §57),
-// and so be over-ranked, would be ranked on 5h expiry pressure, and, with no
-// `five_hour` reading, would be scored weekly-only, with its week floored as
-// if it were a 5h window (PATCHES §62). The daemon and `sr status` both apply
-// it so they score an account alike.
-func WithUnusedFableWindow(windows []accounts.UsageWindow) []accounts.UsageWindow {
-	if len(windows) == 0 {
-		return windows
-	}
-	for _, window := range windows {
-		if window.Name == FableWindowName {
-			return windows
-		}
-	}
-	return append(windows, accounts.UsageWindow{
-		Name:               FableWindowName,
-		LimitWindowSeconds: int64(7 * 24 * 60 * 60),
-		Feature:            FableFeature,
+// WithoutLimit are the families of which every account has a limit of their own,
+// and windows show none.
+func WithoutLimit(windows []accounts.UsageWindow) []models.Family {
+	return slices.DeleteFunc(models.WithOwnLimit(), func(family models.Family) bool {
+		return slices.ContainsFunc(windows, func(window accounts.UsageWindow) bool { return window.Name == family.Window })
 	})
 }
 
-func usageWindowsFromFableHeaders(header http.Header, now time.Time) []accounts.UsageWindow {
+// WithUnusedLimits is the null-means-unused fallback for them: a non-empty window
+// set gains each at 0% used. Callers apply it only after the family's own model
+// declined to supply a real one. The daemon and `sr status` both apply it so they
+// score an account alike.
+func WithUnusedLimits(windows []accounts.UsageWindow) []accounts.UsageWindow {
+	if len(windows) == 0 {
+		return windows
+	}
+	for _, family := range WithoutLimit(windows) {
+		windows = append(windows, accounts.UsageWindow{Name: family.Window, LimitWindowSeconds: 7 * 24 * 60 * 60, Feature: family.Name})
+	}
+	return windows
+}
+
+func usageWindowsFromHeaders(header http.Header, now time.Time) []accounts.UsageWindow {
 	const (
 		fiveHourSeconds = int64(5 * 60 * 60)
 		sevenDaySeconds = int64(7 * 24 * 60 * 60)
@@ -2826,7 +2772,7 @@ func usageWindowsFromFableHeaders(header http.Header, now time.Time) []accounts.
 		if status == "" && rawUtil == "" && rawReset == "" {
 			return
 		}
-		used, utilizationOK := parseFableUtilization(rawUtil)
+		used, utilizationOK := parseUtilization(rawUtil)
 		if !utilizationOK && status != "rejected" {
 			// A status or reset header without a valid utilization is not a
 			// quota observation. Treating it as zero used would advertise 100%
@@ -2856,9 +2802,9 @@ func usageWindowsFromFableHeaders(header http.Header, now time.Time) []accounts.
 	}
 	add("5h", "5h", fiveHourSeconds, "")
 	add("7d", "7d", sevenDaySeconds, "")
-	add("7d_oi", FableWindowName, sevenDaySeconds, FableFeature)
-	add("7d_opus", "opus-weekly", sevenDaySeconds, "claude-opus")
-	add("7d_sonnet", "sonnet-weekly", sevenDaySeconds, "claude-sonnet")
+	for _, family := range models.Families() {
+		add(family.Header, family.Window, sevenDaySeconds, family.Name)
+	}
 	return windows
 }
 
@@ -2930,10 +2876,10 @@ func shareUserConfigEntry(configDir, userDir, name string) error {
 	return os.Symlink(target, link)
 }
 
-// parseFableUtilization accepts Anthropic's current fractional header form
+// parseUtilization accepts Anthropic's current fractional header form
 // (0..1) and the percentage form used by some gateway responses (0..100).
 // Invalid, non-finite, and out-of-range values are unknown rather than zero.
-func parseFableUtilization(raw string) (float64, bool) {
+func parseUtilization(raw string) (float64, bool) {
 	if strings.TrimSpace(raw) == "" {
 		return 0, false
 	}

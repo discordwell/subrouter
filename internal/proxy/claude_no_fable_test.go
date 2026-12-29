@@ -11,6 +11,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -31,7 +32,7 @@ func (p *noFablePlan) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/api/oauth/usage"):
 		answer, body = http.Response{StatusCode: http.StatusForbidden}, `{"error":{"type":"permission_error","details":{"error_code":"oauth_scope_insufficient"}}}`
-	case strings.Contains(sent, agentclaude.FableModel):
+	case strings.Contains(sent, models.Fable):
 		answer = p.fable
 		p.asked = append(p.asked, "fable")
 	default:
@@ -71,6 +72,9 @@ func TestASetupTokenWhosePlanHasNoFableGetsItsOtherTurns(t *testing.T) {
 		"nothing is known":  {&noFablePlan{fable: noFable, sonnet: http.Response{StatusCode: 529}}, "fable sonnet", false},
 		"a burst, not a plan without Fable": {&noFablePlan{fable: http.Response{StatusCode: 429, Status: `{"error":{"type":"rate_limit_error"}}`},
 			sonnet: http.Response{StatusCode: 200, Header: limits("allowed", "0.1")}}, "fable", false},
+		// On the day that Anthropic retires the Fable that the daemon asks, no setup token had a reading (found 2026-12-28).
+		"no Fable is served any more": {&noFablePlan{fable: http.Response{StatusCode: 404, Status: `{"type":"error","error":{"type":"not_found_error","message":"model"}}`},
+			sonnet: http.Response{StatusCode: 200, Header: limits("allowed", "0.1")}}, strings.Repeat("fable ", len(models.Versions(models.Fable))) + "sonnet", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -85,12 +89,12 @@ func TestASetupTokenWhosePlanHasNoFableGetsItsOtherTurns(t *testing.T) {
 					return false
 				}
 				score := scoreFromUsageWindows(accounts.ProviderClaude, account.ID, windows)
-				return !selectacct.NewScheduler([]selectacct.Score{score}).ForModel(claudePoolModel(model)).Exhausted(accounts.ProviderClaude, account.ID)
+				return !selectacct.NewScheduler([]selectacct.Score{score}).ForModel(models.Pool(model)).Exhausted(accounts.ProviderClaude, account.ID)
 			}
 			if got := takes("claude-opus-5"); got != tc.opus {
 				t.Errorf("takes an Opus turn: %v, want %v; windows %+v", got, tc.opus, windows)
 			}
-			if takes(agentclaude.FableModel) {
+			if takes(models.Fable) {
 				t.Errorf("takes a Fable turn, which its plan refuses; windows %+v", windows)
 			}
 		})

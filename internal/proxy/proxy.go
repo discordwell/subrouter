@@ -16,8 +16,8 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -242,12 +242,14 @@ func (s Server) proxyHandler() http.Handler {
 		// done) and nothing has been served: the client-boundary transcript
 		// learns its file here (PATCHES §71).
 		identifyClientExchange(r, agentTypeForProviderSession(agentType, requestProvider), sessionID, requestModel)
+		s.nameUnknownModel(requestProvider, requestModel)
 		requestPoolModel := ""
 		retryPoolModel := requestModel
 		fableFallbackConfigured := false
 		opusSubstitutable := false
+		standInPool := ""
 		if requestProvider == accounts.ProviderClaude {
-			requestPoolModel = claudePoolModel(requestModel)
+			requestPoolModel = models.Pool(requestModel)
 			retryPoolModel = requestPoolModel
 			// A Fable Messages call on the local subscription pool. boundLease ==
 			// nil and CredentialBroker == nil carry over to the Opus stage too: a
@@ -255,8 +257,9 @@ func (s Server) proxyHandler() http.Handler {
 			// the lease contract. A forced account selector or X-Subrouter-No-Retry
 			// disarms every stage, Opus included: a strict pin must be served by
 			// that account or fail, and a canary gets one observable attempt.
-			fableRequest := !noRetry && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
-				claudeFableModel(requestModel) &&
+			standIn, standsIn := models.StandIn(requestModel)
+			standInPool = models.Pool(standIn)
+			fableRequest := standsIn && !noRetry && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
 				r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/messages")
 			fableFallbackConfigured = fableRequest && s.claudeFableEnabled()
 			// Opus substitution is the chain's LAST stage and, unlike Bedrock and
@@ -378,7 +381,7 @@ func (s Server) proxyHandler() http.Handler {
 			opusSubstitutable = false
 		}
 		if subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
-			requestPoolModel, retryPoolModel = agentclaude.OpusFeature, agentclaude.OpusFeature
+			requestPoolModel, retryPoolModel = standInPool, standInPool
 			opusSubstituted, fableFallbackConfigured = true, false
 		}
 		// A session the Codex websocket quota failover forced off its account
@@ -591,7 +594,7 @@ func (s Server) proxyHandler() http.Handler {
 			// where an account whose Fable is spent goes first. After a §71
 			// rewrite this is already an Opus turn.
 			if opusSubstitutable && !opusSubstituted && crossPool != nil &&
-				s.serveFableAcrossPeers(w, r, sessionAgentType, sessionID, turn, crossPoolLocal{Cause: err.Error()}) {
+				s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
 			if opusSubstitutable && !opusSubstituted && turn.mayHaveFable(r) {
@@ -615,7 +618,7 @@ func (s Server) proxyHandler() http.Handler {
 					// Fable, which the turn's first ranking asked for.
 					var opusRanking *crossPoolRanking
 					if crossPool != nil {
-						opusRanking = s.newCrossPoolRanking(r, requestProvider, agentclaude.OpusFeature, turn)
+						opusRanking = s.newCrossPoolRanking(r, requestProvider, standInPool, turn)
 					}
 					// Provisional, like the main selection: a session moving off
 					// its pin commits only once the Opus account answers 2xx. It
@@ -656,8 +659,8 @@ func (s Server) proxyHandler() http.Handler {
 								}
 							}
 						}
-						requestPoolModel = agentclaude.OpusFeature
-						retryPoolModel = agentclaude.OpusFeature
+						requestPoolModel = standInPool
+						retryPoolModel = standInPool
 						opusSubstituted = true
 						// The body now names Opus, so the Fable chain must not be
 						// handed it: the dedicated Fable API key would be billed for
@@ -1009,12 +1012,12 @@ func (s Server) proxyHandler() http.Handler {
 						clientPath, clientQuery := r.URL.Path, r.URL.RawQuery
 						opusCrossPool = func(opusRequest *http.Request, next accounts.Account) (*http.Response, bool) {
 							return s.forcedSwitchAcrossPools(opusRequest,
-								s.newCrossPoolRanking(r, requestProvider, agentclaude.OpusFeature, turn),
-								s.selectionSchedulerFrom(s.scheduler(), agentclaude.OpusFeature, ""), next,
+								s.newCrossPoolRanking(r, requestProvider, standInPool, turn),
+								s.selectionSchedulerFrom(s.scheduler(), standInPool, ""), next,
 								sessionAgentType, sessionID, clientPath, clientQuery, "opus_substitute")
 						}
 						fablePeers = onceStage(func(reason string) (*http.Response, bool) {
-							return s.fableStageAcrossPeers(proxyRequest, sessionAgentType, sessionID, clientPath, clientQuery, reason, turn)
+							return s.remotePoolStageAcrossPeers(proxyRequest, requestProvider, requestPoolModel, sessionAgentType, sessionID, clientPath, clientQuery, reason, turn)
 						})
 					}
 					// The pin a successful Opus answer moves the session from: the
@@ -1249,7 +1252,7 @@ func (s Server) proxyHandler() http.Handler {
 			hideServingAccount(r, response.Header)
 			if requestProvider == accounts.ProviderClaude && s.AccountRef != nil && responseAccount.ID != "" &&
 				response.StatusCode >= 200 && response.StatusCode < 300 &&
-				!claudeResponseRejectedForPool(response.Header, requestPoolModel) && requestPoolModel != agentclaude.OtherFeature {
+				!claudeResponseRejectedForPool(response.Header, requestPoolModel) && requestPoolModel != models.SmallPool {
 				// Learn usable model quota from an ordinary response. No
 				// additional upstream request is made at this boundary (#544).
 				// Only a pool account's answer: a fallback stage's headers

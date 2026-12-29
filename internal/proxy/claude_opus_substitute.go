@@ -7,32 +7,9 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 )
-
-// claudeSubstituteOpusModel is the model a Fable request falls to once the
-// Fable pool is spent: the newest Opus, whichever Fable version was asked for.
-// The families do not release in lockstep (Fable 5.1 and 5.2 have no
-// same-numbered Opus), so matching the version number lands on an older Opus
-// at best and on an id Anthropic 404s at worst, and this stage is the last
-// rescue the session has.
-const claudeSubstituteOpusModel = "claude-opus-5-6"
-
-// claudeOpusModel maps a Fable request model to claudeSubstituteOpusModel,
-// keeping the client's bracketed context-window suffix verbatim: dropping
-// "[1m]" silently downgrades a 1M-context session to the 200k default. ok is
-// false when the model names no Fable family.
-func claudeOpusModel(model string) (string, bool) {
-	if !claudeFableModel(model) {
-		return "", false
-	}
-	suffix := ""
-	if i := strings.IndexByte(model, '['); i >= 0 {
-		suffix = model[i:]
-	}
-	return claudeSubstituteOpusModel + suffix, true
-}
 
 // claudeOpusBody rewrites the top-level "model" field of a Claude Messages
 // request body to the substitute Opus model. Everything else is preserved
@@ -58,7 +35,7 @@ func claudeOpusBody(body []byte) ([]byte, string, string, bool) {
 	if json.Unmarshal(raw, &from) != nil {
 		return nil, "", "", false
 	}
-	to, ok := claudeOpusModel(from)
+	to, ok := models.StandIn(from)
 	if !ok {
 		return nil, "", "", false
 	}
@@ -108,7 +85,7 @@ func (s Server) rewriteRequestToClaudeOpus(r *http.Request) (from, to string, un
 	}
 	turnBodiesFrom(r.Context()).keep(rebuilt).Attach(r)
 	// ExtractModel reads headers BEFORE the body, so rewriting only the JSON
-	// would leave every downstream ExtractModel - including the claudePoolModel
+	// would leave every downstream ExtractModel - including the pool
 	// inside accountForSessionProviderWithOptions - still reporting Fable
 	// whenever the client sets X-Subrouter-Model or X-Model. StripSubrouterHeaders
 	// deletes both before the request is forwarded, so this never reaches
@@ -185,7 +162,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	// candidate again. Nothing is written here; see the commit below.
 	account, err := s.oauthRetryCandidate(
 		r.Context(), accounts.ProviderClaude, agentType, sessionID, userEmail,
-		agentclaude.OpusFeature, map[string]struct{}{}, true, false,
+		models.Pool(to), map[string]struct{}{}, true, false,
 	)
 	if err != nil {
 		if s.Logger != nil {
@@ -252,7 +229,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 		}
 		return nil, false
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || claudeResponseRejectedForPool(resp.Header, agentclaude.OpusFeature) {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || claudeResponseRejectedForPool(resp.Header, models.Pool(to)) {
 		// Anything other than a clean 2xx means the substitution did not help.
 		// Declining here surfaces the pool's original error unchanged, degrades a
 		// stale Opus model id to today's behavior instead of leaking a 404 to the
@@ -263,7 +240,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 			s.Logger.Warn("claude opus substitution declined by upstream; returning the pool's own error",
 				"agent", agentType, "session", sessionID, "account", account.ID,
 				"to_model", to, "reason", reason,
-				"status", resp.StatusCode, "rejected", claudeResponseRejectedForPool(resp.Header, agentclaude.OpusFeature))
+				"status", resp.StatusCode, "rejected", claudeResponseRejectedForPool(resp.Header, models.Pool(to)))
 		}
 		_ = resp.Body.Close()
 		return nil, false
@@ -291,13 +268,14 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 // fableIsBack: an account can take a chat again that is served as Opus on a box for want of
 // Fable. Only those that answer at once count, since the chat can go on where it is.
 func (s Server) fableIsBack(r *http.Request, agentType, sessionID string, turn *remotePoolTurn) bool {
-	question := s.questionFor(r, agentType, sessionID, session.ExtractModel(r, s.MaxBodyBytes), nil)
+	model := session.ExtractModel(r, s.MaxBodyBytes)
+	question := s.questionFor(r, agentType, sessionID, model, nil)
 	if asked, err := question.request(r.Context(), ""); err == nil {
 		if offers, _ := s.offersFor(asked); slices.ContainsFunc(offers, accountOffer.takes) {
 			return true
 		}
 	}
-	boxes := s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn)
+	boxes := s.newCrossPoolRanking(r, accounts.ProviderClaude, models.Pool(model), turn)
 	boxes.hear(func() bool { return true })
 	return len(boxes.offered(turn.heard[boxes.model()])) > 0
 }

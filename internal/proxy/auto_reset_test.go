@@ -270,7 +270,7 @@ func (d *autoResetClaude) decision(account string) (AutoResetDecision, bool) {
 	return d.server.LastAutoResetDecision(accounts.ProviderClaude, account)
 }
 
-const opusModel = claudeSubstituteOpusModel
+var opusModel = standIn
 
 // heldAndSpare is two profiles: held, whose next reset is a week reset read
 // before any limit (so not usable now), and spare with room.
@@ -791,7 +791,7 @@ func TestNeverForTheDaemonsOwnSelfStartRequest(t *testing.T) {
 	d := newAutoResetCodex(t, map[string]*autoResetCodexAccount{
 		heldCodex: {used: 0, reset: 604800, turn: codexWall, credits: []accounts.RateLimitResetCredit{autoResetTestCredit("credit", 5*24*time.Hour)}},
 	})
-	status, err := d.server.sendSelfStart(context.Background(), d.account(heldCodex), SelfStartDefaultModel, selfStartTimeout)
+	status, err := d.server.sendSelfStart(context.Background(), d.account(heldCodex), startsWeek, selfStartTimeout)
 	if err != nil || status != http.StatusTooManyRequests {
 		t.Fatalf("the self-start got %d %v, want the refusal", status, err)
 	}

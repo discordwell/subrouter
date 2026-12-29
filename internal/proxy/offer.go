@@ -9,6 +9,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -154,7 +155,7 @@ func (s Server) whose(agent string, sessions []string) whoseAnswer {
 // servedOn is the chat if it was served here on this main model within the hour.
 func (s Server) servedOn(agent, id, model string) whoseAnswer {
 	chat, _ := s.Sessions.Get(agent, id)
-	if model = claudeMainPoolModel(model); chat.MainModel == model {
+	if model = models.Main(model); chat.MainModel == model {
 		return s.whose(agent, []string{id})
 	}
 	if at, ok := chat.Warm(time.Now())[model]; ok && at.On == "" && at.Account != "" {

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -93,7 +93,7 @@ func TestFailoverResponseIsNotBlamedOnTheSessionsAccount(t *testing.T) {
 	if response.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want the failover account's 429 passed through", response.StatusCode)
 	}
-	opus := schedulerRef.Get().ForModel(agentclaude.OpusFeature)
+	opus := schedulerRef.Get().ForModel(models.Opus)
 	if !opus.Exhausted(accounts.ProviderClaude, "spent") {
 		t.Fatal("calibration: the account that hit its limit was not marked")
 	}
@@ -112,7 +112,7 @@ func TestAPauseLeavesAChatWhoseResetIsNext(t *testing.T) {
 	})
 	d := f.daemon(t, "")
 	d.pinSession("conversation", "held")
-	for _, model := range []string{"", claudePoolModel(opusModel)} {
+	for _, model := range []string{"", models.Pool(opusModel)} {
 		d.server.admissionGate().pause(admissionKeyFor(accounts.ProviderClaude, "held", model), time.Now().Add(time.Hour))
 	}
 	answer := d.turn("conversation", opusModel)

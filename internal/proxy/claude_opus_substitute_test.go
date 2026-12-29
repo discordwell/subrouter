@@ -15,39 +15,14 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
 )
 
-func TestClaudeOpusModelIsTheNewestOpusWithTheClientSuffix(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-		ok   bool
-	}{
-		// Every Fable version falls to the newest Opus; the Fable version
-		// number is not carried over, since Opus has no 5-1 or 5-2.
-		{"claude-fable-5", "claude-opus-5-6", true},
-		{"claude-fable-5-1", "claude-opus-5-6", true},
-		{"claude-fable-5-2", "claude-opus-5-6", true},
-		// The client appends the context-window suffix; dropping it silently
-		// downgrades a 1M-context session to the 200k default.
-		{"claude-fable-5-2[1m]", "claude-opus-5-6[1m]", true},
-		{"CLAUDE-FABLE-5[1m]", "claude-opus-5-6[1m]", true},
-		{"fable", "claude-opus-5-6", true},
-		{"claude-opus-5", "", false},
-		{"", "", false},
-		{"claude-sonnet-5", "", false},
-	}
-	for _, test := range cases {
-		got, ok := claudeOpusModel(test.in)
-		if ok != test.ok || got != test.want {
-			t.Fatalf("claudeOpusModel(%q) = (%q, %v), want (%q, %v)", test.in, got, ok, test.want, test.ok)
-		}
-	}
-}
+// standIn is what serves a Fable turn once no account has Fable left.
+var standIn, _ = models.StandIn(models.Fable)
 
 func TestClaudeOpusBodyRewritesOnlyTheModel(t *testing.T) {
 	in := []byte(`{"model":"claude-fable-5[1m]","max_tokens":8,"context_management":{"edits":[]},"messages":[{"role":"user","content":"hi"}]}`)
@@ -55,14 +30,14 @@ func TestClaudeOpusBodyRewritesOnlyTheModel(t *testing.T) {
 	if !ok {
 		t.Fatal("fable body should be rewritable")
 	}
-	if from != "claude-fable-5[1m]" || to != "claude-opus-5-6[1m]" {
+	if from != "claude-fable-5[1m]" || to != standIn+"[1m]" {
 		t.Fatalf("from/to = %q/%q", from, to)
 	}
 	var got map[string]any
 	if err := json.Unmarshal(rebuilt, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["model"] != "claude-opus-5-6[1m]" {
+	if got["model"] != standIn+"[1m]" {
 		t.Fatalf("model = %v", got["model"])
 	}
 	if got["max_tokens"] != float64(8) {
@@ -119,17 +94,17 @@ func TestRewriteRequestToClaudeOpusSetsAllThreeBodyFields(t *testing.T) {
 	if !ok {
 		t.Fatal("fable request should be rewritable")
 	}
-	if from != "claude-fable-5[1m]" || to != "claude-opus-5-6[1m]" {
+	if from != "claude-fable-5[1m]" || to != standIn+"[1m]" {
 		t.Fatalf("from/to = %q/%q", from, to)
 	}
-	if got := req.Header.Get("X-Subrouter-Model"); got != "claude-opus-5-6[1m]" {
+	if got := req.Header.Get("X-Subrouter-Model"); got != standIn+"[1m]" {
 		t.Fatalf("X-Subrouter-Model = %q; ExtractModel reads headers before the body", got)
 	}
 	fromBody, err := io.ReadAll(req.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(fromBody), "claude-opus-5-6[1m]") || strings.Contains(string(fromBody), "fable") {
+	if !strings.Contains(string(fromBody), standIn+"[1m]") || strings.Contains(string(fromBody), "fable") {
 		t.Fatalf("Body = %s", fromBody)
 	}
 	if req.ContentLength != int64(len(fromBody)) {
@@ -184,7 +159,7 @@ func TestRewriteRequestToClaudeOpusUndoRestoresTheClientRequest(t *testing.T) {
 		if !ok || undo == nil {
 			t.Fatalf("header %q: a fable request must be rewritten, with an undo", clientModelHeader)
 		}
-		if got := req.Header.Get("X-Subrouter-Model"); got != "claude-opus-5-6" {
+		if got := req.Header.Get("X-Subrouter-Model"); got != standIn {
 			t.Fatalf("calibration, header %q: X-Subrouter-Model = %q after the rewrite", clientModelHeader, got)
 		}
 		undo()
@@ -234,8 +209,8 @@ func opusPoolScores(fableHeadroom, opusHeadroom float64, accountIDs ...string) [
 			Headroom:      1,
 			ShortHeadroom: 1,
 			ModelScores: map[string]selectacct.Score{
-				selectacct.ModelKey(agentclaude.FableFeature): pool(fableHeadroom),
-				selectacct.ModelKey(agentclaude.OpusFeature):  pool(opusHeadroom),
+				selectacct.ModelKey(models.Fable): pool(fableHeadroom),
+				selectacct.ModelKey(models.Opus):  pool(opusHeadroom),
 			},
 		})
 	}
@@ -302,7 +277,7 @@ func TestClaudeOpusSubstituteResponseServesFromOpusPool(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if !strings.Contains(capturedBody, `"model":"claude-opus-5-6[1m]"`) {
+	if !strings.Contains(capturedBody, `"model":"`+standIn+`[1m]"`) {
 		t.Fatalf("forwarded body = %s, want the opus model", capturedBody)
 	}
 	if auth := captured.Header.Get("Authorization"); auth != "Bearer tok-one" && auth != "Bearer tok-two" {
@@ -373,7 +348,7 @@ func TestClaudeOpusSubstituteResponseUsesFreshTriedSet(t *testing.T) {
 	server, _, logBuf := opusPoolServer(t, 1.0, 1.0)
 	until := time.Now().Add(time.Hour)
 	for _, id := range []string{"one@example.com", "two@example.com"} {
-		server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, id, selectacct.ModelKey(agentclaude.FableFeature), until)
+		server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, id, selectacct.ModelKey(models.Fable), until)
 	}
 	server.Transport = &stubRoundTripper{responses: func(req *http.Request) *http.Response {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)), Header: http.Header{}}
@@ -384,7 +359,7 @@ func TestClaudeOpusSubstituteResponseUsesFreshTriedSet(t *testing.T) {
 		t.Fatalf("fable-pool exhaustion marks must not exclude accounts from the opus pick; logs=\n%s", logBuf.String())
 	}
 	resp.Body.Close()
-	if !server.SchedulerRef.Get().ForModel(agentclaude.FableFeature).Exhausted(accounts.ProviderClaude, "one@example.com") {
+	if !server.SchedulerRef.Get().ForModel(models.Fable).Exhausted(accounts.ProviderClaude, "one@example.com") {
 		t.Fatal("the fable-pool mark should still be in place")
 	}
 }
@@ -454,7 +429,7 @@ func TestOpusAnswersWhenEveryAccountRefusesFable(t *testing.T) {
 			}
 			stub := &stubRoundTripper{responses: func(*http.Request) *http.Response { return row.refusal() }}
 			transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
-			transport.poolModel, transport.maxAttempts = agentclaude.FableFeature, row.most
+			transport.poolModel, transport.maxAttempts = models.Fable, row.most
 			served := func() *http.Response {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)), Header: http.Header{}}
 			}
@@ -558,8 +533,8 @@ func TestClaudeFableHandlerSubstitutesOpusWhenFablePoolExhausted(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 via the opus pool; body=%s logs=\n%s", recorder.Code, recorder.Body.String(), logBuf.String())
 	}
-	if len(upstream.models) != 1 || upstream.models[0] != "claude-opus-5-6[1m]" {
-		t.Fatalf("upstream models = %v, want one claude-opus-5-6[1m]", upstream.models)
+	if len(upstream.models) != 1 || upstream.models[0] != standIn+"[1m]" {
+		t.Fatalf("upstream models = %v, want one %s[1m]", upstream.models, standIn)
 	}
 	for _, header := range []string{"X-Subrouter-Model", "X-Model"} {
 		if got := upstream.headers[0].Get(header); got != "" {

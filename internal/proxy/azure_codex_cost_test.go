@@ -32,21 +32,6 @@ func TestAzureCodexUsageFromJSONAndSSE(t *testing.T) {
 	}
 }
 
-// Cached tokens are reported inside input_tokens. Charging both at the full
-// rate would overstate every sticky Codex turn, which is most of them.
-func TestAzureCodexCostDoesNotDoubleCountCachedInput(t *testing.T) {
-	usage := azureCodexUsage{InputTokens: 1000, CachedTokens: 800, OutputTokens: 100}
-	got := usage.costUSD("gpt-5.3-codex")
-	want := (200*1.25 + 800*0.125 + 100*10) / 1_000_000
-	if got != want {
-		t.Fatalf("cost = %v, want %v", got, want)
-	}
-	// An unpriced model must never invent spend.
-	if usage.costUSD("some-unknown-deployment") != 0 {
-		t.Fatal("an unknown model was priced")
-	}
-}
-
 func TestAzureCodexCostBodyRecordsOnceOnClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "azure-cost.jsonl")
 	moment := time.Date(2026, 8, 18, 4, 0, 0, 0, time.UTC)

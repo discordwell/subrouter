@@ -9,6 +9,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -31,8 +32,8 @@ func windowsOf(score selectacct.Score, now time.Time) []accounts.UsageWindow {
 		windows = append(windows, accounts.UsageWindow{Name: "5h", UsedPercent: 100 * (1 - score.ShortHeadroom), LimitWindowSeconds: score.ShortWindowSeconds,
 			ResetAfterSeconds: score.ShortResetAfterSeconds, ResetAt: now.Add(time.Duration(score.ShortResetAfterSeconds) * time.Second)})
 	}
-	if fable, ok := score.ModelScores[selectacct.ModelKey(agentclaude.FableFeature)]; ok && score.Provider == accounts.ProviderClaude {
-		windows = append(windows, accounts.UsageWindow{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 100 * (1 - fable.Headroom),
+	if fable, ok := score.ModelScores[selectacct.ModelKey(models.Fable)]; ok && score.Provider == accounts.ProviderClaude {
+		windows = append(windows, accounts.UsageWindow{Name: fableWindow, Feature: models.Fable, UsedPercent: 100 * (1 - fable.Headroom),
 			LimitWindowSeconds: 7 * 24 * 3600, ResetAfterSeconds: int64(score.WeeklyResetAt.Sub(now) / time.Second), ResetAt: score.WeeklyResetAt})
 	}
 	return windows

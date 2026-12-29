@@ -22,6 +22,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -496,7 +497,7 @@ func TestTeamNativeProxyQwenChild(t *testing.T) {
 		t.Fatalf("QWEN_CODE_RELAUNCH_ARGS reached the Qwen child: %q", relaunch)
 	}
 	childArgs := "\x00" + strings.Join(os.Args, "\x00") + "\x00"
-	for _, want := range []string{"\x00--bare\x00", "\x00--auth-type\x00openai\x00", "\x00--model\x00" + defaultQwenProxyModel + "\x00", "\x00--openai-api-key\x00subrouter\x00"} {
+	for _, want := range []string{"\x00--bare\x00", "\x00--auth-type\x00openai\x00", "\x00--model\x00" + models.ForQwen + "\x00", "\x00--openai-api-key\x00subrouter\x00"} {
 		if !strings.Contains(childArgs, want) {
 			t.Fatalf("Qwen child argv %q does not contain forced routing sequence %q", os.Args, want)
 		}
@@ -1378,12 +1379,12 @@ func TestQwenNativeProxyArgsForceRoutingAndPreserveChosenModel(t *testing.T) {
 		input []string
 		model string
 	}{
-		{input: nil, model: defaultQwenProxyModel},
+		{input: nil, model: models.ForQwen},
 		{input: []string{"--model", "qwen-custom"}, model: "qwen-custom"},
 		{input: []string{"-p", "hello", "--model=qwen-equals"}, model: "qwen-equals"},
 		{input: []string{"-m=qwen-short-equals"}, model: "qwen-short-equals"},
-		{input: []string{"--fallback-model", "direct-model"}, model: defaultQwenProxyModel},
-		{input: []string{"--no-bare"}, model: defaultQwenProxyModel},
+		{input: []string{"--fallback-model", "direct-model"}, model: models.ForQwen},
+		{input: []string{"--no-bare"}, model: models.ForQwen},
 	} {
 		model, err := qwenProxyModel(test.input)
 		if err != nil {

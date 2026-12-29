@@ -16,6 +16,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -49,7 +50,7 @@ func answeredOffers(w http.ResponseWriter, r *http.Request, page func() []byte) 
 	}
 	provider, model := providerForRequest(agentOfTurn(turn), turn.URL.Path), session.ExtractModel(turn, 1<<20)
 	if provider == accounts.ProviderClaude {
-		model = claudePoolModel(model)
+		model = models.Pool(model)
 	}
 	key, now := selectacct.ModelKey(model), time.Now()
 	answer := offerAnswer{Offers: []accountOffer{}}

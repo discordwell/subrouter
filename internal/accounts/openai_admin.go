@@ -12,37 +12,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 const openAIAPIBase = "https://api.openai.com"
-
-type modelPrice struct {
-	Prefix         string
-	InputUSDPerM   float64
-	OutputUSDPerM  float64
-	CachedDiscount float64
-}
-
-var modelPrices = []modelPrice{
-	{Prefix: "gpt-5.1-codex", InputUSDPerM: 1.25, OutputUSDPerM: 10, CachedDiscount: 0.1},
-	{Prefix: "gpt-5.1", InputUSDPerM: 1.25, OutputUSDPerM: 10, CachedDiscount: 0.1},
-	{Prefix: "gpt-5-codex", InputUSDPerM: 1.25, OutputUSDPerM: 10, CachedDiscount: 0.1},
-	{Prefix: "gpt-5-mini", InputUSDPerM: 0.25, OutputUSDPerM: 2, CachedDiscount: 0.1},
-	{Prefix: "gpt-5-nano", InputUSDPerM: 0.05, OutputUSDPerM: 0.40, CachedDiscount: 0.1},
-	{Prefix: "gpt-5", InputUSDPerM: 1.25, OutputUSDPerM: 10, CachedDiscount: 0.1},
-	{Prefix: "gpt-4.1-mini", InputUSDPerM: 0.40, OutputUSDPerM: 1.60, CachedDiscount: 0.1},
-	{Prefix: "gpt-4.1-nano", InputUSDPerM: 0.10, OutputUSDPerM: 0.40, CachedDiscount: 0.1},
-	{Prefix: "gpt-4.1", InputUSDPerM: 2, OutputUSDPerM: 8, CachedDiscount: 0.1},
-	{Prefix: "gpt-4o-mini", InputUSDPerM: 0.15, OutputUSDPerM: 0.60, CachedDiscount: 0.1},
-	{Prefix: "gpt-4o", InputUSDPerM: 2.50, OutputUSDPerM: 10, CachedDiscount: 0.1},
-	{Prefix: "gpt-4-turbo", InputUSDPerM: 10, OutputUSDPerM: 30, CachedDiscount: 0.1},
-	{Prefix: "gpt-4", InputUSDPerM: 30, OutputUSDPerM: 60, CachedDiscount: 0.1},
-	{Prefix: "o1-mini", InputUSDPerM: 3, OutputUSDPerM: 12, CachedDiscount: 0.1},
-	{Prefix: "o1", InputUSDPerM: 15, OutputUSDPerM: 60, CachedDiscount: 0.1},
-	{Prefix: "o3-mini", InputUSDPerM: 1.10, OutputUSDPerM: 4.40, CachedDiscount: 0.1},
-	{Prefix: "o3", InputUSDPerM: 10, OutputUSDPerM: 40, CachedDiscount: 0.1},
-	{Prefix: "o4-mini", InputUSDPerM: 1.10, OutputUSDPerM: 4.40, CachedDiscount: 0.1},
-}
 
 type openAIAdminError struct {
 	Status int
@@ -390,9 +364,7 @@ func fetchTodayHourly(ctx context.Context, client *http.Client, adminKey, projec
 			out.OutputTokens += outT
 			out.Requests += reqs
 			out.TokensByModel[model] += inT + cachedT + outT
-			if cost, ok := EstimateCostUSD(model, inT, cachedT, outT); ok {
-				out.EstimatedCostUSD += cost
-			}
+			out.EstimatedCostUSD += EstimateCostUSD(model, inT, cachedT, outT)
 		}
 	}
 	if out.Requests == 0 && out.InputTokens == 0 && out.OutputTokens == 0 {
@@ -401,22 +373,10 @@ func fetchTodayHourly(ctx context.Context, client *http.Client, adminKey, projec
 	return out, nil
 }
 
-func EstimateCostUSD(model string, inputTokens, cachedInputTokens, outputTokens int64) (float64, bool) {
-	model = strings.ToLower(model)
-	var price *modelPrice
-	for i := range modelPrices {
-		if strings.HasPrefix(model, modelPrices[i].Prefix) {
-			price = &modelPrices[i]
-			break
-		}
-	}
-	if price == nil {
-		return 0, false
-	}
-	inputCost := float64(inputTokens) / 1_000_000 * price.InputUSDPerM
-	cachedCost := float64(cachedInputTokens) / 1_000_000 * price.InputUSDPerM * price.CachedDiscount
-	outputCost := float64(outputTokens) / 1_000_000 * price.OutputUSDPerM
-	return inputCost + cachedCost + outputCost, true
+// EstimateCostUSD is what tokens of an API key cost at the model's list price today.
+func EstimateCostUSD(model string, inputTokens, cachedInputTokens, outputTokens int64) float64 {
+	price := models.Estimate(model, time.Now().UTC().Format(time.DateOnly))
+	return (float64(inputTokens)*price.New + float64(cachedInputTokens)*price.Read + float64(outputTokens)*price.Output) / 1e6
 }
 
 func fetchOpenAIAdminJSON(ctx context.Context, client *http.Client, adminKey, path string, params map[string][]string, out any) error {

@@ -164,7 +164,7 @@ var builtinKeyedProviders = []keyedProvider{
 		Metering:        "subscription, per request",
 		HealthPath:      "/models",
 		PathPrefix:      "zai",
-		Aliases:         []string{"glm", "glm-5.2"},
+		Aliases:         []string{"glm"},
 		ModelPrefix:     "glm-",
 		PlanLabel:       "zai api key",
 		Auth:            authBearer,
@@ -183,7 +183,7 @@ var builtinKeyedProviders = []keyedProvider{
 		PlanLabel:       "openrouter api key",
 		Auth:            authBearer,
 		// OpenRouter's base already ends in /v1 and it addresses every model as
-		// vendor/model, e.g. anthropic/claude-opus-5.
+		// vendor/model, e.g. anthropic/<model>.
 		CollapseVersionSegment: true,
 		VendorPrefixedModels:   true,
 		LeaseAPI:               "openai-completions",

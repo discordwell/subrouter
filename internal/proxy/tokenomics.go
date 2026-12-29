@@ -9,6 +9,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/ledger"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // Tokenomics (PATCHES §119): on each of this daemon's own usage-status rows,
@@ -228,16 +229,16 @@ func tokenomicsOf(rows []TokenUsageRow, keys []tokenomicsAccount, history *Usage
 
 // tokenomicsWindowOf is one window from its models' counts and the account's
 // meter series, none with the history off.
-func tokenomicsWindowOf(models map[string]tokenUsageCounts, series []usageAccountSeries, from, to time.Time) TokenomicsWindow {
+func tokenomicsWindowOf(byModel map[string]tokenUsageCounts, series []usageAccountSeries, from, to time.Time) TokenomicsWindow {
 	window := TokenomicsWindow{
 		From: from, To: to,
 		Rebuilds:       map[string]TokenomicsRebuild{},
 		UnpricedModels: []string{},
-		ByModel:        make([]TokenomicsModel, 0, len(models)),
+		ByModel:        make([]TokenomicsModel, 0, len(byModel)),
 	}
 	var usd ledger.USD
 	priced := false
-	for model, counts := range models {
+	for model, counts := range byModel {
 		window.Requests += counts.Requests
 		window.RequestsWithoutUsage += counts.RequestsWithoutUsage
 		entry := TokenomicsModel{Model: model, Requests: counts.Requests, Tokens: tokenomicsTokensOf(counts)}
@@ -248,8 +249,8 @@ func tokenomicsWindowOf(models map[string]tokenUsageCounts, series []usageAccoun
 			total.WriteTokens += counts.CacheRebuildWriteTokens[cause]
 			window.Rebuilds[cause] = total
 		}
-		if price, _, ok := ledger.PriceOf(model, to.UTC().Format(time.DateOnly)); ok {
-			cost := price.Cost(entry.Tokens.ledger())
+		if price, _, ok := models.PriceOn(model, to.UTC().Format(time.DateOnly)); ok {
+			cost := entry.Tokens.ledger().Cost(price)
 			usd.Add(cost)
 			entry.APIUSD, priced = cost.Cents(), true
 		} else if !entry.Tokens.zero() {

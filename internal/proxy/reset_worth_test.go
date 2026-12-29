@@ -154,7 +154,7 @@ func TestTheBurnRoutePublishesNeedPerMeter(t *testing.T) {
 		!strings.Contains(claudeWeekNeed.Why, "24-hour pressure is 0.50, under 1.0") {
 		t.Errorf("the Claude week, from the peer alone, needs %+v; want no at 0.50", claudeWeekNeed)
 	}
-	if fable := poolMeter(t, report, "claude", usageMeterFable).Need; fable == nil || fable.Answer != ResetNeedYes ||
+	if fable := poolMeter(t, report, "claude", "fable").Need; fable == nil || fable.Answer != ResetNeedYes ||
 		!strings.Contains(fable.Why, "24-hour pressure is 1.50, at or above 1.0") {
 		t.Errorf("the Fable meter, from the peer alone, needs %+v; want yes at 1.50", fable)
 	}

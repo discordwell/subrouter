@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // PATCHES §92.2: burn per account, the pool figure and its trend, and the
@@ -299,7 +298,7 @@ func claudeBurnPeer(t *testing.T, now time.Time, id string, weekRate, fableRate 
 	seedSeries(h, accounts.Account{ID: id, Provider: accounts.ProviderClaude}, now, 49*time.Hour, 0,
 		func(ago time.Duration, _ time.Time) []accounts.UsageWindow {
 			return append(claudeWeek(100*line(0.10, weekRate, 49*time.Hour)(ago), roll),
-				accounts.UsageWindow{Name: agentclaude.FableWindowName, UsedPercent: 100 * line(0.05, fableRate, 49*time.Hour)(ago),
+				accounts.UsageWindow{Name: fableWindow, UsedPercent: 100 * line(0.05, fableRate, 49*time.Hour)(ago),
 					LimitWindowSeconds: 7 * 24 * 3600, ResetAt: roll})
 		})
 	ref := &AccountRef{}
@@ -397,7 +396,7 @@ func TestTheBurnRouteCountsLocalAndPeerAccounts(t *testing.T) {
 		t.Errorf("the shared account reads %s over 24h, want this daemon's own 1.0", burnText(steady["24h"]))
 	}
 
-	claudeWeekMeter, fable := poolMeter(t, report, "claude", usageMeterWeek), poolMeter(t, report, "claude", usageMeterFable)
+	claudeWeekMeter, fable := poolMeter(t, report, "claude", usageMeterWeek), poolMeter(t, report, "claude", "fable")
 	if got := claudeWeekMeter.Windows["24h"]; !burnNear(got.Burn, 0.5, 0.002) || got.Accounts != 1 || claudeWeekMeter.Label != "Claude week" {
 		t.Errorf("%s over 24h = %v, want the peer's 0.5 over 1 account", claudeWeekMeter.Label, got)
 	}
@@ -436,7 +435,7 @@ func TestTheBurnRouteCountsLocalAndPeerAccounts(t *testing.T) {
 			t.Errorf("the Claude peer 20 minutes after its last body = %+v, want not counted, naming the age", p)
 		}
 	}
-	if fable := poolMeter(t, gone, "claude", usageMeterFable); len(fable.Accounts) != 0 || fable.Windows["24h"].Burn != nil {
+	if fable := poolMeter(t, gone, "claude", "fable"); len(fable.Accounts) != 0 || fable.Windows["24h"].Burn != nil {
 		t.Errorf("with the Claude peer's body 20 minutes old the Fable meter has %d accounts and %v over 24h, want none",
 			len(fable.Accounts), fable.Windows["24h"])
 	}

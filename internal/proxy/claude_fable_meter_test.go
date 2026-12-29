@@ -1,14 +1,12 @@
 package proxy
 
 import (
-	"bytes"
-	"log/slog"
 	"math"
 	"strconv"
 	"testing"
 	"time"
 
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -48,7 +46,7 @@ func TestTheFableMeterIsTheLimitsFableRowWhenTheAnswerHasOne(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: no usage-status row in %v", id, rows)
 		}
-		fable, ok := row.Normalized.Pools[selectacct.ModelKey(agentclaude.FableFeature)]
+		fable, ok := row.Normalized.Pools[selectacct.ModelKey(models.Fable)]
 		if !ok || fable.NewSession == nil {
 			t.Fatalf("%s: no claudefable verdict in %+v", id, row.Normalized.Pools)
 		}
@@ -59,13 +57,4 @@ func TestTheFableMeterIsTheLimitsFableRowWhenTheAnswerHasOne(t *testing.T) {
 			t.Errorf("%s: fable_week_spent = %v, want %v", id, spent, want.spent)
 		}
 	}
-}
-
-// warnings has the process log write its warnings into the buffer that it returns.
-func warnings(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	logs, saved := new(bytes.Buffer), slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(saved) })
-	return logs
 }

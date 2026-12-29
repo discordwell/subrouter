@@ -103,7 +103,7 @@ func probeAccount() accounts.Account {
 
 func fableUsageWindow(windows []accounts.UsageWindow) (accounts.UsageWindow, bool) {
 	for _, w := range windows {
-		if w.Name == agentclaude.FableWindowName {
+		if w.Name == fableWindow {
 			return w, true
 		}
 	}

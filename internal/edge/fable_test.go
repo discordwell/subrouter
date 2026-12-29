@@ -139,4 +139,22 @@ var fables = []Scenario{
 		time.Sleep(8 * time.Hour)
 		opusGoes("o3", "nobody has used Fable for eight hours")
 	}},
+	{"a-family-that-nobody-knows-has-a-limit-of-its-own", virtual, func(s *Stage) {
+		// The owner, 2026-12-28: "We want to be able to update models easily". No line of the program names Nova. The provider's page
+		// shows its limit, and what was built for Fable holds for it.
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "out", Week: 40, Nova: 100, WeekRolls: hours(60)}, &Account{Name: "has", Week: 40, Nova: 30, WeekRolls: hours(80)})
+		time.Sleep(time.Minute)
+		s.say("out loses its week first, and has no Nova left. A chat of Nova, and one of Opus:")
+		nova := mac.chat("n1", "claude-nova-1")
+		nova.turn()
+		mac.chat("o1", opus).turn()
+		s.set("has", func(a *Account) { a.Nova = 100 })
+		s.say("no account has Nova left, and has answers Opus still")
+		nova.turn()
+		s.set("out", func(a *Account) { a.Week = 100 })
+		time.Sleep(10 * time.Minute)
+		mac.chat("o2", opus).turn()
+	}},
 }

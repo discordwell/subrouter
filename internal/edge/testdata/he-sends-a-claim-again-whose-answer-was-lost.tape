@@ -14,7 +14,7 @@ after a restart of the daemon
   provider claims reset_0 of a2, whose week was 100% used
 $ sr claude reset a2
     a2 (local): week reset claimed — the answer got lost, but Anthropic's usage page shows it used; 7d 100% -> 0% used, 5h 0%, Fable 0%; 1 reset left
-  provider messages as a2 (model claude-fable-5)
+  provider messages as a2 (model the newest Fable)
 $ sr claude reset a2
     a2 (local): not reset: its week is 0% used (100% left); re-run with --yes to reset it anyway
 at once, and Anthropic had answered 500 though it was used

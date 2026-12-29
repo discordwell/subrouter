@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -585,15 +584,6 @@ func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provide
 		"local cannot serve; best eligible peer account")
 }
 
-// serveFableAcrossPeers ranks what the boxes offer on the Fable pool for
-// a Fable turn no local account can take as Fable, before §11 rewrites it to
-// Opus (PATCHES §116): Fable becomes Opus only when none is left, so an account
-// that has some and its number of sessions takes the turn as well.
-func (s Server) serveFableAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID string, turn *remotePoolTurn, local crossPoolLocal) bool {
-	return s.servePeersAlone(w, r, s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn), agentType, sessionID, local,
-		"local cannot serve on the Fable pool; best eligible peer account, before Opus")
-}
-
 // servePeersAlone is the refusal loop over a ranking of the peers alone.
 func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking *crossPoolRanking, agentType, sessionID string, local crossPoolLocal, why string) bool {
 	out := s.handAcrossPools(r, ranking, ranking.rankPeersOnly, nil, local, agentType, sessionID, r.URL.Path, r.URL.RawQuery, "no account of its machine could take it", why)
@@ -610,14 +600,6 @@ func (s Server) remotePoolStageAcrossPeers(r *http.Request, provider accounts.Pr
 	ranking := s.newCrossPoolRanking(r, provider, poolModel, turn)
 	out := s.handAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, leftBecause(reason), "local failover exhausted; best eligible peer account")
 	return out, out != nil
-}
-
-// fableStageAcrossPeers is serveFableAcrossPeers at the transport level: local
-// failover found no account that serves this Fable turn as Fable, so the
-// boxes' accounts are ranked alone on the Fable pool before the Opus
-// substitution (PATCHES §116).
-func (s Server) fableStageAcrossPeers(r *http.Request, agentType, sessionID, clientPath, rawQuery, reason string, turn *remotePoolTurn) (*http.Response, bool) {
-	return s.remotePoolStageAcrossPeers(r, accounts.ProviderClaude, agentclaude.FableFeature, agentType, sessionID, clientPath, rawQuery, reason, turn)
 }
 
 // forcedSwitchAcrossPools is owner rule P8 inside local failover: the account

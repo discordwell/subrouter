@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // Claude Code's `claude setup-token` mints a long-lived OAuth access token
@@ -192,16 +195,10 @@ func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessT
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
-	req, err := newMessagesProbeRequest(ctx, accessToken, FableModel)
+	res, _, err := askModel(ctx, client, accessToken, models.ForLogin)
 	if err != nil {
 		return TokenIdentity{}, err
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		return TokenIdentity{}, err
-	}
-	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 	switch res.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return TokenIdentity{}, fmt.Errorf("%w: %s", ErrSetupTokenRejected, res.Status)
@@ -217,6 +214,32 @@ func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessT
 		identity.WeeklyResetAt = time.Unix(epoch, 0)
 	}
 	return identity, nil
+}
+
+// askModel puts the question to the model in use of a family, and to the one
+// before it when that is gone.
+func askModel(ctx context.Context, client *http.Client, accessToken, family string) (res *http.Response, body []byte, err error) {
+	for _, model := range models.Versions(family) {
+		req, err := newMessagesProbeRequest(ctx, accessToken, model.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if res, err = client.Do(req); err != nil {
+			return nil, nil, err
+		}
+		body, _ = io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		res.Body.Close()
+		if !modelGone(res.StatusCode) {
+			break
+		}
+		slog.Warn("Anthropic does not serve a model that the daemon asks for itself; the one before it is asked", "model", model.ID, "status", res.StatusCode)
+	}
+	return res, body, nil
+}
+
+// modelGone: the question never changes, so whoever calls it wrong means its model.
+func modelGone(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusBadRequest
 }
 
 func newMessagesProbeRequest(ctx context.Context, accessToken, model string) (*http.Request, error) {

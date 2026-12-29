@@ -144,7 +144,7 @@ func TestASubagentFableTurnPinnedToAFableSpentLocalAccountIsServedThereAsOpus(t 
 		cold        bool
 		served      string
 	}{
-		{"a subagent", fablePinAgentID, false, "one:" + claudeSubstituteOpusModel},
+		{"a subagent", fablePinAgentID, false, "one:" + standIn},
 		{"a subagent of a cold session, which has no cache to keep", fablePinAgentID, true, "two:claude-fable-5"},
 		{"the main thread", "", false, "two:claude-fable-5"},
 	} {

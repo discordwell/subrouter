@@ -1,4 +1,4 @@
-  provider messages as harbor (model claude-fable-5)
+  provider messages as harbor (model the newest Fable)
 sr claude add harbor: Verifying the token with Anthropic...
 
 Added Claude profile "harbor" from a setup token.
@@ -8,28 +8,28 @@ Expires DATE (in 365 days). Re-run 'sr add claude harbor' before then; setup tok
   sr claude run harbor <nil>
   provider messages as harbor (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 sr claude push harbor box --copy: ✓ Copied Claude setup-token profile harbor to server box. A setup token does not refresh, so the two copies do not race. <nil>
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
   provider renews meadow
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
   provider renews meadow
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
   provider renews meadow
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as harbor (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
   provider messages as harbor (model claude-opus-5-6; changed messages)
   provider messages as harbor (model claude-opus-5-6; changed messages)
 a day later the laptop goes by the new login, the box by the new

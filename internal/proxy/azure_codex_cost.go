@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/ledger"
 )
 
 // azureCodexUsage holds the token counts an Azure Responses reply reports.
@@ -27,42 +29,12 @@ func (u azureCodexUsage) empty() bool {
 	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0
 }
 
-// azureCodexPricing is USD per million tokens.
-type azureCodexPricing struct {
-	input      float64
-	cachedRead float64
-	output     float64
-}
-
-// azureCodexPriceFor returns Azure list pricing for a deployment's underlying
-// model. An unknown model prices at 0, the same rule the Bedrock log follows,
-// so a model we have not priced can never overstate spend.
-func azureCodexPriceFor(model string) azureCodexPricing {
-	m := strings.ToLower(model)
-	switch {
-	case strings.Contains(m, "codex-mini"), strings.Contains(m, "-mini"):
-		return azureCodexPricing{input: 0.25, cachedRead: 0.025, output: 2}
-	case strings.Contains(m, "-nano"):
-		return azureCodexPricing{input: 0.05, cachedRead: 0.005, output: 0.4}
-	case strings.Contains(m, "codex"), strings.HasPrefix(m, "gpt-5"):
-		return azureCodexPricing{input: 1.25, cachedRead: 0.125, output: 10}
-	default:
-		return azureCodexPricing{}
-	}
-}
-
-// costUSD prices one request. Cached tokens are reported inside input_tokens,
-// so charging both at the full rate would double-count the cheapest part of a
-// Codex turn, which is most of it once the fallback is sticky.
+// costUSD prices one request. Tokens read from the cache and written to it are
+// reported inside input_tokens, so charging both would double-count the cheapest
+// part of a Codex turn, which is most of it once the fallback is sticky.
 func (u azureCodexUsage) costUSD(model string) float64 {
-	price := azureCodexPriceFor(model)
-	uncached := u.InputTokens - u.CachedTokens
-	if uncached < 0 {
-		uncached = 0
-	}
-	return (float64(uncached)*price.input +
-		float64(u.CachedTokens)*price.cachedRead +
-		float64(u.OutputTokens)*price.output) / 1_000_000
+	return estimatedUSD(model, ledger.Tokens{New: int64(max(u.InputTokens-u.CachedTokens-u.CacheWriteTokens, 0)), Read: int64(u.CachedTokens),
+		Write5m: int64(u.CacheWriteTokens), Output: int64(u.OutputTokens)})
 }
 
 // azureCodexCostRecord is one JSONL line in the Azure cost log.
@@ -263,7 +235,10 @@ func (b *azureCodexCostBody) finish() {
 				record.Deployment = model
 			}
 		}
-		record.CostUSD = record.Usage.costUSD(record.Deployment)
+		// A deployment has any name that its owner gave it. Then the price is that of the model that was asked for.
+		if record.CostUSD = record.Usage.costUSD(record.Deployment); record.CostUSD == 0 {
+			record.CostUSD = record.Usage.costUSD(record.Model)
+		}
 		appendAzureCodexCostRecord(b.path, record)
 	})
 }

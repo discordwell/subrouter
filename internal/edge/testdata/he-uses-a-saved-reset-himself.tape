@@ -122,16 +122,16 @@ nobody may read the usage page
 $ sr claude reset a8
     a8 (local): week reset claimed — cleared seven_day, seven_day_overage_included; weekly reset still Wed Jan 5 04:41 UTC; 1 reset left
 the usage page says nothing of resets, for an hour now
-  provider messages as a9 (model claude-fable-5)
-  provider messages as a9 (model claude-fable-5)
-  provider messages as a9 (model claude-fable-5)
+  provider messages as a9 (model the newest Fable)
+  provider messages as a9 (model the newest Fable)
+  provider messages as a9 (model the newest Fable)
   provider claims reset_0 of a9, whose week was 100% used
 $ sr claude reset a9
     a9 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1h ago); weekly reset still Wed Jan 5 04:42 UTC; 1 reset left
 the usage page calls the resets unavailable, for an hour now
-  provider messages as a10 (model claude-fable-5)
-  provider messages as a10 (model claude-fable-5)
-  provider messages as a10 (model claude-fable-5)
+  provider messages as a10 (model the newest Fable)
+  provider messages as a10 (model the newest Fable)
+  provider messages as a10 (model the newest Fable)
   provider claims reset_0 of a10, whose week was 100% used
 $ sr claude reset a10
     a10 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1h ago); weekly reset still Wed Jan 5 05:43 UTC; 1 reset left

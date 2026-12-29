@@ -5,7 +5,8 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/session"
 )
 
 // A subagent's Fable turn pins to Opus. Owner, 2026-11-20: "Ideally, it
@@ -80,8 +81,10 @@ func (s Server) pinSubagentFableToOpus(r *http.Request, agentType, sessionID str
 	if !ok || account.AuthMode != accounts.AuthModeOAuth {
 		return false
 	}
-	scoreProvider, opus := schedulerAccountProvider(account.Provider), s.selectionScheduler(agentclaude.OpusFeature, "")
-	if !s.selectionScheduler(agentclaude.FableFeature, "").Exhausted(scoreProvider, account.ID) ||
+	model := session.ExtractModel(r, s.MaxBodyBytes)
+	standIn, _ := models.StandIn(model)
+	scoreProvider, opus := schedulerAccountProvider(account.Provider), s.selectionScheduler(models.Pool(standIn), "")
+	if !s.selectionScheduler(models.Pool(model), "").Exhausted(scoreProvider, account.ID) ||
 		opus.Exhausted(scoreProvider, account.ID) || opus.Evicted(scoreProvider, account.ID) {
 		return false
 	}

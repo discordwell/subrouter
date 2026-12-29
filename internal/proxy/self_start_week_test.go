@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -26,8 +27,11 @@ import (
 // accounts measured through its real usage read (unstartedCodexDaemon, §86),
 // against a fake upstream. The sender's passes run with the test's clock.
 
+// startsWeek is the model that the daemon asks.
+var startsWeek = models.Versions(models.ForWeek)[0].ID
+
 // measuredSelfStartBody is the turn the Codex backend accepted on 2026-11-22.
-const measuredSelfStartBody = `{"model":"gpt-6.2-sol","stream":true,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with one word: ok"}]}],"reasoning":{"effort":"low"},"text":{"verbosity":"low"}}`
+var measuredSelfStartBody = `{"model":"` + startsWeek + `","stream":true,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with one word: ok"}]}],"reasoning":{"effort":"low"},"text":{"verbosity":"low"}}`
 
 const secondFreshAccount = "second@example.com"
 
@@ -302,6 +306,11 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 		{"400", http.StatusBadRequest, func(d *unstartedCodexDaemon) {
 			d.answer = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "bad request", http.StatusBadRequest) }
 		}},
+		{"no model is served any more", http.StatusBadRequest, func(d *unstartedCodexDaemon) {
+			d.answer = func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, `{"message":"The model is not supported when using Codex with a ChatGPT account."}`, http.StatusBadRequest)
+			}
+		}},
 		{"connection refused", 0, func(d *unstartedCodexDaemon) { d.upstream.Close() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -326,8 +335,11 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 				t.Fatalf("a refused connection logged no error: %v", failed[0])
 			}
 			wantHits := 1
-			if c.status == 0 {
+			switch c.name {
+			case "connection refused":
 				wantHits = 0
+			case "no model is served any more":
+				wantHits = len(models.Versions(models.ForWeek))
 			}
 			if got := len(d.upstreamRequests()) - hitsBefore; got != wantHits {
 				t.Fatalf("the upstream received %d requests for one send, want %d: no retry", got, wantHits)
@@ -380,10 +392,10 @@ func TestTheDaemonSendsNothingForAnExcludedAccount(t *testing.T) {
 			d.server.AccountRef.noteCredResult(d.account(t, freshAccount), &accounts.CodexStoredRefreshFailureError{})
 		}},
 		{"a capacity mark", func(t *testing.T, d *unstartedCodexDaemon) {
-			d.server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel, "", "", time.Now().Add(time.Minute))
+			d.server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, freshAccount, startsWeek, "", "", time.Now().Add(time.Minute))
 		}},
 		{"a rate-limit mark", func(t *testing.T, d *unstartedCodexDaemon) {
-			d.server.admissionGate().pause(admissionKeyFor(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel), time.Now().Add(time.Minute))
+			d.server.admissionGate().pause(admissionKeyFor(accounts.ProviderCodex, freshAccount, startsWeek), time.Now().Add(time.Minute))
 		}},
 		{"no weekly window", func(t *testing.T, d *unstartedCodexDaemon) {
 			// A five-hour window read whole, and no week.
@@ -911,10 +923,10 @@ func TestEachSelfStartLogsWhatTheOperatorReads(t *testing.T) {
 	}
 	for i, next := range []time.Time{t0.Add(10 * time.Minute), t0.Add(30 * time.Minute)} {
 		line := sent[i]
-		if line["level"] != "INFO" || line["account"] != freshAccount || line["model"] != SelfStartDefaultModel ||
+		if line["level"] != "INFO" || line["account"] != freshAccount || line["model"] != startsWeek ||
 			line["status"] != float64(200) || line["sends"] != float64(i+1) || line["next_send_after"] != next.UTC().Format(time.RFC3339) {
 			t.Fatalf("send %d logged %v; want INFO for %s, model %s, status 200, sends %d, next_send_after %s",
-				i+1, line, freshAccount, SelfStartDefaultModel, i+1, next.UTC().Format(time.RFC3339))
+				i+1, line, freshAccount, startsWeek, i+1, next.UTC().Format(time.RFC3339))
 		}
 		if took, ok := line["duration_ms"].(float64); !ok || took < 0 {
 			t.Fatalf("send %d logged duration_ms %v, want how long it took", i+1, line["duration_ms"])

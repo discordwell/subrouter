@@ -116,7 +116,7 @@ func TestServeClaudeFableFallbackServesTheRequestedFableModel(t *testing.T) {
 		{"claude-fable-5-2[1m]", "us.anthropic.claude-fable-5-2", false},
 		{"claude-fable-5-1", "us.anthropic.claude-fable-5-1", false},
 		{"us.anthropic.claude-fable-5-2", "us.anthropic.claude-fable-5-2", false},
-		{"fable", "us.anthropic.claude-fable-5", false},
+		{"fable", bedrockFable, false},
 		{"claude-fable-5-2[1m]", "us.anthropic.claude-fable-5-2", true},
 	} {
 		var path string

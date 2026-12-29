@@ -2,11 +2,12 @@ package proxy
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 func (t usageLimitRetryTransport) headerConfirmedClaudeQuota429(response *http.Response) bool {
@@ -37,10 +38,15 @@ func claudeAccountUnusableStatus(code int) bool {
 	return code == http.StatusTooManyRequests || code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
-// claudeModelPoolWindowPrefixes are the unified-header window prefixes that
-// meter a single model family rather than the whole account. 7d_oi is the
-// hidden Fable/OAuth-apps weekly bucket.
-var claudeModelPoolWindowPrefixes = []string{"7d_oi"}
+// claudeWindowRejected: the answer says that this limit is used up, "5h", "7d" or
+// one of a family's own (models.Family.Header).
+func claudeWindowRejected(header http.Header, window string) bool {
+	return strings.EqualFold(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+window+"-status")), "rejected")
+}
+
+func claudeAccountWindowRejected(header http.Header) bool {
+	return claudeWindowRejected(header, "5h") || claudeWindowRejected(header, "7d")
+}
 
 // claudeRejectionIsModelPoolScoped reports whether a rejected response is
 // attributable only to a model-scoped window: some pool window says rejected
@@ -48,25 +54,9 @@ var claudeModelPoolWindowPrefixes = []string{"7d_oi"}
 // treated as account-wide (conservative). Before this, a wave of Fable traffic
 // marked every account used up, and Opus and Sonnet had none left.
 func claudeRejectionIsModelPoolScoped(header http.Header) bool {
-	windowStatus := func(prefix string) string {
-		return strings.ToLower(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")))
-	}
-	poolRejected := false
-	for _, prefix := range claudeModelPoolWindowPrefixes {
-		if windowStatus(prefix) == "rejected" {
-			poolRejected = true
-			break
-		}
-	}
-	if !poolRejected {
-		return false
-	}
-	for _, prefix := range []string{"5h", "7d"} {
-		if windowStatus(prefix) == "rejected" {
-			return false
-		}
-	}
-	return true
+	return !claudeAccountWindowRejected(header) && slices.ContainsFunc(models.Families(), func(family models.Family) bool {
+		return claudeWindowRejected(header, family.Header)
+	})
 }
 
 // claudeRejectionIsExplicitlyAccountWide distinguishes an authoritative
@@ -75,18 +65,7 @@ func claudeRejectionIsModelPoolScoped(header http.Header) bool {
 // statuses on some Fable/Opus responses. Credential and organization failures
 // are intrinsically account-wide.
 func claudeRejectionIsExplicitlyAccountWide(status int, header http.Header) bool {
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return true
-	}
-	for _, prefix := range []string{"5h", "7d"} {
-		windowStatus := strings.ToLower(strings.TrimSpace(claudeHeaderGet(
-			header, "anthropic-ratelimit-unified-"+prefix+"-status",
-		)))
-		if windowStatus == "rejected" {
-			return true
-		}
-	}
-	return false
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || claudeAccountWindowRejected(header)
 }
 
 // claudeUnifiedStatus returns the lowercased anthropic-ratelimit-unified-status
@@ -99,16 +78,11 @@ func claudeUnifiedStatus(header http.Header) string {
 // exactly one optional weekly quota window. Versioned models, aliases and
 // extended-context names are normalized by the existing pool classifier.
 func claudeQuotaWindowPrefixForPool(poolModel string) string {
-	switch claudePoolModel(poolModel) {
-	case agentclaude.FableFeature:
-		return "7d_oi"
-	case agentclaude.OpusFeature:
-		return "7d_opus"
-	case agentclaude.SonnetFeature:
-		return "7d_sonnet"
-	default:
+	family, _ := models.Of(poolModel)
+	if family.Name == "" || family.Small {
 		return ""
 	}
+	return family.Header
 }
 
 // claudeResponseRejectedForPool reports whether Anthropic flagged the account as
@@ -118,16 +92,8 @@ func claudeQuotaWindowPrefixForPool(poolModel string) string {
 // where a 429 names the window and leaves the aggregate out.
 // Provider status 429 is handled separately by claudeAccountUnusableStatus.
 func claudeResponseRejectedForPool(header http.Header, poolModel string) bool {
-	if claudeUnifiedStatus(header) == "rejected" {
-		return true
-	}
-	for _, prefix := range []string{"5h", "7d"} {
-		if strings.EqualFold(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")), "rejected") {
-			return true
-		}
-	}
-	prefix := claudeQuotaWindowPrefixForPool(poolModel)
-	return prefix != "" && strings.EqualFold(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")), "rejected")
+	own := claudeQuotaWindowPrefixForPool(poolModel)
+	return claudeUnifiedStatus(header) == "rejected" || claudeAccountWindowRejected(header) || own != "" && claudeWindowRejected(header, own)
 }
 
 // claudeAccountExhaustedByResponseForPool reports whether an upstream response means the

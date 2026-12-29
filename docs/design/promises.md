@@ -68,6 +68,8 @@ Fable becomes Opus only when every reachable box has said that it has no Fable l
 
 Held by `fable-is-opus-only-at-the-end`, `no-fable-is-left-and-a-box-has-the-most-to-lose`, `fable-on-the-box`, `a-fork-sends-fable-while-its-account-awaits-its-reset` and the worlds. Not tested yet: a box that says nothing, and a fork whose account has no Fable left.
 
+A Claude model that came out today works by its family. So does a family that nobody knows, once Anthropic's usage page shows its limit: `a-family-that-nobody-knows-has-a-limit-of-its-own`.
+
 ### Nothing internal leaks
 
 Nothing that only Subrouter reads goes to a provider: no `X-Subrouter-*` name, `X-Pool-Hop`, `X-Model` or `X-User-Email`, on any exit, sockets included.

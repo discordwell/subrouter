@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/ledger"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/mattn/go-runewidth"
 )
@@ -307,8 +308,12 @@ func spendingTables(spent proxy.AccountTokenomics) []figureTable {
 		rebuilds = figureTable{title: "Cache rebuilds: none"}
 	}
 
+	meters := []string{"week"}
+	for _, family := range models.Families() {
+		meters = append(meters, family.Word)
+	}
 	rise := figureTable{title: "How far its meters rose, in points of 100 (~ where under 90% of the time was read)", rows: [][]string{head}}
-	for _, meter := range keysInOrder(spent, []string{"week", "fable"}, func(block proxy.TokenomicsWindow) map[string]proxy.TokenomicsMeter { return block.Meters }) {
+	for _, meter := range keysInOrder(spent, meters, func(block proxy.TokenomicsWindow) map[string]proxy.TokenomicsMeter { return block.Meters }) {
 		rise.rows = append(rise.rows, row(meterWords(meter), func(block proxy.TokenomicsWindow) (string, string) {
 			reading, ok := block.Meters[meter]
 			if !ok {
@@ -354,11 +359,11 @@ func keysInOrder[V any](spent proxy.AccountTokenomics, known []string, of func(p
 }
 
 func meterWords(meter string) string {
-	switch meter {
-	case "week":
+	if meter == "week" {
 		return "the week"
-	case "fable":
-		return "Fable's week"
+	}
+	if family, known := models.Of("claude-" + meter); known {
+		meter = family.Title
 	}
 	return strings.TrimPrefix(meter, "week:") + "'s week"
 }

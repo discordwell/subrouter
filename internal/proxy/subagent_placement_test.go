@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -30,10 +30,11 @@ const (
 	subagentAgentA  = "a7f3e9c2b1d04e5f"
 	subagentAgentB  = "b81d4c0e9a2f7736"
 	subagentFable   = "claude-fable-5"
-	subagentOpus    = claudeSubstituteOpusModel
 	subagentHaiku   = "claude-haiku-4-5"
 	subagentMessage = "claude subagent placed on its own"
 )
+
+var subagentOpus = standIn
 
 // subagentScore is one local Claude account with most of its week, which rolls in so many
 // hours, and fable of its Fable meter: Opus and Haiku go where the week is lost first, and
@@ -43,7 +44,7 @@ func subagentScore(id string, fable float64, rolls int) selectacct.Score {
 	score.Fresh, score.WeeklyResetAt = true, time.Now().Add(time.Duration(rolls)*time.Hour)
 	pool := score
 	pool.Headroom, pool.WeeklyHeadroom = fable, fable
-	score.ModelScores = map[string]selectacct.Score{selectacct.ModelKey(agentclaude.FableFeature): pool}
+	score.ModelScores = map[string]selectacct.Score{selectacct.ModelKey(models.Fable): pool}
 	return score
 }
 
@@ -206,7 +207,7 @@ func TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally(t *testing.T) {
 	if parent, subagent := pinOf(laptop.store, subagentParent), pinOf(laptop.store, derived); parent != "one" || subagent != "two" {
 		t.Fatalf("pins: parent %q, subagent %q; want one and two", parent, subagent)
 	}
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OpusFeature, "two", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "two", "")
 
 	// /_subrouter/sessions: the subagent's own row, and the parent's filter
 	// still answers with the parent's row alone.
@@ -225,8 +226,8 @@ func TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally(t *testing.T) {
 	// The main model changes to the subagent's model, and the main thread
 	// moves: the subagent was placed on its own and stays there.
 	subagentTurn(t, front.URL, subagentParent, subagentOpus, "")
-	if model, _ := sessionsMainModel(t, laptop.server, subagentParent); model != agentclaude.OpusFeature {
-		t.Fatalf("calibration: main model %q, want %s", model, agentclaude.OpusFeature)
+	if model, _ := sessionsMainModel(t, laptop.server, subagentParent); model != models.Opus {
+		t.Fatalf("calibration: main model %q, want %s", model, models.Opus)
 	}
 	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, subagentAgentA); got != "two" {
 		t.Fatalf("after the main model became Opus, the placed subagent was served by %q, want two", got)
@@ -271,8 +272,8 @@ func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("main thread served by %q, want one", got)
 	}
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OpusFeature, "two", "")
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentB, agentclaude.FableFeature, agentclaude.OpusFeature, "three", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "two", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentB, models.Fable, models.Opus, "three", "")
 
 	// A's pin goes cold: its next turn is ranked again, onto three, and it
 	// was placed before, so nothing more is logged.
@@ -280,7 +281,7 @@ func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, subagentAgentA); got != "three" {
 		t.Fatalf("subagent A, cold, served by %q, want three", got)
 	}
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OpusFeature, "two", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "two", "")
 }
 
 // A subagent on its session's main model is placed on its own too: it has a
@@ -298,7 +299,7 @@ func TestASameModelSubagentIsPlacedOnItsOwn(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, subagentAgentA); got != "two" {
 		t.Fatalf("a Fable subagent of a Fable session was served by %q, want two", got)
 	}
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.FableFeature, "two", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Fable, "two", "")
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("the main thread's next turn was served by %q, want one", got)
 	}
@@ -376,8 +377,8 @@ func TestAFableSubagentOfAnOpusSessionGetsRealFableLocally(t *testing.T) {
 		t.Fatalf("parent pinned to %q, want one", pin.AccountID)
 	}
 	lines := fablePinLogLines(logs.String(), subagentMessage)
-	if len(lines) != 1 || lines[0]["session"] != fablePinSession || lines[0]["main_model"] != agentclaude.OpusFeature ||
-		lines[0]["model"] != agentclaude.FableFeature || lines[0]["account"] != "two" {
+	if len(lines) != 1 || lines[0]["session"] != fablePinSession || lines[0]["main_model"] != models.Opus ||
+		lines[0]["model"] != models.Fable || lines[0]["account"] != "two" {
 		t.Fatalf("placed lines %v; want one naming two", lines)
 	}
 }
@@ -426,7 +427,7 @@ func TestAHaikuSubagentIsPlacedOnTheAccountWideWindows(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("the main thread's next turn was served by %q, want one", got)
 	}
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OtherFeature, "two", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.SmallPool, "two", "")
 }
 
 // The derived key reaches a peer intact through X-Subrouter-Session, an

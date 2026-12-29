@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -196,7 +197,7 @@ type NormalizedUsage struct {
 	// Entries never carry their own Pools; the nesting is exactly one deep.
 	Pools map[string]*NormalizedUsage `json:"pools,omitempty"`
 	// FableWeekSpent is the used fraction, 0..1, of the account's own Fable
-	// weekly meter (Score.FableSpent). Absent is 0: untouched or unknown. Top level
+	// weekly meter. Absent is 0: untouched, unknown, or rolled since. Top level
 	// only: the meter is the account's.
 	FableWeekSpent float64 `json:"fable_week_spent,omitempty"`
 	// WeeklyUnstarted is Score.WeeklyUnstarted: the binding weekly window's
@@ -243,7 +244,6 @@ func normalizedFromScore(score selectacct.Score, now time.Time) NormalizedUsage 
 		ShortWindowSeconds:  score.ShortWindowSeconds,
 		WeeklyHeadroom:      score.WeeklyHeadroom,
 		Fresh:               score.Fresh,
-		FableWeekSpent:      score.FableSpent,
 		WeeklyUnstarted:     score.WeeklyUnstarted,
 	}
 	if !score.WeeklyResetAt.IsZero() {
@@ -269,6 +269,15 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 			continue
 		}
 		normalized := normalizedFromScore(score, now)
+		measured := out[i].MeasuredWindows
+		if measured == nil {
+			measured = out[i].Windows
+		}
+		for _, window := range measured {
+			if family, _ := models.WithWindow(window.Name); family.Name == models.Fable && (window.ResetAt.IsZero() || window.ResetAt.After(now)) {
+				normalized.FableWeekSpent = clampFraction(window.UsedPercent / 100)
+			}
+		}
 		if normalized.WeeklyUnstarted {
 			normalized.SelfStart = selfStarts.sent(selectacct.ScoreKey(schedulerAccountProvider(out[i].Provider), out[i].ID))
 		}

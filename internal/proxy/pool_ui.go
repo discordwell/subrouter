@@ -47,6 +47,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -244,7 +245,6 @@ type poolRow struct {
 	Headroom     *float64  `json:"headroom,omitempty"`
 	WeeklyOnly   bool      `json:"weekly_only"`
 	Fuse         *poolFuse `json:"fuse,omitempty"`
-	Spark        *poolFuse `json:"spark,omitempty"`
 	// FableResets counts the account's unclaimed resets that clear only the
 	// Fable limit (PATCHES §64).
 	FableResets int `json:"fable_resets,omitempty"`
@@ -361,7 +361,7 @@ func (s Server) handlePoolData(w http.ResponseWriter, r *http.Request) {
 	// would use, because a ranking computed under different scoping is a
 	// different answer wearing the router's authority. ?model= selects the
 	// pool; absent, the board shows the unscoped ordering and says so.
-	board := s.poolBoard(r.Context(), claudePoolModel(r.URL.Query().Get("model")), clientRemoteIP(r))
+	board := s.poolBoard(r.Context(), models.Pool(r.URL.Query().Get("model")), clientRemoteIP(r))
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, board)
 }
@@ -814,15 +814,8 @@ func applyPoolReadings(row *poolRow, status AccountUsageStatus, scheduler select
 	// The fuse's gauge is read off the raw windows: the score keeps only the
 	// remaining half of a tumbling window's (length, remaining). Whether it is
 	// lit is the score's fact, the one ranking reads, so the board and the
-	// router cannot disagree on it (PATCHES §86). The Spark pool's week is its
-	// own pool score's.
-	if fuse := readFuse(status.Windows, "", row.WeeklyUnstarted); fuse != nil {
-		row.Fuse = fuse
-	}
-	spark := score.ModelScores[selectacct.ModelKey(sparkFeature)]
-	if fuse := readFuse(status.Windows, sparkFeature, known && spark.WeeklyUnstarted); fuse != nil {
-		row.Spark = fuse
-	}
+	// router cannot disagree on it (PATCHES §86).
+	row.Fuse = readFuse(status.Windows, row.WeeklyUnstarted)
 
 	if !row.Measured {
 		row.State = poolStateUnknown
@@ -949,27 +942,23 @@ func formatFloat(value float64) string {
 	return string(body)
 }
 
-// sparkFeature is the Codex per-model pool. A SECOND, independently-armed 7-day
-// fuse: priming `primary` does not start it.
-const sparkFeature = "GPT-5.3-Codex-Spark"
-
 // poolWeeklyFuseMinSeconds is selectacct's longWindowMinSeconds: the shortest
 // window the router treats as weekly (isWeeklyWindow), so the board and the
 // router agree on what a weekly fuse is.
 const poolWeeklyFuseMinSeconds = 6 * 24 * 60 * 60
 
-// readFuse models the tumbling weekly window for one feature ("" = account-wide).
+// readFuse models the tumbling weekly window of the account.
 //
 // PRISTINE is unstarted: the score's WeeklyUnstarted for that pool, which
 // selectacct reads off the window it binds on (ResetAfterSeconds >=
 // LimitWindowSeconds, `>=` so a second of upstream clock skew does not flip a
 // genuinely untouched account into RUNNING). The board takes the fact from
 // the score rather than applying the rule a second time.
-func readFuse(windows []accounts.UsageWindow, feature string, unstarted bool) *poolFuse {
+func readFuse(windows []accounts.UsageWindow, unstarted bool) *poolFuse {
 	var best *accounts.UsageWindow
 	for i := range windows {
 		window := windows[i]
-		if window.Feature != feature {
+		if window.Feature != "" {
 			continue
 		}
 		// Weekly windows only, by selectacct's isWeeklyWindow: at least six

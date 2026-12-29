@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 )
@@ -282,10 +282,10 @@ func TestAChatWithTwoModelsKeepsItsBoxOverARestart(t *testing.T) {
 	}
 	before, err := session.NewStore(path)
 	must(err)
-	_, err = before.NoteMainModel("claude", "cc-session", agentclaude.FableFeature, session.Place{})
+	_, err = before.NoteMainModel("claude", "cc-session", models.Fable, session.Place{})
 	must(err)
 	must(before.NoteAnswered("claude", "cc-session", time.Now().Add(-20*time.Minute)))
-	_, err = before.NoteMainModel("claude", "cc-session", agentclaude.OpusFeature, session.Place{})
+	_, err = before.NoteMainModel("claude", "cc-session", models.Opus, session.Place{})
 	must(err)
 	must(before.Choose("claude", "cc-session", session.Chosen{Place: session.Place{Account: "bee", On: server.peers()[0].name()}}))
 	must(before.SaveAtOnce())

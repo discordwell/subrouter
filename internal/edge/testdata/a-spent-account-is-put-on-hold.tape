@@ -3,9 +3,9 @@ turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subroute
   provider messages as a1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 429 rate_limit_error: This request would exceed your account's rate limit. Please try again later. (retry-after 60; x-subrouter-account a1; x-subrouter-pool local)
 a1 waits for its five hours. Anthropic puts it on hold, and then its token runs out
-  provider messages as a1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as a1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as a1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as a1 (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as a1 (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as a1 (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 1h44m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
 turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 1h40m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
 turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 1h36m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)

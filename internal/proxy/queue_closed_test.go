@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -108,7 +109,7 @@ func (q *filledQueue) drain() {
 }
 
 func opusKey(account string) admissionKey {
-	return admissionKeyFor(schedulerAccountProvider(accounts.ProviderClaude), account, claudePoolModel("claude-opus-4-8"))
+	return admissionKeyFor(schedulerAccountProvider(accounts.ProviderClaude), account, models.Pool("claude-opus-4-8"))
 }
 
 func gatedTargetBox(t *testing.T, ids ...string) (*targetBox, *admissionControl) {
@@ -320,7 +321,7 @@ func TestAQueueClosesAtSixteenAndReopensBelow(t *testing.T) {
 }
 
 func sonnetKey(account string) admissionKey {
-	return admissionKeyFor(schedulerAccountProvider(accounts.ProviderClaude), account, claudePoolModel("claude-sonnet-4-6"))
+	return admissionKeyFor(schedulerAccountProvider(accounts.ProviderClaude), account, models.Pool("claude-sonnet-4-6"))
 }
 
 func TestAFailoverDoesNotLandOnAClosedQueue(t *testing.T) {

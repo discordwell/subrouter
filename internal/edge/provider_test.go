@@ -78,6 +78,7 @@ type Account struct {
 	Plan                 string
 	Meters               string  // how OpenAI counts it: "", weekFirst, byMonth or byUse
 	Spark                float64 // percent used of the limit that the model spark has for itself, 0 for an account without one
+	Nova                 float64 // the same for a family of Claude that nobody has heard of, whose limit the provider names itself
 	Week, Five, Fable    float64 // percent used
 	WeekRolls, FiveRolls time.Time
 	FableRolls           time.Time     // when that is not with the week
@@ -446,7 +447,7 @@ func (a *Account) full(model string, now time.Time) bool {
 	if now.Before(a.FiveRolls) && a.Five >= 99 {
 		return true
 	}
-	return !strings.Contains(model, "haiku") && (now.Before(a.WeekRolls) && a.Week >= 99 || strings.Contains(model, "fable") && now.Before(a.fableRolls()) && a.Fable >= 99)
+	return !strings.Contains(model, "haiku") && (now.Before(a.WeekRolls) && a.Week >= 99 || strings.Contains(model, "nova") && a.Nova >= 99 || strings.Contains(model, "fable") && now.Before(a.fableRolls()) && a.Fable >= 99)
 }
 
 func (a *Account) can(model string, now time.Time) bool {
@@ -481,6 +482,8 @@ func (a *Account) wall(model string) string {
 		return "7d"
 	case a.Fable >= 100 && strings.Contains(model, "fable"):
 		return "7d_oi"
+	case a.Nova >= 100 && strings.Contains(model, "nova"):
+		return "7d_nova"
 	}
 	return ""
 }
@@ -845,7 +848,11 @@ func (a *Account) claudeUsage(now time.Time) any {
 	if a.Silent == "the week" {
 		whole.(map[string]any)["utilization"] = nil
 	}
-	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.fableRolls()), "cedar_ember": block,
+	limits := []any{}
+	if a.Nova > 0 {
+		limits = append(limits, map[string]any{"kind": "weekly_scoped", "percent": min(100, int(a.Nova)), "resets_at": at(a.WeekRolls), "scope": map[string]any{"model": map[string]any{"display_name": "Nova"}}})
+	}
+	return map[string]any{"limits": limits, "five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.fableRolls()), "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
@@ -1115,10 +1122,15 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 			state = "rejected"
 		}
 		h.Set("Anthropic-Ratelimit-Unified-Status", state)
-		for name, m := range map[string]struct {
+		type meter struct {
 			used  float64
 			rolls time.Time
-		}{"5h": {a.Five, a.FiveRolls}, "7d": {a.Week, a.WeekRolls}, "7d_oi": {a.Fable, a.fableRolls()}} {
+		}
+		meters := map[string]meter{"5h": {a.Five, a.FiveRolls}, "7d": {a.Week, a.WeekRolls}, "7d_oi": {a.Fable, a.fableRolls()}}
+		if a.Nova > 0 {
+			meters["7d_nova"] = meter{a.Nova, a.WeekRolls}
+		}
+		for name, m := range meters {
 			p, state := "Anthropic-Ratelimit-Unified-"+name, "allowed"
 			if answer.Wall == name {
 				state, m.used = "rejected", 100

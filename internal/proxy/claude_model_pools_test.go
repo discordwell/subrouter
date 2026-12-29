@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -107,10 +108,10 @@ func TestSetupTokenAccountTakesOpusAndSonnetBesideOAuthAccounts(t *testing.T) {
 				scoreFromUsageWindows(accounts.ProviderClaude, setupAccount.ID, setupWindows),
 			})
 			for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5"} {
-				if got := scheduler.HasModelPool(claudePoolModel(model)); got != tc.reported {
+				if got := scheduler.HasModelPool(models.Pool(model)); got != tc.reported {
 					t.Fatalf("%s: HasModelPool = %v, want %v", model, got, tc.reported)
 				}
-				pool := scheduler.ForModel(claudePoolModel(model))
+				pool := scheduler.ForModel(models.Pool(model))
 				if pool.Exhausted(accounts.ProviderClaude, setupAccount.ID) {
 					t.Fatalf("%s: setup-token account scored exhausted with its whole week unspent", model)
 				}
@@ -155,12 +156,12 @@ func TestReportedOpusBucketSurvivesARefreshWhileAnOpusMarkIsLive(t *testing.T) {
 	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
 		measured("marked", usage(nil)), measured("spent", usage(nil)),
 	}))
-	ref.MarkExhaustedUntil(accounts.ProviderClaude, "marked", agentclaude.OpusFeature, time.Now().Add(72*time.Hour))
+	ref.MarkExhaustedUntil(accounts.ProviderClaude, "marked", models.Opus, time.Now().Add(72*time.Hour))
 	ref.Set(selectacct.NewScheduler([]selectacct.Score{
 		measured("marked", usage(nil)), measured("spent", usage(floatPtr(100))),
 	}))
 
-	opus := ref.Get().ForModel(agentclaude.OpusFeature)
+	opus := ref.Get().ForModel(models.Opus)
 	if !opus.Exhausted(accounts.ProviderClaude, "spent") {
 		t.Fatalf("an account whose reported Opus bucket is spent was routed Opus on its account budget: %+v", opus.ScoreFor(accounts.ProviderClaude, "spent"))
 	}

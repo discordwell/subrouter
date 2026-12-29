@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/ledger"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // bedrockUsage holds the token counts reported by a Bedrock/Anthropic response.
@@ -20,8 +23,7 @@ type bedrockUsage struct {
 	CacheCreation    bedrockCacheCreation `json:"cache_creation"`
 }
 
-// bedrockCacheCreation splits cache writes by TTL, which price differently
-// (5m = 1.25x input, 1h = 2x input).
+// bedrockCacheCreation splits cache writes by TTL, which price differently.
 type bedrockCacheCreation struct {
 	Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
 	Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
@@ -31,54 +33,18 @@ func (u bedrockUsage) empty() bool {
 	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheReadTokens == 0 && u.CacheWriteTokens == 0
 }
 
-// bedrockPricing is USD per million tokens. cacheWrite is the 5-minute rate
-// (1.25x input); cacheWrite1h is the 1-hour rate (2x input).
-type bedrockPricing struct {
-	input        float64
-	output       float64
-	cacheRead    float64
-	cacheWrite   float64
-	cacheWrite1h float64
-}
-
-// bedrockPriceFor returns pricing for a Bedrock model id / inference profile,
-// per Anthropic list pricing. Cache write (5m) is 1.25x input; cache read is
-// 0.1x input, except Fable 5.1 and 5.2, which read cache at 0.025x. Fable
-// versions price apart, newest first so "fable-5" never claims a 5.x id.
-// Unknown models price at 0 so cost is never overstated.
-func bedrockPriceFor(model string) bedrockPricing {
-	m := strings.ToLower(model)
-	switch {
-	case strings.Contains(m, "fable-5-2"):
-		return bedrockPricing{input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10, cacheWrite1h: 16}
-	case strings.Contains(m, "fable-5-1"):
-		return bedrockPricing{input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5, cacheWrite1h: 20}
-	case strings.Contains(m, "fable"):
-		return bedrockPricing{input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5, cacheWrite1h: 20}
-	case strings.Contains(m, "opus"):
-		return bedrockPricing{input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10}
-	case strings.Contains(m, "sonnet"):
-		return bedrockPricing{input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, cacheWrite1h: 6}
-	case strings.Contains(m, "haiku"):
-		return bedrockPricing{input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25, cacheWrite1h: 2}
-	default:
-		return bedrockPricing{}
-	}
+// estimatedUSD is what tokens cost at today's list price of the model.
+func estimatedUSD(model string, tokens ledger.Tokens) float64 {
+	return tokens.Cost(models.Estimate(model, time.Now().UTC().Format(time.DateOnly))).Total
 }
 
 func (u bedrockUsage) costUSD(model string) float64 {
-	p := bedrockPriceFor(model)
-	// When the response reports the per-TTL split, price each bucket at its
-	// own rate; otherwise everything wrote at the 5m rate.
-	writeCost := float64(u.CacheWriteTokens) * p.cacheWrite
-	if u.CacheCreation.Ephemeral5m+u.CacheCreation.Ephemeral1h > 0 {
-		writeCost = float64(u.CacheCreation.Ephemeral5m)*p.cacheWrite +
-			float64(u.CacheCreation.Ephemeral1h)*p.cacheWrite1h
+	short, long := u.CacheCreation.Ephemeral5m, u.CacheCreation.Ephemeral1h
+	if short+long == 0 { // it does not say how long they last
+		short = u.CacheWriteTokens
 	}
-	return (float64(u.InputTokens)*p.input +
-		float64(u.OutputTokens)*p.output +
-		float64(u.CacheReadTokens)*p.cacheRead +
-		writeCost) / 1_000_000
+	return estimatedUSD(model, ledger.Tokens{New: int64(u.InputTokens), Read: int64(u.CacheReadTokens),
+		Write5m: int64(short), Write1h: int64(long), Output: int64(u.OutputTokens)})
 }
 
 // bedrockCostRecord is one JSONL line in the Bedrock cost log.

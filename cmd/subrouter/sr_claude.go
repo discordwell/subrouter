@@ -29,6 +29,7 @@ import (
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -2704,7 +2705,7 @@ func claudeLaunchSettingsJSON(configDir string, env map[string]string) ([]byte, 
 // All flags after an optional --model are passed through to Claude Code
 // unchanged. --model accepts a friendly alias (fable, opus, sonnet, haiku), a
 // first-party claude-* id, or a full Bedrock model id / inference profile; it
-// defaults to Fable 5.
+// defaults to the newest Fable.
 func (r srRunner) claudeAWS(ctx context.Context, args []string) error {
 	server, ok, err := r.launchServer()
 	if err != nil {
@@ -2760,6 +2761,8 @@ func (r srRunner) claudeAWS(ctx context.Context, args []string) error {
 }
 
 func claudeAWSChildEnvironment(environ []string, baseURL, region, model, gatewayToken string) []string {
+	id, suffix := models.Bedrock(model)
+	small, _ := models.Bedrock(models.Haiku)
 	env := envWithoutSubrouterControl(environ)
 	env = envWithout(env, claudeRoutingEnvKeys)
 	env = envWithoutPrefix(env, "AWS_")
@@ -2769,8 +2772,8 @@ func claudeAWSChildEnvironment(environ []string, baseURL, region, model, gateway
 		"ANTHROPIC_BEDROCK_BASE_URL="+baseURL,
 		"AWS_REGION="+region,
 		"AWS_DEFAULT_REGION="+region,
-		"ANTHROPIC_MODEL="+bedrockModelID(model),
-		"ANTHROPIC_SMALL_FAST_MODEL="+bedrockSmallFastModelID,
+		"ANTHROPIC_MODEL="+id+suffix,
+		"ANTHROPIC_SMALL_FAST_MODEL="+small,
 	)
 	if gatewayToken != "" {
 		env = append(env, "ANTHROPIC_AUTH_TOKEN="+gatewayToken)
@@ -2878,37 +2881,6 @@ func envWithoutPrefix(environ []string, prefix string) []string {
 		out = append(out, item)
 	}
 	return out
-}
-
-const bedrockSmallFastModelID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
-
-// bedrockModelID maps a friendly model alias to a Bedrock inference profile id.
-// A value that already looks like a Bedrock id (contains "anthropic.") is passed
-// through unchanged. Any other first-party claude-* id becomes its us.
-// cross-region profile, so a model released after this table (claude-fable-5-2)
-// still reaches Bedrock under a valid id. Anything else passes through.
-func bedrockModelID(name string) string {
-	trimmed := strings.TrimSpace(name)
-	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "anthropic.") {
-		return trimmed
-	}
-	switch lower {
-	case "", "fable", "fable-5", "fable5", "claude-fable-5":
-		return "us.anthropic.claude-fable-5"
-	case "opus", "claude-opus-5-5", "opus-5-5":
-		return "us.anthropic.claude-opus-5-5"
-	case "claude-opus-4-8", "opus-4-8":
-		return "us.anthropic.claude-opus-4-8"
-	case "sonnet", "claude-sonnet-5", "sonnet-5":
-		return "us.anthropic.claude-sonnet-5"
-	case "haiku", "claude-haiku-4-5":
-		return bedrockSmallFastModelID
-	}
-	if strings.HasPrefix(lower, "claude-") {
-		return "us.anthropic." + lower
-	}
-	return trimmed
 }
 
 type claudeRow struct {
@@ -3028,8 +3000,10 @@ func collectClaudeRows(info claude.ProfileInfo) []claudeRow {
 	}
 	add("5h limit", info.Usage.FiveHour)
 	add("7d limit", info.Usage.SevenDay)
-	add("Opus (weekly)", info.Usage.SevenDayOpus)
-	add("Sonnet (weekly)", info.Usage.SevenDaySonnet)
+	limits := info.Usage.ModelLimits()
+	for _, family := range models.Families() {
+		add(family.Title+" (weekly)", limits[family.Name])
+	}
 	if info.Usage.ExtraUsage != nil && info.Usage.ExtraUsage.IsEnabled && info.Usage.ExtraUsage.Utilization != nil {
 		rows = append(rows, claudeRow{label: "Extra usage", used: *info.Usage.ExtraUsage.Utilization})
 	}

@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // The usage history (PATCHES §92.1): a durable series of this daemon's own
@@ -53,8 +53,6 @@ const (
 const (
 	// usageMeterWeek is Claude's 7d window and Codex's account-wide 7-day one.
 	usageMeterWeek = "week"
-	// usageMeterFable is Claude's Fable meter.
-	usageMeterFable = "fable"
 	// usageMeterPoolPrefix, followed by the pool's feature, is a Codex model
 	// pool's own week.
 	usageMeterPoolPrefix = "week:"
@@ -221,8 +219,10 @@ func usageMeterReadings(provider string, windows []accounts.UsageWindow, at time
 		switch {
 		case provider == string(accounts.ProviderClaude) && window.Name == "7d":
 			meter = usageMeterWeek
-		case provider == string(accounts.ProviderClaude) && window.Name == agentclaude.FableWindowName:
-			meter = usageMeterFable
+		case provider == string(accounts.ProviderClaude):
+			if family, ok := models.WithWindow(window.Name); ok {
+				meter = family.Word
+			}
 		case provider == string(accounts.ProviderCodex) && window.LimitWindowSeconds == codexWeekSeconds && window.Feature == "":
 			meter = usageMeterWeek
 		case provider == string(accounts.ProviderCodex) && window.LimitWindowSeconds == codexWeekSeconds:
@@ -376,7 +376,7 @@ const claimContradictsTableMessage = "reset claim contradicts the kinds table; t
 
 // claimTableMeters are the history's meters for the names a kind's GivesBack
 // uses.
-var claimTableMeters = map[string]string{"seven_day": usageMeterWeek, "seven_day_overage_included": usageMeterFable, "weekly": usageMeterWeek}
+var claimTableMeters = map[string]string{"seven_day": usageMeterWeek, "seven_day_overage_included": string(accounts.ResetMeterFable), "weekly": usageMeterWeek}
 
 // claimAgainstTable compares a landed claim's record with its kind's entry in
 // the kinds table (§94.2): whether the roll of the kind's meter moved by more

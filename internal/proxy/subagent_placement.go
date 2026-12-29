@@ -93,7 +93,7 @@ type subagentPlacement struct {
 
 // subagentOwnPlacement reports whether the request is a subagent's turn to
 // place on its own, and under which session. poolModel is the turn's pool
-// model (claudePoolModel). placedElsewhere is a turn something else placed,
+// model (models.Pool). placedElsewhere is a turn something else placed,
 // as mainModelOfTurn reads it.
 func (s Server) subagentOwnPlacement(r *http.Request, provider accounts.Provider, agentType, sessionID, poolModel string, sideChannel, placedElsewhere bool) (subagentPlacement, bool) {
 	if s.Sessions == nil || provider != accounts.ProviderClaude || sideChannel || placedElsewhere ||

@@ -40,7 +40,7 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 			holds.Meters[0].Refills = time.Time{}
 		}
 		if r.Intn(2) == 0 {
-			holds.Meters = append(holds.Meters, budget.Meter{Model: claudeFablePoolKey, Size: 0.5, Left: r.Float64() / 2, Window: budgetWeek, Refills: rolls})
+			holds.Meters = append(holds.Meters, budget.Meter{Model: "claudefable", Size: 0.5, Left: r.Float64() / 2, Window: budgetWeek, Refills: rolls})
 		}
 		if r.Intn(2) == 0 {
 			holds.Resets = []budget.Reset{{Expires: hours(80)}}

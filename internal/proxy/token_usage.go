@@ -19,6 +19,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/tailnet"
 	"github.com/discordwell/subrouter/session"
@@ -75,8 +76,6 @@ const (
 	tokenUsageSessionAccounts = 4
 	// tokenUsageMaxLabelLength bounds a stop reason label.
 	tokenUsageMaxLabelLength = 48
-	// tokenUsageFastSuffix ends the model label of a fast-mode turn.
-	tokenUsageFastSuffix = ":fast"
 )
 
 // tokenUsage is the usage one response reported, normalized to OpenAI
@@ -1281,7 +1280,7 @@ func (t *TokenUsageRecorder) recordTurn(provider, accountID, model, client strin
 		Client:    tokenUsageLabel(client, tokenUsageUnknownClient),
 	}
 	if ok && usage.Fast {
-		key.Model += tokenUsageFastSuffix
+		key.Model += models.FastSuffix
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -159,7 +159,7 @@ func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
 	}
 
 	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OpusFeature, "b-spent", "box")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "b-spent", "box")
 
 	rows := e2eSessionRows(t, laptop.server)
 	sub := e2eSessionRowsFor(rows, "claude", derived)
@@ -209,7 +209,7 @@ func TestAnOpusSubagentIsPlacedOnAnotherPeer(t *testing.T) {
 		t.Fatalf("box-a pins the subagent to %q, want nothing", pin)
 	}
 	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OpusFeature, "b1", "box-b")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "b1", "box-b")
 }
 
 // A Fable subagent of an Opus session held on a box account whose Fable
@@ -235,7 +235,7 @@ func TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable(t *testing.T) {
 		t.Fatalf("§71 rewrote a subagent placed on its own: %v", lines)
 	}
 	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.OpusFeature, agentclaude.FableFeature, "b-fable", "box")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Opus, models.Fable, "b-fable", "box")
 	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
 		t.Fatalf("the main thread's next turn %+v; want b-spent", got)
 	}
@@ -322,7 +322,7 @@ func TestABoxServesAnOldOriginsSubagentTurnUnderItsSession(t *testing.T) {
 			if _, err := box.store.Put("claude", subagentParent, "b-fable", ""); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := box.store.NoteMainModel("claude", subagentParent, agentclaude.FableFeature, session.Place{}); err != nil {
+			if _, err := box.store.NoteMainModel("claude", subagentParent, models.Fable, session.Place{}); err != nil {
 				t.Fatal(err)
 			}
 			extra := http.Header{remotePoolHopHeader: {"1"}}
@@ -387,7 +387,7 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsNumbers(t *testing.T) {
 	if allowed != 4 {
 		t.Fatalf("calibration: burn allows %d sessions, want 4", allowed)
 	}
-	if _, err := laptop.store.NoteMainModel("claude", subagentParent, agentclaude.FableFeature, session.Place{}); err != nil {
+	if _, err := laptop.store.NoteMainModel("claude", subagentParent, models.Fable, session.Place{}); err != nil {
 		t.Fatal(err)
 	}
 	front := newProxyTestServer(t, laptop.server.Handler())

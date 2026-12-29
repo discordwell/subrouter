@@ -111,7 +111,7 @@ func TestTheFuseFollowsTheRouterWhereItsOwnWindowSaysOtherwise(t *testing.T) {
 // at an even pace.
 func TestFuseForfeitIsElapsedMinusSpent(t *testing.T) {
 	// Half the week gone, a tenth of the budget spent.
-	fuse := readFuse([]accounts.UsageWindow{weeklyWindow(10, 302400)}, "", false)
+	fuse := readFuse([]accounts.UsageWindow{weeklyWindow(10, 302400)}, false)
 	if fuse.State != poolFuseRunning {
 		t.Fatalf("state = %q", fuse.State)
 	}
@@ -126,32 +126,15 @@ func TestFuseForfeitIsElapsedMinusSpent(t *testing.T) {
 	}
 
 	// Spending FASTER than the clock is not a negative forfeit, it is none.
-	ahead := readFuse([]accounts.UsageWindow{weeklyWindow(80, 302400)}, "", false)
+	ahead := readFuse([]accounts.UsageWindow{weeklyWindow(80, 302400)}, false)
 	if ahead.Forfeit != 0 {
 		t.Fatalf("forfeit = %v, want 0 when spending outruns the clock", ahead.Forfeit)
 	}
 }
 
-// Spark is a SECOND, independently-armed fuse on the same account: priming
-// `primary` does not start it. Reading them off the same window set must not
-// mix them up.
-func TestFuseReadsSparkIndependently(t *testing.T) {
-	windows := []accounts.UsageWindow{
-		weeklyWindow(35, 200000),
-		{Name: "primary", UsedPercent: 0, LimitWindowSeconds: 604800, ResetAfterSeconds: 604800, Feature: sparkFeature},
-	}
-	_, row := classifyFor(t, accounts.ProviderCodex, windows)
-	if row.Fuse == nil || row.Fuse.State != poolFuseRunning {
-		t.Fatalf("primary = %+v, want running", row.Fuse)
-	}
-	if row.Spark == nil || row.Spark.State != poolFusePristine {
-		t.Fatalf("spark = %+v, want pristine: priming primary does not arm spark", row.Spark)
-	}
-}
-
 // A 5h window is not a fuse and must not be read as one.
 func TestFuseIgnoresShortWindows(t *testing.T) {
-	if fuse := readFuse([]accounts.UsageWindow{shortWindow(50, 9000)}, "", false); fuse != nil {
+	if fuse := readFuse([]accounts.UsageWindow{shortWindow(50, 9000)}, false); fuse != nil {
 		t.Fatalf("a 5h window produced a fuse reading: %+v", fuse)
 	}
 }
@@ -878,7 +861,7 @@ func TestSpendCapIsNotAFuse(t *testing.T) {
 		t.Fatalf("state = %q (%s), want %q", state, row.StateNote, poolStateOK)
 	}
 	for _, windows := range [][]accounts.UsageWindow{{spend(40, 2656800)}, {spend(10, 15*24*60*60)}} {
-		if fuse := readFuse(windows, "", false); fuse != nil {
+		if fuse := readFuse(windows, false); fuse != nil {
 			t.Fatalf("spend window %+v read as a fuse: %+v", windows[0], fuse)
 		}
 	}
@@ -918,11 +901,11 @@ func TestFuseOfAnUntouchedWindowStaysPristineThroughUsageStatus(t *testing.T) {
 // weekly fuse.
 func TestFuseIgnoresADailyCap(t *testing.T) {
 	daily := accounts.UsageWindow{Name: "daily", UsedPercent: 30, LimitWindowSeconds: 86400, ResetAfterSeconds: 3600}
-	if fuse := readFuse([]accounts.UsageWindow{daily}, "", false); fuse != nil {
+	if fuse := readFuse([]accounts.UsageWindow{daily}, false); fuse != nil {
 		t.Fatalf("daily cap read as a weekly fuse: %+v", fuse)
 	}
 	weekly := weeklyWindow(10, 302400)
-	if fuse := readFuse([]accounts.UsageWindow{daily, weekly}, "", false); fuse == nil || fuse.WindowSeconds != 604800 {
+	if fuse := readFuse([]accounts.UsageWindow{daily, weekly}, false); fuse == nil || fuse.WindowSeconds != 604800 {
 		t.Fatalf("fuse = %+v, want the weekly window beside the daily cap", fuse)
 	}
 }

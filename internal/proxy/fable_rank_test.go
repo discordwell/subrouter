@@ -1,13 +1,12 @@
 package proxy
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // PATCHES §116: a Fable turn this daemon may send to a peer is ranked on the
@@ -113,9 +112,8 @@ func TestANewFableSessionIsRankedOnFableAcrossThePeersBeforeOpus(t *testing.T) {
 			placed = append(placed, line)
 		}
 	}
-	if len(placed) != 1 || placed[0]["target_account"] != "b-fable" || placed[0]["target_peer"] != "box" ||
-		!strings.Contains(fmt.Sprint(placed[0]["reason"]), "Fable pool") {
-		t.Fatalf("decision lines for %s: %v; want one, targeting b-fable on the Fable pool", sessionID, placed)
+	if len(placed) != 1 || placed[0]["target_account"] != "b-fable" || placed[0]["target_peer"] != "box" {
+		t.Fatalf("decision lines for %s: %v; want one, targeting b-fable", sessionID, placed)
 	}
 }
 
@@ -140,7 +138,7 @@ func TestAFableSubagentPlacedOnItsOwnIsRankedOnFableBeforeOpus(t *testing.T) {
 		t.Fatalf("the parent's hold is %q (%v); want b-spent", account, held)
 	}
 	awaitLogLines(t, r.laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, r.laptop.logs.String(), subagentAgentA, agentclaude.OpusFeature, agentclaude.FableFeature, "b-fable", "box")
+	requireSubagentPlacedLine(t, r.laptop.logs.String(), subagentAgentA, models.Opus, models.Fable, "b-fable", "box")
 	r.requireNoSubstitution(t)
 	r.requireNoRefusal(t)
 }

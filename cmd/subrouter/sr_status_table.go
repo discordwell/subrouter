@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/mattn/go-runewidth"
@@ -90,7 +91,7 @@ func usesUsageTable(row srUsageRow) bool {
 }
 
 // usageTableColumn is one column of the Claude or Codex table: the cell it
-// prints (a usageGridValues key), its title, the widest it grows, whether it
+// prints (a key of usageGridCellOf), its title, the widest it grows, whether it
 // is a percent column, and when a group shows it (nil: always).
 //
 // A percent column stands each cell's percent right-aligned under the title,
@@ -102,14 +103,13 @@ type usageTableColumn struct {
 	shown      func(rows []srUsageRow, key string) bool
 }
 
-// claudeTableColumns and codexTableColumns are the two tables, in order.
+// claudeTableColumns and codexTableColumns are the two tables, in order. Between
+// Claude's week and its 5h stands a column for each limit that a family of models
+// has for itself.
 var claudeTableColumns = []usageTableColumn{
 	{Key: "Account", Title: "Account", capWidth: 48},
 	{Key: "Plan", Title: "Plan", capWidth: 16, shown: usageTablePlansDiffer},
 	{Key: "Week", Title: "Week", percent: true, shown: usageGridRowsHaveValue},
-	{Key: "Fable", Title: "Fable", percent: true, shown: usageGridRowsHaveValue},
-	{Key: "Opus", Title: "Opus", percent: true, shown: usageGridRowsHaveValue},
-	{Key: "Sonnet", Title: "Sonnet", percent: true, shown: usageGridRowsHaveValue},
 	// "we do need a 5-hour occasionally just to show" (the owner,
 	// 2026-11-28): only a group that has a reading shows it.
 	{Key: "Short", Title: "5h", percent: true, shown: usageGridRowsHaveValue},
@@ -190,7 +190,7 @@ func usageTableTitle(rows []srUsageRow) string {
 	if plan, shared := usageTableSharedPlan(rows); shared && plan != "" && !strings.EqualFold(plan, "unknown") {
 		parts = append(parts, plan)
 	}
-	if slices.ContainsFunc([]string{"Week", "Fable", "Opus", "Sonnet", "Short"}, func(key string) bool { return usageGridRowsHaveValue(rows, key) }) {
+	if slices.ContainsFunc(usageTableSpec(rows), func(column usageTableColumn) bool { return column.percent && column.shown(rows, column.Key) }) {
 		parts = append(parts, "% left")
 	}
 	if claudeSpendOrderMatters(rows, "") {
@@ -199,13 +199,27 @@ func usageTableTitle(rows []srUsageRow) string {
 	return strings.Join(parts, " · ")
 }
 
+func usageTableSpec(rows []srUsageRow) []usageTableColumn {
+	if usageProvider(rows[0]) != accounts.ProviderClaude {
+		return codexTableColumns
+	}
+	for _, row := range rows {
+		for _, window := range row.windows {
+			limitOf(window) // one may be of a family that nobody knew
+		}
+	}
+	var limits []usageTableColumn
+	for _, family := range models.Families() {
+		limits = append(limits, usageTableColumn{Key: family.Title, Title: family.Title, percent: true, shown: usageGridRowsHaveValue})
+	}
+	week := slices.IndexFunc(claudeTableColumns, func(column usageTableColumn) bool { return column.Key == "Week" })
+	return slices.Insert(slices.Clone(claudeTableColumns), week+1, limits...)
+}
+
 // usageTableColumns lays out one Claude or Codex group: the columns it shows,
 // each as wide as its widest cell up to its cap, fitted to the terminal.
 func usageTableColumns(rows []srUsageRow, numbered bool, termWidth int) []usageGridColumn {
-	spec := codexTableColumns
-	if usageProvider(rows[0]) == accounts.ProviderClaude {
-		spec = claudeTableColumns
-	}
+	spec := usageTableSpec(rows)
 	columns := make([]usageGridColumn, 0, len(spec)+1)
 	if numbered {
 		columns = append(columns, usageGridColumn{Key: "#", Title: "#", Width: 3})
@@ -221,7 +235,7 @@ func usageTableColumns(rows []srUsageRow, numbered bool, termWidth int) []usageG
 		}
 		lead, notes := runewidth.StringWidth(column.Title), 0
 		for _, row := range rows {
-			cell := usageGridCells[column.Key](row)
+			cell := usageGridCellOf(row, column.Key)
 			lead = max(lead, runewidth.StringWidth(cell.Text))
 			if cell.Note != "" {
 				notes = max(notes, 1+runewidth.StringWidth(cell.Note))
@@ -233,7 +247,8 @@ func usageTableColumns(rows []srUsageRow, numbered bool, termWidth int) []usageG
 }
 
 // fitUsageTable fits a Claude or Codex table to the terminal. The saved
-// resets lose their date first, and the Opus and Sonnet meters go; then the
+// resets lose their date first, and the limits go that not every account has for
+// a model; then the
 // wordy columns shrink to a floor that still reads; then more columns go, the
 // saved resets before paid usage, as §46 has it; last the wordy columns
 // shrink to their titles. Week, Fable, 5h and Rolls never shrink or go: they
@@ -249,9 +264,9 @@ func fitUsageTable(rows []srUsageRow, columns []usageGridColumn, termWidth int) 
 			columns[i].Width = usageGridDesiredWidth(rows, "ResetShort", columns[i].Title, 12)
 		}
 	}
-	for _, key := range []string{"Sonnet", "Opus"} {
-		if over() {
-			columns = dropUsageGridColumn(columns, key)
+	for _, family := range slices.Backward(models.Families()) {
+		if over() && !family.OwnLimit {
+			columns = dropUsageGridColumn(columns, family.Title)
 		}
 	}
 	for _, floor := range []struct {
@@ -277,22 +292,20 @@ func fitUsageTable(rows []srUsageRow, columns []usageGridColumn, termWidth int) 
 // colored by how much is used, and in brackets its own roll time when it
 // rolls more than an hour apart from the week, or when the row has no week
 // ("0% (2h25m)"). A meter that rolls with the week leaves its time to Rolls.
-func meterCell(match func(accounts.UsageWindow) bool) func(srUsageRow) usageGridCell {
-	return func(row srUsageRow) usageGridCell {
-		cell := percentCell(match)(row)
-		window, _ := firstUsageWindow(row.windows, match)
-		if window.ResetAfterSeconds <= 0 {
-			return cell
-		}
-		if week, ok := usageRowWeeklyWindow(row); ok && week.ResetAfterSeconds > 0 {
-			apart := window.ResetAfterSeconds - week.ResetAfterSeconds
-			if apart <= 3600 && apart >= -3600 {
-				return cell
-			}
-		}
-		cell.Note = "(" + compactDuration(window.ResetAfterSeconds) + ")"
+func meterCell(row srUsageRow, match func(accounts.UsageWindow) bool) usageGridCell {
+	cell := percentCell(match)(row)
+	window, _ := firstUsageWindow(row.windows, match)
+	if window.ResetAfterSeconds <= 0 {
 		return cell
 	}
+	if week, ok := usageRowWeeklyWindow(row); ok && week.ResetAfterSeconds > 0 {
+		apart := window.ResetAfterSeconds - week.ResetAfterSeconds
+		if apart <= 3600 && apart >= -3600 {
+			return cell
+		}
+	}
+	cell.Note = "(" + compactDuration(window.ResetAfterSeconds) + ")"
+	return cell
 }
 
 // percentCell is a meter's percent left alone: the week, whose roll
@@ -388,8 +401,8 @@ func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 	if row.first != nil && verdict != nil && verdict.Eligible {
 		cell = usageGridCell{Text: "first" + verdictSessions(verdict), Style: ansiGreen}
 	}
-	if models := spentClaudeModelMeters(row); len(models) > 0 {
-		cell = usageGridCell{Text: strings.Join(models, "/") + " out", Style: ansiYellow}
+	if spent := spentClaudeModelMeters(row); len(spent) > 0 {
+		cell = usageGridCell{Text: strings.Join(spent, "/") + " out", Style: ansiYellow}
 	}
 	return state, cell
 }
@@ -420,8 +433,7 @@ func spentMeterStatus(row srUsageRow) (string, usageGridCell) {
 }
 
 // spentClaudeModelMeters names each per-model meter of a Claude row that is
-// spent, once, as its column names it: Fable, Opus and Sonnet by the windows
-// their cells read, any other model pool by its feature.
+// spent, once, as its column names it.
 func spentClaudeModelMeters(row srUsageRow) []string {
 	if usageProvider(row) != accounts.ProviderClaude {
 		return nil
@@ -431,16 +443,9 @@ func spentClaudeModelMeters(row srUsageRow) []string {
 		if clampUsagePercent(window.UsedPercent) < 100 {
 			continue
 		}
-		label := ""
-		switch {
-		case isClaudeOAuthAppsWeeklyWindow(window):
-			label = "Fable"
-		case isClaudeOpusWeeklyWindow(window):
-			label = "Opus"
-		case isClaudeSonnetWeeklyWindow(window):
-			label = "Sonnet"
-		case isModelScopedWindow(window):
-			label = modelScopedWindowLabel(window)
+		label := window.Feature
+		if family, ok := limitOf(window); ok {
+			label = family.Title
 		}
 		if label != "" && !slices.Contains(out, label) {
 			out = append(out, label)
@@ -449,11 +454,11 @@ func spentClaudeModelMeters(row srUsageRow) []string {
 	return out
 }
 
-// isClaudeModelMeterWindow is a window the Fable, Opus or Sonnet column
-// prints, matched by name as those cells match it: never the week, though an
-// older reading may carry it with no feature.
+// isClaudeModelMeterWindow is a window that a model's own column prints: never the
+// week, though an older reading may carry it with no feature.
 func isClaudeModelMeterWindow(window accounts.UsageWindow) bool {
-	return isClaudeOAuthAppsWeeklyWindow(window) || isClaudeOpusWeeklyWindow(window) || isClaudeSonnetWeeklyWindow(window)
+	_, ok := limitOf(window)
+	return ok
 }
 
 // usageRowActive is the account the pool or this machine marks active; for

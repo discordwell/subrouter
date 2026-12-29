@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 type bedrockRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -82,6 +84,9 @@ func TestBedrockHandlerSignsAndForwards(t *testing.T) {
 	}
 }
 
+// bedrockFable is what Bedrock calls the Fable in use.
+var bedrockFable, _ = models.Bedrock(models.Fable)
+
 func TestBedrockHandlerRoutesClaudeCodeAutoClassifierToFable(t *testing.T) {
 	var capturedPaths []string
 	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -108,7 +113,7 @@ func TestBedrockHandlerRoutesClaudeCodeAutoClassifierToFable(t *testing.T) {
 	if len(capturedPaths) != 1 {
 		t.Fatal("no upstream request captured")
 	}
-	if got := capturedPaths[0]; got != "/model/us.anthropic.claude-fable-5/invoke" {
+	if got := capturedPaths[0]; got != "/model/"+bedrockFable+"/invoke" {
 		t.Fatalf("upstream path = %q, want Fable classifier path", got)
 	}
 
@@ -161,7 +166,7 @@ func TestBedrockHandlerRoutesResolvedClaudeCodeAutoClassifierToFable(t *testing.
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
-	if capturedPath != "/model/us.anthropic.claude-fable-5/invoke" {
+	if capturedPath != "/model/"+bedrockFable+"/invoke" {
 		t.Fatalf("upstream path = %q, want Fable classifier path", capturedPath)
 	}
 	var capturedPayload map[string]json.RawMessage
@@ -181,8 +186,8 @@ func TestBedrockClassifierRewriteCoversSelectorAndStreamingPaths(t *testing.T) {
 		path string
 		want string
 	}{
-		{"/model/us.anthropic.claude-opus-5[1m]/invoke", "/model/us.anthropic.claude-fable-5/invoke"},
-		{"/model/us.anthropic.claude-opus-5/invoke-with-response-stream", "/model/us.anthropic.claude-fable-5/invoke-with-response-stream"},
+		{"/model/us.anthropic.claude-opus-5[1m]/invoke", "/model/" + bedrockFable + "/invoke"},
+		{"/model/us.anthropic.claude-opus-5/invoke-with-response-stream", "/model/" + bedrockFable + "/invoke-with-response-stream"},
 	} {
 		path, body := rewriteClaudeCodeAutoClassifierRequest(tc.path, classifier)
 		if path != tc.want {

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -56,20 +57,16 @@ func validateKimiAccountImport(input kimiAccountImport) (string, agentkimi.Crede
 
 // responseKimiModelCapabilityFailure recognizes the two documented Kimi 401
 // responses that describe plan/model capability rather than authentication.
-// Keep these exact: an arbitrary Kimi 401 must continue to invalidate the
-// credential that produced it.
+// Only the model in them may be any: another Kimi 401 must continue to
+// invalidate the credential that produced it.
 func responseKimiModelCapabilityFailure(response *http.Response) bool {
 	return response != nil && response.StatusCode == http.StatusUnauthorized && kimiModelCapabilityErrorJSON(peekResponseBodyPrefix(response))
 }
 
+var kimiModelCapability = regexp.MustCompile(`^your current (subscription does not have access to [^ ]+ upgrade to |plan supports only [^ ]+ up to ).+ upgrade: https://www\.kimi\.com/membership/pricing[^ ]*$`)
+
 func kimiModelCapabilityErrorJSON(body []byte) bool {
-	switch normalizedProviderErrorMessage(body) {
-	case "your current subscription does not have access to k3. upgrade to an moderato plan or above. upgrade: https://www.kimi.com/membership/pricing?from=server_k3_error",
-		"your current plan supports only kimi-k3 up to 256k context. 1m context is available on higher-tier plans. upgrade: https://www.kimi.com/membership/pricing?from=server_k3_error":
-		return true
-	default:
-		return false
-	}
+	return kimiModelCapability.MatchString(normalizedProviderErrorMessage(body))
 }
 
 func responseKimiUsageLimit(response *http.Response) (limited, exhausted bool) {

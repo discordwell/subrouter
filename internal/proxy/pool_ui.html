@@ -357,9 +357,6 @@ function codexCells(r){
   const fuseTag = f ? '<span class="fuse '+f.state+'">'+(f.state==="pristine"?"PRISTINE":"RUNNING")+'</span>'
                     : '<span class="fuse none">–</span>';
   const forfeit = (f&&f.state==="running") ? (f.forfeit>0.005?pct(f.forfeit)+"%":"–") : "–";
-  const sp=r.spark;
-  const sparkTag = sp ? '<span class="fuse '+sp.state+'">'+(sp.state==="pristine"?"ARMED":"LIT")+'</span>'
-                      : '<span class="fuse none">–</span>';
   const st = r.self_start;
   const startTag = st ? ' <span class="started">start sent '+esc(clock(st.sent_at))+(st.sends>1?' &times;'+esc(st.sends):'')+'</span>' : '';
   return ''
@@ -367,8 +364,7 @@ function codexCells(r){
     + '<td>'+meter(r.weekly_left!==undefined?r.weekly_left:r.headroom, r.state, f)+'</td>'
     + '<td class="num">'+dur(live(r.weekly_roll_s))+'</td>'
     + '<td>'+fuseTag+startTag+resetMarks(r)+'</td>'
-    + '<td class="num warn">'+forfeit+'</td>'
-    + '<td>'+sparkTag+'</td>';
+    + '<td class="num warn">'+forfeit+'</td>';
 }
 
 /* One mark per kind of saved reset the row holds: its letter, its count and
@@ -413,7 +409,7 @@ function renderBoard(){
       + '<th></th><th>account</th><th>pool</th>'
       + (prov==="claude"
           ? '<th class="r">5h</th><th></th><th class="r">reset</th><th class="r">week</th><th></th><th class="r">roll</th><th class="r">resets</th>'
-          : '<th class="r">week</th><th></th><th class="r">roll</th><th>fuse</th><th class="r">forfeit</th><th>spark</th>')
+          : '<th class="r">week</th><th></th><th class="r">roll</th><th>fuse</th><th class="r">forfeit</th>')
       + '<th class="r">live</th><th class="r">pins</th><th>binding</th><th>why it ranks here</th>'
       + '</tr></thead><tbody>';
     for(const r of sub){

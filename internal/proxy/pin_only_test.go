@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -241,14 +242,14 @@ func TestThePoolSendsAPinOnlyAccountNothingOfItsOwn(t *testing.T) {
 	listed := accounts.Account{ID: pinOnlyID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-listed"}
 	other := accounts.Account{ID: "other", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-other"}
 	ref.SetPinOnlyAccounts([]string{pinOnlyID})
-	if windows, err := ref.claudeFableProbe(context.Background(), ref.client, listed); err != nil || windows != nil {
+	if windows, err := ref.askClaudeLimits(context.Background(), ref.client, listed, models.WithOwnLimit()); err != nil || windows != nil {
 		t.Fatalf("the listed account's Fable probe = %v, %v; want nothing", windows, err)
 	}
 	ref.probeClaudeLiveness(context.Background(), ref.client, listed)
 	if got := transport.calls("tok-listed"); got != 0 {
 		t.Fatalf("Messages probes on the listed account = %d, want 0", got)
 	}
-	_, _ = ref.claudeFableProbe(context.Background(), ref.client, other)
+	_, _ = ref.askClaudeLimits(context.Background(), ref.client, other, models.WithOwnLimit())
 	if got := transport.calls("tok-other"); got != 1 {
 		t.Fatalf("calibration: probes on an unlisted account = %d, want 1", got)
 	}

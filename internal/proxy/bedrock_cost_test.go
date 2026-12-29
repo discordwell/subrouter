@@ -11,6 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // buildEventStreamFrame wraps an Anthropic streaming event JSON in a minimal AWS
@@ -54,33 +58,34 @@ func TestBedrockStreamUsageWriterExtractsUsage(t *testing.T) {
 	}
 }
 
-func TestBedrockUsageCost(t *testing.T) {
-	u := bedrockUsage{InputTokens: 1_000_000, OutputTokens: 1_000_000}
-	if got := u.costUSD("us.anthropic.claude-fable-5"); math.Abs(got-60.0) > 1e-9 {
-		t.Fatalf("fable cost = %v, want 60.00 ($10 in + $50 out per Mtok)", got)
+// Claude keys and Bedrock counted Opus 5.6 a quarter too high and Haiku 5.5 at ten times its price, and Azure and OpenAI's admin
+// keys counted each gpt-6 as nothing: four lists of prices, and a new model reached one of them (found 2026-12-28).
+func TestEverySpendIsCountedAtTheTablesPrices(t *testing.T) {
+	const m = 1_000_000 // as many new, read, written and answered
+	day := time.Now().UTC().Format(time.DateOnly)
+	check := func(model string, want float64, counted map[string]float64) {
+		for where, got := range counted {
+			if math.Abs(got-want) > 1e-9 {
+				t.Errorf("%s counts $%v for %s, want $%v", where, got, model, want)
+			}
+		}
 	}
-	if got := u.costUSD("us.anthropic.claude-sonnet-5"); math.Abs(got-18.0) > 1e-9 {
-		t.Fatalf("sonnet cost = %v, want 18.00", got)
+	for _, family := range []string{models.Fable, models.Opus, models.Sonnet, models.Haiku} {
+		for _, model := range models.Versions(family) {
+			p, _, _ := models.PriceOn(model.ID, day)
+			bedrock, _ := models.Bedrock(model.ID)
+			check(model.ID, p.New+p.Read+p.ShortWrite+p.Output, map[string]float64{
+				"a Claude key": claudeAPIListCostUSD(model.ID, tokenUsage{InputTokens: 3 * m, CachedInputTokens: m, CacheWriteInputTokens: m, OutputTokens: m}),
+				"Bedrock":      bedrockUsage{InputTokens: m, CacheReadTokens: m, CacheWriteTokens: m, OutputTokens: m}.costUSD(bedrock),
+			})
+		}
 	}
-	cache := bedrockUsage{CacheReadTokens: 1_000_000}
-	if got := cache.costUSD("fable"); math.Abs(got-1.0) > 1e-9 {
-		t.Fatalf("fable cache-read cost = %v, want 1.00 (0.1x input)", got)
-	}
-	// Anthropic list prices per MTok: Fable 5.2 in 8, out 40, cache write 5m 10,
-	// 1h 16, cache read 0.2; Fable 5.1 as Fable 5 but cache read 0.25.
-	every := bedrockUsage{
-		InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000,
-		CacheWriteTokens: 2_000_000,
-		CacheCreation:    bedrockCacheCreation{Ephemeral5m: 1_000_000, Ephemeral1h: 1_000_000},
-	}
-	if got := every.costUSD("us.anthropic.claude-fable-5-2"); math.Abs(got-74.2) > 1e-9 {
-		t.Fatalf("fable 5.2 cost = %v, want 74.20 (8 + 40 + 0.2 + 10 + 16)", got)
-	}
-	if got := every.costUSD("us.anthropic.claude-fable-5-1"); math.Abs(got-92.75) > 1e-9 {
-		t.Fatalf("fable 5.1 cost = %v, want 92.75 (10 + 50 + 0.25 + 12.5 + 20)", got)
-	}
-	if got := every.costUSD("us.anthropic.claude-fable-5"); math.Abs(got-93.5) > 1e-9 {
-		t.Fatalf("fable 5 cost = %v, want 93.50 (10 + 50 + 1 + 12.5 + 20)", got)
+	for _, model := range append(models.Versions("gpt-astra"), models.Versions("gpt-sol")...) {
+		p, _, _ := models.PriceOn(model.ID, day)
+		check(model.ID, p.New+p.Read+p.Output, map[string]float64{
+			"Azure":        azureCodexUsage{InputTokens: 2 * m, CachedTokens: m, OutputTokens: m}.costUSD(model.ID),
+			"an admin key": accounts.EstimateCostUSD(model.ID, m, m, m),
+		})
 	}
 }
 

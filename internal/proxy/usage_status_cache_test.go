@@ -17,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -439,7 +440,7 @@ func TestRefreshUsageStatusSnapshotFromWindowsPreservesAccountWindowsOnPartialRe
 			// The supplemental/model-specific observation is newer but does not
 			// contain the account-wide windows the status table renders.
 			windows: []accounts.UsageWindow{{
-				Name: "opus-weekly", Feature: agentclaude.OpusFeature,
+				Name: "opus-weekly", Feature: models.Opus,
 				UsedPercent: 60, LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second),
 			}},
 			at: newAt,
@@ -461,7 +462,7 @@ func TestRefreshUsageStatusSnapshotFromWindowsPreservesAccountWindowsOnPartialRe
 	if statuses[0].Windows[0].UsedPercent != 35 || statuses[0].Windows[1].UsedPercent != 20 {
 		t.Fatalf("partial refresh erased account windows: %+v", statuses[0].Windows)
 	}
-	if statuses[0].Windows[2].Feature != agentclaude.OpusFeature || statuses[0].Windows[2].UsedPercent != 60 {
+	if statuses[0].Windows[2].Feature != models.Opus || statuses[0].Windows[2].UsedPercent != 60 {
 		t.Fatalf("partial refresh did not publish model bucket: %+v", statuses[0].Windows)
 	}
 }
@@ -512,7 +513,7 @@ func TestMergeUsageStatusesKeepsFreshAccountWindowsWhenSupplementalIsStale(t *te
 		Windows: []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 0, LimitWindowSeconds: int64(5 * time.Hour / time.Second)},
 			{Name: "7d", UsedPercent: 0, LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second)},
-			{Name: "oauth-apps-weekly", Feature: agentclaude.FableFeature, UsedPercent: 0, LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second)},
+			{Name: "oauth-apps-weekly", Feature: models.Fable, UsedPercent: 0, LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second)},
 		},
 	}
 	got := ref.mergeUsageStatusesLocked([]AccountUsageStatus{live}, ref.usageStatusEpoch)

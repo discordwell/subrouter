@@ -1,0 +1,150 @@
+// Package models is the one place that names models. A new one is a row of table, and the rest of the program asks for it by its
+// family or by what it is for (models.go). TestNothingElseNamesAModel holds that.
+package models
+
+// Price is a model's API list price, in US dollars per million tokens.
+type Price struct {
+	New, Read, ShortWrite, LongWrite, Output float64
+}
+
+// Model is one version of a model.
+type Model struct {
+	ID string // by its provider's own API
+	// From is the day on which its price began to hold, "" for before the first record of any daemon. A model whose price
+	// changed has a row for each.
+	From string
+	Price
+	Bedrock string // its name there, where that is not "anthropic." and the ID
+}
+
+// table is every model that has a price, or that the program asks for by itself. The first row of a family is the one in use:
+// what "opus" means, what stands in for a model that has run out, what the daemon asks. A model that is out and not to be used
+// yet stands below it. A name without a row works by its family and has no price.
+//
+// Read on 2026-12-28 from platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing, the days
+// from the release notes and the changelog there, and the names at Bedrock from claude-on-amazon-bedrock-legacy. What OpenAI does
+// not list any more has the price from before. A short cache write is Claude's of 5 minutes and OpenAI's of 30, a long one
+// Claude's of an hour. OpenAI's of 12 hours is not told apart, so both columns of its models have the short price.
+//
+// Not applied, since the records are sums and no single prompts: the higher price of Claude Haiku 5.5 above 100,000 tokens of
+// prompt, and of OpenAI's models above 272,000. Bedrock and Azure are counted at the list price too, and bill their own.
+var table = []Model{
+	{ID: "claude-fable-5-2", From: "2026-11-09", Price: Price{8, 0.20, 10, 16, 40}},
+	{ID: "claude-fable-5-1", From: "2026-09-01", Price: Price{10, 0.25, 12.5, 20, 50}},
+	{ID: "claude-fable-5", Price: Price{10, 1.00, 12.5, 20, 50}},
+	{ID: "claude-opus-5-6", From: "2026-12-21", Price: Price{4, 0.20, 5, 8, 20}},
+	{ID: "claude-opus-5-5", From: "2026-09-22", Price: Price{4, 0.20, 5, 8, 20}},
+	{ID: "claude-opus-5", Price: Price{5, 0.50, 6.25, 10, 25}},
+	{ID: "claude-opus-4-8", Price: Price{5, 0.50, 6.25, 10, 25}},
+	{ID: "claude-opus-4-7", Price: Price{5, 0.50, 6.25, 10, 25}},
+	{ID: "claude-opus-4-6", Price: Price{5, 0.50, 6.25, 10, 25}, Bedrock: "anthropic.claude-opus-4-6-v1"},
+	{ID: "claude-sonnet-5-6", From: "2026-12-21", Price: Price{2, 0.10, 2.5, 4, 10}},
+	{ID: "claude-sonnet-5-5", From: "2026-10-07", Price: Price{2, 0.10, 2.5, 4, 10}},
+	{ID: "claude-sonnet-5-5", From: "2026-09-28", Price: Price{2, 0.20, 2.5, 4, 10}},
+	{ID: "claude-sonnet-5", Price: Price{2, 0.20, 2.5, 4, 10}},
+	{ID: "claude-sonnet-4-6", Price: Price{3, 0.30, 3.75, 6, 15}},
+	{ID: "claude-haiku-5-5", From: "2026-10-07", Price: Price{0.10, 0.01, 0.125, 0.20, 0.50}},
+	{ID: "claude-haiku-4-5", Price: Price{1, 0.10, 1.25, 2, 5}, Bedrock: "anthropic.claude-haiku-4-5-20251001-v1:0"},
+	{ID: "claude-mythos-5-2", From: "2026-11-09", Price: Price{8, 0.20, 10, 16, 40}},
+	{ID: "claude-mythos-5-1", From: "2026-09-01", Price: Price{10, 0.25, 12.5, 20, 50}},
+	{ID: "claude-mythos-5", Price: Price{10, 1.00, 12.5, 20, 50}},
+
+	{ID: "gpt-6.3-astra", From: "2026-12-11", Price: Price{8, 0.40, 10, 10, 40}},
+	{ID: "gpt-6.2-astra", From: "2026-11-17", Price: Price{8, 0.40, 10, 10, 40}},
+	{ID: "gpt-6-astra", From: "2026-09-03", Price: Price{10, 1.00, 12.5, 12.5, 50}},
+	{ID: "gpt-6.2-sol", From: "2026-11-17", Price: Price{2, 0.10, 2.5, 2.5, 10}},
+	{ID: "gpt-6.1-sol", From: "2026-09-29", Price: Price{2, 0.10, 2.5, 2.5, 10}},
+	{ID: "gpt-6-sol", From: "2026-09-22", Price: Price{2, 0.20, 2.5, 2.5, 10}},
+	{ID: "gpt-5.6-sol", Price: Price{5, 0.50, 6.25, 6.25, 30}},
+	{ID: "gpt-6.1-terra", From: "2026-10-26", Price: Price{1, 0.05, 1.25, 1.25, 5}},
+	{ID: "gpt-5.6-terra", Price: Price{2, 0.20, 2.5, 2.5, 12}},
+	{ID: "gpt-6-luna", From: "2026-09-22", Price: Price{0.10, 0.01, 0.125, 0.125, 0.50}},
+	{ID: "gpt-5.6-luna", Price: Price{0.20, 0.02, 0.25, 0.25, 1.20}},
+	{ID: "gpt-5.5", Price: Price{5, 0.50, 5, 5, 30}},
+	{ID: "gpt-5.4", Price: Price{2.5, 0.25, 2.5, 2.5, 15}},
+	{ID: "gpt-5.2", Price: Price{1.75, 0.175, 1.75, 1.75, 14}},
+	{ID: "gpt-5.1", Price: Price{1.25, 0.125, 1.25, 1.25, 10}},
+	{ID: "gpt-5", Price: Price{1.25, 0.125, 1.25, 1.25, 10}},
+	{ID: "gpt-4.1", Price: Price{2, 0.50, 2, 2, 8}},
+	{ID: "gpt-4", Price: Price{30, 30, 30, 30, 60}},
+	{ID: "gpt-5.3-codex", Price: Price{1.75, 0.175, 1.75, 1.75, 14}},
+	{ID: "gpt-5.1-codex", Price: Price{1.25, 0.125, 1.25, 1.25, 10}},
+	{ID: "gpt-5-codex", Price: Price{1.25, 0.125, 1.25, 1.25, 10}},
+	{ID: "gpt-5.1-codex-mini", Price: Price{0.25, 0.025, 0.25, 0.25, 2}},
+	{ID: "gpt-5.4-mini", Price: Price{0.75, 0.075, 0.75, 0.75, 4.5}},
+	{ID: "gpt-5-mini", Price: Price{0.25, 0.025, 0.25, 0.25, 2}},
+	{ID: "gpt-4.1-mini", Price: Price{0.40, 0.10, 0.40, 0.40, 1.60}},
+	{ID: "gpt-5.4-nano", Price: Price{0.20, 0.02, 0.20, 0.20, 1.25}},
+	{ID: "gpt-5-nano", Price: Price{0.05, 0.005, 0.05, 0.05, 0.40}},
+	{ID: "gpt-4.1-nano", Price: Price{0.10, 0.025, 0.10, 0.10, 0.40}},
+	{ID: "gpt-4o", Price: Price{2.5, 1.25, 2.5, 2.5, 10}},
+	{ID: "gpt-4o-mini", Price: Price{0.15, 0.075, 0.15, 0.15, 0.60}},
+	{ID: "gpt-4-turbo", Price: Price{10, 10, 10, 10, 30}},
+	{ID: "o3", Price: Price{2, 0.50, 2, 2, 8}},
+	{ID: "o1", Price: Price{15, 7.5, 15, 15, 60}},
+	{ID: "o4-mini", Price: Price{1.10, 0.275, 1.10, 1.10, 4.40}},
+	{ID: "o3-mini", Price: Price{1.10, 0.55, 1.10, 1.10, 4.40}},
+}
+
+// What the program asks for by itself. Of a family it takes the model in use, and the one before that when a provider has
+// retired it (Versions).
+const (
+	// ForLimits is asked what is left of an account. Every plan has it. Haiku's answers say 0.99 of a week that is spent.
+	ForLimits = Sonnet
+	// ForLogin is asked whether a login works. A spent account refuses it, which costs nothing and names its limits, and would
+	// serve Haiku.
+	ForLogin = Fable
+	// ForWeek starts a Codex week. What a smaller one does was not measured.
+	ForWeek = "gpt-sol"
+	// ForAzure is what sr az test sends.
+	ForAzure = "gpt-sol"
+	// Kimi's and Qwen's programs start with these where nobody names a model. Their other models, and those of every other
+	// provider, pass by their names.
+	ForKimi, KimiContext = "kimi-for-coding", "262144"
+	ForQwen              = "qwen3.7-plus"
+)
+
+// Family is what the versions of a Claude model have in common. Codex counts its limits by the whole name of a model.
+type Family struct {
+	Name string // how the names of its models begin
+	// Small is a model that Anthropic lets in on a spent week. It is no chat's main model, and what it is told
+	// of the week says nothing about the others.
+	Small bool
+	// StandIn is the family that serves in its place when no account has any of it left.
+	StandIn string
+	// OwnLimit is whether each account has a weekly limit for it alone, beside the week that every model spends, which
+	// Anthropic's usage page may leave out: then one of its models is asked, and that costs a turn. A limit that the page shows
+	// counts without this (Limited).
+	OwnLimit bool
+	// WeekShare is the part of the week that this limit costs when it is used up, 0 for all of it.
+	WeekShare float64
+	// The rest follows from the name, and stands in the table only where it does not.
+
+	// Word is what people call it, opus, and what the usage history calls its limit. Title stands over its column.
+	Word, Title string
+	// Header is what Anthropic's rate-limit headers call its limit, Window what this program does, between machines too, and
+	// Clears what a saved reset does.
+	Header, Window, Clears string
+}
+
+// The families that the program knows by name. These are the keys of their quota pools, in sessions.json and between machines.
+const (
+	Fable  = "claude-fable"
+	Opus   = "claude-opus"
+	Sonnet = "claude-sonnet"
+	Haiku  = "claude-haiku"
+	// SmallPool is the pool of the small ones.
+	SmallPool = "claude-other"
+)
+
+// families are Claude's, in the order of the columns.
+var families = []Family{
+	// Its share: 22 claims, 2026-12.
+	{Name: Fable, StandIn: Opus, OwnLimit: true, WeekShare: 0.5, Header: "7d_oi", Window: "oauth-apps-weekly", Clears: "seven_day_overage_included"},
+	{Name: Opus},
+	{Name: Sonnet},
+	{Name: Haiku, Small: true},
+}
+
+// unknown is what a Claude family without a row is taken for. Whether that is a small one is the owner's to say.
+var unknown = Family{Small: true}

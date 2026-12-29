@@ -10,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // PATCHES §78. A Claude Code session with CLAUDE_CODE_RETRY_WATCHDOG sleeps
@@ -66,7 +67,7 @@ func TestTheLastAccountsOwnLimitTellsAnEndClientToWaitAtMostTheCap(t *testing.T)
 	if want := fmt.Sprintf("Please try again later. (retry after %ds)", days); agentclaude.ParseErrorEnvelope(body).Message != want {
 		t.Errorf("body %s; want the message %q", body, want)
 	}
-	if until, _ := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, socketGuardAccount, agentclaude.OpusFeature, time.Now()); time.Until(until) < 2*24*time.Hour {
+	if until, _ := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, socketGuardAccount, models.Opus, time.Now()); time.Until(until) < 2*24*time.Hour {
 		t.Errorf("the account is held for Opus until %v, want the whole wait", until)
 	}
 }

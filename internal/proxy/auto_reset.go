@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -685,15 +686,13 @@ func claudeAutoResetWallMeter(status int, header http.Header) (autoResetMeter, b
 	if status != http.StatusTooManyRequests {
 		return "", false
 	}
-	rejected := func(prefix string) bool {
-		return strings.EqualFold(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")), "rejected")
-	}
+	fable, _ := models.Of(models.Fable)
 	switch {
 	case claudeResponseCooksWeeklyWindow(header):
 		return autoResetWeek, true
-	case rejected("7d_oi"):
+	case claudeWindowRejected(header, fable.Header):
 		return autoResetFable, true
-	case rejected("5h"):
+	case claudeWindowRejected(header, "5h"):
 		return "", false
 	case claudeUnifiedStatus(header) == "rejected":
 		return "", true
@@ -1185,11 +1184,12 @@ func autoResetReadingsIn(provider accounts.Provider, windows []accounts.UsageWin
 // autoResetMeterOf is the meter that window measures, of those a saved reset gives
 // back.
 func autoResetMeterOf(provider accounts.Provider, window accounts.UsageWindow) (autoResetMeter, bool) {
+	family, _ := models.WithWindow(window.Name)
 	switch {
 	case window.ExtraUsage != nil:
 	case provider == accounts.ProviderClaude && window.Name == "7d" && window.Feature == "":
 		return autoResetWeek, true
-	case provider == accounts.ProviderClaude && window.Name == agentclaude.FableWindowName:
+	case provider == accounts.ProviderClaude && family.Name == models.Fable:
 		return autoResetFable, true
 	case provider == accounts.ProviderCodex && !accounts.IsModelScopedWindow(window) &&
 		!accounts.IsSpendWindow(window) && accounts.IsLongQuotaWindow(window):
