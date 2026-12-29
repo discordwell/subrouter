@@ -1,7 +1,7 @@
 package proxy
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,14 +11,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -86,9 +85,9 @@ func identityServer(t *testing.T, upstream *url.URL, pin string, socket bool) Se
 	return Server{
 		ClaudeUpstream: upstream,
 		Accounts: []accounts.Account{
+			{ID: "zeta@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-zeta"},
 			{ID: "alpha@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-alpha"},
 			{ID: "mid@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-mid"},
-			{ID: "zeta@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-zeta"},
 		},
 		Sessions: store,
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
@@ -147,324 +146,124 @@ func identityDo(t *testing.T, req *http.Request) identityReply {
 	return identityReply{status: response.StatusCode, reason: response.Header.Get(subrouterReasonHeader), body: string(body)}
 }
 
-func healthIdentity(t *testing.T, baseURL string) (ControlPlaneIdentity, bool) {
+// healthIdentity is what the page of health says of the identity, as "state id pin", and nothing where none was configured.
+func healthIdentity(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	response, err := http.Get(baseURL + "/_subrouter/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var payload struct {
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, requestFromHere(http.MethodGet, "/_subrouter/health", nil))
+	var page struct {
 		Identity *ControlPlaneIdentity `json:"control_plane_identity"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Identity == nil {
-		return ControlPlaneIdentity{}, false
+	if page.Identity == nil {
+		return ""
 	}
-	return *payload.Identity, true
+	return strings.TrimSpace(page.Identity.State + " " + page.Identity.ID + " " + page.Identity.Pin)
 }
 
-func wantIdentityRefused(t *testing.T, reply identityReply, state string) {
-	t.Helper()
-	if reply.status != http.StatusServiceUnavailable || reply.reason != controlPlaneIdentityReason || !strings.Contains(reply.body, "("+state+")") {
-		t.Fatalf("reply = %+v, want a 503 %s refusal naming %q", reply, controlPlaneIdentityReason, state)
-	}
-}
-
-func markCredentialDead(t *testing.T, server Server, id, token string) {
-	t.Helper()
-	server.claudeCosts.markRevoked(id, token)
-}
-
-// The 2026-11-19 laptop: the socket configured and nothing pinned, so the
-// lowest account ID -- whatever its state -- answered Claude Code's policy call,
-// and nothing said so. With a socket the pin is required: no pin is a loud 503
-// and health says "unpinned", and no account is asked.
-func TestClaudeControlPlaneWithSocketRequiresAPin(t *testing.T) {
-	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "", true)
-	subrouter := httptest.NewServer(server.Handler())
-	defer subrouter.Close()
-
-	wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityUnpinned)
-	if calls := upstream.seen(); len(calls) != 0 {
-		t.Fatalf("upstream calls = %v, want none: no fallback account may answer", calls)
-	}
-	identity, ok := healthIdentity(t, subrouter.URL)
-	if !ok || identity.ID != "" || identity.State != identityUnpinned {
-		t.Fatalf("health control_plane_identity = %+v (present %v), want unpinned with no id", identity, ok)
-	}
-	// Inference is not the control plane: it still serves.
-	if reply := identityMessages(t, subrouter.URL, "turn-1", nil); reply.status != http.StatusOK {
-		t.Fatalf("inference without a pin = %+v, want 200", reply)
-	}
-
-	// Without a socket nothing changes: the lowest ID answers, and an
-	// unconfigured daemon's health has no identity field.
-	plain := identityServer(t, upstreamURL, "", false)
-	plainRouter := httptest.NewServer(plain.Handler())
-	defer plainRouter.Close()
-	if reply := policyLimits(t, plainRouter.URL); reply.status != http.StatusOK {
-		t.Fatalf("no socket, no pin: %+v, want the deterministic fallback's 200", reply)
-	}
-	if calls := upstream.seen(); calls[len(calls)-1] != "GET /api/claude_code/policy_limits tok-alpha" {
-		t.Fatalf("upstream calls = %v, want the policy call on the lowest ID", calls)
-	}
-	if _, ok := healthIdentity(t, plainRouter.URL); ok {
-		t.Fatal("an unconfigured daemon's health grew a control_plane_identity field")
-	}
-}
-
-// A pin naming no account here used to fall back to the lowest ID silently.
-// With a socket it is a 503; without one the fallback still answers, but
-// health names the pin that lost and the startup warning fires.
-func TestClaudeControlPlanePinNamingNoAccountIsLoud(t *testing.T) {
-	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "ghost@example.com", true)
-	var logMu sync.Mutex
-	var logs bytes.Buffer
-	server.Logger = slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, w: &logs}, nil))
-	subrouter := httptest.NewServer(server.Handler())
-	defer subrouter.Close()
-
-	wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityMissing)
-	if calls := upstream.seen(); len(calls) != 0 {
-		t.Fatalf("upstream calls = %v, want none", calls)
-	}
-	identity, _ := healthIdentity(t, subrouter.URL)
-	if identity.ID != "" || identity.State != identityMissing || identity.Pin != "ghost@example.com" {
-		t.Fatalf("health = %+v, want missing, naming the pin", identity)
-	}
-	server.WarnControlPlaneIdentity(context.Background())
-	logMu.Lock()
-	logged := logs.String()
-	logMu.Unlock()
-	for _, want := range []string{"level=WARN", "state=missing", "pin=ghost@example.com", "/api/* answers 503"} {
-		if !strings.Contains(logged, want) {
-			t.Fatalf("startup warning missing %q; logs:\n%s", want, logged)
+// Claude Code asks who it is and what its organization allows, and keeps the first answer. So one account answers, never one that a
+// scheduler picks: with several, a session took another organization's settings for its own. On 2026-11-19 a laptop that serves Claude
+// Code's socket had no pin, its lowest account was revoked, and every session lost WebFetch without a word. With a socket the pinned
+// account answers or nobody does, and health and the log at the start say so. What is answered there says nothing of the account's turns.
+func TestControlPlaneAlwaysAnswersFromOneAccount(t *testing.T) {
+	const alpha, mid, ghost = "alpha@example.com", "mid@example.com", "ghost@example.com"
+	refuses := func(status int, body string) func(*Server, *identityUpstream) {
+		return func(_ *Server, upstream *identityUpstream) {
+			upstream.setAnswer(func(path, _ string) (int, string) {
+				if path == "/v1/messages" {
+					return http.StatusOK, `{}`
+				}
+				return status, body
+			})
 		}
 	}
-
-	plain := identityServer(t, upstreamURL, "ghost@example.com", false)
-	plainRouter := httptest.NewServer(plain.Handler())
-	defer plainRouter.Close()
-	if reply := policyLimits(t, plainRouter.URL); reply.status != http.StatusOK {
-		t.Fatalf("no socket: %+v, want the fallback's 200", reply)
-	}
-	identity, _ = healthIdentity(t, plainRouter.URL)
-	if identity.ID != "alpha@example.com" || identity.State != identityMissing || identity.Pin != "ghost@example.com" {
-		t.Fatalf("health without a socket = %+v, want alpha answering for a missing pin", identity)
-	}
-}
-
-// A credential recorded dead never answers. Unpinned, the deterministic pick
-// skips it; pinned with a socket, the call is a 503 and nothing is sent on
-// the dead credential; a new sign-in the refresh finds answers at once.
-func TestClaudeControlPlaneNeverAnswersFromADeadCredential(t *testing.T) {
-	upstream, upstreamURL := newIdentityUpstream(t)
-
-	unpinned := identityServer(t, upstreamURL, "", false)
-	markCredentialDead(t, unpinned, "alpha@example.com", "tok-alpha")
-	account, _, _, err := unpinned.accountForSessionProvider(accounts.ProviderClaude, "claude", "s", controlPlaneRequest(t, "/api/oauth/profile"))
-	if err != nil || account.ID != "mid@example.com" {
-		t.Fatalf("unpinned pick = %q, %v; want mid@example.com, the lowest live ID", account.ID, err)
-	}
-
-	server := identityServer(t, upstreamURL, "alpha@example.com", true)
-	markCredentialDead(t, server, "alpha@example.com", "tok-alpha")
-	subrouter := httptest.NewServer(server.Handler())
-	defer subrouter.Close()
-	wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityDead)
-	if calls := upstream.seen(); len(calls) != 0 {
-		t.Fatalf("upstream calls = %v, want none on a dead credential", calls)
-	}
-	identity, _ := healthIdentity(t, subrouter.URL)
-	if identity.ID != "" || identity.State != identityDead || identity.Pin != "alpha@example.com" {
-		t.Fatalf("health = %+v, want dead, naming the pin", identity)
-	}
-
-	// The owner signs in again; the refresh reads the new credential from the
-	// store. It answers, and the dead record (keyed to the old one) is moot.
-	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == "alpha@example.com" {
-			account.Token = "tok-alpha-2"
-		}
-		return account, nil
-	}
-	recovered := httptest.NewServer(server.Handler())
-	defer recovered.Close()
-	if reply := policyLimits(t, recovered.URL); reply.status != http.StatusOK {
-		t.Fatalf("after a new sign-in: %+v, want 200", reply)
-	}
-	if calls := upstream.seen(); len(calls) != 1 || calls[0] != "GET /api/claude_code/policy_limits tok-alpha-2" {
-		t.Fatalf("upstream calls = %v, want one policy call on the new credential", calls)
-	}
-}
-
-// A refresh verdict against the identity used to fail over to a scheduler
-// pick for that one call: the client was answered as another organization,
-// and the next call went back to the dead identity. Now it is a 503, socket or
-// not, and no other account is refreshed or asked.
-func TestClaudeControlPlaneRefreshVerdictDoesNotRotateTheIdentity(t *testing.T) {
-	for _, socket := range []bool{true, false} {
-		upstream, upstreamURL := newIdentityUpstream(t)
-		server := identityServer(t, upstreamURL, "alpha@example.com", socket)
-		var refreshed []string
-		server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			refreshed = append(refreshed, account.ID)
-			if account.ID == "alpha@example.com" {
-				return account, errors.New(`Claude OAuth refresh failed: 400 Bad Request: {"error": "invalid_grant"}`)
+	dead := func(server *Server, _ *identityUpstream) { server.claudeCosts.markRevoked(alpha, "tok-alpha") }
+	renewal := func(token string, err error) func(*Server, *identityUpstream) {
+		return func(server *Server, _ *identityUpstream) {
+			server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+				if account.ID == alpha {
+					account.Token = token
+					return account, err
+				}
+				return account, nil
 			}
-			return account, nil
-		}
-		subrouter := httptest.NewServer(server.Handler())
-		wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityRefreshFailed)
-		subrouter.Close()
-		if calls := upstream.seen(); len(calls) != 0 {
-			t.Fatalf("socket=%v: upstream calls = %v, want none", socket, calls)
-		}
-		if len(refreshed) != 1 || refreshed[0] != "alpha@example.com" {
-			t.Fatalf("socket=%v: refreshed %v, want only the identity", socket, refreshed)
 		}
 	}
-}
-
-// 2026-12-20: Anthropic refused to renew the identity's login. Health went on
-// calling it pinned, and without a pin each call went to the dead login again and
-// got a 503, though another account works.
-func TestClaudeControlPlaneLeavesALoginThatCannotBeRenewed(t *testing.T) {
-	for _, pinned := range []bool{false, true} {
-		upstream, upstreamURL := newIdentityUpstream(t)
-		claudeStore := agentclaude.Store{Dir: t.TempDir()}
-		var pool []accounts.Account
-		for name, lasts := range map[string]time.Duration{"alpha": -time.Hour, "mid": time.Hour} {
-			if err := claudeStore.ImportProfileCredential(name, agentclaude.CredentialInfo{
-				AccessToken: "tok-" + name, RefreshToken: "refresh-" + name, ExpiresAt: time.Now().Add(lasts).UnixMilli()}); err != nil {
-				t.Fatal(err)
-			}
-			pool = append(pool, accounts.Account{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + name,
-				CredentialVersion: accountpkg.OAuthCredentialVersion("tok-"+name, "refresh-"+name)})
-		}
-		server := identityServer(t, upstreamURL, "", pinned)
-		if pinned {
-			server.IdentityAccountID = "alpha"
-		}
-		server.Accounts = nil
-		server.AccountRef = &AccountRef{accounts: pool, store: accounts.CodexStore{Dir: t.TempDir()}, claudeStore: claudeStore, client: &http.Client{
-			Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)), Request: r}, nil
-			})}}
-		subrouter := httptest.NewServer(server.Handler())
-		defer subrouter.Close()
-
-		wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityRefreshFailed) // this call finds it out
-		if pinned {
-			if identity, _ := healthIdentity(t, subrouter.URL); identity.ID != "" || identity.State != identityDead {
-				t.Errorf("health = %+v of a pin that cannot be renewed, want dead", identity)
-			}
-			continue
-		}
-		reply := policyLimits(t, subrouter.URL)
-		if calls := upstream.seen(); reply.status != http.StatusOK || len(calls) != 1 || !strings.HasSuffix(calls[0], " tok-mid") {
-			t.Errorf("the next call got %+v and Anthropic saw %v, want mid's answer", reply, calls)
-		}
-	}
-}
-
-// A control-plane answer is not inference evidence. A 401 the endpoint gives
-// the identity, a 403 scope refusal and a rejected 429 each reach the client
-// and set no scheduler mark; the same 401 on inference does.
-func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
-	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "alpha@example.com", true)
-	subrouter := httptest.NewServer(server.Handler())
-	defer subrouter.Close()
-	blocked := func() bool {
-		_, explicit := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, "alpha@example.com", "", time.Now())
-		return explicit || server.scheduler().Evicted(accounts.ProviderClaude, "alpha@example.com")
-	}
-
-	answers := []struct {
-		status int
-		body   string
+	noGrant := renewal("tok-alpha", errors.New(`Claude OAuth refresh failed: 400 Bad Request: {"error": "invalid_grant"}`))
+	for _, row := range []struct {
+		name, pin string
+		socket    bool
+		given     []func(*Server, *identityUpstream)
+		answers   []string // to one or two calls: the status, and why nobody may answer
+		asked     string   // which logins went to Anthropic for them
+		health    string
+		turn      string // the login of a turn after that
 	}{
-		{http.StatusUnauthorized, `{"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}`},
-		{http.StatusForbidden, `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}`},
-		{http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`},
-	}
-	for _, answer := range answers {
-		upstream.setAnswer(func(path, token string) (int, string) { return answer.status, answer.body })
-		want := answer.status
-		if want == http.StatusUnauthorized {
-			want = http.StatusServiceUnavailable // login_refused.go
-		}
-		if reply := policyLimits(t, subrouter.URL); reply.status != want {
-			t.Fatalf("policy reply = %+v, want %d for the upstream's %d", reply, want, answer.status)
-		}
-		if blocked() {
-			t.Fatalf("a %d on /api/* marked the identity out of inference", answer.status)
-		}
-		if server.loginDead(server.Accounts[0]) {
-			t.Fatalf("a %d with no death message recorded the credential dead", answer.status)
-		}
-	}
-
-	// Calibration: the same 401 on inference marks the account.
-	upstream.setAnswer(func(path, token string) (int, string) {
-		if token == "tok-alpha" {
-			return http.StatusUnauthorized, answers[0].body
-		}
-		return http.StatusOK, `{}`
-	})
-	if reply := identityMessages(t, subrouter.URL, "turn-1", map[string]string{"X-Subrouter-Account-ID": "alpha@example.com"}); reply.reason != loginRefusedReason {
-		t.Fatalf("pinned inference = %+v, want its login refused", reply)
-	}
-	if !blocked() {
-		t.Fatal("calibration: a 401 on inference set no mark, so the checks above prove nothing")
-	}
-}
-
-// Anthropic's "has been revoked" is a fact about the credential wherever it is
-// said: the first policy call says that the login is refused and records that,
-// and the next one is refused without being sent.
-func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
-	upstream, upstreamURL := newIdentityUpstream(t)
-	upstream.setAnswer(func(path, token string) (int, string) {
-		return http.StatusUnauthorized, anthropicRevokedBodyWithID
-	})
-	server := identityServer(t, upstreamURL, "alpha@example.com", true)
-	subrouter := httptest.NewServer(server.Handler())
-	defer subrouter.Close()
-
-	if reply := policyLimits(t, subrouter.URL); reply.reason != loginRefusedReason {
-		t.Fatalf("first call = %+v, want the login refused", reply)
-	}
-	wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityDead)
-	if calls := upstream.seen(); len(calls) != 1 {
-		t.Fatalf("upstream calls = %v, want only the first", calls)
-	}
-	if identity, _ := healthIdentity(t, subrouter.URL); identity.State != identityDead {
-		t.Fatalf("health = %+v, want dead", identity)
-	}
-}
-
-// The public listener's health gives the state but names no account.
-func TestControlPlaneIdentityHealthNamesNoAccountPublicly(t *testing.T) {
-	_, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "alpha@example.com", true)
-	private := httptest.NewServer(server.Handler())
-	defer private.Close()
-	public := httptest.NewServer(server.PublicHandler())
-	defer public.Close()
-
-	identity, _ := healthIdentity(t, private.URL)
-	if identity.ID != "alpha@example.com" || identity.State != identityPinned {
-		t.Fatalf("private health = %+v, want alpha pinned", identity)
-	}
-	identity, ok := healthIdentity(t, public.URL)
-	if !ok || identity.ID != "" || identity.Pin != "" || identity.State != identityPinned {
-		t.Fatalf("public health = %+v (present %v), want the state only", identity, ok)
+		{name: "nothing set", answers: []string{"200", "200"}, asked: "tok-alpha tok-alpha"},
+		{name: "a pin", pin: mid, answers: []string{"200", "200"}, asked: "tok-mid tok-mid", health: "pinned " + mid},
+		{name: "a socket and no pin", socket: true, answers: []string{"503 unpinned", "503 unpinned"}, health: "unpinned"},
+		{name: "a pin on nobody", pin: ghost, answers: []string{"200", "200"}, asked: "tok-alpha tok-alpha", health: "missing " + alpha + " " + ghost},
+		{name: "a socket and a pin on nobody", pin: ghost, socket: true, answers: []string{"503 missing", "503 missing"}, health: "missing  " + ghost},
+		{name: "the first login is dead", given: []func(*Server, *identityUpstream){dead}, answers: []string{"200", "200"}, asked: "tok-mid tok-mid", turn: "tok-mid"},
+		{name: "the pinned login is dead", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){dead}, answers: []string{"503 dead", "503 dead"}, health: "dead  " + alpha, turn: "tok-mid"},
+		{name: "its owner has signed in again", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){dead, renewal("tok-alpha-2", nil)},
+			answers: []string{"200", "200"}, asked: "tok-alpha-2 tok-alpha-2", health: "dead  " + alpha, turn: "tok-mid"},
+		// 2026-12-20: health went on calling such a login pinned, and without a pin each call went to it again.
+		{name: "a socket, and no renewal", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){noGrant}, answers: []string{"503 refresh_failed", "503 refresh_failed"}, health: "dead  " + alpha, turn: "tok-mid"},
+		{name: "a pin, and no renewal", pin: alpha, given: []func(*Server, *identityUpstream){noGrant}, answers: []string{"503 refresh_failed", "200"}, asked: "tok-mid", health: "dead " + mid + " " + alpha, turn: "tok-mid"},
+		{name: "no renewal", given: []func(*Server, *identityUpstream){noGrant}, answers: []string{"503 refresh_failed", "200"}, asked: "tok-mid", turn: "tok-mid"},
+		{name: "Anthropic has revoked it", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){refuses(http.StatusUnauthorized, anthropicRevokedBodyWithID)},
+			answers: []string{"503 " + loginRefusedReason, "503 dead"}, asked: "tok-alpha", health: "dead  " + alpha, turn: "tok-mid"},
+		{name: "a 401 that says nothing of the login", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){refuses(http.StatusUnauthorized, `{"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}`)},
+			answers: []string{"503 " + loginRefusedReason, "503 " + loginRefusedReason}, asked: "tok-alpha tok-alpha", health: "pinned " + alpha},
+		{name: "a scope that it lacks", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){refuses(http.StatusForbidden, `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}`)},
+			answers: []string{"403", "403"}, asked: "tok-alpha tok-alpha", health: "pinned " + alpha},
+		{name: "too many questions", pin: alpha, socket: true, given: []func(*Server, *identityUpstream){refuses(http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`)},
+			answers: []string{"429"}, asked: "tok-alpha", health: "pinned " + alpha},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			upstream, upstreamURL := newIdentityUpstream(t)
+			server := identityServer(t, upstreamURL, row.pin, row.socket)
+			for _, given := range row.given {
+				given(&server, upstream)
+			}
+			daemon := httptest.NewServer(server.Handler())
+			defer daemon.Close()
+			var answers, asked []string
+			for range row.answers {
+				reply := policyLimits(t, daemon.URL)
+				_, why, _ := strings.Cut(reply.body, "answer this call (")
+				if why, _, _ = strings.Cut(why, ")"); reply.reason != controlPlaneIdentityReason {
+					why = reply.reason
+				}
+				answers = append(answers, strings.TrimSpace(strconv.Itoa(reply.status)+" "+why))
+			}
+			for _, call := range upstream.seen() {
+				asked = append(asked, call[strings.LastIndex(call, " ")+1:])
+			}
+			if !slices.Equal(answers, row.answers) || strings.Join(asked, " ") != row.asked {
+				t.Errorf("answered with %q by %q, want %q by %q", answers, asked, row.answers, row.asked)
+			}
+			if got := healthIdentity(t, server.Handler()); got != row.health {
+				t.Errorf("health says %q, want %q", got, row.health)
+			}
+			state, _, _ := strings.Cut(row.health, " ")
+			if got := healthIdentity(t, server.PublicHandler()); got != state {
+				t.Errorf("at the public address health says %q, want %q and no account", got, state)
+			}
+			var log syncBuffer
+			server.Logger = slog.New(slog.NewTextHandler(&log, nil))
+			server.WarnControlPlaneIdentity(t.Context())
+			if loud := strings.Contains(log.String(), "level=WARN") && strings.Contains(log.String(), "state="+state); loud != (state != "" && state != identityPinned) {
+				t.Errorf("at the start the log says %q", log.String())
+			}
+			identityMessages(t, daemon.URL, "a new chat", nil)
+			calls := upstream.seen()
+			if last := calls[len(calls)-1]; last != "POST /v1/messages "+cmp.Or(row.turn, "tok-alpha") {
+				t.Errorf("a turn after that went out as %q", last)
+			}
+		})
 	}
 }
