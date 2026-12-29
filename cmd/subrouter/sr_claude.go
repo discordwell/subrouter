@@ -1295,10 +1295,13 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			server = positional[1]
 		}
 		if name == "" {
-			name = r.store.ActiveProfile()
-		}
-		if name == "" {
-			return fmt.Errorf("usage: sr claude push <name>")
+			// The active profile is the daemon's choice of a moment, and a push
+			// can take the login off this machine: only the one there is.
+			profiles := r.store.ListProfiles()
+			if len(profiles) != 1 {
+				return fmt.Errorf("sr claude push needs the name of a profile: this machine has %d (sr claude list)\n%s", len(profiles), usage)
+			}
+			name = profiles[0].Name
 		}
 		return r.pushToServer(ctx, name, server, copyOnly)
 	case "run":

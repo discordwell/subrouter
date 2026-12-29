@@ -218,7 +218,9 @@ Without a box it is the only one there is. A move that was cut short leaves the 
 same command again finishes it.`,
 			run: says("move", srRunner.claude)},
 		{words: "claude push", also: "upload", args: "[<account>] [<box>]", about: "Copy a token that is good for a year to a box. Any other login moves", marks: needsBox,
-			more: `--copy   only copy, so refuse a login that would have to move`, run: says("push", srRunner.claude)},
+			more: `--copy   only copy, so refuse a login that would have to move
+
+Without an account it is the only one there is.`, run: says("push", srRunner.claude)},
 		{words: "trace", args: "<email>", about: "Show when and why a Codex login was renewed", marks: loggedOut | either,
 			run: srRunner.trace, box: notAtABox("trace", notYet)},
 		{words: "breadcrumbs", also: "why", args: "<email>", marks: hidden | loggedOut, run: srRunner.trace, box: notAtABox("trace", notYet)},
