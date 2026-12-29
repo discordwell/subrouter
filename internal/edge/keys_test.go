@@ -273,6 +273,7 @@ const noMoney = "neither key has money or a plan left"
 
 var keys = []Scenario{
 	{"what-each-answer-does-to-a-turn-by-key", virtual, func(s *Stage) {
+		// The small tests leave it to this story what a refused key does to a turn, and the plain address of each vendor.
 		n := 0
 		for _, c := range []struct {
 			what string

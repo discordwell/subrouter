@@ -2054,6 +2054,7 @@ func TestClaudeFailoverTriesRecoveredAccount(t *testing.T) {
 // expire at the upstream reset, 401 dead-credential marks get the long
 // credential TTL, and re-marking through the passive body-inspect path must not
 // shorten a header-derived expiry.
+// The tests of failed turns ask whether an account is out, and only this one for how long.
 func TestMarkTTLSelection(t *testing.T) {
 	server, _ := claudeFailoverServer(t)
 	server.AccountRef = &AccountRef{accounts: []accounts.Account{

@@ -176,6 +176,7 @@ func TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance(t *testing.
 // box refuses nothing. Before §117 the daemon ranked burn on the box's last
 // published live count, 0, and the box judged each targeted turn on a count
 // no placement had joined yet, so all twenty went to burn.
+// A burst of subagents through a box rests on this too: they are counted the same way.
 func TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused(t *testing.T) {
 	box := newE2EBox(t, burstUsage(time.Now()))
 	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
