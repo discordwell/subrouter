@@ -149,7 +149,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 	// after semaphore acquisition would make a sweep grow by five seconds per
 	// batch. Accounts that do not acquire a slot preserve their scheduler seed,
 	// so a saturated upstream cannot erase prior routing evidence.
-	sweepCtx, cancelSweep := context.WithTimeout(ctx, usageStatusFetchTimeout)
+	sweepCtx, cancelSweep := context.WithTimeout(ctx, scoreSweepTimeout)
 	defer cancelSweep()
 	// Score accounts in parallel without allowing an unbounded number of
 	// refresh/usage pairs to occupy transports and provider endpoints.
