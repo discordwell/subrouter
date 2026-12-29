@@ -129,6 +129,14 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 		if len(args) > 0 && args[0] == "proxy" {
 			return r.claudeProxyLaunch(ctx, args[1:])
 		}
+		if shared, ok := sharedServer(explicitServerTarget()); ok {
+			root, err := serverProxyRootURL(shared)
+			if err != nil {
+				return err
+			}
+			r.launch.Server = shared.Name
+			return r.proxyClaudeTo(ctx, args, root, shared.TenantKey)
+		}
 		config, err := cloudModeConfig()
 		if err != nil {
 			return fmt.Errorf("load cmux.com login: %w", err)

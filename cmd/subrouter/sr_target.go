@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -135,10 +136,25 @@ func hostedServer(stored broker.Config) srServerConfig {
 	return srServerConfig{Name: hostedServerName, URL: strings.TrimRight(stored.HostedURL, "/"), TenantKey: stored.TenantKey}
 }
 
+// sharedServer is a tenant's place on somebody's server: the one of that name, and for "" the one where this user works (works_on).
+func sharedServer(name string) (srServerConfig, bool) {
+	settings, _, _, _ := config.Load(daemonFolder())
+	name = cmp.Or(name, settings.WorksOn)
+	for _, one := range settings.SharedServers {
+		if strings.EqualFold(one.Name, name) {
+			return srServerConfig{Name: one.Name, URL: one.Address, TenantKey: string(one.Key)}, true
+		}
+	}
+	return srServerConfig{}, false
+}
+
 // selectedRemoteServer is where an account command goes when not to this machine: the box that the environment names, or the
 // hosted cmux while credentials are stored there.
 func (r srRunner) selectedRemoteServer() (srServerConfig, bool, error) {
 	target := explicitServerTarget()
+	if shared, ok := sharedServer(target); ok {
+		return shared, true, nil
+	}
 	if target != "" && !strings.EqualFold(target, hostedServerName) {
 		if isLocalServerName(target) {
 			return srServerConfig{}, false, nil

@@ -411,12 +411,14 @@ func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value st
 		}
 		keys = nil
 	case "boxes":
-		boxes, left := o.boxesFrom(name, value, settings.Boxes)
-		b.Left = append(b.Left, left...)
+		boxes, shared := settings.Boxes, len(settings.SharedServers)
+		b.Left = append(b.Left, o.boxesFrom(name, value, settings)...)
 		if !slices.Equal(boxes, settings.Boxes) {
-			keys = []string{key}
+			keys = append(keys, key)
 		}
-		settings.Boxes = boxes
+		if len(settings.SharedServers) > shared {
+			keys = append(keys, "shared_servers")
+		}
 		return keys, nil
 	case "sessions.json": // begin copies it
 		return []string{key}, nil
@@ -554,14 +556,14 @@ func (o oldPlaces) forOthers(b *begun, name, address string) {
 }
 
 // boxesFrom adds to boxes those of one of the old places: a file of peers, a single one, or the servers that sr had on a list of its own.
-func (o oldPlaces) boxesFrom(name, value string, boxes []config.Box) (all []config.Box, left []string) {
+func (o oldPlaces) boxesFrom(name, value string, settings *config.Settings) (left []string) {
 	if name == serversFile {
-		return withServers(value, boxes)
+		return withServers(value, settings)
 	}
 	const again = ": sr box add <name> --address <https://host:port> --pin <sha256> --token-file <file|->"
 	key, _ := os.ReadFile(filepath.Join(o.stateDir, "codex", "remote.key"))
 	if len(strings.TrimSpace(string(key))) < 16 {
-		return boxes, []string{name + " was not used, for want of codex/remote.key, and is not now. To use such a box" + again}
+		return []string{name + " was not used, for want of codex/remote.key, and is not now. To use such a box" + again}
 	}
 	type peer struct{ Name, URL, Token, Fingerprint, Allow string }
 	peers := []peer{{"", value, o.env["SUBROUTER_REMOTE_POOL_TOKEN"], o.env["SUBROUTER_REMOTE_POOL_FINGERPRINT"], o.env["SUBROUTER_REMOTE_POOL_ALLOW"]}}
@@ -569,11 +571,10 @@ func (o oldPlaces) boxesFrom(name, value string, boxes []config.Box) (all []conf
 		var file struct{ Peers []peer }
 		body, err := os.ReadFile(value)
 		if err != nil || json.Unmarshal(body, &file) != nil { // the decoder's words can quote a token
-			return boxes, []string{name + " names a file that cannot be read, so no turn goes to its boxes" + again}
+			return []string{name + " names a file that cannot be read, so no turn goes to its boxes" + again}
 		}
 		peers = file.Peers
 	}
-	all = boxes
 	for _, one := range peers {
 		box := config.Box{Name: one.Name, Address: codexProxyRootURL(one.URL), Pin: strings.ToLower(strings.TrimSpace(one.Fingerprint)), Token: config.Secret(strings.TrimSpace(one.Token))}
 		near := box.Name
@@ -586,7 +587,7 @@ func (o oldPlaces) boxesFrom(name, value string, boxes []config.Box) (all []conf
 			}
 		}
 		with := config.Default()
-		with.Boxes = append(slices.Clone(all), box)
+		with.Boxes = append(slices.Clone(settings.Boxes), box)
 		problems := config.Check(with)
 		switch allow := strings.TrimSpace(one.Allow); {
 		case allow != "" && allow != "*":
@@ -596,23 +597,22 @@ func (o oldPlaces) boxesFrom(name, value string, boxes []config.Box) (all []conf
 		case len(problems) > 0:
 			left = append(left, fmt.Sprintf("%s: %s is no box yet: %s%s", name, box.Name, strings.Join(problems, "; "), again))
 		default:
-			all = with.Boxes
+			settings.Boxes = with.Boxes
 		}
 	}
-	return all, left
+	return left
 }
 
 // withServers adds the servers of sr's own list. A command goes to one as to a box. For its turns a box needs a token of this machine,
 // which nobody had to have before.
-func withServers(path string, boxes []config.Box) (all []config.Box, left []string) {
+func withServers(path string, settings *config.Settings) (left []string) {
 	var list struct {
 		Servers []struct{ Name, URL, AdminToken, AccountImportToken, TenantKey, SSHHost string }
 		Default string
 	}
-	all = slices.Clone(boxes)
 	body, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(body, &list) != nil { // the decoder's words can quote a token
-		return all, []string{serversFile + " cannot be read, so no box was made of what stands there: sr box add"}
+		return []string{serversFile + " cannot be read, so no box was made of what stands there: sr box add"}
 	}
 	for _, server := range list.Servers {
 		address := codexProxyRootURL(server.URL)
@@ -621,11 +621,21 @@ func withServers(path string, boxes []config.Box) (all []config.Box, left []stri
 		}
 		is := fmt.Sprintf("%s: %s (%s)", serversFile, server.Name, redactedURL(address))
 		if server.TenantKey != "" {
-			left = append(left, is+" is a tenant's place on somebody's server, and no box. Codex and Claude Code are pointed at it themselves: README, Multi-tenant mode")
+			with := config.Default()
+			with.SharedServers = append(slices.Clone(settings.SharedServers), config.SharedServer{Name: server.Name, Address: address, Key: config.Secret(server.TenantKey)})
+			if wrong := config.Check(with); len(wrong) > 0 {
+				left = append(left, is+" is a tenant's place that cannot be used so: "+strings.Join(wrong, "; ")+". sr server add "+server.Name+" --url <url> --tenant-key <key>")
+				continue
+			}
+			if settings.SharedServers = with.SharedServers; strings.EqualFold(server.Name, list.Default) {
+				settings.WorksOn = server.Name
+			}
 			continue
 		}
 		box := config.Box{Name: server.Name, Address: address, AdminToken: config.Secret(cmp.Or(strings.TrimSpace(server.AdminToken), strings.TrimSpace(server.AccountImportToken))), SSH: server.SSHHost}
-		if i := slices.IndexFunc(all, func(b config.Box) bool { return strings.EqualFold(b.Name, box.Name) }); i >= 0 {
+		if i := slices.IndexFunc(settings.Boxes, func(b config.Box) bool { return strings.EqualFold(b.Name, box.Name) }); i >= 0 {
+			all := slices.Clone(settings.Boxes)
+			settings.Boxes = all
 			all[i].SSH = box.SSH
 			if all[i].Address != box.Address { // turns go there, and that address takes no shared token for a command
 				left = append(left, fmt.Sprintf("%s is the box that turns go to at %s, which takes commands from a named administrator alone. There: subrouter token mint <this machine> --role admin. Then here: sr box add %s --admin-token-file <file|->", is, redactedURL(all[i].Address), box.Name))
@@ -635,16 +645,16 @@ func withServers(path string, boxes []config.Box) (all []config.Box, left []stri
 			continue
 		}
 		with := config.Default()
-		if with.Boxes = append(slices.Clone(all), box); len(config.Check(with)) > 0 {
+		if with.Boxes = append(slices.Clone(settings.Boxes), box); len(config.Check(with)) > 0 {
 			left = append(left, is+" is no box yet: "+strings.Join(config.Check(with), "; ")+". On Tailscale by its number: sr box add "+server.Name+" --address http://<100.x.y.z:port>")
 			continue
 		}
-		all = with.Boxes
+		settings.Boxes = with.Boxes
 		if strings.EqualFold(server.Name, list.Default) {
 			left = append(left, is+" served sr codex and sr claude here, and this machine's own daemon does now. It uses that one's accounts too once it has a token there: subrouter token mint <this machine> --role peer, there, and then sr box add "+server.Name+" --token-file <file|->")
 		}
 	}
-	return all, left
+	return left
 }
 
 // beginSaying is begin for a daemon, which has its log to say it in, and whether it began the file.

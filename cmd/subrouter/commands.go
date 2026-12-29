@@ -369,11 +369,15 @@ serves again, and sr status says why. A command that was cut off can be given ag
 --ssh DESTINATION           what ssh calls it, where that is not its name: sr update --everywhere goes there
 --shares-clients            the tokens of its clients are good here too
 --keep-tokens               with another address or pin: it is the same box, so the tokens stay
+--tenant-key KEY|FILE|-     it is no box but somebody's shared server, where this key (srt_...) is yours. Only --address stands beside it
 
 To keep a box in config.json and send it nothing, make its token "" there. sr writes nothing to the file until it has one again.`,
 			run: srRunner.addBox},
 		{words: "box status", args: "[<box>]", about: "Show the accounts of a box and what they have left. Without a name it is sr daemon", marks: loggedOut, run: srRunner.boxStatus},
 		{words: "box remove", also: "rm", args: "<box>", about: "Forget a box: nothing is sent there any more", run: srRunner.removeBox},
+		{words: "server use", also: "remote use", args: "<name|local>", about: "Work on a shared server where you have a tenant's key, and not on this machine's daemon",
+			more: `sr codex, sr claude and the commands for accounts go there then, and no daemon has to run here. local ends that. First:
+sr server add <name> --url <https://host> --tenant-key <srt_...|file|->`, run: srRunner.useSharedServer},
 		{words: "server login", also: "add-account|add-auth", args: "<box> [<email>]", about: "The same as SUBROUTER_SERVER=<box> sr codex add", marks: hidden, run: srRunner.serverLogin},
 	}}, {"What paid keys cost", []command{
 		{words: "usage", args: "[<days>]", about: "What each OpenAI API key cost, by the admin keys", marks: either, run: srRunner.usage, box: srRunner.usageAtServer, team: teamPage},
@@ -485,8 +489,8 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: agentrun.HiddenCommand, marks: hidden | launch | loggedOut, run: func(r srRunner, _ context.Context, args []string) error { return runAgentStep(r.program, args) }},
 	}}, {"Words that are gone", []command{
 		// Each is a command of upstream's, or was one here.
-		{words: "server use", also: "server current|server default|server clear-default|server unset|remote use|remote current|remote default",
-			gone: "each chat finds its box by itself, and SUBROUTER_SERVER=<box> before a command does that one there"},
+		{words: "server current", also: "server default|server clear-default|server unset|remote current|remote default",
+			gone: "each chat finds its box by itself, and SUBROUTER_SERVER=<box> before a command does that one there. For a shared server: sr server use <name|local>"},
 		{words: "server sync", also: "reconcile|diff", gone: "sr claude move or sr claude push <account> <box>, and SUBROUTER_SERVER=<box> sr codex add"},
 		{words: "server install", gone: "subrouter install-systemd on that machine, and sr box add <box> here"},
 		{words: "server rename", also: "server mv|remote rename|remote mv", gone: "sr box remove <box>, and sr box add <new>"},

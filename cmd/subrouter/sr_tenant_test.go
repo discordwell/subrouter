@@ -3,13 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/tenant"
 )
 
@@ -134,5 +140,53 @@ func TestWriteClaudeProxyEnvClearsStaleTenantKey(t *testing.T) {
 		if !strings.Contains(string(body), to.url+`"`) || strings.Contains(string(body), `"`+testTenantKey+`"`) != (to.key != "") {
 			t.Errorf("for %s Claude Code reads\n%s", to.url, body)
 		}
+	}
+}
+
+// Somebody with a tenant's key works on the shared server alone: no daemon runs here, and what they start and ask goes to their
+// place there, until they say local.
+func TestATenantWorksOnTheSharedServer(t *testing.T) {
+	settingsHome(t)
+	here := healthServer(t, http.StatusOK).URL
+	launchTargetEnv(t, deadServerURL)
+	var asked []string
+	shared := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		asked = append(asked, req.URL.Path)
+		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "one", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "guest@example.com", AuthValid: true}}})
+	}))
+	defer shared.Close()
+	recorded := writeRecordingClaudeCLI(t)
+	sr := func(line string) (string, error) {
+		var out strings.Builder
+		err := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out}.run(t.Context(), strings.Fields(line))
+		return out.String(), err
+	}
+	for _, line := range []string{"server add guests --url " + shared.URL + " --tenant-key " + testTenantKey, "server use guests"} {
+		if said, err := sr(line); err != nil || strings.Contains(said, testTenantKey) {
+			t.Fatalf("sr %s: %v\n%s", line, err, said)
+		}
+	}
+	place := shared.URL + "/t/" + testTenantKey
+	if address, own, err := codexTarget(io.Discard); address != place+"/v1" || own || err != nil {
+		t.Errorf("sr codex goes to %s (own %v), %v", address, own, err)
+	}
+	if said, err := sr("claude -p hi"); err != nil {
+		t.Fatalf("sr claude: %v\n%s", err, said)
+	}
+	if _, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json")); env["ANTHROPIC_BASE_URL"] != place {
+		t.Errorf("sr claude goes to %v", env["ANTHROPIC_BASE_URL"])
+	}
+	for line, page := range map[string]string{"status": "usage-status", "list": "accounts"} {
+		asked = nil
+		if said, err := sr(line); err != nil || !strings.Contains(said, "guest@example.com") || !slices.Equal(asked, []string{"/t/" + testTenantKey + "/_subrouter/" + page}) {
+			t.Errorf("sr %s asked for %q: %v\n%s", line, asked, err, said)
+		}
+	}
+	if said, err := sr("server use local"); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	launchTargetEnv(t, here)
+	if address, own, err := codexTarget(io.Discard); !sameEndpoint(address, here) || !own {
+		t.Errorf("after local sr codex goes to %s (own %v), %v", address, own, err)
 	}
 }

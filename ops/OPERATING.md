@@ -929,6 +929,7 @@ Until December 2026 the settings stood in the environment and flags of the servi
 | `bedrock_hour_cache` | `on` | Whether what goes to Bedrock without a word on the time of its cache asks for an hour of it. |
 | `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
 | `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own `turns_per_account`. |
+| `shared_servers`, `works_on` | none | Somebody else's servers where you have a tenant's key, each with `name`, `address` and `tenant_key`, and the one where `sr codex`, `sr claude` and the commands for accounts go instead of to this machine's daemon. `sr server add <name> --url <url> --tenant-key <key>` and `sr server use <name>` write them. |
 | `boxes` | none | Each with `name`, `address`, `pin`, `token` for turns, `admin_token` for commands, and if wanted `near` (its Tailscale address), `shares_clients` (§153) and `ssh` (what ssh calls it, for `sr update --everywhere`, where that is not its name). One of the two tokens is enough for its half. |
 
 The numbers that the daemon goes by, such as `chats_per_account`, `last_day` or `memory`, stand in a second table of `sr config`, each with its default, its bounds and what it does. That is `Numbers` in `internal/config/numbers.go`, and no other list of them exists. For example `sr config set chats_per_account 24`, or `sr config set last_day 36h`.

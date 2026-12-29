@@ -272,7 +272,7 @@ func TestAPageNamesTheOptionsOfItsCommand(t *testing.T) {
 // words of upstream's sr server and sr remote are those of sr box and sr daemon (TestAProviderStandsBeforeTheVerbOrBehindIt).
 func TestAWordThatIsGoneIsRefusedByName(t *testing.T) {
 	for line, now := range map[string]string{
-		"server use home": "SUBROUTER_SERVER=<box>", "remote use local": "SUBROUTER_SERVER=<box>", "server sync home --yes": "sr claude move",
+		"server default home": "SUBROUTER_SERVER=<box>", "remote current": "SUBROUTER_SERVER=<box>", "server sync home --yes": "sr claude move",
 		"server install home": "install-systemd", "shove work": "sr claude move", "rename a b": "sr claude rename",
 		"claude shove work": "sr claude move", "codex shove work": "sr claude move", "codex -m o3 host": "sr box",
 		// Options of a service that did what nothing does now.

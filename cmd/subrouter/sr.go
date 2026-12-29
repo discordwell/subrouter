@@ -715,6 +715,9 @@ func appendKV(parts *[]string, key, value string) {
 }
 
 func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
+	if server, shared := sharedServer(explicitServerTarget()); shared {
+		return r.statusShared(ctx, server, opts)
+	}
 	switch {
 	case opts.why:
 		return r.statusWhy(ctx, opts.json)
@@ -813,6 +816,9 @@ func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {
 }
 
 func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) error {
+	if server, shared := sharedServer(explicitServerTarget()); shared {
+		return r.statusShared(ctx, server, srStatusOptions{})
+	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
 	if err != nil {

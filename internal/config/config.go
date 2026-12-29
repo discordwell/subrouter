@@ -87,6 +87,17 @@ type Settings struct {
 
 	Accounts map[string]Account `json:"accounts,omitempty"`
 	Boxes    []Box              `json:"boxes,omitempty"`
+	// SharedServers are somebody else's servers on which this user has a tenant's place, and WorksOn is the one where sr codex, sr claude
+	// and the commands for accounts work, "" for this machine. Nothing goes through this machine's daemon then, and none has to run.
+	SharedServers []SharedServer `json:"shared_servers,omitempty"`
+	WorksOn       string         `json:"works_on,omitempty"`
+}
+
+// SharedServer is a tenant's place on a server that serves several people, each with accounts of their own (sr tenant).
+type SharedServer struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Key     Secret `json:"tenant_key"`
 }
 
 // Account is what was decided about one account.
@@ -141,6 +152,10 @@ func (s Settings) Masked() Settings {
 	s.Boxes = slices.Clone(s.Boxes)
 	for i := range s.Boxes {
 		s.Boxes[i].Token, s.Boxes[i].AdminToken = mask(s.Boxes[i].Token), mask(s.Boxes[i].AdminToken)
+	}
+	s.SharedServers = slices.Clone(s.SharedServers)
+	for i := range s.SharedServers {
+		s.SharedServers[i].Key = mask(s.SharedServers[i].Key)
 	}
 	return s
 }
@@ -709,6 +724,9 @@ func goodSecret(s Secret) bool {
 var (
 	boxNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	pinPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+	tenantKeyPattern = regexp.MustCompile(`^srt_[0-9a-f]{32}$`)
+
 	versionPattern = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$`)
 
 	tailscaleIPv4 = netip.MustParsePrefix("100.64.0.0/10")
@@ -786,6 +804,28 @@ func settle(s *Settings) (problems []problem) {
 				back(key, is)
 			}
 		}
+	}
+	var shared []SharedServer
+	for i, one := range s.SharedServers {
+		address, err := url.Parse(one.Address)
+		is, at := "", fmt.Sprintf("shared_servers[%d]", i)
+		switch {
+		case !boxNamePattern.MatchString(one.Name) || strings.EqualFold(one.Name, "local") || slices.ContainsFunc(shared, func(o SharedServer) bool { return strings.EqualFold(o.Name, one.Name) }):
+			is = "has no name of its own"
+		case err != nil || address.Host == "" || address.User != nil || strings.Trim(address.Path, "/") != "" || address.Scheme != "https" && !(address.Scheme == "http" && staysInside(address.Hostname())):
+			is = "is at no address such as https://router.example.com. Plain http goes to this machine or a Tailscale address alone"
+		case !tenantKeyPattern.MatchString(string(one.Key)):
+			is = "has no tenant's key, which begins with srt_"
+		}
+		if is != "" {
+			problems = append(problems, problem{at, is, "it is left out"})
+			continue
+		}
+		shared = append(shared, one)
+	}
+	s.SharedServers = shared
+	if s.WorksOn != "" && !slices.ContainsFunc(shared, func(o SharedServer) bool { return strings.EqualFold(o.Name, s.WorksOn) }) {
+		back("works_on", "names no shared server")
 	}
 	var boxes []Box
 	for i, box := range s.Boxes {

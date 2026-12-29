@@ -193,6 +193,8 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 		{key: "bedrock_hour_cache", file: `{"bedrock_hour_cache":"off"}`, want: "off", runs: func(*worker) any { return config.InForce().BedrockHourCache }},
 		{key: "codex_shared_daemon", file: `{"codex_shared_daemon":"off"}`, want: "off", runs: func(w *worker) any { return w.inForce.Load().CodexSharedDaemon }}, // sr itself goes by these two
 		{key: "codex_chatgpt_auth", file: `{"codex_chatgpt_auth":"on"}`, want: "on", runs: func(w *worker) any { return w.inForce.Load().CodexChatGPTAuth }},
+		{key: "shared_servers", file: `{"shared_servers":[{"name":"guests","address":"https://router.example.com","tenant_key":"` + testTenantKey + `"}]}`, want: 1, runs: func(w *worker) any { return len(w.inForce.Load().SharedServers) }},
+		{key: "works_on", file: `{"shared_servers":[{"name":"guests","address":"https://router.example.com","tenant_key":"` + testTenantKey + `"}],"works_on":"guests"}`, want: "guests", runs: func(w *worker) any { return w.inForce.Load().WorksOn }},
 		{key: "claude_code_version", file: `{"claude_code_version":"9.8.7"}`,
 			want: "claude-cli/9.8.7 (external, cli)", runs: func(*worker) any { return agentclaude.ResetClientUserAgent }},
 		{key: "status_line", file: `{"status_line":"on"}`, want: "on", runs: func(w *worker) any { return w.inForce.Load().StatusLine }}, // sr itself goes by it
@@ -360,6 +362,8 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		"a value that is none":         {env: "GOMEMLIMIT=off", file: `{}`, names: "GOMEMLIMIT"},
 		"servers of before": {put: inFile("codex/servers.json", `{"servers":[{"name":"team","url":"http://100.64.0.9:31415/v1","adminToken":"s3cret"},{"name":"office","url":"http://192.168.1.9:31415"},{"name":"guests","url":"https://router.example.com","tenantKey":"s3cret"}],"default":"team"}`),
 			file: `{"boxes":[{"name":"team","address":"http://100.64.0.9:31415","admin_token":"s3cret"}]}`, names: `team office guests --role\ peer`},
+		"a tenant's place": {put: inFile("codex/servers.json", `{"servers":[{"name":"guests","url":"https://router.example.com/","tenantKey":"`+testTenantKey+`"}],"default":"guests"}`),
+			file: `{"shared_servers":[{"name":"guests","address":"https://router.example.com","tenant_key":"` + testTenantKey + `"}],"works_on":"guests"}`},
 		"flags of upstream's": {args: "--antigravity-local-credential --unix-socket /tmp/x.sock --min-new-session-headroom 0.2 --hold-max-bytes 64MiB", file: `{"claude_socket":"/tmp/x.sock"}`, names: "--min-new-session-headroom --hold-max-bytes"},
 		"a new machine":       {},
 		"variables for Codex": {env: "SUBROUTER_CODEX_OVERLOAD_FAILOVER=0 SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT=0 SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS=5 SUBROUTER_CODEX_OVERLOAD_MARK_TTL=5m SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT=0 SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL=2s SUBROUTER_FABLE_CACHE_1H_OFF=1",

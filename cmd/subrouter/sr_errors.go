@@ -100,6 +100,9 @@ func (r srRunner) upstreamErrors(ctx context.Context, args []string) error {
 // errorsServer picks the server the way sr status does, and never starts a
 // local daemon only to read an empty error log.
 func (r srRunner) errorsServer(ctx context.Context) (srServerConfig, error) {
+	if server, shared := sharedServer(explicitServerTarget()); shared {
+		return server, nil
+	}
 	config, err := cloudModeConfig()
 	if err != nil {
 		return srServerConfig{}, err
