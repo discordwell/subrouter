@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/providers"
@@ -40,6 +42,7 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 		lives   string
 		then    string // another chat asks for another model there
 		by      string // and who is asked for it
+		most    string // the account that has much left, where a reading of the pages says that the others have not
 		refused bool   // the client gets the refusal
 	}{
 		{name: "a login of Codex, then a key", of: "codex", has: "l1 k2", door: "/responses", says: spent, asked: "l1/codex/responses k2/api/v1/responses", lives: "k2"},
@@ -54,6 +57,7 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 		{name: "the next one breaks off", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, next: "breaks off", asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k1"},
 		{name: "the client names its account", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, asks: "k1", asked: "k1/key/v1/chat/completions", lives: "k1", refused: true},
 		{name: "the chat has got another place", of: "qwen-token", has: "k1 k2 k3", door: "/qwen-token" + chat, says: spent, moved: true, asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k3"},
+		{name: "another chat of Kimi's begins where much is left", of: "kimi", has: "l1 l2 l3", most: "l3", door: "/kimi/v1/messages", asked: "l1/key/v1/messages", lives: "l1", then: "/kimi/v1/messages", by: "l3"},
 		{name: "two doors, and one count of chats", of: "qwen-token", has: "k1 k2", door: "/qwen-anthropic/v1/messages", asked: "k1/key/v1/messages", lives: "k1", then: "/qwen-token" + chat, by: "k2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -91,6 +95,17 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 					CodexUpstream: mustURL(t, at("/codex")), APIUpstream: mustURL(t, at("/api")),
 					ProviderUpstreams: providers.Set{"grok": mustURL(t, at("/key")), "grok-subscription": mustURL(t, at("/login")), "kimi": mustURL(t, at("/key")),
 						"qwen-token": mustURL(t, at("/key")), "qwen-anthropic": mustURL(t, at("/key"))},
+				}
+				if row.most != "" {
+					server.UsageScoreTTL = time.Hour
+					server.SchedulerRef.SetUpdatedAt(time.Time{}) // nobody has read them yet
+					server.ScoreAccounts = func(_ context.Context, all []accounts.Account) (scores []selectacct.Score, fresh int) {
+						for _, a := range all {
+							left := map[bool]float64{true: 0.9, false: 0.1}[a.ID == row.most]
+							scores = append(scores, selectacct.Score{AccountID: a.ID, Provider: a.Provider, Headroom: left, ShortHeadroom: left, Fresh: true})
+						}
+						return scores, len(scores)
+					}
 				}
 				for _, id := range has {
 					server.Accounts = append(server.Accounts, accounts.Account{ID: id, Provider: row.of, Token: id,
