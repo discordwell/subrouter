@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -395,6 +396,28 @@ func TestTheHistoryOfTurnsWithoutRoomIsBounded(t *testing.T) {
 	waitFor(t, "the full file to give way", func() bool { return size(path+".1") > codexCapacityHistoryMost && size(path) == 0 })
 	record.happened(CodexCapacityEvent{Outcome: capacityTryFailed})
 	waitFor(t, "a new file", func() bool { return size(path) > 0 && size(path) < 1000 })
+
+	// No turn waits for the disk. A pipe that nobody reads is one that does not answer.
+	if path += ".pipe"; exec.Command("mkfifo", path).Run() != nil {
+		t.Skip("no mkfifo here")
+	}
+	record, noted := Server{CodexCapacityEventsPath: path}.normalized().codexCapacity, make(chan bool)
+	go func() {
+		for range 3 {
+			record.happened(CodexCapacityEvent{Outcome: capacityTryFailed})
+		}
+		close(noted)
+	}()
+	select {
+	case <-noted:
+	case <-time.After(5 * time.Second):
+		t.Error("a turn waits until the history is written")
+	}
+	for lines := 0; lines < 3; {
+		if err := fsutil.ReadLines(path, func(CodexCapacityEvent) { lines++ }); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func readWebSocketUntilCloseOrTurn(t *testing.T, conn *websocket.Conn) (string, int) {

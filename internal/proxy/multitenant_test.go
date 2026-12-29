@@ -237,6 +237,33 @@ func TestEachTeamHasItsOwnPool(t *testing.T) {
 	}
 }
 
+// What a team's chat took waits a minute for the disk, and an update ends the server sooner than that.
+func TestWhatATeamsChatTookOutlastsAnUpdate(t *testing.T) {
+	h := newHosted(t)
+	id, key := h.team("ann")
+	writeTenantAPIKeyAccount(t, h.registry, id, "apikey:ann", "sk-ann")
+	server := func() *MultiTenant {
+		return &MultiTenant{Registry: h.registry, Base: Server{Upstream: mustParseURL(t, "https://provider.test"), Sessions: newSessionStore(t), MaxBodyBytes: 4096,
+			Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
+					Body: io.NopCloser(strings.NewReader(`{"id":"r","object":"response","status":"completed","model":"gpt-5.6-sol","output":[],"usage":{"input_tokens":1234,"output_tokens":5}}`))}, nil
+			})}}
+	}
+	before := server()
+	h.handler = before.Handler(before.Base.Handler())
+	if code, body := h.ask("POST", "/t/"+key+"/v1/responses", `{"model":"gpt-5.6-sol","input":[]}`, "X-Subrouter-Session", "a-chat"); code != http.StatusOK {
+		t.Fatalf("a turn: %d %s", code, body)
+	}
+	if err := before.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after := server()
+	h.handler = after.Handler(after.Base.Handler())
+	if code, body := h.ask("GET", "/t/"+key+"/_subrouter/sessions?session_id=a-chat", ""); code != http.StatusOK || !strings.Contains(body, `"input_tokens": 1234`) {
+		t.Errorf("after an update the chat took: %d %s", code, body)
+	}
+}
+
 // A key that opens nothing is refused, and its turn does not go to the operator's pool, also where there is no team yet and none any more.
 func TestMultiTenantRejectsUnknownKeys(t *testing.T) {
 	for _, teams := range []string{"none yet", "one", "the last one is deleted"} {
