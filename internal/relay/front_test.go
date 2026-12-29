@@ -203,6 +203,12 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 			w.box("b").says(refuses(ReasonDraining))
 			time.AfterFunc(61*minute, func() { w.box("b").says(nil) })
 		}, "b", 61 * minute, nil},
+		{"b has room a moment later", "here a b c", func(w *world) {
+			silent(w)
+			w.box("b").fills()
+			w.box("c").says(refuses(ReasonDraining)) // so that somebody is waited for
+			time.AfterFunc(61*minute, func() { w.box("b").says(nil) })
+		}, "b", 61 * minute, nil},
 		{"b reaches no provider", "here a b", func(w *world) { silent(w); w.box("b").says(again("dns")) }, "here", 62 * minute, nil},
 		{"this machine is offline then", "here a b", func(w *world) {
 			silent(w)
