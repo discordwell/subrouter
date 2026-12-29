@@ -171,7 +171,9 @@ func (r *AccountRef) apiKeyUpstream(provider accounts.Provider) string {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if at := door.Address(r.providerUpstreams, false); at != nil {
+	// Not door.Address, which knows a declared provider's too: nobody said that it
+	// has a page for a key, so a reading sends it none.
+	if at := r.providerUpstreams[door.Setting(false)]; at != nil {
 		return at.String()
 	}
 	return ""

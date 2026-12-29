@@ -376,3 +376,27 @@ func TestAProviderWithoutAnAddressIsAskedNothing(t *testing.T) {
 		}
 	}
 }
+
+// A provider that somebody declared is one address for turns. He said nothing of a page that opens for a good key, so his key
+// goes out with his turns alone.
+func TestAReadingSendsNoKeyToADeclaredProvider(t *testing.T) {
+	declaresNothing(t)
+	if err := providers.Declare([]providers.Declared{{Name: "mine", Address: "https://mine.test/v1"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	store := accounts.CodexStore{Dir: filepath.Join(dir, "codex", "accounts")}
+	if _, _, err := store.AddAPIKeyForProvider("work", "a-key", "mine"); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := OpenAccountRef(store, agentclaude.Store{Dir: filepath.Join(dir, "claude")}, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("a reading asked %s", r.URL)
+		return nil, http.ErrHandlerTimeout
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ref.UsageStatuses(t.Context()); len(got) != 1 || got[0].Provider != "mine" {
+		t.Errorf("the key's row is %+v", got)
+	}
+}
