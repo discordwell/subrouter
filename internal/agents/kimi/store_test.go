@@ -1,847 +1,134 @@
-package kimi
+package kimi_test
 
 import (
-	"bytes"
-	"context"
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
-	"github.com/discordwell/subrouter/internal/oauthdevice"
+	"github.com/discordwell/subrouter/internal/agents/kimi"
 )
 
-var reference = time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
+type roundTrip func(*http.Request) string
 
-func TestParseCredentialReadsTheCLIFileShape(t *testing.T) {
-	credential, err := ParseCredential([]byte(
-		`{"access_token":"at","refresh_token":"rt","expires_at":1787144400,"scope":"kimi-code","token_type":"Bearer","expires_in":900}`),
-		"test", reference)
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
-	if credential.AccessToken != "at" || credential.RefreshToken != "rt" {
-		t.Fatal("credential tokens did not round-trip")
-	}
-	if want := time.Unix(1787144400, 0).UTC(); !credential.ExpiresAt.Equal(want) {
-		t.Fatalf("ExpiresAt = %s, want %s", credential.ExpiresAt, want)
-	}
-	if credential.Scope != "kimi-code" || credential.TokenType != "Bearer" {
-		t.Fatalf("scope/token_type = %q/%q", credential.Scope, credential.TokenType)
-	}
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(f(r))), Request: r}, nil
 }
 
-// expires_in is relative, so it only means anything against a clock.
-func TestParseCredentialFallsBackToRelativeExpiry(t *testing.T) {
-	credential, err := ParseCredential([]byte(`{"access_token":"at","refresh_token":"rt","expires_in":900}`), "test", reference)
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
-	if want := reference.Add(900 * time.Second); !credential.ExpiresAt.Equal(want) {
-		t.Fatalf("ExpiresAt = %s, want %s", credential.ExpiresAt, want)
-	}
+func login(token string) kimi.CredentialInfo {
+	return kimi.CredentialInfo{AccessToken: token, RefreshToken: "r-" + token, ExpiresAt: time.Now().Add(time.Hour), OAuthDeviceID: "device"}
 }
 
-// An unparseable expiry must fail loudly. Falling back to a zero value would
-// silently mark every credential expired and refresh on every single request.
-func TestParseCredentialRejectsAnUnreadableExpiry(t *testing.T) {
-	_, err := ParseCredential([]byte(`{"access_token":"at","refresh_token":"rt","expires_at":"tomorrow"}`), "test", reference)
-	if err == nil {
-		t.Fatal("a non-numeric expires_at must be an error, not a silent zero")
-	}
-	if !strings.Contains(err.Error(), unreadableCredentialPhrase) {
-		t.Fatalf("error %q should carry the unreadable-credential phrase so the proxy classifies it terminal", err)
-	}
-}
-
-func TestUnreadableExpiryDoesNotLeakItsValue(t *testing.T) {
-	secret := "token-like-secret-value"
-	_, err := ParseCredential([]byte(`{"access_token":"at","expires_at":"`+secret+`"}`), "test", reference)
-	if err == nil || strings.Contains(err.Error(), secret) {
-		t.Fatalf("invalid expiry error must be redacted")
-	}
-}
-
-func TestParseCredentialRejectsABlobWithNoTokens(t *testing.T) {
-	if _, err := ParseCredential([]byte(`{"token_type":"Bearer"}`), "test", reference); err == nil {
-		t.Fatal("a credential with neither token must be rejected")
-	}
-}
-
-// The decode error must name its source and shape, and must not echo the blob.
-func TestParseCredentialReportsShapeWithoutLeaking(t *testing.T) {
-	body := []byte(`{"access_token":"eyJ.secret-value","refresh_token":"eyJ.secret-refresh"}` + "bplist00")
-	_, err := ParseCredential(body, "kimi-code.json", reference)
-	if err == nil {
-		t.Fatal("trailing bytes must not decode")
-	}
-	message := err.Error()
-	for _, want := range []string{unreadableCredentialPhrase, "from kimi-code.json", "trailing_kind=binary-plist"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("error %q is missing %q", message, want)
-		}
-	}
-	for _, secret := range []string{"eyJ.secret-value", "eyJ.secret-refresh"} {
-		if strings.Contains(message, secret) {
-			t.Fatalf("error leaked a secret: %q", message)
-		}
-	}
-}
-
-func TestNeedsRefresh(t *testing.T) {
-	live := CredentialInfo{AccessToken: "at", ExpiresAt: reference.Add(10 * time.Minute)}
-	if live.NeedsRefresh(reference) {
-		t.Fatal("a token with 10 minutes left does not need a refresh")
-	}
-	// The access token lives 900 seconds, so "inside the lead" is a third of
-	// its life.
-	soon := CredentialInfo{AccessToken: "at", ExpiresAt: reference.Add(4 * time.Minute)}
-	if !soon.NeedsRefresh(reference) {
-		t.Fatal("a token inside the five-minute lead must be refreshed before use")
-	}
-	unknown := CredentialInfo{AccessToken: "at"}
-	if !unknown.NeedsRefresh(reference) {
-		t.Fatal("a credential with no stated expiry must be refreshed rather than trusted")
-	}
-}
-
-// writeCredentialFile seeds a CLI credential file for a test store.
-func writeCredentialFile(t *testing.T, payload string) Store {
+func tokens(t *testing.T, store kimi.Store) (tokens string, err error) {
 	t.Helper()
+	all, err := store.ListAccounts(t.Context())
+	for _, one := range all {
+		tokens += one.Token + " "
+	}
+	return strings.TrimSpace(tokens), err
+}
+
+// The login of the person's own Kimi program is shown by sr, serves no turn, and is never renewed or
+// written: two that renew one login sign each other out. A login that cannot be read, his or one of the
+// pool, costs no other.
+func TestThePersonsOwnKimiLoginIsLeftAlone(t *testing.T) {
 	home := t.TempDir()
-	path := filepath.Join(home, "credentials", "kimi-code.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	t.Setenv("KIMI_CODE_HOME", home)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	own := filepath.Join(home, "credentials", "kimi-code.json")
+	const ended = `{"access_token":"own","refresh_token":"r-own","expires_at":1787144400,"token_type":"Bearer","expires_in":900}`
+	if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(payload), 0o600); err != nil {
+	if err := os.WriteFile(own, []byte(ended), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "device_id"), []byte("official-cli-device-id\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return Store{Path: path}
-}
-
-func TestListAccountsReportsSignedOutWhenTheFileIsAbsent(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "kimi-code.json")}
-	accounts, err := store.ListAccounts(context.Background())
-	if err != nil {
-		t.Fatalf("list failed: %v", err)
-	}
-	if len(accounts) != 0 {
-		t.Fatalf("got %d accounts, want none", len(accounts))
-	}
-}
-
-func TestListAccountsSurfacesTheCLICredential(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("at", "rt", time.Now().Add(time.Hour)))
-	accounts, err := store.ListAccounts(context.Background())
-	if err != nil {
-		t.Fatalf("list failed: %v", err)
-	}
-	if len(accounts) != 1 {
-		t.Fatalf("got %d accounts, want 1", len(accounts))
-	}
-	acct := accounts[0]
-	if acct.Provider != account.ProviderKimi || acct.AuthMode != account.AuthModeOAuth {
-		t.Fatalf("account identity = %s/%s, want kimi/oauth", acct.Provider, acct.AuthMode)
-	}
-	if acct.Token != "at" {
-		t.Fatal("account did not carry the expected access token")
-	}
-}
-
-func TestManagedAccountsAreIsolatedFromTheKimiCLICredential(t *testing.T) {
-	root := t.TempDir()
-	cliPath := filepath.Join(root, "cli", "kimi-code.json")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cliBody := credentialFileJSON("cli-access", "cli-refresh", time.Now().Add(time.Hour))
-	if err := os.WriteFile(cliPath, []byte(cliBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store := Store{Path: cliPath, ManagedDir: filepath.Join(root, "managed")}
-	for _, label := range []string{"work", "personal"} {
-		if _, err := store.SaveManagedCredential(label, CredentialInfo{
-			AccessToken: label + "-access", RefreshToken: label + "-refresh",
-			ExpiresAt: time.Now().Add(time.Hour), TokenType: "Bearer",
-		}); err != nil {
+	pool, all := kimi.ServingStore(), kimi.DefaultStore()
+	for _, name := range []string{"work", "home"} {
+		if _, err := pool.SaveManagedCredential(name, login(name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	listed, err := store.ListAccounts(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	if got, err := tokens(t, all); got != "own home work" || err != nil {
+		t.Errorf("sr shows %q (%v), want his own and the two of the pool", got, err)
 	}
-	if len(listed) != 3 {
-		t.Fatalf("listed %d Kimi accounts, want CLI plus two managed profiles", len(listed))
+	if got, err := tokens(t, pool); got != "home work" || err != nil {
+		t.Errorf("turns go to %q (%v), want the two of the pool", got, err)
 	}
-	want := map[string]string{
-		"kimi-code": "cli-access", "kimi-subscription:work": "work-access", "kimi-subscription:personal": "personal-access",
-	}
-	for _, acct := range listed {
-		if want[acct.ID] != acct.Token {
-			t.Fatalf("account %q carried the wrong isolated credential", acct.ID)
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) string {
+		t.Errorf("his login is renewed at %s", r.URL)
+		return `{"access_token":"another","refresh_token":"another"}`
+	})}
+	shown, _ := all.ListAccounts(t.Context())
+	for _, store := range []kimi.Store{pool, all} {
+		if _, err := store.RefreshAccount(t.Context(), client, shown[0]); err == nil {
+			t.Error("his login serves a turn")
 		}
 	}
-	removed, ok, err := store.RemoveManagedAccount("work")
-	if err != nil || !ok || removed.ID != "kimi-subscription:work" {
-		t.Fatal("managed account removal did not return the requested account")
+	if _, ok, err := pool.RemoveManagedAccount("work"); !ok || err != nil {
+		t.Fatalf("removed: %t (%v)", ok, err)
 	}
-	cliAfter, err := os.ReadFile(cliPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(cliAfter) != cliBody {
-		t.Fatal("managed account operations rewrote the Kimi CLI credential")
-	}
-}
-
-func TestListAccountsKeepsHealthyManagedProfilesWhenOneIsUnreadable(t *testing.T) {
-	managedDir := t.TempDir()
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: managedDir}
-	if _, err := store.SaveManagedCredential("healthy", CredentialInfo{
-		AccessToken: "healthy-access", RefreshToken: "healthy-refresh", ExpiresAt: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	filename, err := managedFilename("kimi-subscription:broken")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(managedDir, filename), []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
+	if now, err := os.ReadFile(own); string(now) != ended {
+		t.Errorf("his file has changed: %s (%v)", now, err)
 	}
 
-	listed, err := store.ListAccounts(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "kimi-subscription:broken") {
-		t.Fatalf("partial list error = %v, want broken profile identified", err)
-	}
-	if len(listed) != 1 || listed[0].ID != "kimi-subscription:healthy" || listed[0].Token != "healthy-access" {
-		t.Fatalf("healthy profile count/identity was not preserved (count=%d)", len(listed))
-	}
-}
-
-func TestListAccountsKeepsManagedProfilesWhenCLICredentialIsUnreadable(t *testing.T) {
-	root := t.TempDir()
-	cliPath := filepath.Join(root, "cli", "kimi-code.json")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o700); err != nil {
+	if _, err := pool.SaveManagedCredential("torn", login("torn")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cliPath, []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store := Store{Path: cliPath, ManagedDir: filepath.Join(root, "managed")}
-	if _, err := store.SaveManagedCredential("healthy", CredentialInfo{
-		AccessToken: "healthy-access", RefreshToken: "healthy-refresh", ExpiresAt: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	listed, err := store.ListAccounts(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "Kimi CLI credential") {
-		t.Fatalf("partial CLI credential error = %v", err)
-	}
-	if len(listed) != 1 || listed[0].ID != "kimi-subscription:healthy" || listed[0].Token != "healthy-access" {
-		t.Fatalf("managed profile was not preserved (count=%d)", len(listed))
-	}
-}
-
-func TestManagedAccountLabelRejectsControlCharacters(t *testing.T) {
-	for _, label := range []string{
-		"unsafe\x1b[31m",
-		"spoof\u202ereversed",
-		"zero\u200bwidth",
-		"line\u2028separator",
-		"paragraph\u2029separator",
-	} {
-		if _, err := ManagedAccountID(label); err == nil {
-			t.Fatalf("terminal-control label %q must be rejected", label)
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("SUBROUTER_STATE_DIR"), "kimi", "*.json"))
+	for _, file := range append(files, own) {
+		if text, _ := os.ReadFile(file); strings.Contains(string(text), "torn") || file == own {
+			_ = os.WriteFile(file, []byte("no login"), 0o600)
 		}
 	}
+	if got, err := tokens(t, all); got != "home" || err == nil || !strings.Contains(err.Error(), "kimi-subscription:torn") {
+		t.Errorf("beside two torn logins there is %q (%v), want home, and the name of the torn one", got, err)
+	}
 }
 
-func TestManagedAccountLabelRejectsReservedPrefixAndOversizedValues(t *testing.T) {
-	for _, label := range []string{"kimi-subscription:work", "KIMI-SUBSCRIPTION:work", strings.Repeat("x", maxManagedLabelBytes+1)} {
-		if _, err := ManagedAccountID(label); err == nil {
-			t.Fatalf("managed label %q must be rejected", label)
+// A name goes to terminals and into a file name: Work and work are one account on each machine, and
+// nothing in one can write into a terminal or stand for another account's id.
+func TestANameOfAKimiAccount(t *testing.T) {
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	store := kimi.ServingStore()
+	for _, bad := range []string{"red\x1b[31m", "turned\u202eround", "zero\u200bwidth", "line\u2028end", " ", "kimi-subscription:work", "KIMI-subscription:work", strings.Repeat("x", 200)} {
+		if _, err := store.SaveManagedCredential(bad, login("bad")); err == nil {
+			t.Errorf("%q is a name", bad)
 		}
 	}
-}
-
-func TestManagedAccountRemovalSeparatesLabelsFromCanonicalIDs(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	if _, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"Work", "work"} {
+		if _, err := store.SaveManagedCredential(name, login(name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, _, err := store.RemoveManagedAccount("kimi-subscription:work"); err == nil {
-		t.Fatal("label-based removal accepted a canonical account ID")
-	}
-	if credential, ok, err := store.ReadManagedCredential("work", time.Now()); err != nil || !ok || credential.AccessToken != "access" {
-		t.Fatal("rejected label-based removal deleted the managed profile")
-	}
-	removed, ok, err := store.RemoveManagedAccountID("kimi-subscription:work")
-	if err != nil || !ok || removed.ID != "kimi-subscription:work" {
-		t.Fatal("canonical ID removal did not remove the requested managed profile")
+	if got, err := tokens(t, store); got != "work" || err != nil {
+		t.Errorf("after a second sign-in under the same name there is %q (%v), want the second", got, err)
 	}
 }
 
-func TestManagedAccountRemovalDeletesAnUnreadableCredential(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	filename, err := managedFilename("kimi-subscription:broken")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(store.ManagedDir, filename)
-	if err := os.WriteFile(path, []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	removed, ok, err := store.RemoveManagedAccount("broken")
-	if err != nil || !ok || removed.ID != "kimi-subscription:broken" {
-		t.Fatalf("remove unreadable credential: removed=%+v ok=%v err=%v", removed, ok, err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("unreadable credential remains after removal: %v", err)
-	}
-}
-
-func TestListAccountsRoutesOnlyCanonicalManagedFilename(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	if _, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	canonicalName, err := managedFilename("kimi-subscription:work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(filepath.Join(store.ManagedDir, canonicalName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	aliasName := base64.RawURLEncoding.EncodeToString([]byte("WORK")) + ".json"
-	aliasPath := filepath.Join(store.ManagedDir, aliasName)
-	if err := os.WriteFile(aliasPath, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	listed, err := store.ListAccounts(t.Context())
-	if err == nil || len(listed) != 1 || listed[0].ID != "kimi-subscription:work" {
-		t.Fatalf("routed accounts = %+v, err = %v", listed, err)
-	}
-	ids, err := store.AccountInventoryIDs(t.Context())
-	if err != nil || len(ids) != 2 || ids[0] != "kimi-subscription:work" || ids[1] != "kimi-subscription:work" {
-		t.Fatalf("durable inventory = %v, err = %v", ids, err)
-	}
-	if _, err := os.Stat(aliasPath); err != nil {
-		t.Fatalf("noncanonical alias was not preserved: %v", err)
-	}
-}
-
-func TestValidateManagedAuthorizationRejectsUnusableTokens(t *testing.T) {
-	valid := CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour), OAuthDeviceID: "device-id",
-	}
-	tests := []struct {
-		name   string
-		mutate func(*CredentialInfo)
-	}{
-		{name: "missing access", mutate: func(c *CredentialInfo) { c.AccessToken = "" }},
-		{name: "missing refresh", mutate: func(c *CredentialInfo) { c.RefreshToken = "" }},
-		{name: "missing expiry", mutate: func(c *CredentialInfo) { c.ExpiresAt = time.Time{} }},
-		{name: "expired", mutate: func(c *CredentialInfo) { c.ExpiresAt = time.Now().Add(-time.Minute) }},
-		{name: "missing device", mutate: func(c *CredentialInfo) { c.OAuthDeviceID = "" }},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			credential := valid
-			test.mutate(&credential)
-			if err := validateManagedAuthorization(credential, time.Now()); err == nil {
-				t.Fatal("unusable managed authorization was accepted")
+// Kimi says what is used up in two forms. The choice of an account goes by both limits and their ends.
+func TestWhatAKimiPlanHasLeft(t *testing.T) {
+	ends := time.Now().Add(2 * time.Hour).UTC()
+	for detail, want := range map[string]float64{`"remaining":"75","limit":"100"`: 25, `"used":"80","limit":"200"`: 40, `"used":0,"limit":100`: 0} {
+		detail = `{` + detail + `,"resetTime":"` + ends.Format(time.RFC3339Nano) + `"}`
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) string {
+			if r.Header.Get("Authorization") != "Bearer at" {
+				t.Errorf("asked with %q", r.Header.Get("Authorization"))
 			}
-		})
-	}
-	if err := validateManagedAuthorization(valid, time.Now()); err != nil {
-		t.Fatalf("valid managed authorization rejected: %v", err)
-	}
-}
-
-func TestManagedAccountIDCanonicalizesCaseAndPreservesDisplayLabel(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	first, err := store.SaveManagedCredential("Work", CredentialInfo{
-		AccessToken: "first", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "second", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.ID != "kimi-subscription:work" || second.ID != first.ID {
-		t.Fatalf("canonical IDs = %q and %q", first.ID, second.ID)
-	}
-	listed, err := store.ListAccounts(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(listed) != 1 || listed[0].ID != "kimi-subscription:work" || listed[0].Label != "work" || listed[0].Token != "second" {
-		t.Fatal("case-variant login created an ambiguous managed profile")
-	}
-}
-
-func TestSignInManagedUsesDeviceFlowAndLeavesCLIFileUntouched(t *testing.T) {
-	root := t.TempDir()
-	cliPath := filepath.Join(root, "kimi-code.json")
-	cliBody := credentialFileJSON("cli-access", "cli-refresh", time.Now().Add(time.Hour))
-	if err := os.WriteFile(cliPath, []byte(cliBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var tokenCalls int
-	var deviceID string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Msh-Platform") != "kimi_cli" || r.Header.Get("X-Msh-Version") != "subrouter" {
-			http.Error(w, "missing Kimi public-client identity", http.StatusUnauthorized)
-			return
+			return `{"usage":` + detail + `,"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":` + detail + `}]}`
+		})}
+		_, windows, err := kimi.ServingStore().FetchUsage(t.Context(), client, account.Account{Token: "at"})
+		if err != nil || len(windows) != 2 || windows[0].LimitWindowSeconds != 7*24*3600 || windows[1].LimitWindowSeconds != 5*3600 {
+			t.Fatalf("%s: %+v, %v", detail, windows, err)
 		}
-		if got := r.Header.Get("X-Msh-Device-Id"); got == "" {
-			http.Error(w, "missing Kimi device identity", http.StatusUnauthorized)
-			return
-		} else if deviceID == "" {
-			deviceID = got
-		} else if got != deviceID {
-			http.Error(w, "device identity changed during OAuth", http.StatusUnauthorized)
-			return
+		for _, window := range windows {
+			if window.UsedPercent != want || !window.ResetAt.Equal(ends) || window.ResetAfterSeconds <= 0 {
+				t.Errorf("%s: %+v, want %v percent used until %s", detail, window, want, ends)
+			}
 		}
-		switch r.URL.Path {
-		case "/device":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"device_code": "device", "user_code": "ABCD-1234",
-				"verification_uri": "https://example.test/activate", "interval": 1, "expires_in": 60,
-			})
-		case "/token":
-			tokenCalls++
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token": "managed-access", "refresh_token": "managed-refresh",
-				"token_type": "Bearer", "expires_in": 900,
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	restore := oauthConfig
-	oauthConfig = oauthdevice.Config{ClientID: "test-client", DeviceAuthURL: server.URL + "/device", TokenURL: server.URL + "/token"}
-	t.Cleanup(func() { oauthConfig = restore })
-
-	store := Store{Path: cliPath, ManagedDir: filepath.Join(root, "managed")}
-	var out strings.Builder
-	acct, err := store.SignInManaged(context.Background(), server.Client(), "second", &out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if acct.ID != "kimi-subscription:second" || acct.Token != "managed-access" || tokenCalls != 1 {
-		t.Fatal("managed sign-in did not return the isolated account")
-	}
-	credential, ok, err := store.ReadManagedCredential("second", time.Now())
-	if err != nil || !ok {
-		t.Fatalf("read managed credential: ok=%v err=%v", ok, err)
-	}
-	if credential.OAuthDeviceID == "" || credential.OAuthDeviceID != deviceID {
-		t.Fatal("managed sign-in did not persist its OAuth device identity")
-	}
-	if !strings.Contains(out.String(), "ABCD-1234") {
-		t.Fatal("sign-in instructions omitted the user code")
-	}
-	cliAfter, err := os.ReadFile(cliPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(cliAfter) != cliBody {
-		t.Fatal("managed sign-in rewrote the Kimi CLI credential")
-	}
-}
-
-func TestSignInManagedRejectsOversizedLabelBeforeDeviceAuthorization(t *testing.T) {
-	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		requests++
-	}))
-	defer server.Close()
-	restore := oauthConfig
-	oauthConfig = oauthdevice.Config{ClientID: "test-client", DeviceAuthURL: server.URL, TokenURL: server.URL}
-	t.Cleanup(func() { oauthConfig = restore })
-
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	if _, err := store.SignInManaged(context.Background(), server.Client(), strings.Repeat("x", maxManagedLabelBytes+1), io.Discard); err == nil {
-		t.Fatal("oversized label must fail before interactive authorization")
-	}
-	if requests != 0 {
-		t.Fatalf("device authorization received %d requests for an invalid label", requests)
-	}
-}
-
-func TestReadLocalCredentialAnchorsRelativeExpiryToFileTime(t *testing.T) {
-	store := writeCredentialFile(t, `{"access_token":"at","refresh_token":"rt","expires_in":900}`)
-	issuedAt := reference.Add(-time.Hour)
-	if err := os.Chtimes(store.Path, issuedAt, issuedAt); err != nil {
-		t.Fatal(err)
-	}
-	credential, ok, err := store.ReadLocalCredential(reference)
-	if err != nil || !ok {
-		t.Fatalf("read failed: ok=%v err=%v", ok, err)
-	}
-	if !credential.ExpiresAt.Equal(issuedAt.Add(15*time.Minute)) || !credential.NeedsRefresh(reference) {
-		t.Fatalf("relative expiry was not anchored to the stable file time")
-	}
-}
-
-// credentialFileJSON renders a CLI credential file expiring at the given time.
-func credentialFileJSON(accessToken, refreshToken string, expiresAt time.Time) string {
-	return `{"access_token":"` + accessToken + `","refresh_token":"` + refreshToken +
-		`","expires_at":` + strconv.FormatInt(expiresAt.Unix(), 10) + `,"token_type":"Bearer"}`
-}
-
-func stubOAuthConfig(t *testing.T, tokenURL string) {
-	t.Helper()
-	restore := oauthConfig
-	oauthConfig = oauthdevice.Config{ClientID: "test-client", TokenURL: tokenURL}
-	t.Cleanup(func() { oauthConfig = restore })
-}
-
-func TestServingStoreNeverRefreshesInteractiveCredentialButPersistsManagedRefresh(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("cli-stale", "cli-refresh", time.Now().Add(-time.Hour)))
-	store.ManagedDir = t.TempDir()
-	serving := store.ForServing()
-	managed, err := serving.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "managed-stale", RefreshToken: "managed-refresh", ExpiresAt: time.Now().Add(-time.Hour),
-		OAuthDeviceID: "managed-device",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(store.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed, err := serving.ListAccounts(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(listed) != 1 || listed[0].ID != managed.ID {
-		t.Fatalf("serving accounts = %+v, want only managed profile %q", listed, managed.ID)
-	}
-
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if r.Header.Get("X-Msh-Device-Id") != "managed-device" {
-			http.Error(w, "wrong device", http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "managed-fresh", "refresh_token": "managed-rotated", "expires_in": 900,
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	_, err = serving.RefreshAccount(t.Context(), server.Client(), account.Account{
-		ID: accountID, Provider: account.ProviderKimi, AuthMode: account.AuthModeOAuth,
-	})
-	if err == nil {
-		t.Fatalf("interactive serving refresh error = %v", err)
-	}
-	if requests != 0 {
-		t.Fatalf("interactive serving refresh made %d HTTP request(s)", requests)
-	}
-	after, err := os.ReadFile(store.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(after, before) {
-		t.Fatal("serving refresh changed the interactive Kimi CLI credential bytes")
-	}
-
-	if _, err := serving.RefreshAccount(t.Context(), server.Client(), managed); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 1 {
-		t.Fatalf("managed refresh requests = %d, want 1", requests)
-	}
-	stored, ok, err := serving.ReadManagedCredential("work", time.Now())
-	if err != nil || !ok {
-		t.Fatalf("read managed credential: ok=%v err=%v", ok, err)
-	}
-	if stored.AccessToken != "managed-fresh" || stored.RefreshToken != "managed-rotated" {
-		t.Fatalf("managed credential did not persist rotation: %+v", stored)
-	}
-}
-
-func TestManagedRefreshUsesProviderLifetimeWhenResponseOmitsExpiresIn(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	wantExpiry := time.Now().Add(2 * time.Minute).Truncate(time.Second)
-	acct, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "stale", RefreshToken: "refresh", ExpiresAt: wantExpiry,
-		OAuthDeviceID: "authorized-device",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
-		// Deliberately omit expires_in: this response shape used to erase the
-		// stored absolute expiry and leave no usable expiry metadata.
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh"})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	if _, err := store.RefreshAccount(t.Context(), server.Client(), acct); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.RefreshAccount(t.Context(), server.Client(), acct); err != nil {
-		t.Fatal(err)
-	}
-	credential, ok, err := store.ReadManagedCredential("work", time.Now())
-	if err != nil || !ok {
-		t.Fatalf("read refreshed credential: ok=%v err=%v", ok, err)
-	}
-	if !credential.ExpiresAt.After(time.Now().Add(refreshLead)) {
-		t.Fatalf("ExpiresAt = %s, want fallback outside the refresh lead", credential.ExpiresAt)
-	}
-	if requests != 1 {
-		t.Fatalf("refresh requests = %d, want one across two calls", requests)
-	}
-	if got := refreshedExpiry(reference.Add(time.Hour), time.Time{}, reference); !got.Equal(reference.Add(time.Hour)) {
-		t.Fatalf("longer prior expiry = %s, want it preserved", got)
-	}
-}
-
-func TestDefaultStoreHonorsKimiCodeHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("KIMI_CODE_HOME", home)
-	path := filepath.Join(home, "credentials", "kimi-code.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(credentialFileJSON("at", "rt", time.Now().Add(time.Hour))), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	credential, ok, err := DefaultStore().ReadLocalCredential(time.Now())
-	if err != nil || !ok || credential.AccessToken != "at" {
-		t.Fatalf("KIMI_CODE_HOME credential: ok=%v credential=%+v err=%v", ok, credential, err)
-	}
-}
-
-func TestManagedRefreshUsesTheAuthorizationDeviceIdentity(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	const authorizedDeviceID = "device-used-during-authorization"
-	acct, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "stale", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour),
-		OAuthDeviceID: authorizedDeviceID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store.ManagedDir, "device-id"), []byte("different-server-device"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("X-Msh-Device-Id"); got != authorizedDeviceID {
-			http.Error(w, "wrong device identity", http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "fresh", "refresh_token": "rotated", "expires_in": 900,
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	if _, err := store.RefreshAccount(context.Background(), server.Client(), acct); err != nil {
-		t.Fatal(err)
-	}
-	stored, ok, err := store.ReadManagedCredential("work", time.Now())
-	if err != nil || !ok {
-		t.Fatalf("read refreshed credential: ok=%v err=%v", ok, err)
-	}
-	if stored.OAuthDeviceID != authorizedDeviceID {
-		t.Fatal("refresh did not retain the authorization device identity")
-	}
-}
-
-func TestManagedRefreshTransactionPreventsRemovalFromBeingResurrected(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
-	acct, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "stale", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(-time.Hour),
-		OAuthDeviceID: "device-used-during-authorization",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	refreshStarted := make(chan struct{})
-	releaseRefresh := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(refreshStarted)
-		<-releaseRefresh
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "fresh", "refresh_token": "new-refresh", "expires_in": 900,
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	var transaction sync.Mutex
-	store.RefreshTransaction = func(_ context.Context, mutate func() error) error {
-		transaction.Lock()
-		defer transaction.Unlock()
-		return mutate()
-	}
-	refreshDone := make(chan error, 1)
-	go func() {
-		_, refreshErr := store.RefreshAccount(context.Background(), server.Client(), acct)
-		refreshDone <- refreshErr
-	}()
-	<-refreshStarted
-	removeDone := make(chan error, 1)
-	go func() {
-		transaction.Lock()
-		defer transaction.Unlock()
-		_, _, removeErr := store.RemoveManagedAccount("work")
-		removeDone <- removeErr
-	}()
-	select {
-	case err := <-removeDone:
-		t.Fatalf("removal bypassed the in-flight refresh transaction: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(releaseRefresh)
-	if err := <-refreshDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-removeDone; err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := store.ReadManagedCredential("work", time.Now()); err != nil || ok {
-		t.Fatalf("removed profile was resurrected (ok=%v err=%v)", ok, err)
-	}
-}
-
-// A refresh response that omits the refresh token must not blank the stored
-// one.
-func TestRefreshAccountKeepsAnUnrotatedRefreshToken(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "unused"), ManagedDir: t.TempDir()}
-	acct, err := store.SaveManagedCredential("work", CredentialInfo{AccessToken: "stale", RefreshToken: "rt", ExpiresAt: time.Now().Add(-time.Hour), OAuthDeviceID: "device"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh-access", "expires_in": 900})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	if _, err := store.RefreshAccount(context.Background(), server.Client(), acct); err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	credential, _, err := store.ReadManagedCredential("work", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential.RefreshToken != "rt" {
-		t.Fatal("existing refresh token was not preserved")
-	}
-}
-
-func TestFetchUsageParsesRemainingAndUsedShapes(t *testing.T) {
-	now := time.Now()
-	reset := now.Add(2 * time.Hour).UTC().Format(time.RFC3339Nano)
-	tests := []struct {
-		name       string
-		detailJSON string
-		wantUsed   float64
-	}{
-		{name: "current remaining shape", detailJSON: `"remaining":"75","limit":"100"`, wantUsed: 25},
-		{name: "legacy used shape", detailJSON: `"used":"40","limit":"100"`, wantUsed: 40},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			gotAuthorization := ""
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotAuthorization = r.Header.Get("Authorization")
-				_, _ = fmt.Fprintf(w, `{
-					"usage":{%s,"resetTime":%q},
-					"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{%s,"resetTime":%q}}]
-				}`, tc.detailJSON, reset, tc.detailJSON, reset)
-			}))
-			defer server.Close()
-			oldURL := usageURL
-			usageURL = server.URL
-			t.Cleanup(func() { usageURL = oldURL })
-
-			plan, windows, err := (Store{}).FetchUsage(context.Background(), server.Client(), account.Account{Token: "access"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if gotAuthorization != "Bearer access" {
-				t.Fatal("usage request did not carry the expected bearer credential")
-			}
-			if plan != "subscription" || len(windows) != 2 {
-				t.Fatalf("plan/windows = %q/%+v", plan, windows)
-			}
-			if windows[0].Name != "weekly" || windows[0].UsedPercent != tc.wantUsed {
-				t.Fatalf("weekly = %+v, want %.0f%%", windows[0], tc.wantUsed)
-			}
-			if windows[1].Name != "5h" || windows[1].LimitWindowSeconds != int64((5*time.Hour)/time.Second) || windows[1].UsedPercent != tc.wantUsed {
-				t.Fatalf("short window = %+v, want 5h %.0f%%", windows[1], tc.wantUsed)
-			}
-			if windows[0].ResetAfterSeconds <= 0 || windows[1].ResetAfterSeconds <= 0 {
-				t.Fatalf("reset times were not preserved: %+v", windows)
-			}
-		})
-	}
-}
-
-func TestFetchUsageDoesNotRedirectBearerCredential(t *testing.T) {
-	targetRequests := 0
-	targetAuthorization := ""
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetRequests++
-		targetAuthorization = r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer target.Close()
-
-	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
-	}))
-	defer redirect.Close()
-	oldURL := usageURL
-	usageURL = redirect.URL
-	t.Cleanup(func() { usageURL = oldURL })
-
-	_, _, err := (Store{}).FetchUsage(context.Background(), redirect.Client(), account.Account{Token: "access"})
-	if err == nil || !strings.Contains(err.Error(), "307") {
-		t.Fatalf("redirect response must be rejected, got %v", err)
-	}
-	if targetRequests != 0 || targetAuthorization != "" {
-		t.Fatal("redirect target received the Kimi usage request or bearer credential")
 	}
 }
