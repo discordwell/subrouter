@@ -34,58 +34,133 @@ type Rule struct {
 	ahead map[accounts.Provider]float64
 }
 
-// A Load is how many sessions a Claude account takes. The simulator's own accounts take as
-// many as the budget has them. The daemon's take the usual number, which its gate allows,
-// also on the last day (internal/proxy's mostSessions), and it takes each to go on for
-// chatHours.
+// A Load is how many sessions a Claude account takes. Without a Gate the simulator's own
+// accounts take as many as the budget has them.
 type Load struct {
-	// Gated is whether the gate holds.
-	Gated bool
-	// LastDay is the most on the last day before a loss, as long as those would spend no
-	// more than what is left in two hours. Zero is the usual number.
-	LastDay float64
-	// Quiet takes as many, up to LastDay, as spend what is left so many hours before the
-	// loss as a day can lack of the usual work of all, with the meaning of Rule.Quiet.
-	Quiet float64
-
-	hour    int
-	missing float64
+	// Gate is the most that the daemon lets an account of the standard plan take: its turns
+	// at once and one (internal/proxy's mostSessions).
+	Gate float64
+	// Hours is how long each session is taken to go on, zero for as long as they are
+	// measured to, and Times how many times what is measured counts, once when it is zero.
+	Hours, Times float64
+	// Lull has an account take on its last day no more than spend what it has left by the
+	// time the work may fail: so many hours before its loss as a day of the past month
+	// lacked of its usual work until then, on the day at this share of all. The usual
+	// number is always taken.
+	Lull float64
+	// Group has the accounts that end within a day take what spends the budget of them all,
+	// counted as with Lull, on whichever of them it runs, and nothing past that.
+	Group bool
+	// Even has a session go to the one of them that has the fewest for what it has left and
+	// for how long, in place of the one that ends first.
+	Even bool
 }
 
-// ends is how long the sessions on an account are taken to go on at the least when it is
-// filled up, as internal/budget has it.
-const ends = 2.0
+// loads is a Load at work.
+type loads struct {
+	Load
+	group   map[string]ending
+	most    float64 // sessions on the whole group
+	hour    int
+	missing []float64 // by the length of the time until the loss, in hours
+}
+
+// ending is an account that loses its budget within a day.
+type ending struct {
+	// needs is how many sessions spend what it has left before the work may fail.
+	needs float64
+}
+
+// observe finds the accounts that end within a day, and how many sessions spend what
+// they have.
+func (l *loads) observe(b *Budget, p *Pool) {
+	if l == nil || l.Gate == 0 {
+		return
+	}
+	type member struct {
+		id                string
+		until, left, burn float64
+	}
+	var ends []member
+	for _, a := range p.Accounts {
+		if a.Provider != claude || a.Down {
+			continue
+		}
+		holds := b.account(p, a)
+		w, lost := holds.Meters[0], holds.Loss("", p.Now)
+		until, left := lost.At.Sub(p.Now).Hours(), lost.Share*w.Size-holds.Kept
+		if !lost.At.IsZero() && until > 0 && until <= wholeDay && left > 0.01 && holds.Burn > 0 {
+			ends = append(ends, member{a.ID, until, left, holds.Burn})
+		}
+	}
+	slices.SortStableFunc(ends, func(x, y member) int { return cmp.Compare(x.until, y.until) })
+	l.group, l.most = map[string]ending{}, 0
+	left := 0.0
+	for _, m := range ends {
+		in := max(1, m.until-l.lacks(p, m.until))
+		l.group[m.id] = ending{m.left / (m.burn * in)}
+		left += m.left / m.burn
+		l.most = max(l.most, left/in)
+	}
+}
 
 // put sets what the account says of its sessions, by which budget.Account.Most takes the
 // number wanted.
-func (l *Load) put(a *budget.Account, p *Pool) {
-	if l == nil || !l.Gated {
+func (l *loads) put(a *budget.Account, p *Pool) {
+	if l == nil || l.Gate == 0 {
 		return
 	}
-	const chatHours = 12
-	w := a.Meters[0]
-	a.Hours, a.Cap = chatHours, max(1, int(math.Ceil(budget.UsualSessions*w.Size)))
-	lost := a.Loss("", p.Now)
-	until := lost.At.Sub(p.Now).Hours()
-	left := w.Left - a.Kept
-	if l.LastDay == 0 || lost.At.IsZero() || until <= 0 || until > wholeDay || left <= 0 || a.Burn <= 0 {
-		return
+	size := a.Meters[0].Size
+	a.Hours = cmp.Or(l.Hours, a.Hours*cmp.Or(l.Times, 1))
+	limit := l.Gate * size
+	if end, ok := l.group[a.ID]; ok {
+		switch {
+		case l.Lull > 0 && !l.Group:
+			limit = min(limit, max(budget.UsualSessions*size, end.needs))
+		case l.Group:
+			on := 0
+			for _, other := range p.Accounts {
+				if _, ok := l.group[other.ID]; ok {
+					on += other.Live
+				}
+			}
+			if float64(on) >= l.most {
+				limit = float64(a.Sessions)
+			}
+		}
 	}
-	in := ends
-	if l.Quiet > 0 {
-		in = max(ends, until-l.quiet(p))
-	}
-	if most := min(l.LastDay*w.Size, left/(a.Burn*in)); most > float64(a.Cap) {
-		a.Hours, a.Cap = left/(a.Burn*most), int(math.Ceil(most))
-	}
+	a.Cap = max(1, int(math.Ceil(limit)))
 }
 
-func (l *Load) quiet(p *Pool) float64 {
-	here, there := p.Came[workOf(home, claude)], p.Came[workOf(elsewhere, claude)]
-	if l.hour != len(here) {
-		l.hour, l.missing = len(here), missing(together(here, there), l.Quiet)
+// compare orders two offers as the router does, but for an even load on what ends.
+func (l *loads) compare(x, y budget.Offer, now time.Time) int {
+	if l != nil && l.Even && x.Standing == budget.Open && y.Standing == budget.Open {
+		a, inA := l.group[x.ID]
+		b, inB := l.group[y.ID]
+		switch {
+		case inA && inB:
+			return cmp.Compare(float64(x.Sessions+1)/a.needs, float64(y.Sessions+1)/b.needs)
+		case inA:
+			return -1
+		case inB:
+			return 1
+		}
 	}
-	return l.missing
+	return budget.Compare(x, y, now)
+}
+
+// lacks is how many hours of usual work can be missing in that many hours.
+func (l *loads) lacks(p *Pool, hours float64) float64 {
+	here, there := p.Came[workOf(home, claude)], p.Came[workOf(elsewhere, claude)]
+	if l.missing == nil || len(here) >= l.hour+6 {
+		l.hour, l.missing = len(here), make([]float64, wholeDay+1)
+		all := together(here, there)
+		for n := 1; n <= wholeDay; n++ {
+			l.missing[n] = missing(all, cmp.Or(l.Lull, 0.95), n)
+		}
+	}
+	n := int(math.Ceil(hours))
+	return l.missing[n] * hours / float64(n)
 }
 
 func together(here, there []float64) []float64 {
@@ -140,7 +215,7 @@ func (r *Rule) headStart(provider accounts.Provider, p *Pool) time.Duration {
 	}
 	hours, known := r.ahead[provider]
 	if !known {
-		hours = max(0, missing(here, r.Quiet)-missing(together(here, there), r.Quiet))
+		hours = max(0, missing(here, r.Quiet, wholeDay)-missing(together(here, there), r.Quiet, wholeDay))
 		if len(here) <= 7*wholeDay && r.First {
 			hours = wholeDay
 		}
@@ -149,42 +224,43 @@ func (r *Rule) headStart(provider accounts.Provider, p *Pool) time.Duration {
 	return time.Duration(hours * float64(time.Hour))
 }
 
-// missing is how many hours of usual work a day can lack, by the full hours of the last
-// month, on the day at that share of all. A busy hour does not make up for a quiet one.
-func missing(hourly []float64, at float64) float64 {
+// missing is how many of so many hours of usual work can fail to come, by the full hours
+// of the last month, in the stretch of that length at that share of all. A busy hour does
+// not make up for a quiet one.
+func missing(hourly []float64, at float64, length int) float64 {
 	hourly = hourly[:max(0, len(hourly)-1)]
 	hourly = hourly[max(0, len(hourly)-30*wholeDay):]
 	if len(hourly) < 7*wholeDay {
-		return wholeDay
+		return float64(length)
 	}
-	days := func(of func(float64) float64) []float64 {
+	stretches := func(length int, of func(float64) float64) []float64 {
 		var out []float64
 		sum := 0.0
 		for i, v := range hourly {
 			sum += of(v)
-			if i >= wholeDay {
-				sum -= of(hourly[i-wholeDay])
+			if i >= length {
+				sum -= of(hourly[i-length])
 			}
-			if i >= wholeDay-1 {
+			if i >= length-1 {
 				out = append(out, sum)
 			}
 		}
 		slices.Sort(out)
 		return out
 	}
-	sums := days(func(v float64) float64 { return v })
-	pace := sums[len(sums)/2] / wholeDay
+	days := stretches(wholeDay, func(v float64) float64 { return v })
+	pace := days[len(days)/2] / wholeDay
 	if pace <= 0 {
-		return wholeDay
+		return float64(length)
 	}
-	came := days(func(v float64) float64 { return min(v, pace) / pace })
-	return wholeDay - came[min(len(came)-1, int(math.Round((1-at)*float64(len(came)))))]
+	came := stretches(length, func(v float64) float64 { return min(v, pace) / pace })
+	return float64(length) - came[min(len(came)-1, int(math.Round((1-at)*float64(len(came)))))]
 }
 
 // NewTodayBy is the router as it runs, but for how home counts its own accounts.
 func NewTodayBy(rule Rule) *Today {
 	t := NewToday()
-	t.rule, t.budget.load = &rule, &rule.Load
+	t.rule, t.budget.load = &rule, &loads{Load: rule.Load}
 	return t
 }
 

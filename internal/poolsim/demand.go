@@ -68,6 +68,14 @@ const (
 	maxLength    = 12 * time.Hour
 )
 
+// Lengths is how long sessions run: the one in the middle, how widely the logarithms
+// spread, and the most.
+type Lengths struct {
+	Median time.Duration
+	Spread float64
+	Most   time.Duration
+}
+
 // fanOut is how many conversations a fanned-out session keeps on one account:
 // a lead and its subagents.
 const fanOut = 20
@@ -75,21 +83,21 @@ const fanOut = 20
 // sessions draws the work a curve asks for: as each hour's demand falls due,
 // sessions start until they cover it. The same curve and seed always draw the
 // same sessions. A share of the demand comes fanned out. A session spends rate an
-// hour on average, and runs longer times as long as usual.
-func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate, longer float64) []Session {
+// hour on average.
+func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate float64, lengths Lengths) []Session {
 	if fanned > 0 {
 		alone := c.scaled(func(string, int) float64 { return 1 - fanned })
 		wide := c.scaled(func(string, int) float64 { return fanned / fanOut })
-		out := alone.sessions(start, ticks, seed, 0, rate, longer)
-		for _, s := range wide.sessions(start, ticks, seed+1, 0, rate, longer) {
+		out := alone.sessions(start, ticks, seed, 0, rate, lengths)
+		for _, s := range wide.sessions(start, ticks, seed+1, 0, rate, lengths) {
 			s.Rate, s.Width = s.Rate*fanOut, fanOut
 			out = append(out, s)
 		}
 		slices.SortStableFunc(out, func(a, b Session) int { return a.Start.Compare(b.Start) })
 		return out
 	}
-	if longer == 0 {
-		longer = 1
+	if lengths == (Lengths{}) {
+		lengths = Lengths{medianLength, lengthSpread, maxLength}
 	}
 	var out []Session
 	for i, model := range []string{Fable, Opus, Codex} {
@@ -103,8 +111,8 @@ func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate, l
 			for due > 0 {
 				s := Session{Model: model, Width: 1, Start: start.Add(time.Duration(tick) * step),
 					Rate:   rate * math.Exp(rateSpread*draw.NormFloat64()-rateSpread*rateSpread/2),
-					Length: time.Duration(longer * float64(medianLength) * math.Exp(lengthSpread*draw.NormFloat64()))}
-				s.Length = max(step, min(s.Length, time.Duration(longer*float64(maxLength))).Round(step))
+					Length: time.Duration(float64(lengths.Median) * math.Exp(lengths.Spread*draw.NormFloat64()))}
+				s.Length = max(step, min(s.Length, lengths.Most).Round(step))
 				due -= s.Rate * s.Length.Hours()
 				out = append(out, s)
 			}

@@ -36,8 +36,8 @@ type Scenario struct {
 	// Burns are what sessions spend an hour, on average, each kind taking an
 	// equal share of the demand. Empty is meanRate.
 	Burns []float64
-	// Longer is how many times as long as usual each session runs, once when it is zero.
-	Longer float64
+	// Lengths is how long sessions run, as subagents did on 2026-12-23 when it is zero.
+	Lengths Lengths
 	// past is each account's hourly readings before the start, the last one at
 	// the start.
 	past []past
@@ -70,12 +70,12 @@ func (sc Scenario) sessions() []Session {
 		return out
 	}
 	if len(sc.Burns) == 0 {
-		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned, meanRate, sc.Longer)
+		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned, meanRate, sc.Lengths)
 	}
 	share := sc.Demand.scaled(func(string, int) float64 { return 1 / float64(len(sc.Burns)) })
 	var out []Session
 	for i, rate := range sc.Burns {
-		out = append(out, share.sessions(sc.Start, sc.ticks(), sc.Seed+uint64(i)<<32, sc.Fanned, rate, sc.Longer)...)
+		out = append(out, share.sessions(sc.Start, sc.ticks(), sc.Seed+uint64(i)<<32, sc.Fanned, rate, sc.Lengths)...)
 	}
 	slices.SortStableFunc(out, func(a, b Session) int { return a.Start.Compare(b.Start) })
 	return out

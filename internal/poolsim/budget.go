@@ -40,7 +40,7 @@ type Budget struct {
 	burns  map[string]proxy.UsageBurn
 	burned time.Time
 	// load is how many sessions an account takes, nil for as many as the budget has it.
-	load *Load
+	load *loads
 }
 
 // NewBudget returns the model with nothing learned.
@@ -66,7 +66,7 @@ func (b *Budget) Forget() {
 // anyway, the reading shows nothing.
 func (b *Budget) Observe(p *Pool) {
 	b.now = p.Now
-	if b.load == nil || !b.load.Gated || p.Now.Sub(b.burned) >= 30*time.Minute { // the long tables have no time for more
+	if b.load == nil || b.load.Gate == 0 || p.Now.Sub(b.burned) >= 30*time.Minute { // the long tables have no time for more
 		b.burned, b.burns = p.Now, map[string]proxy.UsageBurn{}
 	}
 	var scores []selectacct.Score
@@ -76,7 +76,7 @@ func (b *Budget) Observe(p *Pool) {
 	}
 	b.scarce = b.scarcity(p)
 	b.meter.Observe(selectacct.NewScheduler(scores), live(p), p.Now)
-	defer b.choose(p)
+	defer func() { b.choose(p); b.load.observe(b, p) }()
 	for _, a := range p.Accounts {
 		was, ok := b.claimed[a.ID]
 		if !ok || !a.At.Equal(p.Now) {

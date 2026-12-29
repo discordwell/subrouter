@@ -152,7 +152,7 @@ func (t *Today) Place(p *Pool, model string) string {
 			if verdict := own.NewSessionVerdict(provider, a.ID, p.Now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
 				continue
 			}
-			if budget.Compare(offer, best, p.Now) < 0 {
+			if t.budget.load.compare(offer, best, p.Now) < 0 {
 				best = offer
 			}
 		}
