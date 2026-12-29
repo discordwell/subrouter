@@ -217,7 +217,7 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	service, noService := thisService()
 	installed := noService == nil && service.installed()
 	switch {
-	case answers && (s.o.noBackground || installed && service.describe() == serversService().describe()):
+	case answers && (s.o.noBackground || installed && asServer(service) != nil):
 		return nil // whoever keeps it running
 	case ours && (!installed || isAsInstalled(service)):
 		return nil

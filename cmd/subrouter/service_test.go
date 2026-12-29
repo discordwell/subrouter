@@ -112,7 +112,7 @@ func TestAnInstallKeepsWhatWasAddedByHand(t *testing.T) {
 	putFile(t, mac.plist(), `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/x/subrouter</string><string>serve</string><string>`+
 		strings.ReplaceAll(words, " ", "</string><string>")+`</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/x</string><key>CODEX_HOME</key><string>/a &amp; b</string>`+
 		`<key>SUBROUTER_REMOTE_POOL_TOKEN_NOTE</key><string>s3cret</string><key>SUBROUTER_IDENTITY_ACCOUNT</key><string>me</string></dict></dict></plist>`)
-	person := &systemd{home: t.TempDir(), runner: &recordingRunner{}}
+	person := &systemd{name: defaultSystemdServiceName, home: t.TempDir(), runner: &recordingRunner{}}
 	putFile(t, person.unit(), "[Service]\nEnvironment=\"SUBROUTER_IDENTITY_ACCOUNT=me\"\nExecStart=\"/x y/subrouter\" serve "+words+" --sr-switch-interval 0\n")
 	for name, s := range map[string]service{"a Mac": mac, "a person's Linux": person} {
 		body := bodyOf(t, s)
@@ -253,8 +253,8 @@ func TestAnInstallLeavesAnotherToolsNamesAlone(t *testing.T) {
 // tailnet reaches once became one that everybody reaches. An address for others needs an administrator's token first.
 func TestAServersInstallKeepsWhatItWasTold(t *testing.T) {
 	useTempSystemdEtc(t)
-	putFile(t, systemdDefaultPath(), "SUBROUTER_ADDR=127.0.0.1:4000\nSUBROUTER_SESSIONS=/srv/s.json\nSUBROUTER_SR_SWITCH_INTERVAL=0\nSUBROUTER_EXTRA_ARGS=\"--public-addr 0.0.0.0:31416 --x a\\\\b\"\n\n# by hand\nCODEX_HOME=/srv/codex\nA_TOKEN=\"s3 \\\"cret\"\n")
-	if err := os.Chmod(systemdDefaultPath(), 0o640); err != nil {
+	putFile(t, systemdDefaultPath(defaultSystemdServiceName), "SUBROUTER_ADDR=127.0.0.1:4000\nSUBROUTER_SESSIONS=/srv/s.json\nSUBROUTER_SR_SWITCH_INTERVAL=0\nSUBROUTER_EXTRA_ARGS=\"--public-addr 0.0.0.0:31416 --x a\\\\b\"\n\n# by hand\nCODEX_HOME=/srv/codex\nA_TOKEN=\"s3 \\\"cret\"\n")
+	if err := os.Chmod(systemdDefaultPath(defaultSystemdServiceName), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	s, _, err := parseInstallSystemd(nil)
@@ -307,10 +307,10 @@ func TestAServersInstallKeepsWhatItWasTold(t *testing.T) {
 func TestAServersSocketGoesWithItsService(t *testing.T) {
 	useTempSystemdEtc(t)
 	runner := &recordingRunner{}
-	server := serversService()
+	server := serversService(defaultSystemdServiceName)
 	server.runner = runner
 	for _, kind := range []string{"service", "socket"} {
-		putFile(t, serverUnitPath(kind), "[Unit]\n")
+		putFile(t, serverUnitPath(defaultSystemdServiceName, kind), "[Unit]\n")
 	}
 	asked := func(does func() error, want ...string) {
 		t.Helper()
@@ -324,7 +324,7 @@ func TestAServersSocketGoesWithItsService(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(systemdEtcDir, "systemd", "system", "*")); len(left) > 0 {
 		t.Errorf("left: %v", left)
 	}
-	person := &systemd{home: t.TempDir(), runner: runner}
+	person := &systemd{name: defaultSystemdServiceName, home: t.TempDir(), runner: runner}
 	asked(person.stop, "systemctl --user stop subrouter")
 	if words := strings.Join(server.logs(t.Context()).Args, " "); strings.Contains(words, "--user") { // whose journal it is
 		t.Errorf("the log of a server is asked for by %s", words)
@@ -336,8 +336,8 @@ func TestAPersonsServiceIsNotPutBesideAServers(t *testing.T) {
 		t.Skip("systemd")
 	}
 	useTempSystemdEtc(t)
-	putFile(t, serverUnitPath("socket"), "[Socket]\n")
-	person := &systemd{home: t.TempDir(), runner: &recordingRunner{}}
+	putFile(t, serverUnitPath(defaultSystemdServiceName, "socket"), "[Socket]\n")
+	person := &systemd{name: defaultSystemdServiceName, home: t.TempDir(), runner: &recordingRunner{}}
 	if err := person.refusal(); err == nil || !strings.Contains(err.Error(), "systemctl disable --now") {
 		t.Errorf("two daemons at one address: %v", err)
 	}
@@ -355,7 +355,7 @@ func TestAUnitsWordsAreReadAsTheyWereWritten(t *testing.T) {
 	}
 	cloud := `/home/Alice % "Ops"/team's cloud.json`
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloud)
-	person := &systemd{home: words[0][len("HOME="):], runner: &recordingRunner{}}
+	person := &systemd{name: defaultSystemdServiceName, home: words[0][len("HOME="):], runner: &recordingRunner{}}
 	_, start, _ := strings.Cut(bodyOf(t, person), "\nExecStart=")
 	start, _, _ = strings.Cut(start, "\n")
 	if got := systemdWords(start); got[0] != person.program() || !slices.Contains(got, cloud) {

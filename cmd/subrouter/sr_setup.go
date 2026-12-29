@@ -27,36 +27,67 @@ import (
 func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 	flags := optionsOf("cleanup")
 	var yes, purge bool
+	var name string
 	flags.BoolVar(&yes, "yes", false, "")
 	flags.BoolVar(&purge, "purge", false, "")
+	flags.StringVar(&name, "service", "", "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
+	}
+	if name != "" {
+		server, err := serverNamed(name)
+		if err != nil {
+			return err
+		}
+		return runCleanupWith(server, true, store, yes, purge, out)
 	}
 	controller, err := thisService()
 	if err != nil { // no service manager here, and so no service
 		controller = nil
 	}
-	return runCleanupWith(controller, store, yes, purge, out)
+	return runCleanupWith(controller, false, store, yes, purge, out)
 }
 
 // runCleanupWith is runCleanup with an injected controller so tests do not
-// depend on what this machine happens to have installed.
-func runCleanupWith(controller service, store accounts.CodexStore, yes, purge bool, out io.Writer) error {
-	plan := []string{}
-	if names := clientsHere(); len(names) > 0 {
+// depend on what this machine happens to have installed. named says that a
+// person named this service: then it is about that one and its state folder,
+// and about nothing of the person's own.
+func runCleanupWith(controller service, named bool, store accounts.CodexStore, yes, purge bool, out io.Writer) error {
+	plan, server := []string{}, asServer(controller)
+	others := slices.DeleteFunc(serversServices(), func(one *systemd) bool { return !one.installed() || server != nil && one.name == server.name })
+	comesHere := func(address string) bool {
+		if named {
+			return server.opens(address)
+		}
+		return !slices.ContainsFunc(others, func(one *systemd) bool { return one.opens(address) })
+	}
+	if names := clientsHere(comesHere); len(names) > 0 {
 		plan = append(plan, "have "+strings.Join(names, " and ")+" go their own way again, on the login of their own")
 	}
 	installed := controller != nil && controller.installed()
 	if installed {
 		plan = append(plan, fmt.Sprintf("stop and remove %s", controller.describe()))
 	}
-	var folders []string
+	state, folders := storepath.StateDir(), []string{}
 	cloudPath, err := broker.DefaultConfigPath()
 	if err != nil {
 		return err
 	}
+	if named {
+		state, cloudPath = server.home, ""
+	}
 	if purge {
-		if folders, err = purgedFolders(store); err != nil {
+		if named {
+			folders, err = purgedFolders(state, systemdDefaultPath(server.name))
+			for _, other := range others {
+				if other.home == state {
+					err = fmt.Errorf("%s keeps its logins in %s too, so nothing was deleted", other.describe(), state)
+				}
+			}
+		} else {
+			folders, err = purgedFolders(state, storepath.LegacyCodexDir(), store.StoreDir())
+		}
+		if err != nil {
 			return err
 		}
 		for _, folder := range folders {
@@ -68,19 +99,32 @@ func runCleanupWith(controller service, store accounts.CodexStore, yes, purge bo
 	}
 	if len(plan) == 0 {
 		fmt.Fprintln(out, "nothing to clean up")
-		return nil
+	} else {
+		fmt.Fprintln(out, "cleanup will:")
 	}
-
-	fmt.Fprintln(out, "cleanup will:")
 	for _, step := range plan {
 		fmt.Fprintf(out, "  - %s\n", step)
+	}
+	if !named {
+		for _, other := range others {
+			fmt.Fprintf(out, "%s stays. To take it away: sudo %s cleanup --service %s\n", other.describe(), programBase(), other.name)
+		}
+		if server != nil && purge {
+			fmt.Fprintf(out, "%s stays, with the logins of %s. To delete it: sudo %s cleanup --service %s --purge\n", server.home, server.describe(), programBase(), server.name)
+		}
+	}
+	if len(plan) == 0 {
+		return nil
 	}
 	if !yes {
 		fmt.Fprintf(out, "\nre-run with --yes to proceed\n")
 		return nil
 	}
+	if named && os.Geteuid() != 0 {
+		return errors.New("the service of a server is root's to take away; use sudo. Nothing was changed")
+	}
 
-	if err := takeClientsBack(func(said string) { fmt.Fprintln(out, said) }); err != nil {
+	if err := takeClientsBack(comesHere, func(said string) { fmt.Fprintln(out, said) }); err != nil {
 		return fmt.Errorf("the daemon was left alone, since a client still needs it: %w", err)
 	}
 	if installed {
@@ -97,10 +141,12 @@ func runCleanupWith(controller service, store accounts.CodexStore, yes, purge bo
 	if !purge {
 		return nil
 	}
-	if err := endCloudSession(cloudPath, out); err != nil {
-		return err
+	if !named {
+		if err := endCloudSession(cloudPath, out); err != nil {
+			return err
+		}
 	}
-	settings, _, _, _ := config.Load(storepath.StateDir())
+	settings, _, _, _ := config.Load(state)
 	if logins := claude.DefaultStore(); runtime.GOOS == "darwin" { // one of a build before may lie in the Keychain
 		for _, profile := range logins.ListProfiles() {
 			if _, err := logins.RemoveProfile(profile.Name); err != nil {
@@ -120,16 +166,16 @@ func runCleanupWith(controller service, store accounts.CodexStore, yes, purge bo
 	return nil
 }
 
-// clientsHere names the clients whose settings send them to this machine's daemon, and one that a cleanup before left half done.
-func clientsHere() (names []string) {
+// clientsHere names the clients whose settings send them to this daemon, and one that a cleanup before left half done.
+func clientsHere(comesHere func(address string) bool) (names []string) {
 	if dir, err := defaultClaudeConfigDir(); err == nil {
 		file, _ := readClaudeConfigFile(filepath.Join(dir, "settings.json"))
-		if env, _ := file.value["env"].(map[string]any); ownClaudeEnv(env) || halfTakenBack(env) {
+		if env, _ := file.value["env"].(map[string]any); claudeComes(env, comesHere) {
 			names = append(names, "Claude Code")
 		}
 	}
 	if path, err := defaultCodexConfigPath(); err == nil {
-		if at, _ := codexRoute(path); at == throughUs {
+		if body, err := os.ReadFile(path); err == nil && codexComes(topLevelTomlStrings(string(body)), comesHere) {
 			names = append(names, "Codex")
 		}
 	}
@@ -138,9 +184,9 @@ func clientsHere() (names []string) {
 
 // purgedFolders is where a login can lie. Whole folders, and no list of what is in them: a provider that somebody adds has its login
 // in there too, and once three kinds stayed on a machine that was given away.
-func purgedFolders(store accounts.CodexStore) (folders []string, err error) {
+func purgedFolders(all ...string) (folders []string, err error) {
 	home, _ := os.UserHomeDir()
-	for _, folder := range []string{storepath.StateDir(), storepath.LegacyCodexDir(), store.StoreDir()} {
+	for _, folder := range all {
 		folder, err := filepath.Abs(folder)
 		if err != nil {
 			return nil, err

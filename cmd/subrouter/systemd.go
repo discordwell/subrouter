@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ const defaultSystemdServiceName = "subrouter"
 // systemd is a person's daemon on Linux, or that of a server, which root installs, which has a user of its own, and whose address
 // systemd opens before the network is there.
 type systemd struct {
+	name   string // of its units; a server can have several, one of them with the usual name
 	home   string
 	state  string
 	words  map[string]string // what serve is told, beside what the unit says already
@@ -34,27 +36,28 @@ type systemd struct {
 	runner taskRunner
 }
 
-// serverUnit is what /etc/default/subrouter says beside the unit.
+// serverUnit is what a server's environment file, /etc/default/subrouter, says beside the unit.
 type serverUnit struct {
-	user, addr, sessions, transcripts, interval, extra string
-	addrGiven                                          bool // on this command line, and so what config.json shall say
-	moves                                              bool // to another address than the one that systemd has open
+	User, Group, program                         string
+	addr, sessions, transcripts, interval, extra string
+	addrGiven                                    bool // on this command line, and so what config.json shall say
+	moves                                        bool // to another address than the one that systemd has open
 }
 
 // systemdEtcDir is /etc, and in a test a folder of its own.
 var systemdEtcDir = "/etc"
 
-func systemdDefaultPath() string {
-	return filepath.Join(systemdEtcDir, "default", defaultSystemdServiceName)
+func systemdDefaultPath(name string) string {
+	return filepath.Join(systemdEtcDir, "default", name)
 }
 
-func serverUnitPath(kind string) string {
-	return filepath.Join(systemdEtcDir, "systemd", "system", defaultSystemdServiceName+"."+kind)
+func serverUnitPath(name, kind string) string {
+	return filepath.Join(systemdEtcDir, "systemd", "system", name+"."+kind)
 }
 
 // socketOpens is the addresses that a server's socket has systemd open.
-func socketOpens() (addresses []string) {
-	body, _ := os.ReadFile(serverUnitPath("socket"))
+func (s *systemd) socketOpens() (addresses []string) {
+	body, _ := os.ReadFile(serverUnitPath(s.name, "socket"))
 	for line := range strings.Lines(string(body)) {
 		if address, is := strings.CutPrefix(strings.TrimSpace(line), "ListenStream="); is {
 			addresses = append(addresses, address)
@@ -63,45 +66,108 @@ func socketOpens() (addresses []string) {
 	return addresses
 }
 
+// opens reports that whoever asks at address, a host with its port, comes to this server.
+func (s *systemd) opens(address string) bool {
+	return slices.ContainsFunc(s.socketOpens(), func(open string) bool { return sameAddress(open, address) })
+}
+
+// sameAddress reports two addresses that no two programs can have at once: an unspecified host is every host.
+func sameAddress(one, other string) bool {
+	host, port, err := net.SplitHostPort(one)
+	otherHost, otherPort, otherErr := net.SplitHostPort(other)
+	every := func(host string) bool { return host == "" || net.ParseIP(host).IsUnspecified() }
+	return err == nil && otherErr == nil && port == otherPort && (host == otherHost || every(host) || every(otherHost))
+}
+
 func userSystemdUnitPath(home string) string {
 	return filepath.Join(home, ".config", "systemd", "user", defaultSystemdServiceName+".service")
 }
 
-func serversService() *systemd {
-	return &systemd{home: systemdServiceHome, state: systemdServiceHome, server: &serverUnit{user: "subrouter"}, runner: commandRunner{}}
+// personsSystemd is the service of a person, which nobody has two of.
+func personsSystemd(home string) *systemd {
+	return &systemd{name: defaultSystemdServiceName, home: home, state: filepath.Join(home, ".subrouter"), runner: commandRunner{}}
 }
+
+// serversService is the service for others with that name, as its files describe it: an install that says nothing of its folder, its user
+// or its program leaves them as they are. One that is not installed has a state folder of its own name.
+func serversService(name string) *systemd {
+	s := &systemd{name: name, home: systemdServiceHome, server: &serverUnit{User: "subrouter", program: "/usr/local/bin/subrouter"}, runner: commandRunner{}}
+	if name != defaultSystemdServiceName {
+		s.home = filepath.Join(filepath.Dir(systemdServiceHome), name)
+	}
+	s.home = cmp.Or(readDefaultValue(systemdDefaultPath(name), "SUBROUTER_STATE_DIR"), s.home)
+	s.state = s.home
+	body, _ := os.ReadFile(s.unit())
+	for _, line := range unitLines(string(body)) {
+		switch key, value, _ := strings.Cut(line.text, "="); key {
+		case "User":
+			s.server.User = value
+		case "Group":
+			s.server.Group = value
+		case "ExecStart":
+			s.server.program = cmp.Or(flagsIn(systemdWords(value))["worker-bin"], s.server.program)
+		}
+	}
+	s.server.Group = cmp.Or(s.server.Group, s.server.User)
+	return s
+}
+
+// serversServices are those for others on this machine: the one with the usual name, installed or not, and each that has another.
+func serversServices() []*systemd {
+	all := []*systemd{serversService(defaultSystemdServiceName)}
+	units, _ := filepath.Glob(serverUnitPath("*", "service"))
+	for _, unit := range units {
+		body, _ := os.ReadFile(unit)
+		if name := strings.TrimSuffix(filepath.Base(unit), ".service"); name != defaultSystemdServiceName && strings.Contains(string(body), "\n"+serversDescription+"\n") {
+			all = append(all, serversService(name))
+		}
+	}
+	return all
+}
+
+// serverNamed is the one of that name for whoever takes it away: installed, or gone with its settings still there.
+func serverNamed(name string) (*systemd, error) {
+	var names []string
+	for _, s := range serversServices() {
+		if s.installed() && s.name == name {
+			return s, nil
+		} else if s.installed() {
+			names = append(names, s.name)
+		}
+	}
+	if s := serversService(name); systemdName.MatchString(name) && !s.installed() && readDefaultValue(systemdDefaultPath(name), "SUBROUTER_STATE_DIR") != "" {
+		return s, nil
+	}
+	return nil, fmt.Errorf("no Subrouter for others is called %q here. There is: %s", name, cmp.Or(strings.Join(names, ", "), "none"))
+}
+
+// serversDescription is how a unit of ours is told from another program's.
+const serversDescription = "Description=Subrouter AI agent router"
 
 func (s *systemd) unit() string {
 	if s.server != nil {
-		return serverUnitPath("service")
+		return serverUnitPath(s.name, "service")
 	}
 	return userSystemdUnitPath(s.home)
 }
 
 func (s *systemd) program() string {
 	if s.server != nil {
-		return "/usr/local/bin/subrouter"
+		return s.server.program
 	}
 	return filepath.Join(s.home, ".local", "bin", "subrouter")
 }
 
 func (s *systemd) describe() string {
 	if s.server != nil {
-		return defaultSystemdServiceName + ".service"
+		return s.name + ".service"
 	}
-	return defaultSystemdServiceName + ".service (user)"
+	return s.name + ".service (user)"
 }
 
 // sr is how somebody types sr for the daemon of a server: as its own user, since it can read what that one writes and nothing of root's.
 func (s *systemd) sr() string {
-	user := s.server.user
-	body, _ := os.ReadFile(s.unit())
-	for _, line := range unitLines(string(body)) {
-		if name, is := strings.CutPrefix(line.text, "User="); is {
-			user = name
-		}
-	}
-	return fmt.Sprintf(`sudo -H -u %s env "PATH=$PATH" SUBROUTER_STATE_DIR=%s %s`, user, s.places().stateDir, filepath.Join(filepath.Dir(s.program()), "sr"))
+	return fmt.Sprintf(`sudo -H -u %s env "PATH=$PATH" SUBROUTER_STATE_DIR=%s %s`, s.server.User, s.places().stateDir, filepath.Join(filepath.Dir(s.program()), "sr"))
 }
 
 func (s *systemd) installed() bool {
@@ -130,7 +196,7 @@ func (s *systemd) refusal() error {
 		}
 		return nil
 	}
-	if found := slices.DeleteFunc([]string{serverUnitPath("service"), serverUnitPath("socket")}, func(path string) bool { _, err := os.Stat(path); return err != nil }); len(found) > 0 {
+	if found := slices.DeleteFunc([]string{serverUnitPath(s.name, "service"), serverUnitPath(s.name, "socket")}, func(path string) bool { _, err := os.Stat(path); return err != nil }); len(found) > 0 {
 		return fmt.Errorf("this machine has a Subrouter for all its users, which would be in the way of your own (%s). To take it away: sudo systemctl disable --now subrouter.service subrouter.socket, and delete these files", strings.Join(found, ", "))
 	}
 	if err := s.systemctl("show-environment"); err != nil {
@@ -159,10 +225,10 @@ func (s *systemd) places() oldPlaces {
 		}
 	}
 	if s.server != nil {
-		defaults, _ := os.ReadFile(systemdDefaultPath())
+		defaults, _ := os.ReadFile(systemdDefaultPath(s.name))
 		for line := range strings.Lines(string(defaults)) {
 			if name := systemdEnvironmentKey(line); name != "" {
-				was.env[name] = readDefaultValue(systemdDefaultPath(), name)
+				was.env[name] = readDefaultValue(systemdDefaultPath(s.name), name)
 			}
 		}
 		words = append([]string{"--"}, strings.Fields(was.env["SUBROUTER_EXTRA_ARGS"])...)
@@ -295,14 +361,14 @@ func (s *systemd) serverFiles() ([]serviceFile, error) {
 	if _, err := time.ParseDuration(u.interval); err != nil {
 		return nil, fmt.Errorf("--sr-switch-interval is a time such as 10m: %w", err)
 	}
-	for name, value := range map[string]string{"addr": u.addr, "home": s.home, "sessions": u.sessions, "transcripts": u.transcripts, "extra-args": u.extra, "user": u.user} {
+	for name, value := range map[string]string{"addr": u.addr, "home": s.home, "sessions": u.sessions, "transcripts": u.transcripts, "extra-args": u.extra, "user": u.User, "group": u.Group, "install-path": u.program} {
 		if strings.ContainsAny(value, "\r\n\x00") || value == "" && name != "transcripts" && name != "extra-args" {
 			return nil, fmt.Errorf("--%s is empty, or more than one line", name)
 		}
 	}
-	before, err := os.ReadFile(systemdDefaultPath())
+	before, err := os.ReadFile(systemdDefaultPath(s.name))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read %s: %w; rewriting it would drop every key install-systemd does not write", systemdDefaultPath(), err)
+		return nil, fmt.Errorf("read %s: %w; rewriting it would drop every key install-systemd does not write", systemdDefaultPath(s.name), err)
 	}
 	transcripts := ""
 	if u.transcripts != "" {
@@ -322,9 +388,9 @@ SUBROUTER_EXTRA_ARGS=%s
 	}
 	unit, err := s.render("--sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS")
 	return []serviceFile{
-		{path: systemdDefaultPath(), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath()), kept: kept, hides: secretsIn(strings.Fields(u.extra))},
+		{path: systemdDefaultPath(s.name), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath(s.name)), kept: kept, hides: secretsIn(strings.Fields(u.extra))},
 		{path: s.unit(), body: unit, mode: 0o644},
-		{path: serverUnitPath("socket"), body: fmt.Sprintf(systemdSocketUnit, u.addr), mode: 0o644},
+		{path: serverUnitPath(s.name, "socket"), body: fmt.Sprintf(systemdSocketUnit, u.addr, s.name), mode: 0o644},
 	}, err
 }
 
@@ -342,18 +408,18 @@ func (s *systemd) prepare() error {
 		return os.MkdirAll(s.state, 0o700) // systemd starts no unit whose folder is not there
 	}
 	u := s.server
-	u.moves = !slices.Equal(socketOpens(), []string{u.addr})
-	if s.runner.Run("getent", "group", u.user) != nil {
-		if err := s.runner.Run("groupadd", "--system", u.user); err != nil {
+	u.moves = !slices.Equal(s.socketOpens(), []string{u.addr})
+	if s.runner.Run("getent", "group", u.Group) != nil {
+		if err := s.runner.Run("groupadd", "--system", u.Group); err != nil {
 			return err
 		}
 	}
-	if s.runner.Run("id", "-u", u.user) != nil {
-		if err := s.runner.Run("useradd", "--system", "--gid", u.user, "--home-dir", s.home, "--create-home", "--shell", "/usr/sbin/nologin", u.user); err != nil {
+	if s.runner.Run("id", "-u", u.User) != nil {
+		if err := s.runner.Run("useradd", "--system", "--gid", u.Group, "--home-dir", s.home, "--create-home", "--shell", "/usr/sbin/nologin", u.User); err != nil {
 			return err
 		}
 	}
-	folders := []string{s.home, filepath.Join(s.home, ".codex"), filepath.Join(s.home, "codex"), filepath.Join(s.home, "codex", "accounts"), filepath.Dir(u.sessions), "/var/log/subrouter"}
+	folders := []string{s.home, filepath.Join(s.home, ".codex"), filepath.Join(s.home, "codex"), filepath.Join(s.home, "codex", "accounts"), filepath.Dir(u.sessions), "/var/log/" + s.name}
 	if u.transcripts != "" {
 		folders = append(folders, u.transcripts)
 	}
@@ -362,13 +428,13 @@ func (s *systemd) prepare() error {
 			return err
 		}
 	}
-	if err := s.runner.Run("chown", append([]string{u.user + ":" + u.user}, folders...)...); err != nil {
+	if err := s.runner.Run("chown", append([]string{u.User + ":" + u.Group}, folders...)...); err != nil {
 		return err
 	}
 	// The daemon could not read a config.json that root began before the folder had its owner. -h, since the service may have made a link of it.
 	for _, file := range config.Files(s.home) {
 		if _, err := os.Lstat(file); err == nil {
-			if err := s.runner.Run("chown", "-h", u.user+":"+u.user, file); err != nil {
+			if err := s.runner.Run("chown", "-h", u.User+":"+u.Group, file); err != nil {
 				return err
 			}
 		}
@@ -397,10 +463,10 @@ func (s *systemd) load() error {
 		return err
 	}
 	if s.server == nil {
-		if err := s.systemctl("enable", defaultSystemdServiceName); err != nil {
+		if err := s.systemctl("enable", s.name); err != nil {
 			return err
 		}
-		if err := s.systemctl("restart", defaultSystemdServiceName); err != nil {
+		if err := s.systemctl("restart", s.name); err != nil {
 			return err
 		}
 		// Else systemd ends all of a person's services when the last login of theirs ends.
@@ -409,40 +475,40 @@ func (s *systemd) load() error {
 		}
 		return nil
 	}
-	if err := s.systemctl("enable", defaultSystemdServiceName+".socket", defaultSystemdServiceName); err != nil {
+	if err := s.systemctl("enable", s.name+".socket", s.name); err != nil {
 		return err
 	}
 	if s.server.moves {
 		// systemd keeps the old address open until the socket's own unit starts anew, which it does only while nobody has the socket. For
 		// nothing else: who comes while the old daemon ends its answers waits in an open socket, and is reset by a closed one.
-		if err := s.systemctl("stop", defaultSystemdServiceName); err != nil {
+		if err := s.systemctl("stop", s.name); err != nil {
 			return err
 		}
-		if err := s.systemctl("restart", defaultSystemdServiceName+".socket"); err != nil {
+		if err := s.systemctl("restart", s.name+".socket"); err != nil {
 			return err
 		}
 	}
-	return s.systemctl("restart", defaultSystemdServiceName)
+	return s.systemctl("restart", s.name)
 }
 
-func (s *systemd) start() error { return s.systemctl("start", defaultSystemdServiceName) }
+func (s *systemd) start() error { return s.systemctl("start", s.name) }
 
 // units are what stopping is about. The socket of a server goes first, or the next connection starts the service again.
 func (s *systemd) units() []string {
 	if s.server != nil {
-		return []string{defaultSystemdServiceName + ".socket", defaultSystemdServiceName}
+		return []string{s.name + ".socket", s.name}
 	}
-	return []string{defaultSystemdServiceName}
+	return []string{s.name}
 }
 
 func (s *systemd) stop() error    { return s.systemctl(append([]string{"stop"}, s.units()...)...) }
-func (s *systemd) restart() error { return s.systemctl("restart", defaultSystemdServiceName) }
+func (s *systemd) restart() error { return s.systemctl("restart", s.name) }
 
 func (s *systemd) remove() error {
 	_ = s.systemctl(append([]string{"disable", "--now"}, s.units()...)...)
 	files := []string{s.unit()}
 	if s.server != nil {
-		files = append(files, serverUnitPath("socket"))
+		files = append(files, serverUnitPath(s.name, "socket"))
 	}
 	for _, file := range files {
 		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
@@ -453,7 +519,7 @@ func (s *systemd) remove() error {
 }
 
 func (s *systemd) logs(ctx context.Context) *exec.Cmd {
-	words := []string{"--unit", defaultSystemdServiceName, "--lines", "100", "--follow"}
+	words := []string{"--unit", s.name, "--lines", "100", "--follow"}
 	if s.server == nil {
 		words = append([]string{"--user"}, words...)
 	}
@@ -473,18 +539,37 @@ func installSystemd(args []string) error {
 		}
 	}
 	// A slip that is typed now is refused. What a build before knew stands there since then, and must not hold up a new one.
-	before := slipsIn(readDefaultValue(systemdDefaultPath(), "SUBROUTER_EXTRA_ARGS"))
+	before := slipsIn(readDefaultValue(systemdDefaultPath(s.name), "SUBROUTER_EXTRA_ARGS"))
 	slips := slipsIn(s.server.extra)
 	if typed := slices.DeleteFunc(slices.Clone(slips), func(word string) bool { return slices.Contains(before, word) }); len(typed) > 0 {
 		return fmt.Errorf("--extra-args: serve does not know %s, or cannot read the value behind it. Nothing was changed. What it knows: subrouter serve --help", strings.Join(typed, ", "))
 	}
-	if err := s.listen(true); err != nil {
+	if err := errors.Join(s.besideOthers(), s.listen(true)); err != nil {
 		return err
 	}
 	if err := install(s, *how); err != nil || len(slips) == 0 {
 		return err
 	}
-	fmt.Fprintf(how.errOut, "warning: serve does not know %s, or cannot read the value behind it. Take it out: sudo sr install-systemd --extra-args \"...\", with the other words of SUBROUTER_EXTRA_ARGS in %s\n", strings.Join(slips, ", "), systemdDefaultPath())
+	fmt.Fprintf(how.errOut, "warning: serve does not know %s, or cannot read the value behind it. Take it out: sudo sr install-systemd --service %s --extra-args \"...\", with the other words of SUBROUTER_EXTRA_ARGS in %s\n", strings.Join(slips, ", "), s.name, systemdDefaultPath(s.name))
+	return nil
+}
+
+// besideOthers refuses what two services cannot share: the unit of another program, an address, and a state folder, in which two daemons
+// would write over each other's files.
+func (s *systemd) besideOthers() error {
+	others := serversServices()
+	if s.installed() && !slices.ContainsFunc(others, func(one *systemd) bool { return one.name == s.name }) {
+		return fmt.Errorf("--service %s: %s is another program's. Nothing was changed", s.name, s.unit())
+	}
+	for _, other := range others {
+		switch {
+		case other.name == s.name || !other.installed():
+		case other.opens(s.server.addr):
+			return fmt.Errorf("%s has the address %s. Give this one another: --addr 127.0.0.1:31500. Nothing was changed", other.describe(), s.server.addr)
+		case filepath.Clean(other.home) == filepath.Clean(s.home):
+			return fmt.Errorf("%s keeps its logins and settings in %s. Give this one a folder of its own, with --home. Nothing was changed", other.describe(), other.home)
+		}
+	}
 	return nil
 }
 
@@ -502,14 +587,26 @@ func slipsIn(extra string) (slips []string) {
 	return append(slips, w.notKnown()...)
 }
 
+// parseInstallSystemd reads the line for the name of the service, and with another than the usual one again, over what that service says.
 func parseInstallSystemd(args []string) (*systemd, *installation, error) {
-	s := serversService()
+	s, how, err := parseInstallOf(defaultSystemdServiceName, args)
+	if err == nil && s.name != defaultSystemdServiceName {
+		return parseInstallOf(s.name, args)
+	}
+	return s, how, err
+}
+
+func parseInstallOf(service string, args []string) (*systemd, *installation, error) {
+	s := serversService(service)
 	u := s.server
 	flags := flag.NewFlagSet("install-systemd", flag.ContinueOnError)
+	flags.StringVar(&s.name, "service", s.name, "name of the service. A second one on this machine needs another, and an --addr of its own; its folder is /var/lib/<name>")
 	flags.StringVar(&s.home, "home", s.home, "folder of the service")
-	flags.StringVar(&u.user, "user", u.user, "system user, and its group")
+	flags.StringVar(&u.User, "user", u.User, "system user")
+	flags.StringVar(&u.Group, "group", u.Group, "system group that its files belong to; with --user alone it has the user's name")
+	flags.StringVar(&u.program, "install-path", u.program, "where the program goes, with sr and cx beside it, on a machine that keeps /usr/local as it is")
 	flags.StringVar(&u.addr, "addr", config.DefaultListen, "the address that systemd opens, written to config.json as listen; one that other machines reach needs an administrator's token first (subrouter token mint)")
-	flags.StringVar(&u.sessions, "sessions", filepath.Join(systemdServiceHome, "sessions.json"), "which account each chat has")
+	flags.StringVar(&u.sessions, "sessions", filepath.Join(s.home, "sessions.json"), "which account each chat has")
 	flags.StringVar(&u.transcripts, "transcripts", "", "folder for transcripts, which nobody keeps by default")
 	flags.StringVar(&u.interval, "sr-switch-interval", "10m", "how often the accounts' limits are read; 0 is never")
 	flags.StringVar(&u.extra, "extra-args", "", "more words for subrouter serve")
@@ -517,15 +614,24 @@ func parseInstallSystemd(args []string) (*systemd, *installation, error) {
 	if err := flags.Parse(args); err != nil {
 		return nil, nil, err
 	}
+	if !systemdName.MatchString(s.name) {
+		return nil, nil, fmt.Errorf("--service %q: a name has letters, digits, dots and dashes alone. Nothing was changed", s.name)
+	}
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	s.state, u.addrGiven = s.home, given["addr"]
+	if given["user"] && !given["group"] {
+		u.Group = u.User
+	}
+	if !given["sessions"] {
+		u.sessions = filepath.Join(s.home, "sessions.json")
+	}
 	for name, one := range map[string]struct {
 		key  string
 		into *string
 	}{"addr": {"SUBROUTER_ADDR", &u.addr}, "sessions": {"SUBROUTER_SESSIONS", &u.sessions}, "transcripts": {"SUBROUTER_TRANSCRIPTS", &u.transcripts},
 		"sr-switch-interval": {"SUBROUTER_SR_SWITCH_INTERVAL", &u.interval}, "extra-args": {"SUBROUTER_EXTRA_ARGS", &u.extra}} {
-		if value := readDefaultValue(systemdDefaultPath(), one.key); value != "" && !given[name] {
+		if value := readDefaultValue(systemdDefaultPath(s.name), one.key); value != "" && !given[name] {
 			*one.into = value
 		}
 	}
@@ -534,6 +640,8 @@ func parseInstallSystemd(args []string) (*systemd, *installation, error) {
 	}
 	return s, how, nil
 }
+
+var systemdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 func readDefaultValue(path, name string) string {
 	body, _ := os.ReadFile(path)
@@ -630,8 +738,8 @@ func (s *systemd) render(words string) (string, error) {
 		quote = systemdQuote
 	}
 	var out bytes.Buffer
-	err := systemdUnit.Execute(&out, map[string]any{"Server": s.server, "Home": quote(s.home), "HomeIs": quote("HOME=" + s.home), "State": quote(s.state), "Program": quote(s.program()),
-		"Control": quote(filepath.Join(s.state, "supervisor.sock")), "Defaults": systemdDefaultPath(), "OldLogins": quote("-" + filepath.Join(s.home, ".codex-accounts")), "Words": words})
+	err := systemdUnit.Execute(&out, map[string]any{"Name": s.name, "Server": s.server, "Home": quote(s.home), "HomeIs": quote("HOME=" + s.home), "State": quote(s.state), "Program": quote(s.program()),
+		"Control": quote(filepath.Join(s.state, "supervisor.sock")), "Defaults": systemdDefaultPath(s.name), "OldLogins": quote("-" + filepath.Join(s.home, ".codex-accounts")), "Words": words})
 	return out.String(), err
 }
 
@@ -642,8 +750,8 @@ var systemdUnit = template.Must(template.New("unit").Parse(`[Unit]
 Description={{if .Server}}Subrouter AI agent router{{else}}Subrouter local credential proxy{{end}}
 Wants=network-online.target
 {{- if .Server}}
-Requires=subrouter.socket
-After=network-online.target subrouter.socket
+Requires={{.Name}}.socket
+After=network-online.target {{.Name}}.socket
 {{- else}}
 After=network-online.target
 {{- end}}
@@ -652,9 +760,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 {{- if .Server}}
-Sockets=subrouter.socket
+Sockets={{.Name}}.socket
 User={{.Server.User}}
-Group={{.Server.User}}
+Group={{.Server.Group}}
 WorkingDirectory={{.Home}}
 {{- end}}
 Environment={{.HomeIs}}
@@ -676,7 +784,7 @@ PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
 MemorySwapMax=0
-ReadWritePaths={{.Home}} /var/log/subrouter
+ReadWritePaths={{.Home}} /var/log/{{.Name}}
 {{- else}}
 UMask=0077
 ProtectSystem=strict
@@ -689,9 +797,6 @@ RestrictSUIDSGID=true
 WantedBy={{if .Server}}multi-user.target{{else}}default.target{{end}}
 `))
 
-// User is for the template.
-func (u *serverUnit) User() string { return u.user }
-
 // systemdSocketUnit binds with IP_FREEBIND, since a box has its tailnet address only once Tailscale is up, long after sockets are opened at
 // boot. A plain bind fails, systemd does not try a socket again, and the box stays down (PATCHES §37). An order after tailscaled
 // would be a circle.
@@ -702,7 +807,7 @@ Description=Subrouter AI agent router socket
 ListenStream=%s
 FreeBind=true
 NoDelay=true
-Service=subrouter.service
+Service=%s.service
 
 [Install]
 WantedBy=sockets.target
