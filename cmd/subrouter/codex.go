@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
@@ -23,7 +26,6 @@ const defaultCodexBaseURL = "http://127.0.0.1:31415/v1"
 const (
 	subrouterCodexLauncherEnv      = "SUBROUTER_CODEX_LAUNCHER"
 	subrouterCodexResumeCommandEnv = "SUBROUTER_CODEX_RESUME_COMMAND"
-	subrouterCodexGoalResumeEnv    = "SUBROUTER_CODEX_GOAL_RESUME" // deprecated compatibility
 )
 
 // ambientProxyEnvKeys covers the conventional upper- and lower-case spellings
@@ -38,9 +40,13 @@ func codex(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Keep accepting the old spelling, but do not re-enable the native goal
-	// retry workaround it used to control.
-	args, _ = takeCodexGoalResumeFlag(args)
+	// Upstream's --no-goal-resume is taken and does nothing: what it turned off is
+	// not in this fork, and a script that has it still gets its Codex.
+	own := slices.Index(args, "--")
+	if own < 0 {
+		own = len(args)
+	}
+	args = append(slices.DeleteFunc(slices.Clone(args[:own]), func(arg string) bool { return arg == "--no-goal-resume" }), args[own:]...)
 	// Upstream's --persist-capacity (#382) and --retry-interval /
 	// --retry-max-wait (#389) launcher flags, and the autonomous retry
 	// policy it sends by default (#505), are not part of this fork: the
@@ -252,40 +258,9 @@ func codexHomeConfiguresNotify() bool {
 	if err != nil {
 		return false
 	}
-	return tomlTopLevelKeyPresent(string(body), "notify")
-}
-
-// tomlTopLevelKeyPresent is a line scan, not a TOML parser: it finds key
-// assignments before the first table header.
-func tomlTopLevelKeyPresent(body, key string) bool {
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			return false
-		}
-		if name, _, ok := strings.Cut(line, "="); ok && strings.Trim(strings.TrimSpace(name), `"'`) == key {
-			return true
-		}
-	}
-	return false
-}
-
-const codexGoalResumeFlag = "--no-goal-resume"
-
-func takeCodexGoalResumeFlag(args []string) ([]string, bool) {
-	out := make([]string, 0, len(args))
-	found := true
-	for i, arg := range args {
-		if arg == "--" {
-			return append(out, args[i:]...), found
-		}
-		if arg == codexGoalResumeFlag {
-			found = false
-			continue
-		}
-		out = append(out, arg)
-	}
-	return out, found
+	var config map[string]any
+	_ = toml.Unmarshal(body, &config)
+	return config["notify"] != nil
 }
 
 // codexTarget is where a Codex launch goes, and whether that is this machine's own daemon, which is started first when it does not
@@ -500,56 +475,12 @@ func isSubrouterOwnedCodexConfig(assignment string) bool {
 	}
 }
 
+// inlineTableOwnsSubrouter reports a -c value that is a table with subrouter in
+// it. What is no TOML is a word to Codex, and no table.
 func inlineTableOwnsSubrouter(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" || value[0] != '{' {
-		return false
-	}
-	depth := 0
-	segmentStart := -1
-	var quote byte
-	escaped := false
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if quote != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if quote == '"' && ch == '\\' {
-				escaped = true
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch ch {
-		case '\'', '"':
-			quote = ch
-		case '{', '[':
-			depth++
-			if depth == 1 {
-				segmentStart = i + 1
-			}
-		case '}', ']':
-			depth--
-		case ',':
-			if depth == 1 {
-				segmentStart = i + 1
-			}
-		case '=':
-			if depth == 1 && segmentStart >= 0 {
-				candidate := strings.TrimSpace(value[segmentStart:i])
-				candidate = strings.Trim(candidate, `"'`)
-				if candidate == "subrouter" || strings.HasPrefix(candidate, "subrouter.") {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	var setting struct{ Table map[string]any }
+	_, err := toml.Decode("table = "+value, &setting)
+	return err == nil && setting.Table["subrouter"] != nil
 }
 
 func codexConfigArgs(

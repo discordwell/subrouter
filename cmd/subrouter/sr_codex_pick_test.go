@@ -23,6 +23,7 @@ func TestTakeCodexAccountFlag(t *testing.T) {
 		{[]string{"exec", "hi"}, "", false, []string{"exec", "hi"}},
 		{[]string{"--account"}, "", true, []string{}},
 		{[]string{"--account", "--", "resume", "abc"}, "", true, []string{"resume", "abc"}},
+		{[]string{"--account", "--", "-m", "gpt", "exec"}, "", true, []string{"-m", "gpt", "exec"}},
 		{[]string{"--account", "--model", "gpt"}, "", true, []string{"--model", "gpt"}},
 		{[]string{"--account", "work", "--", "exec", "hi"}, "work", false, []string{"exec", "hi"}},
 		{[]string{"--account=work", "resume", "abc"}, "work", false, []string{"resume", "abc"}},
@@ -88,19 +89,5 @@ func TestCodexPickerRefusesNonTerminalStdin(t *testing.T) {
 		codexAccountOptions{pick: true}, strings.NewReader("1\n"), &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
 		t.Fatalf("piped stdin = %v", err)
-	}
-}
-
-// Upstream checks this with --persist-capacity (#382), which this fork's
-// launcher does not take (PATCHES §27); --no-goal-resume is the launcher flag
-// that remains.
-func TestCodexAccountFlagParsedBeforeLauncherFlags(t *testing.T) {
-	options, rest, err := takeCodexAccountFlag([]string{"--account", "--", "--no-goal-resume", "exec", "hi"})
-	if err != nil || !options.pick {
-		t.Fatalf("%+v %v", options, err)
-	}
-	rest, goalResume := takeCodexGoalResumeFlag(rest)
-	if goalResume || !reflect.DeepEqual(rest, []string{"exec", "hi"}) {
-		t.Fatalf("--no-goal-resume after --account -- not taken: %v %v", goalResume, rest)
 	}
 }

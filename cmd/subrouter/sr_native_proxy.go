@@ -32,36 +32,6 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-const (
-	kimiProxyHelp = `Usage: sr kimi [--account [account]] -p <prompt> [kimi args...]
-       sr kimi proxy [--account [account]] -p <prompt> [kimi args...]
-
-Run a non-interactive Kimi prompt through the selected Subrouter pool.
-Plain 'kimi' remains the direct interactive CLI.
-Omit --account for pooled failover. A named account is pinned with no account failover;
-bare --account opens a pinned-account picker.
-The child gets a private routed-only home while its session store remains linked.
-Kimi credential, migration/update, ACP, web, and server modes require the plain direct CLI.
-Interactive routed launches are disabled because Kimi has no enforced slash-command denylist.
-New sessions and --continue keep working-directory affinity; an explicit session ID keeps
-the same affinity across working directories.
-Use -p with --session <id>, --resume <id>, or --continue; session pickers are not supported.
-`
-	qwenProxyHelp = `Usage: sr qwen [--account [account]] [-- qwen args...]
-       sr qwen proxy [--account [account]] [-- qwen args...]
-
-Launch Qwen Code through the selected Qwen Token Plan pool. Plain 'qwen' remains direct.
-Omit --account for pooled failover. A named account is pinned with no account failover;
-bare --account opens a pinned-account picker.
-The process-only routing launcher preserves Qwen's normal session store.
-It forces Qwen's bare mode, so saved settings, extensions, skills, and MCP servers are not loaded.
-Account affinity is stable per working directory for new routed sessions.
-Qwen resume/continue can restore a saved direct provider route, so routed launches reject them.
-Qwen serve/ACP, review, and model-bearing channel-service modes can reload saved environment routing,
-so use plain 'qwen' for those modes.
-`
-)
-
 type nativeProxySpec struct {
 	command  string
 	display  string
@@ -98,7 +68,7 @@ func (r srRunner) launchKimiProxy(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("Kimi %s mode can start credential or provider control surfaces; use plain 'kimi %s' for the direct CLI", mode, mode)
 	}
-	if nativeProxyResumePickerRequested(kimiNativeProxy, vendorArgs) {
+	if kimiResumePickerRequested(vendorArgs) {
 		return errors.New("'sr kimi --session' requires an explicit session ID so Subrouter can preserve sticky account routing")
 	}
 	if !kimiProxyPromptModeRequested(vendorArgs) {
@@ -232,9 +202,6 @@ func (r srRunner) launchQwenProxy(ctx context.Context, args []string) error {
 				return fmt.Errorf("%s controls Qwen routing and cannot be used with 'sr qwen'", option)
 			}
 		}
-	}
-	if nativeProxyResumePickerRequested(qwenNativeProxy, vendorArgs) {
-		return errors.New("'sr qwen --resume' requires an explicit session ID so Subrouter can preserve sticky account routing")
 	}
 	return r.launchNativeProxy(ctx, qwenNativeProxy, vendorArgs, options)
 }
@@ -417,51 +384,30 @@ func parseNativeProxyLaunchArgs(args []string) (nativeProxyLaunchOptions, []stri
 	return options, args, nil
 }
 
-func nativeProxyResumePickerRequested(spec nativeProxySpec, args []string) bool {
-	var pickerFlags []string
-	switch spec.provider {
-	case accounts.ProviderKimi:
-		pickerFlags = []string{"-S", "--session", "-r", "--resume"}
-	case accounts.ProviderQwenToken:
-		pickerFlags = []string{"-r", "--resume"}
-	default:
-		return false
-	}
+// kimiResumePickerRequested reports a resume without a session, for which Kimi
+// opens a picker.
+func kimiResumePickerRequested(args []string) bool {
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--" {
+		switch flag, value, joined := strings.Cut(args[i], "="); flag {
+		case "--":
 			return false
-		}
-		if spec.provider == accounts.ProviderKimi {
-			switch args[i] {
-			case "-m", "--model", "-p", "--prompt", "--output-format",
-				"--skills-dir", "--agent", "--agent-file", "--add-dir":
-				// Commander consumes required values even when they begin with '-'.
-				// Do not reinterpret a prompt, agent name, or other required value
-				// such as "--resume" as Kimi's optional resume picker.
-				if i+1 < len(args) {
-					i++
-				}
-				continue
+		case "-m", "--model", "-p", "--prompt", "--output-format",
+			"--skills-dir", "--agent", "--agent-file", "--add-dir":
+			// Commander consumes required values even when they begin with '-'.
+			// Do not reinterpret a prompt, agent name, or other required value
+			// such as "--resume" as Kimi's optional resume picker.
+			if !joined {
+				i++
 			}
-		}
-		matched := false
-		for _, flag := range pickerFlags {
-			if args[i] == flag {
-				matched = true
+		case "-S", "--session", "-r", "--resume":
+			if !joined && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				value = args[i]
 			}
-			if strings.HasPrefix(args[i], flag+"=") && strings.TrimSpace(strings.TrimPrefix(args[i], flag+"=")) == "" {
+			if strings.TrimSpace(value) == "" {
 				return true
 			}
 		}
-		if !matched {
-			continue
-		}
-		if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
-			return true
-		}
-		// Keep scanning after an explicit optional value so a later bare picker
-		// cannot hide behind an earlier valid session ID.
-		i++
 	}
 	return false
 }
@@ -1698,14 +1644,10 @@ func prepareQwenProxyOverlay(baseURL, model string, environ []string) (qwenProxy
 }
 
 func qwenSystemPolicyConflict(environ []string, goos string) string {
-	return qwenSystemPolicyConflictAtPathsForOS(environ, qwenDefaultSystemPolicyPaths(environ, goos), goos)
+	return qwenSystemPolicyConflictAtPaths(environ, qwenDefaultSystemPolicyPaths(environ, goos), goos)
 }
 
-func qwenSystemPolicyConflictAtPaths(environ, paths []string) string {
-	return qwenSystemPolicyConflictAtPathsForOS(environ, paths, runtime.GOOS)
-}
-
-func qwenSystemPolicyConflictAtPathsForOS(environ, paths []string, goos string) string {
+func qwenSystemPolicyConflictAtPaths(environ, paths []string, goos string) string {
 	for _, key := range []string{"QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH"} {
 		if strings.TrimSpace(envValueForOS(environ, key, goos)) != "" {
 			return key

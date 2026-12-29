@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1369,7 +1370,7 @@ func TestQwenProxyOverlayRefusesExistingSystemPolicy(t *testing.T) {
 	if err := os.WriteFile(policyPath, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := qwenSystemPolicyConflictAtPaths(nil, []string{policyPath}); got != policyPath {
+	if got := qwenSystemPolicyConflictAtPaths(nil, []string{policyPath}, runtime.GOOS); got != policyPath {
 		t.Fatalf("system policy conflict = %q, want %q", got, policyPath)
 	}
 }
@@ -1550,16 +1551,6 @@ func TestKimiProxyFailsClosedWithoutNonInteractivePromptMode(t *testing.T) {
 }
 
 func TestNativeProxyRejectsResumePickerWithoutStickySessionID(t *testing.T) {
-	for _, args := range [][]string{{"--resume"}, {"-r"}, {"--resume="}, {"--resume", ""}, {"-r", "   "}, {"--resume", "--model", "qwen-test"}} {
-		if !nativeProxyResumePickerRequested(qwenNativeProxy, args) {
-			t.Fatalf("picker resume %q was not detected", args)
-		}
-	}
-	for _, args := range [][]string{{"--resume", "session-id"}, {"-r", "session-id"}, {"--resume=session-id"}, {"--", "--resume"}} {
-		if nativeProxyResumePickerRequested(qwenNativeProxy, args) {
-			t.Fatalf("explicit/non-option resume %q was rejected", args)
-		}
-	}
 	for _, args := range [][]string{{"--resume"}, {"--resume", "session-id"}, {"--resume=session-id"}, {"-r=session-id"}, {"--continue"}, {"--continue=true"}, {"-c"}, {"-cy"}, {"-yc"}, {"-sc"}, {"-cs"}, {"-yr"}, {"-p", "--continue"}, {"-p", "-cy"}} {
 		if !qwenProxyPersistentSessionRequested(args) {
 			t.Fatalf("persistent session %q was not detected", args)
@@ -1582,12 +1573,12 @@ func TestNativeProxyRejectsResumePickerWithoutStickySessionID(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--session"}, {"-S"}, {"--resume"}, {"-r"}, {"--session="}, {"--resume="}, {"--session", ""}, {"-r", "   "}, {"--session", "--model", "kimi-test"}, {"--session", "session-id", "--session", "-p", "hello"}} {
-		if !nativeProxyResumePickerRequested(kimiNativeProxy, args) {
+		if !kimiResumePickerRequested(args) {
 			t.Fatalf("Kimi picker resume %q was not detected", args)
 		}
 	}
 	for _, args := range [][]string{{"--session", "session-id"}, {"-S", "session-id"}, {"--resume", "session-id"}, {"-r", "session-id"}, {"--resume=session-id"}} {
-		if nativeProxyResumePickerRequested(kimiNativeProxy, args) {
+		if kimiResumePickerRequested(args) {
 			t.Fatalf("explicit Kimi resume %q was rejected", args)
 		}
 	}
@@ -1597,7 +1588,7 @@ func TestNativeProxyRejectsResumePickerWithoutStickySessionID(t *testing.T) {
 		{"--agent", "--resume", "-p", "hello"},
 		{"--add-dir", "--session", "-p", "hello"},
 	} {
-		if nativeProxyResumePickerRequested(kimiNativeProxy, args) {
+		if kimiResumePickerRequested(args) {
 			t.Fatalf("required Kimi option value %q was treated as a resume picker", args)
 		}
 		if !kimiProxyPromptModeRequested(args) {

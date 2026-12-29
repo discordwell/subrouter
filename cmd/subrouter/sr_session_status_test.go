@@ -305,8 +305,11 @@ func TestCodexSessionNotifyConfig(t *testing.T) {
 	if got := codexSessionNotifyConfigArgs(nil, "abcd", "/st"); got != nil {
 		t.Fatalf("config.toml notify must win, got %v", got)
 	}
-	if tomlTopLevelKeyPresent("[tui]\nnotify = true\n", "notify") {
-		t.Fatal("a key inside a table is not top level")
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[tui]\nnotify = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if codexSessionNotifyConfigArgs(nil, "abcd", "/st") == nil {
+		t.Fatal("a key inside a table is no notify program")
 	}
 	for args, want := range map[string]bool{"": true, "exec hi": true, "resume abc": true, "review": false, "login": false} {
 		if got := codexInvocationRunsChat(strings.Fields(args)); got != want {
