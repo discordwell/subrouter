@@ -20,96 +20,10 @@ import (
 )
 
 const codexIsolationRemediation = "sr codex migrate-isolation"
-const codexIsolatedEnrollmentCommand = "sr codex enroll-isolated"
-const codexIsolationCheckCommand = "sr codex isolation-check"
 const codexIsolationComparisonRemediation = "verify candidate and retiring credential stores before activation"
 const codexIsolationAllowSharedEnv = "SUBROUTER_CODEX_ISOLATION_ALLOW_SHARED"
 
 var errCodexIsolationCheckFailed = errors.New("codex credential isolation preflight failed")
-
-// codexAccountCommand is a Codex account command answered under `sr codex`
-// itself. The other Codex account verbs fold out to their bare form first
-// (foldAccountGrammar), so they never reach here.
-type codexAccountCommand struct {
-	verb string
-	// usage is the arguments after the verb, as codexAccountUsage names them.
-	usage string
-	run   func(r srRunner, ctx context.Context, args []string) error
-}
-
-// codexAccountCommands lists the commands in the order the usage names them.
-// A function, not a variable, so the handlers may name the usage without an
-// initialization cycle.
-func codexAccountCommands() []codexAccountCommand {
-	return []codexAccountCommand{
-		{"isolation-check", "[--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...",
-			func(r srRunner, _ context.Context, args []string) error { return r.checkCodexIsolation(args) }},
-		{"migrate-isolation", "[--device-auth]", srRunner.migrateCodexIsolation},
-		{"enroll-isolated", "--retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...", srRunner.enrollCodexIsolation},
-		{"attest-legacy", "[--state-dir PATH] [--dry-run] [--only ACCOUNT]...", srRunner.attestLegacyCodexCredentials},
-
-		{"reset", "<name|email>", srRunner.codexReset},
-		{"first", "[<name|email>] [--until roll|empty|TIME] [--off]", srRunner.codexFirst},
-	}
-}
-
-// lookupCodexAccountCommand finds verb in codexAccountCommands without regard
-// to case, as the fold reads `sr codex LIST`.
-func lookupCodexAccountCommand(verb string) (codexAccountCommand, bool) {
-	verb = strings.ToLower(verb)
-	for _, command := range codexAccountCommands() {
-		if command.verb == verb {
-			return command, true
-		}
-	}
-	return codexAccountCommand{}, false
-}
-
-// codexAccountVerb is the verb of `codex <verb> …`, as codexAccountCommands
-// spells it, when it is one of them, and "" otherwise.
-func codexAccountVerb(args []string) string {
-	if len(args) < 2 || args[0] != "codex" {
-		return ""
-	}
-	command, ok := lookupCodexAccountCommand(args[1])
-	if !ok {
-		return ""
-	}
-	return command.verb
-}
-
-// isCodexAccountCommand reports whether args are `codex <verb>` for a verb of
-// codexAccountCommands. The launcher would otherwise start Codex with the verb
-// as its prompt.
-func isCodexAccountCommand(args []string) bool {
-	return codexAccountVerb(args) != ""
-}
-
-// codexAccountUsage names every command of codexAccountCommands, under the
-// program the user typed.
-func codexAccountUsage(program string) string {
-	commands := codexAccountCommands()
-	forms := make([]string, len(commands))
-	for i, command := range commands {
-		forms[i] = program + " codex " + command.verb + " " + command.usage
-	}
-	last := len(forms) - 1
-	return strings.Join(forms[:last], ", ") + ", or " + forms[last]
-}
-
-// codexCommandFor is command, an `sr codex …` line, under the program typed,
-// for a usage error.
-func codexCommandFor(program, command string) string {
-	return program + strings.TrimPrefix(command, "sr")
-}
-
-func isCodexIsolationCheckCommand(args []string) bool {
-	return codexAccountVerb(args) == "isolation-check"
-}
-
-func isCodexIsolatedEnrollmentCommand(args []string) bool {
-	return codexAccountVerb(args) == "enroll-isolated"
-}
 
 type codexIsolationCheckResult struct {
 	SchemaVersion              int  `json:"schema_version"`
@@ -563,30 +477,17 @@ func reportCodexIsolationRemaining(out io.Writer, store accounts.CodexStore) {
 	printCodexTargetReasons(out, remaining)
 }
 
-func (r srRunner) codexAccount(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: %s", codexAccountUsage(r.programOrSubrouter()))
-	}
-	command, ok := lookupCodexAccountCommand(args[0])
-	if !ok {
-		return fmt.Errorf("unknown Codex account command %q; usage: %s", args[0], codexAccountUsage(r.programOrSubrouter()))
-	}
-	return command.run(r, ctx, args[1:])
-}
-
 func (r srRunner) checkCodexIsolation(args []string) error {
-	command := codexCommandFor(r.programOrSubrouter(), codexIsolationCheckCommand)
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
-	retiringStateDir := flags.String("retiring-state-dir", "", "compare against the retiring service state root")
+	flags := optionsOf("codex isolation-check")
+	jsonOutput := flags.Bool("json", false, "")
+	retiringStateDir := flags.String("retiring-state-dir", "", "")
 	var allowShared stringList
-	flags.Var(&allowShared, "allow-shared-active", "allow one trusted shared-active account in this preflight (repeatable)")
+	flags.Var(&allowShared, "allow-shared-active", "")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return fmt.Errorf("usage: %s [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...", command)
+		return r.usageError("codex isolation-check")
 	}
 	comparisonRequested := false
 	flags.Visit(func(parsed *flag.Flag) {
@@ -667,15 +568,13 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 }
 
 func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) error {
-	command := codexCommandFor(r.programOrSubrouter(), codexIsolationRemediation)
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	deviceAuth := flags.Bool("device-auth", false, "use codex login --device-auth")
+	flags := optionsOf("codex migrate-isolation")
+	deviceAuth := flags.Bool("device-auth", false, "")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return fmt.Errorf("usage: %s [--device-auth]", command)
+		return r.usageError("codex migrate-isolation")
 	}
 	targets, err := codexIsolationTargets(r.store)
 	if err != nil {
@@ -1103,18 +1002,16 @@ func selectedCodexEnrollmentComplete(
 }
 
 func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error {
-	command := codexCommandFor(r.programOrSubrouter(), codexIsolatedEnrollmentCommand)
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	retiringStateDir := flags.String("retiring-state-dir", "", "read the retiring service state root")
-	deviceAuth := flags.Bool("device-auth", false, "use codex login --device-auth")
+	flags := optionsOf("codex enroll-isolated")
+	retiringStateDir := flags.String("retiring-state-dir", "", "")
+	deviceAuth := flags.Bool("device-auth", false, "")
 	var only stringList
-	flags.Var(&only, "only", "enroll one retiring Codex OAuth identity (repeatable; partial candidates cannot pass full activation preflight)")
+	flags.Var(&only, "only", "")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*retiringStateDir) == "" {
-		return fmt.Errorf("usage: %s --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...", command)
+		return r.usageError("codex enroll-isolated")
 	}
 	candidateRoot, err := normalizeStateRoot(storepath.StateDir())
 	if err != nil {

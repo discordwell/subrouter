@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"strings"
 
@@ -11,26 +10,22 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-const codexAttestLegacyCommand = "sr codex attest-legacy"
-
 // attestLegacyCodexCredentials repairs stored Codex OAuth records that predate
 // provenance tracking. Each one is refreshed once so the provider rotates its
 // refresh token, then recorded as server-attested, which the serving isolation
 // gate accepts. No interactive login is required. Records whose refresh token
 // is also the interactive login on this machine are reported and skipped.
 func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []string) error {
-	command := codexCommandFor(r.programOrSubrouter(), codexAttestLegacyCommand)
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	stateDir := flags.String("state-dir", "", "attest the store under this service state root instead of the local store")
-	dryRun := flags.Bool("dry-run", false, "list the records that would be attested without refreshing anything")
+	flags := optionsOf("codex attest-legacy")
+	stateDir := flags.String("state-dir", "", "")
+	dryRun := flags.Bool("dry-run", false, "")
 	var only stringList
-	flags.Var(&only, "only", "attest one stored Codex OAuth identity (repeatable)")
+	flags.Var(&only, "only", "")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return fmt.Errorf("usage: %s [--state-dir PATH] [--dry-run] [--only ACCOUNT]...", command)
+		return r.usageError("codex attest-legacy")
 	}
 
 	store := r.store

@@ -29,33 +29,15 @@ import (
 // `add` changes a box that is there already, and leaves what it is not told about. Tokens come from a file or standard input,
 // never from the command line, and are never printed.
 
-const boxUsage = "usage: sr box\n" +
-	"       sr box status <name>\n" +
-	"       sr box add <name> --address <https://host:port> --pin <sha256> [--near <Tailscale address>]\n" +
-	"              [--token-file <file|->] [--admin-token-file <file|->] [--shares-clients[=false]] [--keep-tokens]\n" +
-	"       sr box remove <name>\n" +
-	"To keep a box in config.json and send it nothing, make its token \"\" there. sr writes nothing to the file until it has one again."
-
-func (r srRunner) box(ctx context.Context, args []string) error {
-	usage := errors.New(boxUsage)
-	switch {
-	case len(args) == 0 || len(args) == 1 && (args[0] == "list" || args[0] == "ls"):
-		return r.listBoxes(ctx)
-	case len(args) == 1 && slices.Contains([]string{"help", "-h", "--help"}, args[0]):
-		fmt.Fprintln(r.out, boxUsage)
-		return nil
-	case args[0] == "status" && len(args) == 2:
-		box, err := r.resolveServer(args[1])
-		if err != nil {
-			return err
-		}
-		return r.serverStatusFor(ctx, box)
-	case args[0] == "add":
-		return r.addBox(ctx, args[1:], usage)
-	case (args[0] == "remove" || args[0] == "rm") && len(args) == 2:
-		return r.removeBox(ctx, args[1])
+func (r srRunner) boxStatus(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return r.usageError("box status")
 	}
-	return usage
+	box, err := r.resolveServer(args[0])
+	if err != nil {
+		return err
+	}
+	return r.serverStatusFor(ctx, box)
 }
 
 func (r srRunner) listBoxes(ctx context.Context) error {
@@ -111,16 +93,16 @@ func boxNotes(report proxy.SettingsReport) (lines []string) {
 	return lines
 }
 
-func (r srRunner) addBox(ctx context.Context, args []string, usage error) error {
-	flags := flag.NewFlagSet("box add", flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	address := flags.String("address", "", "where it is reached: https://host:port, its public address")
-	pin := flags.String("pin", "", "the SHA-256 of its certificate: `subrouter fingerprint` there says it")
-	near := flags.String("near", "", "its Tailscale address, which goes first while this machine is on the tailnet")
-	token := flags.String("token-file", "", "a file with its token for turns, or - for standard input: subrouter token mint <this machine> --role peer, there")
-	admin := flags.String("admin-token-file", "", "a file with its token for commands, or -: subrouter token mint <this machine> --role admin, there")
-	shares := flags.Bool("shares-clients", false, "its client machines' tokens are good here too")
-	keep := flags.Bool("keep-tokens", false, "with another address or pin: it is the same box, so the tokens stay")
+func (r srRunner) addBox(ctx context.Context, args []string) error {
+	usage := r.usageError("box add")
+	flags := optionsOf("box add")
+	address := flags.String("address", "", "")
+	pin := flags.String("pin", "", "")
+	near := flags.String("near", "", "")
+	token := flags.String("token-file", "", "")
+	admin := flags.String("admin-token-file", "", "")
+	shares := flags.Bool("shares-clients", false, "")
+	keep := flags.Bool("keep-tokens", false, "")
 	name, err := parseFlagsOneName(flags, args, usage)
 	if err != nil {
 		return err
@@ -194,7 +176,11 @@ func waysOf(report proxy.SettingsReport, name string) map[string]proxy.BoxWays {
 	return nil
 }
 
-func (r srRunner) removeBox(ctx context.Context, name string) error {
+func (r srRunner) removeBox(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return r.usageError("box remove")
+	}
+	name := args[0]
 	if err := changeSettings("boxes."+name, func(settings *config.Settings) error {
 		before := len(settings.Boxes)
 		settings.Boxes = slices.DeleteFunc(settings.Boxes, func(b config.Box) bool { return strings.EqualFold(b.Name, name) })

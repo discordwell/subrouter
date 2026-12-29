@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -212,7 +211,7 @@ func TestRemoteAddCodexUploadsTheNewLogin(t *testing.T) {
 		uploadCount = 0
 		fake := &recordingSRCommandRunner{loginAuth: auth}
 		runner := srRunner{program: "sr", out: io.Discard, errOut: io.Discard, cmd: fake}
-		if err := runner.runRemoteAccountCommand(t.Context(), srServerConfig{Name: "test", URL: server.URL}, args); err != nil {
+		if err := runner.addCodexToServer(t.Context(), srServerConfig{Name: "test", URL: server.URL}, args[2:]); err != nil {
 			t.Fatalf("sr %v: %v", args, err)
 		}
 		if device := fake.hasCommand("codex", "login", "--device-auth"); device != (len(args) == 3) || !device && !fake.hasCommand("codex", "login") {
@@ -590,10 +589,9 @@ func TestSRAddKeyStoresSharedSubscriptionUnderCredentialOwner(t *testing.T) {
 // What a box or the hosted storage cannot take is refused with what does work, and no key of another vendor is uploaded as an OpenAI key.
 func TestWhatIsStoredElsewhereIsRefusedWhereItCannotBe(t *testing.T) {
 	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	_, key := runner.runTeamCredentialCommand(t.Context(), []string{"add-key", "--provider", "openrouter"})
 	for want, err := range map[string]error{
-		"does not support openrouter API keys":    key,
-		"'sr add grok' on this machine":           runner.runRemoteAccountCommand(t.Context(), srServerConfig{Name: "test", URL: "https://example.invalid"}, []string{"add", "grok"}),
+		"does not support openrouter API keys":    index["add-key"].team(runner, t.Context(), []string{"--provider", "openrouter"}),
+		"'sr add grok' on this machine":           index["add grok"].box(runner, t.Context(), srServerConfig{Name: "test", URL: "https://example.invalid"}, nil),
 		"Grok subscription accounts are not supp": runner.hostedAccountAdd(t.Context(), nil, []string{"grok"}),
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -798,15 +796,12 @@ func TestAdditionalKeyedProvidersCanBeAddedListedAndRemoved(t *testing.T) {
 func TestAddKeyHelpListsEveryAdditionalKeyedProvider(t *testing.T) {
 	var out bytes.Buffer
 	runner := srRunner{store: accounts.DefaultCodexStore(), out: &out, errOut: &out}
-	if err := runner.run(t.Context(), []string{"add-key", "--help"}); !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("add-key --help error = %v, want flag.ErrHelp", err)
+	if err := runner.run(t.Context(), []string{"add-key", "--help"}); err != nil {
+		t.Fatal(err)
 	}
 	for _, provider := range []string{"deepseek", "together", "fireworks", "opencode-zen"} {
 		if !strings.Contains(out.String(), provider) {
 			t.Fatalf("add-key --help omits %q:\n%s", provider, out.String())
-		}
-		if !strings.Contains(srHelp, provider) {
-			t.Fatalf("top-level sr help omits %q", provider)
 		}
 	}
 }
@@ -1810,10 +1805,11 @@ func TestSRDefaultShowsCookedAccountAndDoesNotPromptWhenAllCooked(t *testing.T) 
 	serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("alice@example.com", true, 0, 100)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
-		store:  store,
-		in:     strings.NewReader(""),
-		out:    &out,
-		errOut: &out,
+		program: "sr",
+		store:   store,
+		in:      strings.NewReader(""),
+		out:     &out,
+		errOut:  &out,
 	}
 
 	if err := runner.run(context.Background(), nil); err != nil {
@@ -1866,7 +1862,7 @@ func TestNoSwitchGoesToASpentAccount(t *testing.T) {
 		}
 		serveLocalDaemonUsage(t, []proxy.AccountUsageStatus{codexRow("active@example.com", true, 0, 0), codexRow("spent@example.com", false, test.short, test.week)}, true, nil)
 		var out bytes.Buffer
-		err := srRunner{store: store, in: strings.NewReader(test.in), out: &out, errOut: &out}.run(t.Context(), test.args)
+		err := srRunner{program: "sr", store: store, in: strings.NewReader(test.in), out: &out, errOut: &out}.run(t.Context(), test.args)
 		if err == nil || !strings.Contains(err.Error(), test.says) {
 			t.Errorf("sr %v, then %q: %v, want %s", test.args, test.in, err, test.says)
 		}

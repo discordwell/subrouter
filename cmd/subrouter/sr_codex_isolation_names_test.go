@@ -99,7 +99,7 @@ func TestCodexIsolationCheckNamesEachAccountItFailsOn(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-		err := runner.codexAccount(context.Background(), append([]string{"isolation-check"}, args...))
+		err := runner.run(context.Background(), append([]string{"codex", "isolation-check"}, args...))
 		return out.String(), err
 	}
 
@@ -199,7 +199,7 @@ func TestCodexMigrateIsolationNamesEachAccountItSignsIn(t *testing.T) {
 	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{logins[ordered[0].Email], logins[ordered[1].Email]}}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{"migrate-isolation"}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "migrate-isolation"}); err != nil {
 		t.Fatalf("migrate-isolation: %v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -235,7 +235,7 @@ func TestCodexMigrateIsolationNamesWhatIsLeftWhenItStops(t *testing.T) {
 	fake := &recordingSRCommandRunner{loginAuth: freshLogin("wrong@example.com", "acct-w")}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+	err := runner.run(context.Background(), []string{"codex", "migrate-isolation"})
 	if err == nil || err.Error() != "logged in as wrong@example.com, expected alice@example.com" {
 		t.Fatalf("error = %v, want the expected account by its label", err)
 	}
@@ -262,7 +262,7 @@ func TestCodexEnrollIsolatedNamesEachAccountItSignsIn(t *testing.T) {
 	fake := &recordingSRCommandRunner{loginAuth: freshLogin("alice@example.com", "acct-a")}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot}); err != nil {
 		t.Fatalf("enroll-isolated: %v\n%s", err, out.String())
 	}
 	for _, want := range []string{"\nSign in as alice@example.com (1/1).\n", "Enrolled alice@example.com (0 remaining).\n"} {
@@ -319,7 +319,7 @@ func TestCodexAttestLegacyOnlyTakesTheLabel(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-		err := runner.codexAccount(context.Background(), append([]string{"attest-legacy", "--state-dir", stateRoot}, args...))
+		err := runner.run(context.Background(), append([]string{"codex", "attest-legacy", "--state-dir", stateRoot}, args...))
 		return out.String(), err
 	}
 	origin := func(record accounts.StoredCodexAccount) accounts.CodexOAuthCredentialOrigin {
@@ -401,7 +401,7 @@ func TestCodexEnrollIsolatedOnlyTakesTheLabel(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-		err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot, "--only", only})
+		err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot, "--only", only})
 		return out.String(), err
 	}
 

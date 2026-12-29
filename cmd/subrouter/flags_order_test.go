@@ -41,25 +41,11 @@ func TestParseFlagsAnywhereSemantics(t *testing.T) {
 	if _, err := parseFlagsAnywhere(flags, []string{"a", "--unknown"}); err == nil {
 		t.Fatal("unknown trailing flag was accepted")
 	}
-}
-
-func TestQwenLoginAcceptsFlagsAfterAccount(t *testing.T) {
-	selector, console, err := parseQwenLoginArgs([]string{"acct", "--console-account", "me@example.com"}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
+	// Two commands that had a parser of their own before.
+	if selector, console, err := parseQwenLoginArgs([]string{"acct", "--console-account", "me@example.com"}); err != nil || selector != "acct" || console != "me@example.com" {
+		t.Errorf("sr qwen login: %q, %q, %v", selector, console, err)
 	}
-	if selector != "acct" || console != "me@example.com" {
-		t.Fatalf("selector=%q console=%q", selector, console)
-	}
-}
-
-func TestTenantArgsAcceptFlagsAfterPositionals(t *testing.T) {
-	runner := srRunner{program: "sr", out: io.Discard, errOut: io.Discard}
-	positional, _, remote, err := runner.parseTenantArgs("create", []string{"acme", "--server", "local"}, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if remote || !reflect.DeepEqual(positional, []string{"acme"}) {
-		t.Fatalf("positional=%q remote=%v", positional, remote)
+	if names, _, remote, err := (srRunner{program: "sr"}).parseTenantArgs("create", []string{"acme", "--server", "local"}, 1); err != nil || remote || !reflect.DeepEqual(names, []string{"acme"}) {
+		t.Errorf("sr tenant create: %q, %t, %v", names, remote, err)
 	}
 }

@@ -225,13 +225,9 @@ func requireGoldenPage(t *testing.T, got, want string) {
 // server is selected: no box is dialled, nothing on disk changes, and no
 // request carries a credential.
 func TestPlotAsksOnlyThisMachinesDaemon(t *testing.T) {
-	if shouldRouteSRCommand("plot") {
-		t.Fatal("sr plot is routed to a selected server; it draws this machine's view of the pool")
-	}
 	plotMachine(t)
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	boxesHere(t, config.Box{Name: "home", Address: "https://203.0.113.7:31415", AdminToken: config.Secret(secretSentinel(t, "admin token"))})
-	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotHome(t))
 	address, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL"))

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -32,26 +31,22 @@ type recoverySession struct {
 }
 
 func runRecoveryCommand(args []string, out io.Writer) error {
+	jsonOut, query, sessionID, taskID, limit := false, "", "", "", 25
+	fs := optionsOf("recover")
+	fs.BoolVar(&jsonOut, "json", false, "")
+	fs.StringVar(&query, "query", "", "")
+	fs.StringVar(&sessionID, "session", "", "")
+	fs.StringVar(&taskID, "task", "", "")
+	fs.IntVar(&limit, "limit", 25, "")
+	args, err := parseFlagsAnywhere(fs, args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
-	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		_, _ = io.WriteString(out, "Usage: sr recover list|show|prompt [--session ID] [--task ID] [--query TEXT] [--limit N] [--json]\n")
-		return nil
-	}
-	jsonOut, query, sessionID, taskID, limit := false, "", "", "", 25
-	fs := flag.NewFlagSet("sr recover", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.BoolVar(&jsonOut, "json", false, "JSON")
-	fs.StringVar(&query, "query", "", "query")
-	fs.StringVar(&sessionID, "session", "", "session")
-	fs.StringVar(&taskID, "task", "", "task")
-	fs.IntVar(&limit, "limit", 25, "limit")
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected recovery argument %q", fs.Arg(0))
+	if len(args) > 1 {
+		return fmt.Errorf("unexpected recovery argument %q", args[1])
 	}
 	if limit < 1 || limit > 500 {
 		return errors.New("recover limit must be 1..500")

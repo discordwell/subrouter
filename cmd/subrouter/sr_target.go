@@ -53,6 +53,13 @@ func (s srServerConfig) secrets() []string {
 	return secrets
 }
 
+// knowsABox is whether config.json names a box. A command or an option that does nothing without one is brought up only then. A file
+// that this user may not read can hold one.
+func knowsABox() bool {
+	settings, _, _, err := config.Load(daemonFolder())
+	return err != nil || len(settings.Boxes) > 0
+}
+
 // controlOfBoxes is the client that takes a command for a box to this machine's daemon. A variable for tests.
 var controlOfBoxes = func() *http.Client { return localDaemon().requestClient }
 

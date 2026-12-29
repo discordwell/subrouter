@@ -11,14 +11,6 @@ import (
 	"testing"
 )
 
-func TestProviderCodexAliases(t *testing.T) {
-	for _, alias := range []string{"oai", "openai", "az", "azure"} {
-		if !isDirectSRCommand(alias) {
-			t.Errorf("%s is not a direct sr command", alias)
-		}
-	}
-}
-
 func TestOpenAICodexArgs(t *testing.T) {
 	for _, args := range [][]string{nil, {"hello"}, {"exec", "hello"}, {"resume", "--last"}} {
 		got := providerCodexArgs(args, "http://localhost:31415/v1", "openai")

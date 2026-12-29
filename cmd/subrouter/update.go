@@ -30,24 +30,20 @@ import (
 // sr update puts another build in the place of the one that this machine's daemon runs. The supervisor starts a worker of it beside
 // the one that serves, and that one ends its answers. A build that does not come up, or that lost what the one before had, is taken
 // back at once. No service manager is asked for anything, so it works from ssh too.
-const updateUsage = `usage: sr update [latest | v0.4.0 | ./a-file | previous]
-       sr update --on <ssh destination> ./a-file
-
-Puts a build in the place of the one that this machine's daemon runs, and cuts no answer. With no word it is the newest release.
-previous goes back to the build before. A build that does not come up, or has lost accounts, changes nothing.`
-
 func (r srRunner) update(ctx context.Context, args []string) error {
 	from := "latest"
 	switch {
-	case len(args) == 1 && oneOf(args[0], "help", "-h", "--help"):
-		fmt.Fprintln(r.out, updateUsage)
-		return nil
 	case len(args) == 3 && args[0] == "--on":
 		return updateOn(ctx, args[1], args[2], r.out, r.errOut)
 	case len(args) == 1 && !strings.HasPrefix(args[0], "-"):
 		from = args[0]
 	case len(args) > 0:
-		return errors.New(updateUsage)
+		return r.usageError("update")
+	}
+	if from == "latest" || releaseName.MatchString(from) { // a download needs TLS, and all else is a file and the supervisor
+		if err := refuseInUnusableLoginSession(r.programOrSubrouter(), "update "+from); err != nil {
+			return err
+		}
 	}
 	err := r.updateFrom(ctx, from)
 	if errors.Is(err, fs.ErrPermission) {

@@ -1009,7 +1009,7 @@ func TestUpdateSaysWhyItCannot(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}} {
-		if err := (srRunner{}).update(t.Context(), args); err == nil || err.Error() != updateUsage {
+		if err := (srRunner{}).update(t.Context(), args); err == nil || !strings.HasPrefix(err.Error(), "usage: subrouter update ") {
 			t.Errorf("sr update %q: %v, want how it is used", args, err)
 		}
 	}

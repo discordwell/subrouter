@@ -137,17 +137,15 @@ func (r srRunner) sendServerAccountDelete(ctx context.Context, server srServerCo
 	return answer, nil
 }
 
-// removeTarget is the one account `remove` names: a single positional that
-// is neither blank nor a flag. Anything else is a usage error
-// before any store or server is read, so `remove --help` or `remove ""` never
-// reaches a server as a name, and a blank name never stands for every account.
-func removeTarget(program string, args []string) (string, error) {
-	if len(args) == 2 {
-		if name := strings.TrimSpace(args[1]); name != "" && !strings.HasPrefix(name, "-") {
+// removeTarget is the one account that a removal names: a single word that is neither blank nor an option. Anything else is refused
+// before a store or a box is read, so a blank name (an unset shell variable) never stands for every account.
+func (r srRunner) removeTarget(args []string) (string, error) {
+	if len(args) == 1 {
+		if name := strings.TrimSpace(args[0]); name != "" && !strings.HasPrefix(name, "-") {
 			return name, nil
 		}
 	}
-	return "", fmt.Errorf("usage: %s remove <account>", program)
+	return "", r.usageError("remove")
 }
 
 // onABox ends the answer to a name that nothing here has: a box may have it, and a command without a box's name acts here.

@@ -665,32 +665,6 @@ func TestNativeProxyPinnedPickerIsSortedAndBlankCancels(t *testing.T) {
 	}
 }
 
-func TestNativeProxyDispatchSeparatesManagementFromDefaultLaunch(t *testing.T) {
-	for _, args := range [][]string{nil, {"--model", "x"}, {"proxy"}, {"--account", "work"}} {
-		if isKimiManagementCommand(args) || isQwenManagementCommand(args) {
-			t.Fatalf("launch args %q classified as management", args)
-		}
-	}
-	for _, args := range [][]string{{"login"}, {"help"}, {"--help"}} {
-		if !isKimiManagementCommand(args) || !isQwenManagementCommand(args) {
-			t.Fatalf("management args %q classified as launch", args)
-		}
-	}
-	if !isKimiManagementCommand([]string{"list"}) || isQwenManagementCommand([]string{"list"}) {
-		t.Fatal("provider-specific management verbs were not preserved")
-	}
-	for _, provider := range []string{"kimi", "qwen"} {
-		var out bytes.Buffer
-		runner := srRunner{out: &out}
-		if err := runner.run(t.Context(), []string{provider, "--help"}); err != nil {
-			t.Fatalf("sr %s --help: %v", provider, err)
-		}
-		if !strings.Contains(out.String(), "Plain '") && !strings.Contains(out.String(), "plain ") {
-			t.Fatalf("sr %s --help did not describe the direct bypass: %q", provider, out.String())
-		}
-	}
-}
-
 func TestNativeProxyRelayTransportNeverUsesAmbientProxy(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://credential-sink.invalid")
 	t.Setenv("HTTPS_PROXY", "http://credential-sink.invalid")

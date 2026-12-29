@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -36,9 +35,8 @@ var plotWaitNoteAfter = 2 * time.Second
 var errPlotNoNumbers = quietFailure{what: "sr plot: no numbers to show"}
 
 func (r srRunner) plot(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("sr plot", flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	asJSON := flags.Bool("json", false, "print what is spent, needed and lost as JSON, without the chart")
+	flags := optionsOf("plot")
+	asJSON := flags.Bool("json", false, "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return askedWrongly(err)
 	}

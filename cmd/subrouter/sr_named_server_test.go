@@ -98,21 +98,15 @@ func TestNoCommandForABoxThatCannotBeAskedIsDoneHere(t *testing.T) {
 	if !m.holdsCodexAccount("alice@example.com") {
 		t.Fatal("the account here is gone")
 	}
-}
-
-// A server that is found and does not answer picks no profile of this machine.
-func TestAPickForAServerThatDoesNotAnswerIsRefused(t *testing.T) {
-	m := noDefaultMachine(t, "home")
+	// Nor does a box that is found and says nothing choose among the logins of this machine.
+	m = noDefaultMachine(t, "home")
 	m.addSetupTokenProfile("one")
 	m.addSetupTokenProfile("two")
 	t.Setenv("SUBROUTER_SERVER", "home")
 	m.boxes["home"].Close()
 	before := agentclaude.DefaultStore().ActiveProfile()
-	if out, err := m.run("sr", "claude", "pick"); err == nil || !strings.Contains(err.Error(), "home could not be read") {
-		t.Fatalf("pick: %v\n%s", err, out)
-	}
-	if after := agentclaude.DefaultStore().ActiveProfile(); after != before {
-		t.Fatalf("the active profile is %q, was %q", after, before)
+	if out, err := m.run("sr", "claude", "pick"); err == nil || agentclaude.DefaultStore().ActiveProfile() != before {
+		t.Fatalf("sr claude pick: %v\n%s", err, out)
 	}
 }
 

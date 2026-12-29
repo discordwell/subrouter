@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -11,49 +10,28 @@ import (
 )
 
 func main() {
-	program := filepath.Base(os.Args[0])
-	configureDefaultLogger(program, os.Args[1:])
-	if handled, err := runHiddenSessionCommand(program, os.Args[1:]); handled {
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "subrouter:", err)
-			os.Exit(1)
-		}
-		return
+	program, args := filepath.Base(os.Args[0]), os.Args[1:]
+	if program == "cx" { // its first name, which upstream's users have as a link
+		program = "sr"
 	}
-	if program == "cx" {
-		if err := cxAlias(os.Args[1:]); err != nil {
-			os.Exit(commandExit(os.Stderr, "cx", err))
-		}
-		return
-	}
-	leave := configureDaemonLog(os.Args[1:])
-	err := runForProgram(program, os.Args[1:])
+	configureDefaultLogger(program, args)
+	leave := configureDaemonLog(args)
+	err := runForProgram(program, args)
 	leave()
 	if err != nil {
 		os.Exit(commandExit(os.Stderr, "subrouter", err))
 	}
 }
 
+// configureDefaultLogger opens the log of sr in the state folder, but not for a command that has a log of its own or may write
+// nothing (quiet).
 func configureDefaultLogger(program string, args []string) {
-	// Process-owned commands, including read-only isolation checks, must keep
-	// the logger installed by their caller. Creating the CLI file handler calls
-	// StateDir and creates durable state as a side effect.
-	if shouldKeepProcessLogger(program, args) {
+	if c, _ := find(program, args); c.is(quiet) {
 		return
 	}
 	path := filepath.Join(storepath.StateDir(), "logs", "subrouter-cli.log")
 	handler := newCLIFileLogHandler(path)
 	slog.SetDefault(slog.New(handler))
-}
-
-func shouldKeepProcessLogger(_ string, args []string) bool {
-	return isCodexIsolationCheckCommand(args) ||
-		// A completion writes no file (sr_completion.go).
-		(len(args) > 0 && args[0] == completeCommand) ||
-		(len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby" || args[0] == "relay")) ||
-		// The drain verbs run as root on the box (`sudo subrouter drain`), where
-		// the CLI log would create /root/.subrouter for one HTTP request.
-		(len(args) > 0 && (args[0] == "drain" || args[0] == "resume" || args[0] == "drain-status"))
 }
 
 func newCLIFileLogHandler(path string) slog.Handler {

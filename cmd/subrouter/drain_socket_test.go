@@ -328,7 +328,11 @@ func drainCommandMachine(t *testing.T, handler http.Handler, logger *slog.Logger
 	}
 	return sock, func(args ...string) (string, error) {
 		var out bytes.Buffer
-		err := drainCommand("sr", args[0], args[1:], &out, &out)
+		if len(args) > 1 { // drainCommand writes to the process's own output
+			err := (srRunner{program: "sr", out: &out, errOut: &out}).run(t.Context(), args)
+			return out.String(), err
+		}
+		err := drainCommand("sr", args[0], &out, &out)
 		return out.String(), err
 	}
 }

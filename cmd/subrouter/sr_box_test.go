@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -287,25 +285,6 @@ func TestWhatARefusalOfABoxMeans(t *testing.T) {
 	}
 }
 
-// A word that is gone says what there is now, does nothing and exits 2, whatever stands behind it.
-func TestTheOldWordsForABoxNameTheNewOne(t *testing.T) {
-	m := newBoxMachine(t)
-	boxesHere(t, config.Box{Name: "one", Address: "https://box.example.com", Token: boxTestToken})
-	for _, word := range strings.Fields("server servers remote remotes peer peers install-launchd") {
-		now := cmp.Or(goneWords[word], "?")
-		for _, rest := range [][]string{nil, {"list"}, {"remove", "one"}, {"why does this fail?"}} {
-			out, err := m.run("", append([]string{word}, rest...)...)
-			var said bytes.Buffer
-			if code := commandExit(&said, "subrouter", err); code != 2 || said.String() != "`sr "+word+"` is gone. Now: "+now+"\n" || out != "" {
-				t.Errorf("sr %s %q: exit %d, %q %q", word, rest, code, &said, out)
-			}
-		}
-	}
-	if files, _ := os.ReadDir(m.stateDir); len(files) > 0 {
-		t.Errorf("the state folder holds %v", files)
-	}
-}
-
 // The list says which way each box takes commands, and `sr status` names a way that takes none.
 func TestSrBoxShowsTheWaysIn(t *testing.T) {
 	m := configMachine(t, "")
@@ -338,8 +317,5 @@ func TestSrBoxShowsTheWaysIn(t *testing.T) {
 	daemonSays(t, proxy.SettingsReport{Settings: config.Default()}, true, nil)
 	if said := m.mustRun("", "box"); !strings.Contains(said, "knows no other box") || !strings.Contains(said, "sr box add") {
 		t.Errorf("a machine without a box says %q", said)
-	}
-	if !slices.Contains(answersHelp, "box") {
-		t.Error("sr box --help is not its own page")
 	}
 }

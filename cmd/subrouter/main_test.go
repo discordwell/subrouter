@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -436,22 +435,6 @@ func TestParseByteSize(t *testing.T) {
 	}
 }
 
-func TestRunAcceptsDirectSRCommands(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, ".subrouter"))
-
-	if err := run([]string{"list"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSRKeepsSubrouterCommands(t *testing.T) {
-	if err := runForProgram("sr", []string{"--help"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestSRDefaultRunsAccountPicker(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -473,103 +456,6 @@ func TestSRDefaultRunsAccountPicker(t *testing.T) {
 
 	if err := runForProgram("sr", nil); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestDirectSRCommandNames(t *testing.T) {
-	expected := []string{
-		"account",
-		"accounts",
-		"add",
-		"addr",
-		"add-admin-key",
-		"add-api-key",
-		"add-key",
-		"admin-keys",
-		"agent",
-		"attach-project",
-		"az",
-		"azure",
-		"box",
-		"boxes",
-		"breadcrumbs",
-		"claude",
-		"claude-aws",
-		"claude-direct",
-		"cleanup",
-		"config",
-		"update",
-		"cost",
-		"daemon",
-		"doctor",
-		"error",
-		"errors",
-		"g",
-		"gui",
-		"gui-switch",
-		"gui-use",
-		"import",
-		"kimi",
-		"list",
-		"list-admin-keys",
-		"login",
-		"logout",
-		"ls",
-		"oai",
-		"openai",
-		"pick",
-		"plot",
-		"qwen",
-		"recover",
-		"remove",
-		"remove-admin-key",
-		"reset",
-		"rm",
-		"sessions",
-		"setup",
-		"spend",
-		"stats",
-		"status",
-		"storage",
-		"switch",
-		"tenant",
-		"tenants",
-		"team",
-		"trace",
-		"usage",
-		"use",
-		"key-credit",
-		"key-credits",
-		"whoami",
-		"why",
-	}
-	sort.Strings(expected)
-	actual := make([]string, 0, len(directSRCommands))
-	for command := range directSRCommands {
-		actual = append(actual, command)
-	}
-	sort.Strings(actual)
-	if strings.Join(actual, "\n") != strings.Join(expected, "\n") {
-		t.Fatalf("direct sr commands mismatch:\nactual:\n%s\nexpected:\n%s", strings.Join(actual, "\n"), strings.Join(expected, "\n"))
-	}
-	for _, command := range expected {
-		if !isDirectSRCommand(command) {
-			t.Fatalf("%s should be a direct sr command", command)
-		}
-	}
-	for _, command := range []string{"serve", "codex", "install-daemon", "install-systemd", "install-launchd", "fingerprint"} {
-		if isDirectSRCommand(command) {
-			t.Fatalf("%s should stay a subrouter command", command)
-		}
-	}
-}
-
-func TestKimiNamespaceDispatchesThroughExecutableEntrypoints(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, program := range []string{"sr", "subrouter"} {
-		if err := runForProgram(program, []string{"kimi", "help"}); err != nil {
-			t.Fatalf("%s kimi help: %v", program, err)
-		}
 	}
 }
 
@@ -610,32 +496,5 @@ func TestSRAccountsAliasUsesTheSelectedTeamVault(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("team account requests = %d, want 1", requests.Load())
-	}
-}
-
-func TestUsageShowsAccountCommandsAtTopLevel(t *testing.T) {
-	got := usageText("sr")
-	for _, want := range []string{
-		"sr login",
-		"sr team",
-		"sr account",
-		"sr add",
-		"sr add-key",
-		"sr codex switch [<email>]",
-		"sr g [email]",
-		"sr gui [email]",
-		"sr codex pick",
-		"sr box",
-		"sr add-admin-key",
-		"sr claude",
-		"sr serve",
-		"sr install-systemd",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("usage missing %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "sr cx [cx args...]") {
-		t.Fatalf("usage should not present cx as the primary nested command:\n%s", got)
 	}
 }

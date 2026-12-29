@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,11 +14,6 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-const srKeyCreditUsage = `usage:
-  sr key-credit                     list Claude API-key credit grants on the server
-  sr key-credit set <label> [--amount USD] [--expires YYYY-MM-DD] [--spent USD]
-                                    record a key's free credit grant and its expiry`
-
 // keyCredit reads or sets the server's Claude API-key credit grants.
 func (r srRunner) keyCredit(ctx context.Context, args []string) error {
 	server, ok, err := r.selectedRemoteServer()
@@ -29,7 +23,7 @@ func (r srRunner) keyCredit(ctx context.Context, args []string) error {
 	if !ok {
 		server = localDaemon()
 	}
-	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
+	if len(args) == 0 {
 		var out map[string]proxy.ClaudeCreditStatus
 		if err := r.keyCreditRequest(ctx, server, http.MethodGet, nil, &out); err != nil {
 			return err
@@ -48,23 +42,17 @@ func (r srRunner) keyCredit(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	if args[0] != "set" || len(args) < 2 || strings.HasPrefix(args[1], "-") {
-		return errors.New(srKeyCreditUsage)
-	}
-	id := strings.TrimSpace(args[1])
-	if !strings.HasPrefix(id, "claude:") {
-		id = "claude:" + id
-	}
-	flags := flag.NewFlagSet("sr key-credit set", flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	amount := flags.Float64("amount", 0, "grant amount in USD")
-	expires := flags.String("expires", "", "grant expiry date, YYYY-MM-DD (UTC) or RFC3339")
-	spent := flags.Float64("spent", -1, "credit already spent this period, in USD")
-	if err := flags.Parse(args[2:]); err != nil {
+	flags := optionsOf("key-credit set")
+	amount := flags.Float64("amount", 0, "")
+	expires := flags.String("expires", "", "")
+	spent := flags.Float64("spent", -1, "")
+	label, err := parseFlagsOneName(flags, args[1:], r.usageError("key-credit set"))
+	if err != nil {
 		return err
 	}
-	if flags.NArg() != 0 {
-		return errors.New(srKeyCreditUsage)
+	id := strings.TrimSpace(label)
+	if !strings.HasPrefix(id, "claude:") {
+		id = "claude:" + id
 	}
 	payload := map[string]any{"account_id": id}
 	if *amount > 0 {

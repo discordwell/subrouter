@@ -61,17 +61,19 @@ func (m *grammarMachine) requireBoxOnlyRead(name, out string) {
 // receives the profile, a setup token as a copy and a refresh token as a move.
 func TestPushToANamedServerWithNoDefault(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		args    []string
-		refresh bool
+		name     string
+		args     []string
+		refresh  bool
+		selected string // the box that the environment names
 	}{
-		{"refresh token", []string{"claude", "push", "work", "box2"}, true},
-		{"setup token", []string{"claude", "push", "st", "box2"}, false},
-		{"setup token --copy", []string{"claude", "push", "st", "box2", "--copy"}, false},
-		{"upload alias", []string{"claude", "upload", "st", "box2"}, false},
+		{"refresh token", []string{"claude", "push", "work", "box2"}, true, ""},
+		{"setup token", []string{"claude", "push", "st", "box2"}, false, ""},
+		{"setup token --copy", []string{"claude", "push", "st", "box2", "--copy"}, false, ""},
+		{"the name goes before the environment", []string{"claude", "upload", "st", "box2"}, false, "home"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := noDefaultMachine(t, "home", "box2")
+			t.Setenv("SUBROUTER_CODEX_SERVER", tc.selected)
 			profile := tc.args[2]
 			if tc.refresh {
 				m.addOAuthProfile(profile)
@@ -97,21 +99,6 @@ func TestPushToANamedServerWithNoDefault(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A named server beats the default.
-func TestPushToANamedServerOverTheDefault(t *testing.T) {
-	m := newGrammarMachine(t, "home", "box2") // home is the default
-	m.addSetupTokenProfile("st")
-	out, err := m.run("sr", "claude", "push", "st", "box2")
-	if err != nil {
-		t.Fatalf("push: %v\n%s", err, out)
-	}
-	if _, ok := m.boxes["box2"].holds("st"); !ok {
-		t.Fatalf("the named server did not receive the profile:\n%s", out)
-	}
-	m.requireBoxUntouched("home", out)
-	m.requireLocalProfile("st")
 }
 
 // With several servers, no default and none named, push and move guess
@@ -223,28 +210,6 @@ func TestPushAndMoveDoNotOverrideAnExplicitLocalTarget(t *testing.T) {
 	}
 }
 
-// With no box, push and move say so plainly. One that was removed still
-// listens here, so a request that reached it would show.
-func TestPushAndMoveWithNoBoxSaySo(t *testing.T) {
-	for _, verb := range []string{"push", "move"} {
-		for named, want := range map[string]string{"": "this machine knows no box, so `sr claude " + verb + " work` has nowhere to send it", "home": `there is no box "home": this machine knows none`} {
-			t.Run(verb+" "+named, func(t *testing.T) {
-				m := newGrammarMachine(t, "home")
-				boxesHere(t)
-				t.Setenv("SUBROUTER_CODEX_SERVER", named)
-				m.addOAuthProfile("work")
-				out, err := m.run("sr", "claude", verb, "work")
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Fatalf("%s with no box: %v\n%s", verb, err, out)
-				}
-				m.requireBoxUntouched("home", out)
-				m.requireDaemonUntouched()
-				m.requireRefreshToken("work")
-			})
-		}
-	}
-}
-
 // PATCHES 51: nothing says who answers at a plain http address, so no Claude login goes there. The daemon refuses it too, and here
 // it is refused before the login is read or marked.
 func TestNoClaudeLoginGoesToABoxKnownByPlainHTTP(t *testing.T) {
@@ -267,19 +232,6 @@ func TestNoClaudeLoginGoesToABoxKnownByPlainHTTP(t *testing.T) {
 			}
 		})
 	}
-}
-
-// One positional is the profile and a second the server; a third is a usage
-// error, and nothing is sent.
-func TestPushRefusesAThirdPositional(t *testing.T) {
-	m := noDefaultMachine(t, "home", "box2")
-	m.addSetupTokenProfile("st")
-	out, err := m.run("sr", "claude", "push", "st", "home", "box2")
-	if err == nil || !strings.Contains(err.Error(), "usage: sr claude push [name] [<server>] [--copy]") {
-		t.Fatalf("a third positional: %v\n%s", err, out)
-	}
-	m.requireBoxUntouched("home", out)
-	m.requireBoxUntouched("box2", out)
 }
 
 // resolveServer no longer reads a blank name as the default, so `--server ""`

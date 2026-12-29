@@ -78,8 +78,8 @@ func TestAChatThatHasEndedSaysWhoServedIt(t *testing.T) {
 			if err := runSessionStatusLine("cx", args, strings.NewReader(`{"session_id":"chat-1"}`), &line); err != nil || !strings.HasPrefix(line.String(), "sr: bob") {
 				t.Fatalf("the line: %v, %s", err, &line)
 			}
-		} else if handled, err := runHiddenSessionCommand("cx", append(append([]string{sessionNotifyCommand}, args...), `{"type":"agent-turn-complete","thread-id":"chat-1"}`)); !handled || err != nil {
-			t.Fatalf("the hook: %t, %v", handled, err)
+		} else if err := runForProgram("sr", append(append([]string{sessionNotifyCommand}, args...), `{"type":"agent-turn-complete","thread-id":"chat-1"}`)); err != nil {
+			t.Fatalf("the hook: %v", err)
 		}
 		t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon) // as the command that started the agent has it
 		var out bytes.Buffer

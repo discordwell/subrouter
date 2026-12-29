@@ -24,23 +24,23 @@ import (
 // prints one JSON object. internal/agentrun does the work; this file is its
 // flags, its help and its two questions to the daemon.
 
-const agentHelp = `sr agent: start another agent and get its answer as JSON
+const agentHelp = `sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md [options] [-- CLI words]
+sr agent resume ID -f NEXT.md     go on with the same conversation and settings
+sr agent wait ID [--for 9m]       wait for it, then print the result
+sr agent stop ID                  stop it, and any agent it started
+sr agent list                     the last 20
 
-  sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md [options] [-- CLI words]
-  sr agent resume ID -f NEXT.md     go on with the same conversation and settings
-  sr agent wait ID [--for 9m]       wait for it, then print the result
-  sr agent stop ID                  stop it, and any agent it started
-  sr agent list                     the last 20
-
-Options
-  -f FILE           the brief. Without it the brief is read from standard input
-  -C DIR            where the agent works (default: here)
-  --access LEVEL    read   change nothing (default)
-                    write  change files in DIR and commit there; no network
-                    full   whatever you may do
-  --limit 30m       stop it after this long (default: no limit)
-  --detach          print the ID and return at once
-  -- WORDS          passed to the CLI as they are, on every turn: -- -i mock.png
+-m MODEL          the model
+-e EFFORT         how hard it thinks: low, medium, high or xhigh
+-f FILE           the brief. Without it the brief is read from standard input
+-C DIR            where the agent works (default: here)
+--access LEVEL    read   change nothing (default)
+                  write  change files in DIR and commit there; no network
+                  full   whatever you may do
+--limit 30m       stop it after this long (default: no limit)
+--detach          print the ID and return at once
+--for 9m          how long to wait for it
+-- WORDS          passed to the CLI as they are, on every turn: -- -i mock.png
 
 A run goes on when your tool call ends or is stopped. After 9 minutes the
 command returns "status": "running" with exit code 3. Then: sr agent wait ID
@@ -50,17 +50,15 @@ Exit codes: 0 done, 1 failed or stopped, 2 wrong use, 3 still running,
 
 Both use the pool, never your own login.
 Inside a sandbox, type the command alone on its line: no <, | or &&.
-For another agent of your own kind, your own subagent tool is cheaper.
-`
+For another agent of your own kind, your own subagent tool is cheaper.`
 
 // agentPatience is how long a command waits for an agent: under the 10 minutes
 // after which Claude Code ends a tool call.
 const agentPatience = 9 * time.Minute
 
 func (r srRunner) agent(args []string) error {
-	if len(args) == 0 || oneOf(args[0], "help", "-h", "--help") {
-		_, err := io.WriteString(r.out, agentHelp)
-		return err
+	if len(args) == 0 {
+		return r.printPage(context.Background(), index["agent"])
 	}
 	runs := r.agentRunner()
 	if args[0] == "list" {

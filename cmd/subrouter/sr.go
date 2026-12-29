@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,10 +25,8 @@ import (
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
-	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 	"github.com/mattn/go-runewidth"
@@ -52,237 +49,6 @@ const (
 	ansiBGGray   = "\x1b[100m"
 	ansiBGRowAlt = "\x1b[48;5;236m"
 )
-
-const srHelp = `sr - Manage Subrouter accounts
-
-Usage:
-  sr                    Show usage across all configured providers
-                           Local accounts first, then each server its daemon reaches
-  sr <provider> <verb>  Provider first always works: sr claude add, sr codex add
-  sr add                Ask whether to add Codex or Claude
-  sr add codex [<email>] [--device-auth]
-                        The same as sr codex add
-  sr add claude <name>  Add a Claude profile from a 1-year setup token (same as
-                        sr claude add <name>): no refresh token, nothing rotates
-                        With SUBROUTER_SERVER=<box> the token is also copied there
-  sr addr claude [<name>]
-                        Add a Claude profile with the browser OAuth login: a
-                        refresh token, name inferred from the email (same as
-                        sr claude addr / sr claude login). It stays on this
-                        machine; a refresh token held in two places dies
-                        When exactly one server holds that name, it MOVES there
-  sr claude move <name> [<server>]
-                        MOVE a Claude profile to a server: upload, confirm the
-                        server can use it, then remove the local copy;
-                        --cancel [--force] keeps one whose move did not finish
-  sr claude rename <old> <new>
-                        Re-label a local Claude profile
-  sr claude remove <name> --server <server>
-                        Remove a Claude account from a server
-  sr add grok           Add a Grok subscription to the local pool
-  sr add-key            Add an API key account for Codex
-  sr add-key --provider <name>
-                        Add an API key account for another provider
-                        (kimi, zai, openrouter, deepseek, together, fireworks,
-                        opencode-zen, grok, qwen, qwen-token,
-                        qwen-anthropic, claude)
-  sr key-credit         List Claude API-key credit grants (remaining, expiry, pace)
-  sr key-credit set <label> --amount 200 --expires YYYY-MM-DD [--spent N]
-  sr g [email]          Switch active account and restart Codex.app
-  sr gui [email]        Switch active account and restart Codex.app
-  sr gui-switch [email] Switch active account and restart Codex.app
-  sr status [--json]    Show usage across all configured providers (non-interactive)
-  sr status <account>   Show one account: its saved resets, its tokens by kind
-                        and what they would cost, and its cache rebuilds
-  sr plot               Chart 7-day burn pace per provider, with its ceiling
-                        and the unspent accounts expiring soonest
-  sr stats [<account>] [--weeks N] [--json]
-                        What each account gave, what was used and lost and why,
-                        and what its tokens would have cost at the API
-  sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
-                        Start another agent through the pool and print its answer
-                        as JSON. sr agent help has the options
-  sr agent resume|wait|stop <ID>
-                        Go on with an agent, wait for it, or stop it
-  sr agent list         List the last 20
-  sr recover list [--json] [--query TEXT] [--limit N]
-                        Find interrupted local Claude sessions and task artifacts
-  sr recover show --session ID [--json]
-  sr recover prompt --session ID [--task ID]
-  sr sessions [--all] [--json]
-                        List the chats that the daemon knows, each with the account
-                        that serves it (alias: sr whoami)
-  sr qwen login [--console-account <email-or-label>] <account>
-                        Authorize live Lite/Pro and quota status for one Token Plan
-  sr qwen [args]        Run Qwen Code through the selected Token Plan pool
-  sr qwen --account [account] [-- args]
-                        Run pinned to one Qwen account with no account failover
-  sr qwen proxy [args]  Explicit launcher alias for sr qwen
-  sr kimi login <label> Add an isolated Kimi subscription account
-  sr kimi [args]        Run Kimi Code through the selected Kimi pool
-  sr kimi --account [account] [-- args]
-                        Run pinned to one Kimi account with no account failover
-  sr kimi proxy [args]  Explicit launcher alias for sr kimi
-  sr kimi list          List Kimi CLI and managed subscription accounts
-  sr kimi remove <label>
-                        Remove one managed Kimi subscription account
-  sr claude reset <name|email>
-                        Claim a Claude account's one saved usage-limit reset
-                        now, through the daemon that holds it (same as
-                        sr reset claude <name|email>). It asks first only when
-                        the week has more than 10% left or rolls within a day
-  sr reset [email]      Redeem a rate-limit reset credit (pick best, or --all)
-                        The older Codex spelling, verb first, with its smart pick
-  sr errors [--provider claude|codex] [--since 1h] [--account ID] [--json]
-                        Show recent upstream errors and every account's quota at the newest one
-  sr az status          Show whether the Azure Codex fallback is armed
-  sr az test [model]    Prove the Azure route with one forced request
-  sr az codex [args]    Run Codex exclusively on Azure (alias: sr azure codex)
-  sr oai codex [args]   Run Codex with OpenAI API keys (alias: sr openai codex)
-
-` + srCodexAccountsHelp + `
-Getting started:
-  sr login              Authenticate with cmux.com through Stack Auth
-                        Use --hosted-url for a staging public origin
-  sr add codex          Add a Codex account to hosted cmux
-  sr add claude         Add a Claude account to hosted cmux
-  sr logout             Revoke this machine's cmux.com session
-
-Advanced setup:
-  sr setup              Install the local daemon and verify it
-  sr setup --storage local
-                        Install the daemon with credentials kept on this machine
-  sr storage            Show the active credential source
-  sr storage hosted     Use credentials hosted for the selected Stack team
-  sr storage local      Keep and use credentials only on this machine
-  sr team list          List available Stack teams
-  sr team use <team>    Select the team whose accounts this machine uses
-  sr account list       List credentials shared with the selected team
-  sr account import --only <label>
-                        Copy one local credential for a canary
-  sr account import --all
-                        Copy every local Codex, Claude, and API-key account
-  sr account repair <id>
-                        Replace a broken shared credential in place
-  sr doctor             Diagnose login, team, daemon, and credential access
-  sr config             Show this machine's settings and where each comes from
-  sr config set <key> <value>
-                        Change one in config.json; sr config unset <key> undoes it
-  sr update [v0.4.0 | ./a-file | previous]
-                        Put the newest release, or another build, in the place of the
-                        one that serves, with no answer cut; --on <ssh> ./a-file elsewhere
-  sr cleanup            Remove the local daemon (--yes to apply, --purge for credentials)
-  sr version            Print build version, commit, and build date
-
-Running agents:
-  sr codex [args]       Run codex through Subrouter
-  sr codex --account [ACCOUNT] [-- args]
-                        Pin one Codex account (no failover); omit ACCOUNT for a picker
-                        showing each account's health and usage
-  sr claude             Pick a preferred account, then run pooled with failover
-  sr claude proxy [options] [args...]
-                        Run pooled using the server's current recommendation
-  sr claude proxy --account [profile]
-                        Run pinned to one Claude profile with no account failover
-  sr kimi [args]        Run Kimi Code through Subrouter (plain kimi stays direct)
-  sr qwen [args]        Run Qwen Code through Subrouter (plain qwen stays direct)
-  sr <kimi|qwen> --account [account] [-- args]
-                        Pin this process with no account failover
-  sr kimi proxy [args]  Explicit launcher alias for sr kimi
-  sr qwen proxy [args]  Explicit launcher alias for sr qwen
-
-  sr box                Show the other machines that this one's daemon knows, and which
-                        way each takes commands
-  sr box add <name> --address <https://host:port> --pin <sha256> [--near <address>]
-                        [--token-file <file|->] [--admin-token-file <file|->]
-                        Add one, for turns, for commands or for both, or change it
-  sr box status <name>  Its accounts and their usage
-  sr box remove <name>  No turn and no command goes there any more
-
-  sr tenant create <name>
-  sr tenant list
-  sr tenant key create <tenant>
-  sr tenant key revoke <tenant> <key-prefix>
-
-  sr admin-keys         List stored OpenAI admin keys
-  sr add-admin-key      Add an sk-admin-* key
-  sr remove-admin-key <label>
-  sr attach-project <api-key-label> [--project-id <id-or-name>]
-
-  sr claude             Interactively launch pooled Claude through Subrouter
-  sr claude-aws [--model fable] [claude args...]
-                        Launch Claude Code on AWS Bedrock via the server
-  sr claude-direct [claude args...]
-                        Launch Claude Code directly on Anthropic (bypass subrouter)
-  sr spend              Show AWS Bedrock spend tracked by the server
-
-These account commands also work at top level as subrouter <command> and sr <command>.
-The subrouter cx <command> form is kept as a compatibility alias.
-`
-
-// srCodexAccountsHelp is the Codex accounts section of both help texts,
-// srHelp and usageText. It is written for sr, so a help line names `sr codex
-// …` as ops/skills's check reads it, and helpForProgram lays it out for the
-// program typed.
-const srCodexAccountsHelp = `Codex accounts:
-  sr codex add [<email>] [--device-auth]
-                        Sign an account in to the pool with a browser login of
-                        its own (--device-auth: with a device code). The email
-                        pins who must sign in; --email <email> is the same.
-                        Your own ~/.codex is not touched
-                        With SUBROUTER_CODEX_SERVER=<box> the account is added there
-  sr codex list [--ids] List the stored accounts and API keys; --ids adds
-                        exact identifiers
-  sr codex status [--json]
-                        Show every provider's usage, as sr status does
-  sr codex remove <account>
-                        Remove one account or API key, named in full
-  sr codex switch [<email>]
-                        Make a pool account your own Codex login (~/.codex).
-                        If the pool was serving the account's login, it no
-                        longer does; an API key keeps serving. With no email
-                        it shows the accounts and asks which
-  sr codex pick         Switch to the recommended account, as switch does;
-                        fails if none has quota
-  sr codex import       Store your own ~/.codex login as an account; the pool
-                        does not serve it
-  sr codex reset <name|email>
-                        Redeem one account's saved reset credit now (same as
-                        sr reset codex <name|email>). It asks first when the
-                        week has more than 10% left or rolls within a day
-  sr codex first [<name|email>] [--until roll|empty|TIME] [--off]
-                        New chats go to this account before all others, until
-                        its week rolls, it is empty, or a time (18:00, 3h).
-                        Without a name: what is on
-  sr codex trace <email>
-                        Show an account's OAuth refresh breadcrumbs
-  sr codex usage [days] Refresh and show API-key spend
-  sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...
-                        Name each account the daemon will not serve, and why;
-                        changes nothing
-  sr codex migrate-isolation [--device-auth]
-                        Sign each of those accounts in again, one login at a
-                        time
-  sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]...
-                        Without a browser, prove that accounts stored before
-                        isolated logins are isolated: refresh each once and
-                        require its refresh token to rotate
-  sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...
-                        For a cutover: sign each account of the retiring store
-                        in again, into this state directory. With --only, just
-                        those, to validate; such a store cannot go live
-  sr codex login|logout The Codex CLI's own login and logout, on your ~/.codex,
-                        never the pool. Any other word after sr codex starts Codex
-  sr list|status|remove|switch|pick|import|trace|usage
-                        The same commands without the word codex
-`
-
-// srCompletionHelp is usageText's line for `completion`, which
-// programCommandWords offers because the help names it. srHelp, which `cx
-// --help` prints, leaves it out: cx does not dispatch completion.
-const srCompletionHelp = `  sr completion zsh|bash
-                        Print a tab-completion script for zsh or bash
-`
 
 // srRunner deliberately has no useServingAPI switch. Upstream (977e933, #293)
 // routes add/list/status/remove over HTTP to a separate serving store and
@@ -424,577 +190,36 @@ type srUsageRow struct {
 	servingRefusal accounts.CodexServingRefusal
 }
 
-func cxAlias(args []string) error {
-	return srForProgram("cx", args)
-}
-
-func srForProgram(program string, args []string) error {
-	store := codexStoreForCommand(args)
-	runner := srRunner{
-		program: program,
-		store:   store,
-		in:      os.Stdin,
-		out:     os.Stdout,
-		errOut:  os.Stderr,
-		client:  &http.Client{Timeout: 120 * time.Second},
-	}
-	return runner.run(context.Background(), args)
-}
-
-func codexStoreForCommand(args []string) accounts.CodexStore {
-	if isCodexIsolatedEnrollmentCommand(args) {
-		return rawCodexStoreForStateRoot(storepath.StateDir())
-	}
-	if isCodexIsolationCheckCommand(args) {
-		return accounts.DefaultCodexStoreForReadOnlyInspection()
-	}
-	return accounts.DefaultCodexStore()
-}
-
-// helpText is srHelp without what would reach another machine, on one that knows
-// no box. srHelp itself stays whole: it describes what the build can do.
-func (r srRunner) helpText() string {
-	if knowsABox() {
-		return srHelp
-	}
-	return stripRemoteHelp(srHelp, "sr")
-}
-
-func (r srRunner) run(ctx context.Context, args []string) error {
-	// runForProgram has folded already; `cx` reaches here without it. The fold
-	// is idempotent.
-	codexSaid := slices.ContainsFunc(args[:min(2, len(args))], func(word string) bool { return providerOf(word) == "codex" })
-	args, err := foldAccountGrammar(r.programOrSubrouter(), args)
-	if err != nil {
-		return err
-	}
-	args = onlyExplain(args)
-	// Bare sr prints the status table, so `sr --json` is the machine-readable
-	// form of that same view: `sr status --json` (upstream #499).
-	if len(args) == 1 && args[0] == "--json" {
-		args = []string{"status", "--json"}
-	}
-	// One guard for every command (PATCHES §47): a shell whose macOS login
-	// session has ended may run only what srVerbAllowedInEndedSession names.
-	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), args, srVerbAllowedInEndedSession); err != nil {
-		return err
-	}
-	// A spelling the 2026-09 grammar pass retired gets one line naming its
-	// replacement -- before the credential-source routing below, which would
-	// otherwise hand an unrecognised verb to the remote-account switch.
-	if err := r.retiredSpelling(args); err != nil {
-		return err
-	}
-	if len(args) > 0 && args[0] == "addr" {
-		return fmt.Errorf("usage: %s addr claude [<name>] -- addr is the Claude browser OAuth login "+
-			"(a Codex account is '%s codex add <email>')", r.programOrSubrouter(), r.programOrSubrouter())
-	}
-	// Keep recovery commands available when cloud.json is malformed. Login can
-	// replace it after a successful device flow, while help, doctor, and cleanup
-	// need no valid cloud state to explain or remove the broken installation.
-	if len(args) > 0 {
-		switch args[0] {
-		case "help", "-h", "--help":
-			fmt.Fprint(r.out, r.helpText())
-			return nil
-		case "login":
-			return r.cloudLogin(ctx, args[1:])
-		case "logout":
-			return r.logout(ctx, args[1:])
-		case "storage":
-			return r.cloudStorage(args[1:])
-		case "setup":
-			return r.cloudSetup(ctx, args[1:])
-		case "cleanup":
-			return runCleanup(r.store, args[1:], r.out)
-		case "doctor":
-			return runDoctor(ctx, r.store, r.out)
-		case "add":
-			// `sr codex add --help`, as the fold spells it: the usage line,
-			// before any storage below can take the add to a login.
-			if len(args) == 3 && args[1] == "codex" && (args[2] == "--help" || args[2] == "-h") {
-				fmt.Fprintln(r.out, codexAddUsage(r.programOrSubrouter()))
-				return nil
-			}
-		case "codex":
-			if isCodexAccountCommand(args) {
-				return r.codexAccount(ctx, args[1:])
-			}
-			// The rest is the launcher, as it is for `sr codex` in
-			// runForProgram, which `cx` never passes through.
-			return codexLauncher(r.programOrSubrouter(), args)
-		case "kimi":
-			if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
-				return r.kimiCommand(ctx, args[1:])
-			}
-			if !isKimiManagementCommand(args[1:]) {
-				launchArgs := args[1:]
-				if len(launchArgs) > 0 && launchArgs[0] == "proxy" {
-					launchArgs = launchArgs[1:]
-				}
-				return r.launchKimiProxy(ctx, launchArgs)
-			}
-		case "qwen":
-			if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
-				return r.qwen(ctx, args[1:])
-			}
-			if !isQwenManagementCommand(args[1:]) {
-				launchArgs := args[1:]
-				if len(launchArgs) > 0 && launchArgs[0] == "proxy" {
-					launchArgs = launchArgs[1:]
-				}
-				return r.launchQwenProxy(ctx, launchArgs)
-			}
-		}
-	}
-	if len(args) > 0 && (args[0] == "key-credit" || args[0] == "key-credits") {
-		return r.keyCredit(ctx, args[1:])
-	}
-	// The environment names the machine for this one command, before the storage that this machine is set to: a box takes what it
-	// can do, and "local" keeps every command here.
-	if len(args) > 0 && explicitServerTarget() != "" && !explicitLocalServerTarget() && shouldRouteSRCommand(args[0]) {
-		if handled, err := r.runSelectedRemoteAccountCommand(ctx, args); handled {
-			return err
-		}
-	}
-	if !explicitLocalServerTarget() {
-		config, err := cloudModeConfig()
-		if err != nil {
-			return fmt.Errorf("load credential storage: %w", err)
-		}
-		if source := config.EffectiveCredentialSource(); source == broker.CredentialSourceTeam || source == broker.CredentialSourceHosted {
-			if handled, err := r.runTeamCredentialCommand(ctx, args); handled {
-				return err
-			}
-		}
-	}
-	if len(args) == 0 {
-		return r.defaultInteractive(ctx, srSwitchOptions{})
-	}
-	switch args[0] {
-	case "add":
-		return r.addProvider(ctx, args[1:])
-	case "team":
-		return r.cloudTeam(ctx, args[1:])
-	case "account", "accounts":
-		return r.cloudAccount(ctx, args[1:])
-	case "add-key", "add-api-key":
-		return r.addKey(ctx, args[1:])
-	case "import":
-		return r.importActive(ctx)
-	case "list", "ls":
-		return r.list(args[1:])
-	case "switch", "use":
-		selector, opts, err := parseSRSwitchArgs(args[1:], srSwitchOptions{})
-		if err != nil {
-			return err
-		}
-		if selector == "" {
-			return r.defaultInteractive(ctx, opts)
-		}
-		return r.switchAccount(ctx, selector, opts)
-	case "g", "gui", "gui-switch", "gui-use":
-		selector, opts, err := parseSRSwitchArgs(args[1:], srSwitchOptions{restartCodexGUI: true})
-		if err != nil {
-			return err
-		}
-		if selector == "" {
-			return r.defaultInteractive(ctx, opts)
-		}
-		return r.switchAccount(ctx, selector, opts)
-	case "remove", "rm":
-		name, err := removeTarget(r.programOrSubrouter(), args)
-		if err != nil {
-			return err
-		}
-		return r.remove(ctx, name, codexSaid)
-	case "status":
-		opts, err := r.parseStatusArgs(args[1:])
-		if err != nil {
-			return err
-		}
-		return r.status(ctx, opts)
-	case "sessions", "whoami":
-		return r.sessions(ctx, args[1:])
-	case "recover":
-		return runRecoveryCommand(args[1:], r.out)
-	case "qwen":
-		return r.qwen(ctx, args[1:])
-	case "kimi":
-		return r.kimiCommand(ctx, args[1:])
-	case "pick":
-		return r.pick(ctx, srSwitchOptions{})
-	case "reset":
-		return r.reset(ctx, args[1:], localDaemon())
-	case "usage":
-		days := 30
-		if len(args) > 1 {
-			parsed, err := strconv.Atoi(args[1])
-			if err != nil || parsed < 1 || parsed > 30 {
-				return fmt.Errorf("days must be 1..30")
-			}
-			days = parsed
-		}
-		return r.usage(ctx, days)
-	case "trace", "breadcrumbs", "why":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: %s trace <email>", r.programOrSubrouter())
-		}
-		return r.trace(args[1])
-	case "add-admin-key":
-		return r.addAdminKey(ctx)
-	case "list-admin-keys", "admin-keys":
-		return r.listAdminKeys()
-	case "remove-admin-key":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: %s remove-admin-key <label>", r.programOrSubrouter())
-		}
-		return r.removeAdminKey(args[1])
-	case "attach-project":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: %s attach-project <api-key-label> [--project-id <id-or-name>]", r.programOrSubrouter())
-		}
-		projectID := ""
-		if idx := slices.Index(args, "--project-id"); idx >= 0 && idx+1 < len(args) {
-			projectID = args[idx+1]
-		}
-		return r.attachProject(ctx, args[1], projectID)
-	// Upstream's `sr host attach|status|watch|detach` (#437, #440) is not
-	// dispatched: attach installs a release binary (or a `go install` build of
-	// this module) on the other machine and points it at this pool.
-	case "tenant", "tenants":
-		return r.tenant(ctx, args[1:])
-	case "box", "boxes":
-		return r.box(ctx, args[1:])
-	case "config":
-		return r.config(ctx, args[1:])
-	case "update":
-		return r.update(ctx, args[1:])
-	case "daemon":
-		return runDaemonCommand(ctx, args[1:], r.store, r.out, r.errOut)
-	case "claude":
-		return r.claude(ctx, args[1:])
-	case "claude-aws":
-		return r.claudeAWS(ctx, args[1:])
-	case "claude-direct":
-		return r.claudeDirect(ctx, args[1:])
-	case "spend", "cost":
-		return r.spend(ctx)
-	case "errors", "error":
-		return r.upstreamErrors(ctx, args[1:])
-	case "plot":
-		return r.plot(ctx, args[1:])
-	case "stats":
-		return r.stats(ctx, args[1:])
-	case "agent":
-		return r.agent(args[1:])
-	case "oai", "openai":
-		return r.openai(ctx, args[1:])
-	case "az", "azure":
-		return r.az(ctx, args[1:])
-	default:
-		if strings.Contains(args[0], "@") {
-			return r.statusOne(ctx, args[0], false)
-		}
-		return r.unknownAccountCommand(args[0])
-	}
-}
-
-func isKimiManagementCommand(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "-h", "--help", "login", "add", "list", "ls", "remove", "rm":
-		return true
-	default:
-		return false
-	}
-}
-
-func isQwenManagementCommand(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "-h", "--help", "login", "label":
-		return true
-	default:
-		return false
-	}
-}
-
-// runSelectedRemoteAccountCommand runs an account command on the box that the
-// environment names, and reports false when it names none. A name that is no
-// box ends the command: the accounts on this machine are not the ones it is for
-// (PATCHES §162.1).
-func (r srRunner) runSelectedRemoteAccountCommand(ctx context.Context, args []string) (bool, error) {
-	server, ok, err := r.selectedRemoteServer()
-	if err != nil {
-		return true, fmt.Errorf("%w; nothing was done. SUBROUTER_CODEX_SERVER=local before the command runs it on this machine", err)
-	}
-	if !ok {
-		return false, nil
-	}
-	return true, r.runRemoteAccountCommand(ctx, server, args)
-}
-
-func shouldRouteSRCommand(command string) bool {
-	switch command {
-	case "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
-		return false
-	// Setup, cleanup and doctor act on this machine, and box on its settings.
-	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "box", "boxes", "update":
-		return false
-	// These two choose their server themselves.
-	case "sessions", "whoami", "errors", "error":
-		return false
-	// addr is the Claude OAuth login, always on this machine; run() folds
-	// `addr claude` into `claude addr` before routing, so this only keeps a
-	// bare `addr` from being sent to a server.
-	case "addr":
-		return false
-	// status renders local AND every configured server. Routing it to the box
-	// replaced that combined view with the box alone, which is the other half of
-	// the bug fixed above -- `sr status` never even reached r.status. plot
-	// draws the same pool, and runRemoteAccountCommand has no arm for it.
-	case "status", "plot", "stats":
-		return false
-	// agent runs agents on this machine.
-	case "agent":
-		return false
-	default:
-		return true
-	}
-}
-
-func (r srRunner) runTeamCredentialCommand(
-	ctx context.Context,
-	args []string,
-) (bool, error) {
-	if len(args) == 0 {
-		return true, r.cloudStatus(ctx)
-	}
-	switch args[0] {
-	case "list", "ls":
-		showIDs, err := r.accountListIDs(args[1:])
-		if err != nil {
-			return true, err
-		}
-		if showIDs {
-			return true, r.cloudAccount(ctx, []string{"list"})
-		}
-		return true, r.cloudStatus(ctx)
-	case "status":
-		opts, err := r.parseStatusArgs(args[1:])
-		if err != nil {
-			return true, err
-		}
-		if opts.account != "" || opts.why {
-			return false, nil
-		}
-		if opts.json {
-			return true, r.cloudStatusJSON(ctx)
-		}
-		return true, r.cloudStatus(ctx)
-	case "usage":
-		return true, r.cloudStatus(ctx)
-	case "add":
-		_, _, client, err := loadCloudClient(true)
-		if err != nil {
-			return true, err
-		}
-		providerArgs := args[1:]
-		if len(providerArgs) == 0 {
-			chosen, chooseErr := r.promptProvider()
-			if chooseErr != nil {
-				return true, chooseErr
-			}
-			providerArgs = []string{chosen}
-		}
-		return true, r.cloudAccountAdd(ctx, client, providerArgs)
-	case "add-key", "add-api-key":
-		provider, err := parseAddKeyProviderArgs(r.programOrSubrouter()+" add-key", r.errOut, args[1:])
-		if err != nil {
-			return true, err
-		}
-		if provider != accounts.ProviderCodex {
-			return true, fmt.Errorf("hosted credential storage does not support %s API keys; use 'sr storage local' or a self-hosted remote", provider)
-		}
-		_, _, client, err := loadCloudClient(true)
-		if err != nil {
-			return true, err
-		}
-		return true, r.cloudAccountAdd(ctx, client, []string{"openai-key"})
-	case "import":
-		_, _, client, err := loadCloudClient(true)
-		if err != nil {
-			return true, err
-		}
-		return true, r.cloudAccountImport(ctx, client, args[1:])
-	case "qwen":
-		return true, r.cloudQwen(ctx, args[1:])
-	case "kimi":
-		return true, fmt.Errorf("hosted Kimi profile management is not available yet; use 'sr storage local' or a box of your own")
-	case "remove", "rm":
-		return true, r.cloudAccount(ctx, args)
-	case "switch", "use", "g", "gui", "gui-switch", "gui-use", "pick", "reset":
-		return true, fmt.Errorf(
-			"hosted cmux selects an account per request; use 'sr account list' or switch with 'sr storage local'",
-		)
-	default:
-		return false, nil
-	}
-}
-
-func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerConfig, args []string) error {
-	command := args[0]
-	switch command {
-	case "add", "login":
-		// Upstream's arms. `sr add claude` under a selected remote is upstream's
-		// addClaudeToServer: a setup token is enrolled here and COPIED to this
-		// server (it cannot race; an unpinned plaintext server gets no copy,
-		// PATCHES §51); `--oauth` is never copied, because a refresh token
-		// held in two places dies at the next rotation. It moves only to a
-		// server that already holds its name (PATCHES §109).
-		if command == "add" && len(args) > 1 && claudeProviderWords[strings.ToLower(args[1])] {
-			return r.addClaudeToServer(ctx, server, args[2:])
-		}
-		if command == "add" && len(args) > 1 && (strings.EqualFold(args[1], "kimi") || strings.EqualFold(args[1], "moonshot")) {
-			return r.kimiRemote(ctx, server, append([]string{"login"}, args[2:]...))
-		}
-		if command == "add" && len(args) > 1 && (strings.EqualFold(args[1], "grok") || strings.EqualFold(args[1], "xai")) {
-			return r.unsupportedRemoteCommand(command, server, "self-hosted Grok subscription import is not available yet; run 'sr add grok' on this machine")
-		}
-		loginArgs := args[1:]
-		if len(loginArgs) > 0 && codexProviderWords[strings.ToLower(loginArgs[0])] {
-			loginArgs = loginArgs[1:]
-		} else if word := firstPositional(loginArgs); command == "add" && word != "" {
-			// No provider word: upstream's bare `sr add` is the Codex add,
-			// which takes only its flags here. An email answers as it does on
-			// this machine's pool.
-			if isBareEmail(word) {
-				return addEmailNamesNoProvider(r.programOrSubrouter(), word)
-			}
-			return fmt.Errorf("usage: %s codex add [<email>] [--device-auth]: unexpected arguments: %s", r.programOrSubrouter(), word)
-		}
-		// The email pins who the server-side login must sign in as. The pin is
-		// checked for shape BEFORE the login and against the signed-in identity
-		// by serverLoginOne, so a browser signed in as someone else cannot enrol
-		// itself on the server.
-		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(loginArgs)
-		if err != nil {
-			return err
-		}
-		if err := r.serverLoginOne(ctx, server, deviceAuth, codexLoginPin{email: expectedEmail, typed: true}); err != nil {
-			return err
-		}
-		r.printCodexAddsDone()
-		return nil
-	case "add-key", "add-api-key":
-		return r.addKeyToServer(ctx, server, args[1:])
-	case "list", "ls":
-		return r.listServerAccounts(ctx, server, args[1:])
-	case "usage":
-		if len(args) > 1 {
-			return fmt.Errorf("remote usage does not accept a day count; use %s box status %s", r.programOrSubrouter(), server.Name)
-		}
-		return r.serverStatusFor(ctx, server)
-	case "pick":
-		return r.pickRemoteAccount(ctx, server)
-	case "reset":
-		return r.reset(ctx, args[1:], server)
-	case "qwen":
-		return r.qwenRemote(ctx, server, args[1:])
-	case "kimi":
-		return r.kimiRemote(ctx, server, args[1:])
-	case "switch", "use", "g", "gui", "gui-switch", "gui-use":
-		selector, _, err := parseSRSwitchArgs(args[1:], srSwitchOptions{})
-		if err != nil {
-			return err
-		}
-		if selector == "" {
-			return r.serverStatusFor(ctx, server)
-		}
-		return r.unsupportedRemoteCommand(command, server, "remote servers select accounts per session; use SUBROUTER_CODEX_ACCOUNT_ID for a one-off forced account")
-	case "import":
-		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" codex add <email>")
-	case "remove", "rm":
-		// The selected server's Codex account, by its whole name, through the
-		// one DELETE the account-import token may send.
-		name, err := removeTarget(r.programOrSubrouter(), args)
-		if err != nil {
-			return err
-		}
-		return r.deleteServerAccount(ctx, server, name, accounts.ProviderCodex)
-	case "trace", "breadcrumbs", "why", "add-admin-key", "list-admin-keys", "admin-keys", "remove-admin-key", "attach-project":
-		return r.unsupportedRemoteCommand(command, server, "this command has no remote-safe implementation yet")
-	default:
-		if strings.Contains(command, "@") {
-			return r.statusOneRemote(ctx, server, command)
-		}
-		return r.unknownAccountCommand(command)
-	}
-}
-
 func (r srRunner) unsupportedRemoteCommand(command string, server srServerConfig, detail string) error {
 	return fmt.Errorf("%s is configured to use server %s (%s), so %s will not edit local Codex state; %s", r.programOrSubrouter(), server.Name, redactedServerURL(server.URL), r.programOrSubrouter()+" "+command, detail)
 }
 
-// addProvider is the one command a new user runs to attach a credential.
-// "sr add codex" and "sr add claude" are explicit; bare "sr add" asks, because
-// a user who has just installed this does not yet know which provider names the
-// tool expects, and guessing Codex silently was a trap for Claude users.
+// addProvider is `sr add`. It asks for the provider, because somebody who has just installed this does not yet know which names it
+// expects, and to take Codex in silence was a trap for users of Claude.
 func (r srRunner) addProvider(ctx context.Context, args []string) error {
-	provider := ""
-	if len(args) > 0 {
-		provider = strings.ToLower(strings.TrimSpace(args[0]))
-	}
-	if provider == "" {
+	if len(args) == 0 {
 		chosen, err := r.promptProvider()
 		if err != nil {
 			return err
 		}
-		provider = chosen
-		args = []string{chosen}
+		return r.run(ctx, []string{chosen, "add"})
 	}
-	switch provider {
-	case "codex", "openai", "chatgpt":
-		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args[1:])
-		if err != nil {
-			return err
+	program := r.programOrSubrouter()
+	for _, word := range args {
+		if email := strings.TrimPrefix(word, "--email="); isBareEmail(email) {
+			return fmt.Errorf("unknown provider %q; a Codex account is added with '%s codex add %s'", email, program, email)
 		}
-		return r.addCodexPinned(ctx, deviceAuth, expectedEmail)
-	case "claude", "anthropic":
-		return r.claude(ctx, append([]string{"add"}, args[1:]...))
-	case "grok", "xai":
-		if len(args) != 1 {
-			return fmt.Errorf("usage: %s add grok", r.programOrSubrouter())
-		}
-		return r.grokSignIn(ctx)
-	case "kimi", "moonshot":
-		label := ""
-		if len(args) > 1 {
-			label = args[1]
-		}
-		return r.kimiLogin(ctx, label)
-	default:
-		// The first word that is no option, as the selected server's add
-		// reads it, so an option before the email does not change the answer;
-		// or the email of --email, which names no provider either.
-		if email := typedCodexEmail(args); email != "" {
-			return addEmailNamesNoProvider(r.programOrSubrouter(), strings.TrimSpace(email))
-		}
-		return fmt.Errorf("unknown provider %q; use '%s add codex', '%s add claude', '%s add kimi', or '%s add grok'",
-			provider, r.program, r.program, r.program, r.program)
 	}
+	return fmt.Errorf("unknown provider %q; use '%[2]s add codex', '%[2]s add claude', '%[2]s add kimi', '%[2]s add grok', or '%[2]s add-key' for an API key", args[0], program)
 }
 
-// addEmailNamesNoProvider answers `sr add <email>`, on this machine's pool and
-// with a server selected alike: an email is no provider, and the Codex add is
-// the one that takes it.
-func addEmailNamesNoProvider(program, email string) error {
-	return fmt.Errorf("unknown provider %q; a Codex account is added with '%s codex add %s'", email, program, email)
+// addCodex signs a Codex account in to this machine's pool.
+func (r srRunner) addCodex(ctx context.Context, args []string) error {
+	deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args)
+	if err != nil {
+		return err
+	}
+	return r.addCodexPinned(ctx, deviceAuth, expectedEmail)
 }
 
 // isBareEmail reports an address alone, as a Codex add pins one.
@@ -1138,7 +363,7 @@ func codexLoginIsPinned(auth accounts.CodexAuthFile, email, expected string) boo
 // identity after it and before anything is stored or uploaded. --email
 // <email> and --email=<email> are the same pin.
 func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEmail string, err error) {
-	usage := codexAddUsage(r.programOrSubrouter())
+	usage := usageOf(r.programOrSubrouter(), "codex add")
 	pin := func(value string) error {
 		value = strings.TrimSpace(value)
 		address := session.NormalizeUserEmail(value)
@@ -1188,13 +413,9 @@ func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEma
 	return deviceAuth, expectedEmail, nil
 }
 
-func codexAddUsage(program string) string {
-	return "usage: " + program + " codex add [<email>] [--device-auth]"
-}
-
 // askForAPIKey reads the options of add-key and asks for the label and the key.
 func (r srRunner) askForAPIKey(args []string) (provider accounts.Provider, label, key string, err error) {
-	if provider, err = parseAddKeyProviderArgs(r.programOrSubrouter()+" add-key", r.errOut, args); err != nil {
+	if provider, err = parseAddKeyProviderArgs(args); err != nil {
 		return "", "", "", err
 	}
 	reader := bufio.NewReader(r.in)
@@ -1243,21 +464,13 @@ func (r srRunner) addKey(ctx context.Context, args []string) error {
 	return nil
 }
 
-func parseAddKeyProviderArgs(command string, errOut io.Writer, args []string) (accounts.Provider, error) {
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(errOut)
-	providerRaw := flags.String("provider", string(accounts.ProviderCodex), "API-key provider: "+proxy.APIKeyProviderList())
-	if err := flags.Parse(args); err != nil {
+func parseAddKeyProviderArgs(args []string) (accounts.Provider, error) {
+	flags := optionsOf("add-key")
+	provider := flags.String("provider", string(accounts.ProviderCodex), "")
+	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return "", err
 	}
-	if flags.NArg() != 0 {
-		return "", fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
-	}
-	provider, err := parseAPIKeyProvider(*providerRaw)
-	if err != nil {
-		return "", err
-	}
-	return provider, nil
+	return parseAPIKeyProvider(*provider)
 }
 
 func (r srRunner) importActive(ctx context.Context) error {
@@ -1309,13 +522,10 @@ func activeCodexOAuthImportReady() (bool, error) {
 }
 
 func (r srRunner) accountListIDs(args []string) (bool, error) {
-	if len(args) == 0 {
-		return false, nil
-	}
-	if len(args) == 1 && args[0] == "--ids" {
-		return true, nil
-	}
-	return false, fmt.Errorf("usage: %s list [--ids]", r.programOrSubrouter())
+	flags := optionsOf("list")
+	ids := flags.Bool("ids", false, "")
+	err := parseFlagsNoPositionals(flags, args)
+	return *ids, err
 }
 
 func (r srRunner) list(args []string) error {
@@ -1403,7 +613,11 @@ func localAccountNameKey(account accounts.StoredCodexAccount) string {
 	return string(account.ProviderOrDefault()) + "\x00" + strings.ToLower(localAccountDisplayName(account, false))
 }
 
-func (r srRunner) trace(selector string) error {
+func (r srRunner) trace(_ context.Context, args []string) error {
+	if len(args) != 1 {
+		return r.usageError("trace")
+	}
+	selector := args[0]
 	account, ok, err := r.store.FindStored(selector)
 	if err != nil {
 		return err
@@ -1628,7 +842,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 	if allOAuthRowsBlockedForNewSession(rows) || !hasSwitchableUsageRows(rows) {
 		return nil
 	}
-	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), []string{"switch"}, srVerbAllowedInEndedSession); err != nil {
+	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), "switch"); err != nil {
 		// The table is the daemon's and right in any shell. A switch is not.
 		fmt.Fprintln(r.out, err)
 		return nil
@@ -2017,7 +1231,14 @@ func (r srRunner) removeAdminKey(label string) error {
 	return nil
 }
 
-func (r srRunner) attachProject(ctx context.Context, apiKeyLabel, projectID string) error {
+func (r srRunner) attachProject(ctx context.Context, args []string) error {
+	flags := optionsOf("attach-project")
+	project := flags.String("project-id", "", "")
+	apiKeyLabel, err := parseFlagsOneName(flags, args, r.usageError("attach-project"))
+	if err != nil {
+		return err
+	}
+	projectID := *project
 	selector := apiKeyLabel
 	if !strings.HasPrefix(selector, "apikey:") {
 		selector = "apikey:" + selector
@@ -2094,7 +1315,14 @@ func (r srRunner) attachProject(ctx context.Context, apiKeyLabel, projectID stri
 	return nil
 }
 
-func (r srRunner) usage(ctx context.Context, days int) error {
+func (r srRunner) usage(ctx context.Context, args []string) error {
+	days := 30
+	if len(args) > 0 {
+		var err error
+		if days, err = strconv.Atoi(args[0]); err != nil || days < 1 || days > 30 {
+			return errors.New("days must be 1..30")
+		}
+	}
 	all, err := r.store.ListStored()
 	if err != nil {
 		return err

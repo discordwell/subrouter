@@ -27,13 +27,6 @@ const (
 	daemonLogCapInterval = time.Minute
 )
 
-// isDaemonLogCommand reports whether args run a long-lived daemon command
-// whose stderr is the daemon log. They are the commands that keep the process
-// logger (shouldKeepProcessLogger).
-func isDaemonLogCommand(args []string) bool {
-	return len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby")
-}
-
 // configureDaemonLog applies SUBROUTER_LOG_LEVEL and starts the stderr cap for
 // a daemon command. main calls it once, before the command runs; it changes
 // process-wide state (the default logger's level, a goroutine on fd 2), so
@@ -43,7 +36,7 @@ func isDaemonLogCommand(args []string) bool {
 // says so. Refusing to start under launchd's KeepAlive would turn a typo into a
 // restart loop.
 func configureDaemonLog(args []string) (leave func()) {
-	if !isDaemonLogCommand(args) {
+	if c, _ := find("subrouter", args); !c.is(daemonLog) {
 		return func() {}
 	}
 	level, problem := daemonLogLevel(os.Getenv("SUBROUTER_LOG_LEVEL"))

@@ -42,11 +42,7 @@ func TestSRInteractiveRejectsOutOfRangeNumber(t *testing.T) {
 		codexRow("user12@example.com", false, 0, 20),
 	}, true, nil)
 	var out bytes.Buffer
-	runner := srRunner{
-		store:  store,
-		out:    &out,
-		errOut: &out,
-	}
+	runner := srRunner{program: "sr", store: store, out: &out, errOut: &out}
 
 	for _, answer := range []string{"12\n", "3\n", "0\n", "-1\n"} {
 		runner.in = strings.NewReader(answer)

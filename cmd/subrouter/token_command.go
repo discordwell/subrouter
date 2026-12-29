@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,15 +45,9 @@ const defaultTokenExpiry = 90 * 24 * time.Hour
 // means the file is the whole story. (Tenant keys are another matter: an admin
 // credential creates those over HTTP, PATCHES §43.)
 func tokenCommand(args []string, out, errOut io.Writer, now func() time.Time) error {
-	usage := errors.New("usage: subrouter token mint <name> --role membership|peer|admin [--expires 90d|<RFC3339>|<YYYY-MM-DD>] [--sessions PATH]\n" +
-		"       subrouter token list [--sessions PATH]\n" +
-		"       subrouter token revoke <name> [--sessions PATH]")
-	if len(args) == 0 {
-		return usage
-	}
 	verb, rest := args[0], args[1:]
-	flags := flag.NewFlagSet("token "+verb, flag.ContinueOnError)
-	flags.SetOutput(errOut)
+	usage := errors.New(usageOf("subrouter", "token "+verb))
+	flags := optionsOf("token " + verb)
 	sessionPath := flags.String("sessions", tokenSessionsDefault(),
 		"session assignment store serve runs with (default $SUBROUTER_SESSIONS); its directory is the state dir holding access-tokens.json")
 	openStore := func() (accesstoken.Store, error) {
@@ -100,7 +93,7 @@ func tokenCommand(args []string, out, errOut io.Writer, now func() time.Time) er
 			"Revoke with: subrouter token revoke %s --sessions %s\n",
 			token.Name, token.Role, token.Prefix, store.Path, token.ExpiresAt.Format(time.RFC3339), token.Name, *sessionPath)
 		return nil
-	case "list", "ls":
+	case "list":
 		positional, err := parseFlagsAnywhere(flags, rest)
 		if err != nil {
 			return err

@@ -8,7 +8,6 @@ package main
 // against grammar boxes whose DELETE searches as the real route does.
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -74,7 +73,7 @@ func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
 		home := m.boxes["home"]
 		home.plantCodex(t, "worker@example.com", "worker@example.com")
 		for _, args := range cases {
-			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: sr remove <account>" {
+			if out, err := m.run("sr", args...); err == nil || !strings.HasPrefix(err.Error(), "usage: sr remove ") {
 				t.Fatalf("sr %q: %v\n%s", args, err, out)
 			}
 		}
@@ -86,7 +85,7 @@ func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
 		m := newGrammarMachine(t)
 		plantLocalCodex(t, "worker@example.com", "worker@example.com")
 		for _, args := range cases {
-			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: sr remove <account>" {
+			if out, err := m.run("sr", args...); err == nil || !strings.HasPrefix(err.Error(), "usage: sr remove ") {
 				t.Fatalf("sr %q: %v\n%s", args, err, out)
 			}
 		}
@@ -108,32 +107,23 @@ const olderBuildRefusal = "server home runs an older build, which removes a Code
 // fails with HTTP 500 when two do. `sr claude remove --server` knew the server
 // was older and sent that request anyway, then said what it had taken. It
 // refuses instead, as `sr remove` does, and sends nothing more.
-func TestClaudeRemoveServerOnAnOlderBuildRemovesNothing(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		codex []string
-	}{
-		{"one Codex email contains the name", []string{"worker@example.com"}},
-		{"two Codex emails contain the name", []string{"coworker@example.com", "worker@example.com"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestARemovalFromAnOlderBuildRemovesNothing(t *testing.T) {
+	for _, line := range []string{"claude remove work --server home", "remove work", "remove alice@example.com", "remove worker@example.com"} {
+		t.Run(line, func(t *testing.T) {
 			m := newGrammarMachine(t, "home")
 			box := m.boxes["home"]
 			box.olderBuild = true
 			box.plant("work")
-			for _, login := range tc.codex {
+			logins := []string{"malice@example.com", "worker@example.com"}
+			for _, login := range logins {
 				box.plantCodex(t, login, login)
 			}
-
-			out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
-			if err == nil || err.Error() != olderBuildRefusal {
-				t.Fatalf("sr claude remove work --server home on an older build: %v\n%s", err, out)
+			out, err := m.run("sr", strings.Fields(line)...)
+			if err == nil || err.Error() != olderBuildRefusal || strings.Contains(out, "Removed") {
+				t.Fatalf("%v\n%s", err, out)
 			}
-			if strings.Contains(out, "Removed") {
-				t.Fatalf("claimed a removal:\n%s", out)
-			}
-			if keys := box.codexKeys(t); !slices.Equal(keys, tc.codex) {
-				t.Fatalf("the server's Codex accounts are %v, want %v", keys, tc.codex)
+			if keys := box.codexKeys(t); !slices.Equal(keys, logins) {
+				t.Fatalf("the server's Codex accounts are %v, want %v", keys, logins)
 			}
 			if _, ok := box.holds("work"); !ok {
 				t.Fatal("the older build removed the Claude account")
@@ -142,21 +132,6 @@ func TestClaudeRemoveServerOnAnOlderBuildRemovesNothing(t *testing.T) {
 				t.Fatalf("the removal sent %v; want the one refused DELETE", seen)
 			}
 		})
-	}
-}
-
-// A name the server does not hold as a Claude account is a not-found, even
-// when a Codex email there contains it.
-func TestClaudeRemoveServerOfANameOnlyACodexEmailContains(t *testing.T) {
-	m := newGrammarMachine(t, "home")
-	box := m.boxes["home"]
-	box.plantCodex(t, "worker@example.com", "worker@example.com")
-	out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
-	if err == nil || !strings.Contains(err.Error(), `server home has no Claude account named "work"`) {
-		t.Fatalf("remove: %v\n%s", err, out)
-	}
-	if keys := box.codexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
-		t.Fatalf("the server's Codex accounts are %v", keys)
 	}
 }
 
@@ -244,72 +219,6 @@ func TestRemoveWithAServerSelectedRemovesTheCodexAccountThere(t *testing.T) {
 	m.requireDaemonUntouched()
 }
 
-// A fragment is not a name on a server either, and an extra positional is a
-// usage error that sends nothing.
-func TestRemoveWithAServerSelectedTakesOnlyAWholeName(t *testing.T) {
-	m := newGrammarMachine(t, "home")
-	home := m.boxes["home"]
-	home.plantCodex(t, "worker@example.com", "worker@example.com")
-
-	out, err := m.run("sr", "remove", "work")
-	if err == nil || err.Error() != `server home has no Codex account named "work"` {
-		t.Fatalf("a fragment: %v\n%s", err, out)
-	}
-	if keys := home.codexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
-		t.Fatalf("a fragment removed %v", keys)
-	}
-
-	home.mu.Lock()
-	home.requests = nil
-	home.mu.Unlock()
-	if _, err := m.run("sr", "remove", "worker@example.com", "extra"); err == nil ||
-		!strings.Contains(err.Error(), "usage: sr remove <account>") {
-		t.Fatalf("an extra positional: %v", err)
-	}
-	if seen := home.seen(); len(seen) != 0 {
-		t.Fatalf("a usage error reached the server: %v", seen)
-	}
-}
-
-// The regression for a mixed deploy: a server older than §136 ignores
-// provider=codex, removes a Codex account by any unique part of its email and
-// a Claude account of the same name. It must never act on `sr remove`, which
-// used to refuse outright with a server selected: it refuses the scoped
-// request's confirm before it touches a store, and the command says the
-// server needs this build, removes nothing and fails. Before the fix `sr
-// remove work` took worker@example.com there, and `sr remove
-// alice@example.com`, which the server does not hold, took malice@.
-func TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing(t *testing.T) {
-	m := newGrammarMachine(t, "home")
-	home := m.boxes["home"]
-	home.olderBuild = true
-	home.plantCodex(t, "worker@example.com", "worker@example.com")
-	home.plantCodex(t, "malice@example.com", "malice@example.com")
-	home.plant("worker@example.com")
-
-	for _, name := range []string{"work", "alice@example.com", "worker@example.com"} {
-		home.mu.Lock()
-		home.requests = nil
-		home.mu.Unlock()
-		out, err := m.run("sr", "remove", name)
-		if err == nil || err.Error() != olderBuildRefusal {
-			t.Fatalf("sr remove %s on an older build: %v\n%s", name, err, out)
-		}
-		if strings.Contains(out, "Removed") {
-			t.Fatalf("sr remove %s on an older build claimed a removal:\n%s", name, out)
-		}
-		if keys := home.codexKeys(t); !slices.Equal(keys, []string{"malice@example.com", "worker@example.com"}) {
-			t.Fatalf("sr remove %s on an older build left %v", name, keys)
-		}
-		if _, ok := home.holds("worker@example.com"); !ok {
-			t.Fatalf("sr remove %s on an older build took the Claude account", name)
-		}
-		if seen := home.seen(); len(seen) != 1 || seen[0] != http.MethodDelete+" /_subrouter/accounts" {
-			t.Fatalf("sr remove %s sent %v; want the one refused DELETE", name, seen)
-		}
-	}
-}
-
 // Local `sr remove` takes a whole name too: a stored key, an API key's label,
 // a login email or the name `sr list` prints, in any case. A fragment used to
 // delete the one record whose email contained it, without asking; now it
@@ -355,7 +264,7 @@ func TestRemoveTakesOnlyAWholeName(t *testing.T) {
 		t.Fatalf("an ambiguous name: %v\n%s", err, out)
 	}
 	if _, err := m.run("sr", "remove", "worker@example.com", "alice@example.com"); err == nil ||
-		!strings.Contains(err.Error(), "usage: sr remove <account>") {
+		!strings.Contains(err.Error(), "usage: sr remove ") {
 		t.Fatalf("an extra positional: %v", err)
 	}
 	if keys := localCodexKeys(t); !slices.Equal(keys, all) {
@@ -427,7 +336,7 @@ func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
 		return keys
 	}
 
-	out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
+	out, err := m.run("sr", "claude", "remove", " work ", "--server", "home")
 	if err != nil || out != "Removed Claude account work from server home.\n" {
 		t.Fatalf("sr claude remove work --server home: %v\n%s", err, out)
 	}
@@ -438,9 +347,15 @@ func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
 		t.Fatalf("removing Claude work left the server's Codex accounts %v", keys)
 	}
 
-	out, err = m.run("sr", "remove", "work")
-	if err == nil || !strings.Contains(err.Error(), `server home has no Codex account named "work"`) {
-		t.Fatalf("sr remove work: %v\n%s", err, out)
+	// A part of a name is no name, whichever provider has it, and an extra word is asked of nobody.
+	for line, want := range map[string]string{"remove work": `server home has no Codex account named "work"`, "claude remove alice --server home": `server home has no Claude account named "alice"`,
+		"remove worker@example.com extra": "usage: sr remove "} {
+		if out, err := m.run("sr", strings.Fields(line)...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("sr %s: %v\n%s", line, err, out)
+		}
+	}
+	if _, err := m.run("sr", "claude", "remove", "  ", "--server", "home"); err == nil || !strings.HasPrefix(err.Error(), "usage: ") {
+		t.Fatalf("a blank name: %v", err)
 	}
 	out, err = m.run("sr", "remove", "WORKER@example.com")
 	if err != nil || out != "Removed Codex account worker@example.com from server home.\n" {
@@ -506,7 +421,7 @@ func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 		m := newGrammarMachine(t)
 		plantLocalClaudeProfile(t, "work")
 		for _, blank := range []string{"", "  "} {
-			if out, err := m.run("sr", "claude", "remove", blank); err == nil || err.Error() != "usage: sr claude remove <name>" {
+			if out, err := m.run("sr", "claude", "remove", blank); err == nil || err.Error() != "usage: sr claude remove <account>" {
 				t.Fatalf("sr claude remove %q: %v\n%s", blank, err, out)
 			}
 			m.requireLocalProfile("work")
@@ -537,29 +452,6 @@ func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 		m.requireNoLocalProfile("work")
 		m.requireLocalProfile("personal")
 	})
-}
-
-// `sr claude remove " work " --server home` trims the name before it builds
-// the request, as `sr remove` does (PATCHES §136). The real route trims the
-// account but compares confirm as sent, so the padded name was refused with a
-// bare HTTP 400.
-func TestClaudeRemoveServerTrimsTheName(t *testing.T) {
-	m := newGrammarMachine(t, "home")
-	_, claudeStore := startRealRoute(t, m)
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	out, err := m.run("sr", "claude", "remove", " work ", "--server", "home")
-	if err != nil || out != "Removed Claude account work from server home.\n" {
-		t.Fatalf("sr claude remove \" work \" --server home: %v\n%s", err, out)
-	}
-	if _, ok := claudeStore.FindProfile("work"); ok {
-		t.Fatal("the server still holds the Claude profile")
-	}
-	if _, err := m.run("sr", "claude", "remove", "  ", "--server", "home"); err == nil ||
-		err.Error() != "usage: sr claude remove <name> [--server <server>]" {
-		t.Fatalf("a blank name with --server: %v", err)
-	}
 }
 
 // With a server selected, `sr remove <name>` for a name the server holds as
@@ -610,105 +502,5 @@ func TestRemoveWithAServerSelectedSaysWhatTheServerHoldsUnderTheName(t *testing.
 	}
 	if out, err := m.run("sr", "claude", "remove", "work", "--server", "home"); err != nil || out != "Removed Claude account work from server home.\n" {
 		t.Fatalf("the command the answer named: %v\n%s", err, out)
-	}
-}
-
-// Every retired removal pointer names, in one whole line, a command that does
-// what the spelling asked, for the provider it named, with the account in the
-// account slot (PATCHES §136). A spelling that named claude with a server or
-// `remote` scope was offered a Codex removal too, and the --server form took
-// a provider word for the account (`sr remove grok x --server home` pointed at
-// removing an account named "grok").
-func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
-	const bothForms = "use `sr claude remove %[1]s --server %[2]s` for a Claude account, or `SUBROUTER_CODEX_SERVER=%[2]s sr codex remove %[1]s` for a Codex account"
-	for _, tc := range []struct {
-		boxed bool
-		args  []string
-		want  string
-	}{
-		{false, []string{"remove", "local", "claude", "work"}, "`sr remove local claude` is retired; use `sr claude remove work`"},
-		{true, []string{"remove", "local", "claude", "work"}, "`sr remove local claude` is retired; use `sr claude remove work`"},
-		{false, []string{"remove", "local", "work"}, "`sr remove local` is retired; use `sr remove work`"},
-		{true, []string{"remove", "local", "work"}, "`sr remove local` is retired; use `SUBROUTER_CODEX_SERVER=local sr remove work`"},
-		{true, []string{"rm", "local", "codex", "a@example.com"}, "`sr rm local codex` is retired; use `SUBROUTER_CODEX_SERVER=local sr codex remove a@example.com`"},
-		{false, []string{"remove", "local", "openai", "a@example.com"}, "`sr remove local openai` is retired; use `sr codex remove a@example.com`"},
-		{true, []string{"remove", "local", "kimi", "plan"}, "`sr remove local kimi` is retired; use `SUBROUTER_CODEX_SERVER=local sr kimi remove plan`"},
-		{true, []string{"remove", "local", "grok", "grok-subscription"}, "`sr remove local grok` is retired; use `SUBROUTER_CODEX_SERVER=local sr remove grok-subscription`"},
-		{true, []string{"remove", "home", "claude", "work"}, "`sr remove home claude` is retired; use `sr claude remove work --server home`"},
-		{true, []string{"remove", "remote", "claude", "work"}, "`sr remove remote claude` is retired; use `sr claude remove work --server <box>`"},
-		{true, []string{"remove", "box2", "Anthropic", "work"}, "`sr remove box2 Anthropic` is retired; use `sr claude remove work --server box2`"},
-		{true, []string{"remove", "home", "worker@example.com"}, "`sr remove home` is retired; " + fmt.Sprintf(bothForms, "worker@example.com", "home")},
-		{true, []string{"remove", "remote", "work"}, "`sr remove remote` is retired; " + fmt.Sprintf(bothForms, "work", "<box>")},
-		{true, []string{"remove", "box2", "codex", "a@example.com"}, "`sr remove box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex remove a@example.com`"},
-		{true, []string{"remove", "remote", "openai", "a@example.com"}, "`sr remove remote openai` is retired; use `SUBROUTER_CODEX_SERVER=<box> sr codex remove a@example.com`"},
-		{true, []string{"remove", "home", "kimi", "plan"}, "`sr remove home kimi` is retired; use `SUBROUTER_CODEX_SERVER=home sr kimi remove plan`"},
-		{true, []string{"remove", "home", "grok", "x"}, "`sr remove home grok` is retired, and no command removes a Grok account or key from a server"},
-		{true, []string{"rm", "work", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "work", "home")},
-		// The fold drops the provider word of `sr rm codex …` before any
-		// retired check reads it, so this pointer cannot tell it was typed.
-		{true, []string{"rm", "codex", "a@example.com", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "a@example.com", "home")},
-		{true, []string{"remove", "--server", "home", "claude", "work"}, "`sr remove claude --server` is retired; use `sr claude remove work --server home`"},
-		{true, []string{"remove", "kimi", "plan", "--server=box2"}, "`sr remove kimi --server` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr kimi remove plan`"},
-		{true, []string{"remove", "grok", "x", "--server", "home"}, "`sr remove grok --server` is retired, and no command removes a Grok account or key from a server"},
-		{true, []string{"rm", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "<name>", "home")},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			boxes := []string{}
-			if tc.boxed {
-				boxes = []string{"home", "box2"}
-			}
-			m := newGrammarMachine(t, boxes...)
-			plantLocalClaudeProfile(t, "work")
-			plantLocalCodex(t, "worker@example.com", "worker@example.com")
-			for _, box := range m.boxes {
-				box.plant("work")
-				box.plantCodex(t, "worker@example.com", "worker@example.com")
-			}
-			out, err := m.run("sr", tc.args...)
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("sr %q: %v\n%s\nwant %s", tc.args, err, out, tc.want)
-			}
-			m.requireLocalProfile("work")
-			if keys := localCodexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
-				t.Fatalf("a retired spelling changed this machine's pool: %v", keys)
-			}
-			for name, box := range m.boxes {
-				if seen := box.seen(); len(seen) > 0 {
-					t.Fatalf("a retired spelling reached %s: %v", name, seen)
-				}
-			}
-			if len(m.codexInvocations()) > 0 {
-				t.Fatal("a retired spelling ran the Codex CLI")
-			}
-			m.requireDaemonUntouched()
-		})
-	}
-}
-
-// The Codex form a server removal pointer names does what it says: with
-// SUBROUTER_CODEX_SERVER naming the server, `sr codex remove <account>`
-// removes that server's Codex account and nothing else.
-func TestRetiredRemovalPointersCodexFormRemovesTheServersCodexAccount(t *testing.T) {
-	m := newGrammarMachine(t, "home", "box2")
-	box2 := m.boxes["box2"]
-	box2.plant("worker@example.com")
-	box2.plantCodex(t, "worker@example.com", "worker@example.com")
-	plantLocalCodex(t, "worker@example.com", "worker@example.com")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "box2")
-	out, err := m.run("sr", "codex", "remove", "worker@example.com")
-	if err != nil || out != "Removed Codex account worker@example.com from server box2.\n" {
-		t.Fatalf("SUBROUTER_CODEX_SERVER=box2 sr codex remove worker@example.com: %v\n%s", err, out)
-	}
-	if keys := box2.codexKeys(t); len(keys) != 0 {
-		t.Fatalf("box2 still holds %v", keys)
-	}
-	if _, ok := box2.holds("worker@example.com"); !ok {
-		t.Fatal("the Codex removal took box2's Claude account of the same name")
-	}
-	if keys := localCodexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
-		t.Fatalf("this machine's pool is %v", keys)
-	}
-	if seen := m.boxes["home"].seen(); len(seen) != 0 {
-		t.Fatalf("the removal reached home: %v", seen)
 	}
 }

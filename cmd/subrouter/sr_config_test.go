@@ -199,13 +199,7 @@ func TestChangesOfTheFileAtOnceAreAllKept(t *testing.T) {
 	for i := range 6 {
 		run := func(args ...string) {
 			runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), out: io.Discard, errOut: io.Discard}
-			var err error
-			if args[0] == "box" {
-				err = runner.box(t.Context(), args[1:])
-			} else {
-				err = runner.config(t.Context(), args[1:])
-			}
-			if err != nil {
+			if err := runner.run(t.Context(), args); err != nil {
 				t.Error(err)
 			}
 		}

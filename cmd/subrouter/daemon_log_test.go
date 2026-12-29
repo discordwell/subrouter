@@ -54,20 +54,6 @@ func TestDaemonLogCapConfig(t *testing.T) {
 	}
 }
 
-// Only the long-lived daemon commands touch the process log.
-func TestIsDaemonLogCommand(t *testing.T) {
-	for _, args := range [][]string{{"serve"}, {"supervise", "--worker-bin", "x"}, {"standby"}} {
-		if !isDaemonLogCommand(args) {
-			t.Errorf("%v is a daemon command", args)
-		}
-	}
-	for _, args := range [][]string{nil, {"status"}, {"codex", "isolation-check"}, {"daemon", "logs"}} {
-		if isDaemonLogCommand(args) {
-			t.Errorf("%v is not a daemon command", args)
-		}
-	}
-}
-
 // runDaemonLogChild is the test binary standing in for `subrouter serve` under
 // launchd (TestMain, SUBROUTER_TEST_DAEMON_LOG_CHILD): main's
 // configureDaemonLog on the stderr its parent opened, then one line at each

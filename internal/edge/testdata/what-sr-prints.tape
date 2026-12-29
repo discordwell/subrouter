@@ -35,7 +35,7 @@ $ sr codex list   [exit 0]
 $ sr claude env a1   [exit 0]
     export CLAUDE_CONFIG_DIR=$HOME/.subrouter/codex/claude/a1-f55ff16f66f43360
 $ sr nonsense   [exit 1]
-    subrouter: unknown command "nonsense"
+    subrouter: unknown command "nonsense". subrouter help all shows every one
 $ sr claude rename a1 work   [exit 0]
     Renamed "a1" to "work".
 $ sr claude list   [exit 0]

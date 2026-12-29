@@ -142,7 +142,7 @@ func TestClaudeLaunchesAgent(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"list"}, {"ls"}, {"status"}, {"add"}, {"login"}, {"push"}, {"upload"}, {"switch"}, {"use"},
-		{"remove"}, {"rm"}, {"env"}, {"pick"}, {"proxy-scope"}, {"help"}, {"-h"}, {"--help"},
+		{"remove"}, {"rm"}, {"env"}, {"pick"}, {"proxy-scope"},
 	} {
 		if claudeLaunchesAgent(args) {
 			t.Errorf("claudeLaunchesAgent(%v) = true, want false", args)

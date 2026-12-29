@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,54 +23,28 @@ import (
 )
 
 func (r srRunner) qwen(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprint(r.out, `Qwen Token Plan accounts use the standard provider account lifecycle:
-  sr add-key --provider qwen-token
-                           Add a Token Plan API-key account
-  sr status                List accounts and show available plan/quota status
-  sr remove <account>      Remove a Token Plan account
-
-Qwen console commands attach plan and quota metadata to an existing account:
-  sr qwen login [--console-account <email-or-label>] <account>
-                           Authorize Alibaba console plan/quota metadata
-  sr qwen label <account> <email-or-label>
-                           Set the saved sign-in label shown by sr status
-  sr qwen [--account [account]] [-- qwen args...]
-                           Launch Qwen Code through the selected Token Plan pool
-                           Omit --account for failover; a pin has no account failover
-  sr qwen proxy [qwen args...]
-                           Backward-compatible explicit launcher alias
-                           (plain qwen remains direct)
-  Qwen serve/ACP, review, model-bearing channel-service, and container sandbox modes intentionally remain direct.
-`)
-		return nil
-	}
-	if args[0] == "proxy" {
-		return r.launchQwenProxy(ctx, args[1:])
-	}
 	if args[0] != "login" {
 		if args[0] == "label" && len(args) == 3 {
 			return r.qwenLabel(ctx, args[1], args[2])
 		}
-		return fmt.Errorf("usage: sr qwen login [--console-account <email-or-label>] <qwen-token-account>")
+		return r.usageError("qwen " + args[0])
 	}
-	selector, consoleAccount, err := parseQwenLoginArgs(args[1:], r.errOut)
+	selector, consoleAccount, err := parseQwenLoginArgs(args[1:])
 	if err != nil {
 		return err
 	}
 	return r.qwenLogin(ctx, selector, consoleAccount)
 }
 
-func parseQwenLoginArgs(args []string, errOut io.Writer) (string, string, error) {
-	flags := flag.NewFlagSet("qwen login", flag.ContinueOnError)
-	flags.SetOutput(errOut)
-	consoleAccount := flags.String("console-account", "", "Alibaba sign-in email or safe label shown by sr status")
+func parseQwenLoginArgs(args []string) (string, string, error) {
+	flags := optionsOf("qwen login")
+	consoleAccount := flags.String("console-account", "", "")
 	positional, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
 		return "", "", err
 	}
 	if len(positional) != 1 {
-		return "", "", fmt.Errorf("usage: sr qwen login [--console-account <email-or-label>] <qwen-token-account>")
+		return "", "", errors.New(usageOf("sr", "qwen login"))
 	}
 	return positional[0], *consoleAccount, nil
 }
@@ -134,7 +107,7 @@ func (r srRunner) qwenRemote(ctx context.Context, server srServerConfig, args []
 	if len(args) == 0 || args[0] != "login" {
 		return fmt.Errorf("remote Qwen setup supports: sr qwen login [--console-account <email-or-label>] <qwen-token-account>")
 	}
-	selector, consoleAccount, err := parseQwenLoginArgs(args[1:], r.errOut)
+	selector, consoleAccount, err := parseQwenLoginArgs(args[1:])
 	if err != nil {
 		return err
 	}
@@ -246,7 +219,7 @@ func (r srRunner) cloudQwen(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "login" {
 		return fmt.Errorf("hosted Qwen setup supports: sr qwen login [--console-account <email-or-label>] <qwen-token-account>")
 	}
-	selector, consoleAccount, err := parseQwenLoginArgs(args[1:], r.errOut)
+	selector, consoleAccount, err := parseQwenLoginArgs(args[1:])
 	if err != nil {
 		return err
 	}

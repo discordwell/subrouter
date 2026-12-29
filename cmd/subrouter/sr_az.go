@@ -21,42 +21,8 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-const srAzHelp = `sr az - Route Codex through the Azure OpenAI fallback
-
-Usage:
-  sr az test [model]    Send one request through the daemon, forced to Azure
-  sr az status          Show which Azure endpoints the daemon has armed
-  sr az cost            Show what the Azure fallback has spent
-  sr az codex [args]    Run Codex with every request forced to Azure
-
-The fallback normally runs on its own, after the Codex pool has spent its
-retries. These commands force it, so the route can be proven without waiting
-for an outage.
-`
-
 // azureForceHeader is the request header the daemon reads to skip the pool.
 const azureForceHeader = "X-Subrouter-Azure"
-
-func (r srRunner) az(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return r.azStatus(ctx)
-	}
-	switch args[0] {
-	case "status":
-		return r.azStatus(ctx)
-	case "test", "check":
-		return r.azTest(ctx, args[1:])
-	case "cost", "spend":
-		return r.azCost(ctx)
-	case "codex":
-		return providerCodex(ctx, args[1:], "azure")
-	case "help", "-h", "--help":
-		fmt.Fprint(r.out, srAzHelp)
-		return nil
-	default:
-		return fmt.Errorf("unknown command: sr az %s\n%s", args[0], srAzHelp)
-	}
-}
 
 // azStatus reports the endpoints the daemon armed, which is the difference
 // between "the fallback is configured" and "the binary supports it".
@@ -340,32 +306,6 @@ func providerCodexArgs(args []string, baseURL, provider string) []string {
 		return args
 	}
 	return append([]string{args[0]}, append(configArgs, args[1:]...)...)
-}
-
-const srOpenAIHelp = `sr openai (sr oai) - Run Codex using the daemon's OpenAI API keys
-
-Usage:
-  sr oai codex [args]    Run Codex exclusively on OpenAI API endpoints
-  sr openai codex [args]
-
-Uses OpenAI /v1 endpoints in SUBROUTER_AZURE_CODEX_CONFIG_FILE on the daemon.
-Requests never fall back to Azure or subscription accounts.
-`
-
-func (r srRunner) openai(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		fmt.Fprint(r.out, srOpenAIHelp)
-		return nil
-	}
-	switch args[0] {
-	case "codex":
-		return providerCodex(ctx, args[1:], "openai")
-	case "help", "-h", "--help":
-		fmt.Fprint(r.out, srOpenAIHelp)
-		return nil
-	default:
-		return fmt.Errorf("unknown command: sr openai %s\n%s", args[0], srOpenAIHelp)
-	}
 }
 
 // azBaseURL resolves the daemon this machine routes Codex through, so `sr az`

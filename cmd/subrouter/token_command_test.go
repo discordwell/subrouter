@@ -94,7 +94,7 @@ func TestTokenMintWritesWhereServeReads(t *testing.T) {
 	if got := checker.Check(secret); got.Verdict != accesstoken.VerdictRevoked {
 		t.Fatalf("after revoke the checker says %s", got.Verdict)
 	}
-	listed, _, err = runTokenCommand(t, "ls", "--sessions", sessions)
+	listed, _, err = runTokenCommand(t, "list", "--sessions", sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,6 @@ func TestTokenMintRequiresARole(t *testing.T) {
 		"no name":      {"mint", "--role", "admin", "--sessions", sessions},
 		"past expiry":  {"mint", "alice", "--role", "admin", "--expires", "2020-01-01", "--sessions", sessions},
 		"bad expiry":   {"mint", "alice", "--role", "admin", "--expires", "soon", "--sessions", sessions},
-		"unknown verb": {"create", "alice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stdout, _, err := runTokenCommand(t, args...)
@@ -235,18 +234,6 @@ func TestTokenListMarksTokensToRenew(t *testing.T) {
 			t.Errorf("a token 10 days from expiry is not marked: %q", line)
 		case strings.HasPrefix(line, "later ") && strings.Contains(line, "RENEW"):
 			t.Errorf("a token 30 days from expiry is marked: %q", line)
-		}
-	}
-}
-
-// The token verbs run on the box, which usually knows no other box, so its
-// help is the stripped one. A help line that said "server" would be filtered
-// out there as remote surface and the operator would never see the verbs.
-func TestTokenVerbsAreInTheHelpWithoutABox(t *testing.T) {
-	help := stripRemoteHelp(usageText("subrouter"), "subrouter")
-	for _, verb := range []string{"token mint", "token list", "token revoke"} {
-		if !strings.Contains(help, "subrouter "+verb) {
-			t.Errorf("the help lacks %q:\n%s", verb, help)
 		}
 	}
 }

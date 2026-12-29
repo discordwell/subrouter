@@ -1,12 +1,11 @@
 package main
 
-// Tab completion (PATCHES §136): `sr completion zsh|bash` prints a shim, and
-// the hidden `sr __complete <words…>` answers it from the dispatch's own
-// tables, behind the filters "did you mean" uses. It must be boring: no
-// prompt, no file, no daemon start, no Keychain, nothing on stderr, exit 0.
+// Tab completion (PATCHES §136): `sr completion zsh|bash` prints a shim, and the hidden `sr __complete <words…>` answers it from the
+// table of commands. It must be boring: no prompt, no file, no daemon start, no Keychain, nothing on stderr, exit 0.
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,116 +37,30 @@ func (m *grammarMachine) complete(words ...string) []string {
 	return strings.Fields(out)
 }
 
-// The script is for the program typed: it registers for that name and asks
-// that name's __complete, and it is the whole output.
-func TestCompletionPrintsAScriptForTheProgramTyped(t *testing.T) {
-	for _, tc := range []struct {
-		program, shell string
-		want           []string
-	}{
-		{"sr", "zsh", []string{"#compdef sr\ncompdef _sr sr\n", `sr __complete "${(@Q)words[2,CURRENT]}"`, "\n  _sr \"$@\"\n"}},
-		{"sr", "bash", []string{"\n_sr() {\n", `< <(sr __complete "${COMP_WORDS[@]:1:COMP_CWORD}"`, "\ncomplete -F _sr sr\n"}},
-		{"subrouter", "zsh", []string{"#compdef subrouter\ncompdef _subrouter subrouter\n", `subrouter __complete "${(@Q)words[2,CURRENT]}"`}},
-		{"subrouter", "bash", []string{`< <(subrouter __complete "${COMP_WORDS[@]:1:COMP_CWORD}"`, "\ncomplete -F _subrouter subrouter\n"}},
-	} {
-		t.Run(tc.program+" "+tc.shell, func(t *testing.T) {
-			m := newGrammarMachine(t)
-			out, err := m.run(tc.program, "completion", tc.shell)
-			if err != nil {
-				t.Fatalf("%v\n%s", err, out)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(out, want) {
-					t.Errorf("the script lacks %q:\n%s", want, out)
-				}
-			}
-			if tc.program == "subrouter" && (strings.Contains(out, "sr __complete") || strings.Contains(out, "_sr")) {
-				t.Errorf("subrouter's script names sr:\n%s", out)
-			}
-			if first := strings.SplitN(out, "\n", 2)[0]; !strings.HasPrefix(first, "#") {
-				t.Errorf("the output does not start with the script: %q", first)
-			}
-			m.requireDaemonUntouched()
-		})
-	}
-}
-
-// `sr completion` with no shell, another word or more words is a usage error
-// that names the two shells, and prints nothing else.
-func TestCompletionWithoutOneOfItsShellsIsAUsageError(t *testing.T) {
-	m := newGrammarMachine(t)
-	for _, tc := range []struct {
-		program string
-		args    []string
-	}{
-		{"sr", nil},
-		{"sr", []string{"fish"}},
-		{"sr", []string{"zsh", "bash"}},
-		{"sr", []string{"Zsh"}},
-		{"subrouter", nil},
-		{"subrouter", []string{"powershell"}},
-	} {
-		out, err := m.run(tc.program, append([]string{"completion"}, tc.args...)...)
-		if want := "usage: " + tc.program + " completion zsh|bash"; err == nil || err.Error() != want || out != "" {
-			t.Errorf("%s completion %q: %v, printed %q; want the error %q and nothing printed", tc.program, tc.args, err, out, want)
-		}
-	}
-	out, err := m.run("sr", "completion", "--help")
-	if err != nil || out != "usage: sr completion zsh|bash\n" {
-		t.Errorf("sr completion --help: %v\n%q", err, out)
-	}
-}
-
-// A mistyped `completion` is answered as every other mistyped command is,
-// under the programs that have it; `cx` does not dispatch it, so it is not
-// offered there.
-func TestMistypedCompletionNamesIt(t *testing.T) {
-	m := newGrammarMachine(t)
-	for _, program := range []string{"sr", "subrouter"} {
-		_, err := m.run(program, "completoin", "zsh")
-		if want := `unknown command "completoin". Did you mean: ` + program + ` completion`; err == nil || err.Error() != want {
-			t.Errorf("%s completoin zsh: %v\nwant %s", program, err, want)
-		}
-	}
-	if _, err := m.runCX("completoin"); err == nil || strings.Contains(err.Error(), "Did you mean") {
-		t.Errorf("cx completoin: %v", err)
-	}
-}
-
-// `sr codex completion` is the real Codex CLI's own command, as before.
-func TestCodexCompletionStaysTheRealCodexCLIs(t *testing.T) {
-	m := newGrammarMachine(t)
-	if out, err := m.run("sr", "codex", "completion", "zsh"); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	runs := m.codexInvocations()
-	if len(runs) != 1 || !strings.Contains(runs[0], "completion zsh") {
-		t.Fatalf("the real Codex CLI did not get `completion zsh`: %v", runs)
-	}
-}
-
-// Each shell that is here accepts its script. Nothing runs it: the Go tests
-// never drive a shell's completion machinery.
+// Each shell that is here accepts its script, which is the whole output and asks the program that was typed. Nothing runs it: the Go
+// tests never drive a shell's completion machinery.
 func TestCompletionScriptsParse(t *testing.T) {
 	m := newGrammarMachine(t)
-	for _, shell := range []string{"bash", "zsh"} {
-		t.Run(shell, func(t *testing.T) {
-			path, err := exec.LookPath(shell)
-			if err != nil {
-				t.Skipf("no %s here", shell)
-			}
-			script, runErr := m.run("sr", "completion", shell)
-			if runErr != nil {
-				t.Fatal(runErr)
-			}
-			file := filepath.Join(t.TempDir(), "_sr")
-			if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := exec.Command(path, "-n", file).CombinedOutput(); err != nil {
-				t.Fatalf("%s -n refuses the script: %v\n%s\n%s", shell, err, out, script)
-			}
-		})
+	for _, program := range []string{"sr", "subrouter"} {
+		for shell, registers := range map[string]string{"bash": "\ncomplete -F _" + program + " " + program + "\n", "zsh": "#compdef " + program + "\n"} {
+			t.Run(program+" "+shell, func(t *testing.T) {
+				script, err := m.run(program, "completion", shell)
+				if err != nil || !strings.HasPrefix(script, "#") || !strings.Contains(script, registers) || !strings.Contains(script, "("+program+" __complete ") {
+					t.Fatalf("%v\n%s", err, script)
+				}
+				path, err := exec.LookPath(shell)
+				if err != nil {
+					t.Skipf("no %s here", shell)
+				}
+				file := filepath.Join(t.TempDir(), "_sr")
+				if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := exec.Command(path, "-n", file).CombinedOutput(); err != nil {
+					t.Fatalf("%s -n refuses the script: %v\n%s\n%s", shell, err, out, script)
+				}
+			})
+		}
 	}
 }
 
@@ -181,226 +94,68 @@ var (
 	serverNamesHere = []string{"box", "home"}
 )
 
-// Each position offers what the command typed takes there, by the name the
-// command takes, filtered by the word being completed; a position it does not
-// know offers nothing.
+// Each position offers what the command takes there, by the name that it takes, and nothing where it takes nothing, where a word is an
+// agent's, or where one option refuses another. A machine without a box is offered none, nor a command or an option that needs one.
 func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
-	boxed := completionMachine(t, true)
+	names := strings.NewReplacer("CLAUDE", strings.Join(claudeNamesHere, " "), "CODEX", strings.Join(codexNamesHere, " "), "BOXES", strings.Join(serverNamesHere, " "))
 	for _, tc := range []struct {
-		words []string
-		want  []string
+		words string // the last one is the one that is typed; an underscore is a blank one
+		boxed string
+		alone string // when it differs
 	}{
-		{[]string{"stat"}, []string{"stats", "status"}},
-		{[]string{"comp"}, []string{"completion"}},
-		{[]string{"completion", ""}, []string{"bash", "zsh"}},
-		{[]string{"completion", "z"}, []string{"zsh"}},
-		{[]string{"claude", "mo"}, []string{"move"}},
-		{[]string{"claude", "re"}, []string{"remove", "rename", "reset"}},
-		{[]string{"codex", "re"}, []string{"remove", "reset"}},
-		{[]string{"codex", "isolation"}, []string{"isolation-check"}},
-		{[]string{"add", ""}, []string{"claude", "codex", "grok"}},
-		{[]string{"addr", ""}, []string{"claude"}},
-		{[]string{"agent", ""}, []string{"claude", "codex", "list", "resume", "stop", "wait"}},
-		// Claude profiles, this machine's and its daemon's.
-		{[]string{"claude", "remove", ""}, claudeNamesHere},
-		{[]string{"claude", "rm", "w"}, []string{"work"}},
-		{[]string{"claude", "addr", ""}, claudeNamesHere},
-		{[]string{"claude", "add", "p"}, []string{"personal"}},
-		{[]string{"add", "claude", ""}, claudeNamesHere},
-		{[]string{"addr", "claude", ""}, claudeNamesHere},
-		{[]string{"claude", "reset", "d"}, []string{"daemon-only"}},
-		{[]string{"claude", "env", ""}, claudeNamesHere},
-		{[]string{"claude", "rename", ""}, claudeNamesHere},
-		{[]string{"claude", "move", ""}, claudeNamesHere},
-		{[]string{"remove", "claude", "p"}, []string{"personal"}},
-		// Codex accounts, by login email.
-		{[]string{"remove", ""}, codexNamesHere},
-		{[]string{"codex", "remove", ""}, codexNamesHere},
-		{[]string{"switch", "b"}, []string{"bob@example.com"}},
-		{[]string{"g", ""}, codexNamesHere},
-		{[]string{"codex", "add", ""}, codexNamesHere},
-		{[]string{"add", "codex", "a"}, []string{"alice@example.com"}},
-		{[]string{"codex", "addr", ""}, codexNamesHere},
-		{[]string{"codex", "add", "--email", ""}, codexNamesHere},
-		{[]string{"codex", "reset", ""}, codexNamesHere},
-		{[]string{"reset", "codex", ""}, codexNamesHere},
-		{[]string{"remove", "codex-owner"}, nil},
-		// Servers, after --server and in the server slot of move and push.
-		{[]string{"claude", "move", "work", ""}, serverNamesHere},
-		{[]string{"claude", "push", "work", "h"}, []string{"home"}},
-		{[]string{"claude", "remove", "work", "--server", ""}, serverNamesHere},
-		{[]string{"codex", "reset", "--server", "b"}, []string{"box"}},
-		{[]string{"tenant", "list", "--server", ""}, serverNamesHere},
-		// Options.
-		{[]string{"codex", "add", "--"}, []string{"--device-auth", "--email"}},
-		{[]string{"codex", "add", "--email", "alice@example.com", "--"}, []string{"--device-auth"}},
-		{[]string{"claude", "addr", "--"}, []string{"--new"}},
-		{[]string{"add", "claude", "work", "--"}, []string{"--new", "--oauth", "--setup-token", "--token"}},
-		{[]string{"claude", "remove", "work", "--"}, []string{"--server"}},
-		// Nothing: no argument there, no such slot, a server's names unknown
-		// here, a spelling the dispatch refuses.
-		{[]string{"list", ""}, nil},
-		{[]string{"remove", "alice@example.com", ""}, nil},
-		{[]string{"claude", "rename", "work", ""}, nil},
-		{[]string{"claude", "remove", "--server", "box", ""}, nil},
-		{[]string{"codex", "add", "--token", ""}, nil},
-		{[]string{"codex", "remove", "claude", ""}, nil},
-		{[]string{"claude", "remove", "codex", "w"}, nil},
-		{[]string{"zzzz", ""}, nil},
+		{"stat", "stats status", ""}, {"comp", "completion", ""}, {"completion _", "zsh bash", ""}, {"claude mo", "move", "-"},
+		{"claude re", "remove rename reset", ""}, {"codex re", "remove reset", ""}, {"codex isolation", "isolation-check", ""},
+		{"add _", "claude codex grok kimi", ""}, {"addr _", "claude", ""}, {"agent _", "claude codex resume wait stop list", ""},
+		{"box _", "add remove status", ""}, {"tenant key _", "create revoke", ""}, {"daemon re", "restart", ""},
+		// Claude logins, this machine's and its daemon's.
+		{"claude remove _", "CLAUDE", ""}, {"claude rm w", "work", ""}, {"claude addr _", "CLAUDE", ""}, {"add claude _", "CLAUDE", ""},
+		{"addr claude _", "CLAUDE", ""}, {"claude reset d", "daemon-only", ""}, {"claude env _", "CLAUDE", ""}, {"claude rename _", "CLAUDE", ""},
+		{"claude move _", "CLAUDE", ""}, {"remove claude p", "personal", ""}, {"ADD Claude w", "work", ""},
+		// Codex accounts, by the email and never by the stored key.
+		{"remove _", "CODEX", ""}, {"codex remove _", "CODEX", ""}, {"switch b", "bob@example.com", ""}, {"g _", "CODEX", ""},
+		{"codex addr _", "CODEX", ""}, {"add codex a", "alice@example.com", ""}, {"codex add --email _", "CODEX", ""}, {"reset codex _", "CODEX", ""},
+		{"codex Reset _", "CODEX", ""}, {"codex add --device-auth a", "alice@example.com", ""}, {"remove codex-owner", "-", ""},
+		// Boxes.
+		{"claude move work _", "BOXES", "-"}, {"claude push work h", "home", "-"}, {"claude remove work --server _", "BOXES", "-"},
+		{"codex reset --server b", "box", "-"}, {"tenant list --server _", "BOXES", "-"}, {"box status _", "BOXES", "-"},
+		// Options, each once.
+		{"codex add --", "--device-auth --email", ""}, {"codex add --email alice@example.com --", "--device-auth", ""},
+		{"add codex --email=alice@example.com --", "--device-auth", ""}, {"codex add alice@example.com --", "--device-auth", ""},
+		{"claude addr --", "--new", ""}, {"add claude work --new --", "--token --setup-token --oauth", ""}, {"claude remove work --", "--server", "-"},
+		{"claude remove work --server=box --", "-", ""}, {"setup --no-c", "--no-config", ""},
+		// No argument there, no such place, or a line that the command refuses. The names here are not another box's, and none is a new one.
+		{"plot _", "-", ""}, {"remove alice@example.com _", "-", ""}, {"claude rename work _", "-", ""}, {"claude remove --server box _", "-", ""},
+		{"codex add --token _", "-", ""}, {"codex remove claude _", "-", ""}, {"claude remove codex w", "-", ""}, {"zzzz _", "-", ""},
+		{"claude REMOVE _", "-", ""}, {"Completion _", "-", ""}, {"claude addr --new w", "-", ""}, {"server _", "-", ""},
+		// Behind --, or an option that stands before the verb, all is the agent's.
+		{"codex -- li", "-", ""}, {"claude -- remove _", "-", ""}, {"codex -m _", "-", ""}, {"codex -m o3 li", "-", ""}, {"claude --account _", "-", ""},
+		{"claude --new re", "-", ""}, {"claude --server _", "-", ""}, {"codex --email x _", "-", ""},
 	} {
-		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
-		}
-	}
-}
-
-// A completion offers nothing where the dispatch takes no such word, and no
-// option the parser refuses (PATCHES §136): after `--`, every word is the
-// launched CLI's; after a launcher option that takes a value (codex -m, claude
-// --account), the word is that value; the command word and a Claude verb are
-// matched as typed, as the dispatch matches them, while a Codex account word
-// is not; an option typed as --opt=value is typed; and --email beside a
-// positional email, or --oauth beside --token, is refused by the parser.
-func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
-	boxed := completionMachine(t, true)
-	for _, tc := range []struct {
-		words []string
-		want  []string
-	}{
-		// After --, and after a launcher option.
-		{[]string{"codex", "--", "li"}, nil},
-		{[]string{"codex", "--", ""}, nil},
-		{[]string{"codex", "--", "remove", ""}, nil},
-		{[]string{"claude", "--", "remove", ""}, nil},
-		{[]string{"codex", "-m", ""}, nil},
-		{[]string{"codex", "--account", ""}, nil},
-		{[]string{"claude", "--account", ""}, nil},
-		{[]string{"codex", "--oss", "li"}, nil},
-		{[]string{"codex", "-m", "o3", "li"}, nil},
-		// Case, as the dispatch reads it after its fold.
-		{[]string{"CLAUDE", "REMOVE", ""}, nil},
-		{[]string{"claude", "REMOVE", ""}, nil},
-		{[]string{"claude", "Addr", ""}, nil},
-		{[]string{"CODEX", "re"}, nil},
-		{[]string{"CODEX", "reset", ""}, nil},
-		{[]string{"Completion", ""}, nil},
-		{[]string{"REMOVE", ""}, nil},
-		{[]string{"codex", "Reset", ""}, codexNamesHere},
-		{[]string{"Remove", "codex", ""}, codexNamesHere},
-		{[]string{"ADD", "Claude", "w"}, []string{"work"}},
-		// Options already typed, and options the parser refuses beside them.
-		{[]string{"claude", "remove", "work", "--server=box", "--"}, nil},
-		{[]string{"add", "codex", "--email=alice@example.com", "--"}, []string{"--device-auth"}},
-		{[]string{"codex", "add", "alice@example.com", "--"}, []string{"--device-auth"}},
-		{[]string{"codex", "add", "--email", "alice@example.com", ""}, nil},
-		{[]string{"claude", "add", "work", "--token", "-", "--"}, []string{"--new", "--setup-token"}},
-		{[]string{"claude", "add", "work", "--token=-", "--"}, []string{"--new", "--setup-token"}},
-		{[]string{"claude", "add", "work", "--oauth", "--"}, []string{"--new", "--setup-token"}},
-		{[]string{"add", "claude", "work", "--new", "--"}, []string{"--oauth", "--setup-token", "--token"}},
-		// An add option that takes no value leaves the account slot open.
-		{[]string{"codex", "add", "--device-auth", "a"}, []string{"alice@example.com"}},
-	} {
-		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		for boxed, want := range map[bool]string{true: tc.boxed, false: cmp.Or(tc.alone, tc.boxed)} {
+			t.Run(fmt.Sprintf("%s, a box: %t", tc.words, boxed), func(t *testing.T) {
+				words := strings.Fields(strings.ReplaceAll(tc.words, "_", " _ "))
+				if last := len(words) - 1; words[last] == "_" {
+					words[last] = ""
+				}
+				got := strings.Join(completionMachine(t, boxed).complete(words...), " ")
+				if want = names.Replace(want); want == "-" { // nothing
+					want = ""
+				}
+				if got != want {
+					t.Errorf("it offers %q, want %q", got, want)
+				}
+			})
 		}
 	}
 
-	first := boxed.complete("")
-	for _, want := range []string{"add", "claude", "codex", "completion", "remove", "box", "status", "switch"} {
-		if !slices.Contains(first, want) {
-			t.Errorf("the first word does not offer %q: %q", want, first)
-		}
-	}
-	codexVerbs := boxed.complete("codex", "")
-	for _, want := range []string{"add", "list", "remove", "switch", "reset", "isolation-check", "migrate-isolation"} {
-		if !slices.Contains(codexVerbs, want) {
-			t.Errorf("sr codex does not offer %q: %q", want, codexVerbs)
-		}
-	}
-	// No alias, internal verb or hidden command, and under codex not the
-	// real Codex CLI's words.
-	for _, tc := range []struct {
-		offered, hidden []string
-	}{
-		{first, []string{"__complete", "ls", "rm", "use", "breadcrumbs", "why"}},
-		{codexVerbs, []string{"ls", "rm", "use", "login", "logout", "exec", "completion"}},
-		{boxed.complete("claude", ""), []string{"ls", "rm", "use", "upload"}},
-	} {
-		for _, hidden := range tc.hidden {
-			if slices.Contains(tc.offered, hidden) {
-				t.Errorf("offered %q: %q", hidden, tc.offered)
+	// Another name for a command is taken and not offered, and of the real Codex's own commands none is.
+	m := completionMachine(t, true)
+	for typed, hidden := range map[string]string{"": "__complete ls rm use breadcrumbs why server cx", "claude": "ls rm use upload", "codex": "ls rm use login logout exec completion"} {
+		offered := m.complete(append(strings.Fields(typed), "")...)
+		for _, word := range strings.Fields(hidden) {
+			if slices.Contains(offered, word) || len(offered) == 0 {
+				t.Errorf("sr %s offers %q: %q", typed, word, offered)
 			}
-		}
-	}
-}
-
-// Once --new is typed, an account slot offers no name (PATCHES §136): --new
-// says the name is a new account, and the names offered are existing ones,
-// which it refuses on this machine in any case and, on a browser login, on a
-// server. `sr claude addr --new w` offered work, an existing profile.
-func TestCompleteOffersNoNameAfterNew(t *testing.T) {
-	boxed := completionMachine(t, true)
-	boxed.daemon.peerNames = []proxy.PeerAccountName{{Peer: "box", Provider: accounts.ProviderClaude, Name: "boxed"}}
-	for _, words := range [][]string{
-		{"claude", "addr", "--new", ""},
-		{"claude", "addr", "--new", "w"},
-		{"claude", "login", "--new", "b"},
-		{"claude", "add", "--new", "p"},
-		{"add", "claude", "--new", ""},
-		{"addr", "claude", "--new", "d"},
-	} {
-		if got := boxed.complete(words...); len(got) > 0 {
-			t.Errorf("with a box, sr __complete %q = %q, want nothing", words, got)
-		}
-	}
-	// Without --new the slot offers the names, and after it the other
-	// options are still offered.
-	for _, tc := range []struct {
-		words, want []string
-	}{
-		{[]string{"claude", "addr", "w"}, []string{"work"}},
-		{[]string{"claude", "addr", "b"}, []string{"boxed"}},
-		{[]string{"add", "claude", "--new", "--"}, []string{"--oauth", "--setup-token", "--token"}},
-	} {
-		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
-		}
-	}
-}
-
-// Under claude or codex, an option before the verb makes the command a
-// launch, and completion offers nothing after it (PATCHES §136). The dispatch
-// reads `sr claude --new remove` as a launch of Claude Code with those words,
-// and refuses `sr codex --email x list` as an account command after Codex's
-// own options. Completion offered the verbs and names there, because --new,
-// --token, --email and --server are add options it knows.
-func TestCompleteOffersNothingAfterAnOptionBeforeTheVerb(t *testing.T) {
-	boxed := completionMachine(t, true)
-	for _, words := range [][]string{
-		{"claude", "--new", ""},
-		{"claude", "--new", "re"},
-		{"claude", "--token", "x", ""},
-		{"claude", "--oauth", ""},
-		{"claude", "--new", "remove", ""},
-		{"claude", "--server", ""},
-		{"claude", "--server", "box", ""},
-		{"codex", "--email", "x", ""},
-		{"codex", "--device-auth", "re"},
-		{"codex", "--server", "b"},
-	} {
-		if got := boxed.complete(words...); len(got) > 0 {
-			t.Errorf("with a box, sr __complete %q = %q, want nothing", words, got)
-		}
-	}
-	// Right after the command word, the verbs are offered.
-	for _, tc := range []struct {
-		words, want []string
-	}{
-		{[]string{"claude", "re"}, []string{"remove", "rename", "reset"}},
-		{[]string{"codex", "re"}, []string{"remove", "reset"}},
-	} {
-		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
 }
@@ -443,107 +198,6 @@ func TestCompleteOffersTheNamesServersHold(t *testing.T) {
 	}
 	if alone.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
 		t.Error("a completion without a box asked the daemon for its peers' names")
-	}
-}
-
-// A machine without a box is offered none, nor a command, a verb or --server
-// that needs one (PATCHES 17).
-func TestCompleteOffersNothingRemoteWithoutABox(t *testing.T) {
-	m := completionMachine(t, false)
-	for _, tc := range []struct {
-		words []string
-		want  []string
-	}{
-		{[]string{"claude", "mo"}, nil},
-		{[]string{"claude", "move", ""}, nil},
-		{[]string{"claude", "push", "work", ""}, nil},
-		{[]string{"claude", "remove", "work", "--server", ""}, nil},
-		{[]string{"claude", "remove", "work", "--"}, nil},
-		{[]string{"codex", "reset", "--"}, nil},
-		{[]string{"tenant", "list", "--server", ""}, nil},
-		{[]string{"claude", "remove", ""}, claudeNamesHere},
-		{[]string{"remove", ""}, codexNamesHere},
-		{[]string{"completion", ""}, []string{"bash", "zsh"}},
-	} {
-		if got := m.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("without a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
-		}
-	}
-	for _, offered := range [][]string{m.complete(""), m.complete("claude", ""), m.complete("codex", "")} {
-		for _, word := range offered {
-			for _, remote := range []string{"server", "servers", "remote", "remotes", "tenant", "tenants", "peer", "peers", "move", "push", "home"} {
-				if word == remote {
-					t.Errorf("without a box, offered %q: %q", word, offered)
-				}
-			}
-		}
-	}
-}
-
-// No help names __complete.
-func TestCompleteIsInNoHelp(t *testing.T) {
-	newGrammarMachine(t, "home")
-	for name, text := range map[string]string{
-		"sr --help": usageText("sr"), "subrouter --help": usageText("subrouter"),
-		"sr help": srHelp, "sr claude help": srClaudeHelp,
-	} {
-		if strings.Contains(text, "__complete") {
-			t.Errorf("%s names __complete", name)
-		}
-	}
-}
-
-// Every option a completion offers is one its command takes.
-func TestCompletionOffersOnlyOptionsTheCommandTakes(t *testing.T) {
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	withValue := func(option string) []string {
-		switch option {
-		case "--email":
-			return []string{option, "alice@example.com"}
-		case "--token":
-			return []string{option, "-"}
-		case "--server":
-			return []string{option, "box"}
-		}
-		return []string{option}
-	}
-	for _, flags := range [][]string{codexAddFlags, claudeAddFlags, claudeAddrFlags, serverFlags} {
-		if len(flags) == 0 {
-			t.Fatal("an option table is empty")
-		}
-	}
-	for _, option := range codexAddFlags {
-		if _, _, err := (srRunner{program: "sr"}).parseCodexAddArgs(withValue(option)); err != nil {
-			t.Errorf("sr codex add %s: %v", option, err)
-		}
-	}
-	for _, option := range append(append([]string{}, claudeAddFlags...), claudeAddrFlags...) {
-		if _, err := parseClaudeAddArgs(append([]string{"work"}, withValue(option)...)); err != nil {
-			t.Errorf("sr claude add work %s: %v", option, err)
-		}
-	}
-	for _, option := range serverFlags {
-		if _, _, _, err := takeClaudeServerFlag(append([]string{"work"}, withValue(option)...)); err != nil {
-			t.Errorf("sr claude remove work %s: %v", option, err)
-		}
-		for _, provider := range []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex} {
-			if _, err := parseProviderResetArgs(provider, append([]string{"work"}, withValue(option)...)); err != nil {
-				t.Errorf("sr %s reset work %s: %v", provider, option, err)
-			}
-		}
-	}
-	if len(claudeAccountVerbs) == 0 || len(codexAccountArgumentVerbs) == 0 {
-		t.Fatal("a verb table is empty")
-	}
-	for verb, shown := range claudeAccountVerbs {
-		if !isClaudeCommandWord(verb) || !isClaudeCommandWord(shown) {
-			t.Errorf("claude %s (shown as %s) is no `sr claude` verb", verb, shown)
-		}
-	}
-	for verb := range codexAccountArgumentVerbs {
-		if !isDirectSRCommand(verb) {
-			t.Errorf("%s is no sr command", verb)
-		}
 	}
 }
 
@@ -689,16 +343,5 @@ func TestCompleteDoesNotWaitOnASlowDaemon(t *testing.T) {
 	}
 	if elapsed > 3*time.Second {
 		t.Fatalf("the completion waited %s on a daemon that does not answer", elapsed)
-	}
-}
-
-// `sr completion zsh` prints the script, and nothing else, even in a shell
-// whose login session has ended (runMainChild's), where most verbs are
-// refused. It writes the CLI log, as every command but __complete does.
-func TestCompletionWorksInAnEndedLoginSession(t *testing.T) {
-	newGrammarMachine(t)
-	stdout, stderr, code := mainChild(t, "sr", "completion", "zsh")
-	if code != 0 || !strings.HasPrefix(stdout, "#compdef sr\n") || stderr != "" {
-		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,12 +28,11 @@ import (
 const srCloudLoginPollInterval = 2 * time.Second
 
 func (r srRunner) cloudLogin(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("login", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	baseURL := flags.String("base-url", "", "cmux.com base URL")
-	hostedURL := flags.String("hosted-url", "", "override the hosted Subrouter origin")
-	teamSelector := flags.String("team", "", "team ID or name to select after login")
-	noBrowser := flags.Bool("no-browser", false, "print the approval URL without opening it")
+	flags := optionsOf("login")
+	baseURL := flags.String("base-url", "", "")
+	hostedURL := flags.String("hosted-url", "", "")
+	teamSelector := flags.String("team", "", "")
+	noBrowser := flags.Bool("no-browser", false, "")
 	// Flags parse anywhere (upstream's parseFlagsNoPositionals, #380), but the
 	// positionals are inspected here rather than refused there, so the
 	// provider hint below is still reached.
@@ -49,10 +46,13 @@ func (r srRunner) cloudLogin(ctx context.Context, args []string) error {
 	// anything is read or opened.
 	if len(positional) > 0 {
 		program := r.programOrSubrouter()
-		if command, isProvider := accountCommandFor(positional[0]); isProvider {
-			return fmt.Errorf("`%s login` signs this machine in to cmux.com and takes no account; "+
-				"to sign in an account use `%s %s`",
-				program, program, strings.TrimSpace(strings.Join(append([]string{command}, positional[1:]...), " ")))
+		if provider := providerOf(positional[0]); provider != "" {
+			verb := "login"
+			if provider == "codex" { // sr codex login is Codex's own
+				verb = "add"
+			}
+			return fmt.Errorf("`%s login` signs this machine in to cmux.com and takes no account; to sign in an account use `%s`",
+				program, strings.Join(append([]string{program, provider, verb}, positional[1:]...), " "))
 		}
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(positional, " "))
 	}
@@ -443,17 +443,16 @@ func resolveSetupCredentialSource(config broker.Config, storage string) (broker.
 }
 
 func (r srRunner) cloudSetup(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	noLogin := flags.Bool("no-login", false, "install the daemon without signing in to cmux.com")
-	noInstall := flags.Bool("no-install", false, "start and verify the existing daemon")
-	storage := flags.String("storage", "", "credential storage: hosted or local")
+	flags := optionsOf("setup")
+	noLogin := flags.Bool("no-login", false, "")
+	noInstall := flags.Bool("no-install", false, "")
+	storage := flags.String("storage", "", "")
 	// Forwarded to runSetup, which owns the review screen. Declared here too
 	// because this flag set parses first and rejects anything it does not know.
-	planOnly := flags.Bool("plan", false, "print the change set and exit without modifying anything")
-	assumeYes := flags.Bool("yes", false, "apply the plan without the review screen")
-	noBackground := flags.Bool("no-background", false, "do not start Subrouter after login")
-	noConfig := flags.Bool("no-config", false, "do not configure Codex or Claude Code")
+	planOnly := flags.Bool("plan", false, "")
+	assumeYes := flags.Bool("yes", false, "")
+	noBackground := flags.Bool("no-background", false, "")
+	noConfig := flags.Bool("no-config", false, "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
 	}
@@ -526,37 +525,7 @@ func (r srRunner) cloudSetup(ctx context.Context, args []string) error {
 	return runSetup(ctx, r.store, setupArgs, source, r.out)
 }
 
-// logout is `sr logout`: it revokes this machine's cmux.com session
-// (cloudLogout) and takes no account, as `sr login` takes none (PATCHES §19).
-// An argument is refused before anything is read: `sr logout codex` is meant
-// for the operator's own Codex CLI and must not revoke the cmux.com session.
-func (r srRunner) logout(ctx context.Context, args []string) error {
-	if len(args) > 0 {
-		program := r.programOrSubrouter()
-		usage := fmt.Sprintf("usage: %s logout (revokes this machine's cmux.com session; it takes no arguments)", program)
-		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-			fmt.Fprintln(r.out, usage)
-			return nil
-		}
-		takesNone := fmt.Sprintf("`%s logout` revokes this machine's cmux.com session and takes no account", program)
-		switch provider := strings.ToLower(strings.TrimSpace(args[0])); {
-		case codexProviderWords[provider]:
-			return fmt.Errorf("%s; `%s codex logout` signs your own Codex CLI out (~/.codex)", takesNone, program)
-		case claudeProviderWords[provider]:
-			return fmt.Errorf("%s; %s has no Claude logout", takesNone, program)
-		}
-		shown := make([]string, len(args))
-		for i, arg := range args {
-			shown[i] = arg
-			if strings.TrimSpace(arg) == "" || strings.ContainsAny(arg, " \t\n") {
-				shown[i] = strconv.Quote(arg)
-			}
-		}
-		return fmt.Errorf("%s: unexpected arguments: %s", usage, strings.Join(shown, " "))
-	}
-	return r.cloudLogout(ctx)
-}
-
+// cloudLogout is `sr logout`: it revokes this machine's cmux.com session.
 func (r srRunner) cloudLogout(ctx context.Context) error {
 	path, err := broker.DefaultConfigPath()
 	if err != nil {
@@ -702,7 +671,7 @@ func (r srRunner) cloudTeam(ctx context.Context, args []string) error {
 		return err
 	}
 	switch args[0] {
-	case "list", "ls":
+	case "list":
 		for _, team := range stackTeams {
 			marker := " "
 			if team.ID == config.TeamID {
@@ -713,7 +682,7 @@ func (r srRunner) cloudTeam(ctx context.Context, args []string) error {
 		return nil
 	case "use":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: sr team use <team-id-or-name>")
+			return r.usageError("team use")
 		}
 		team, err := matchNativeStackTeam(stackTeams, args[1])
 		if err != nil {
@@ -799,7 +768,7 @@ func (r srRunner) cloudStorage(args []string) error {
 		return r.printCredentialSource(config)
 	}
 	if len(args) != 1 {
-		return fmt.Errorf("usage: sr storage [hosted|team|local|legacy]")
+		return r.usageError("storage")
 	}
 	source, err := parseCredentialSource(args[0], true)
 	if err != nil {
@@ -957,7 +926,7 @@ func (r srRunner) cloudAccount(ctx context.Context, args []string) error {
 		return err
 	}
 	switch args[0] {
-	case "list", "ls":
+	case "list":
 		items, err := client.ListAccounts(ctx)
 		if err != nil {
 			return err
@@ -981,11 +950,11 @@ func (r srRunner) cloudAccount(ctx context.Context, args []string) error {
 			)
 		}
 		return nil
-	case "import", "push", "upload":
+	case "import":
 		return r.cloudAccountImport(ctx, client, args[1:])
-	case "remove", "rm":
+	case "remove":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: sr account remove <account-id>")
+			return r.usageError("account remove")
 		}
 		if err := client.DeleteAccount(ctx, args[1]); err != nil {
 			return err
@@ -1001,13 +970,88 @@ func (r srRunner) cloudAccount(ctx context.Context, args []string) error {
 	}
 }
 
+// What the account commands do while cmux.com keeps the credentials.
+
+func teamPage(r srRunner, ctx context.Context, _ []string) error { return r.cloudStatus(ctx) }
+
+func teamStatus(r srRunner, ctx context.Context, args []string) error {
+	opts, err := r.parseStatusArgs(args)
+	switch {
+	case err != nil:
+		return err
+	case opts.account != "" || opts.why:
+		return r.status(ctx, opts)
+	case opts.json:
+		return r.cloudStatusJSON(ctx)
+	}
+	return r.cloudStatus(ctx)
+}
+
+func teamList(r srRunner, ctx context.Context, args []string) error {
+	showIDs, err := r.accountListIDs(args)
+	if err != nil {
+		return err
+	}
+	if showIDs {
+		return r.cloudAccount(ctx, []string{"list"})
+	}
+	return r.cloudStatus(ctx)
+}
+
+// teamAdd adds an account of provider, or asks which where that is blank and nobody typed one.
+func teamAdd(provider string) action {
+	return func(r srRunner, ctx context.Context, args []string) error {
+		_, _, client, err := loadCloudClient(true)
+		if err != nil {
+			return err
+		}
+		if provider != "" {
+			args = append([]string{provider}, args...)
+		} else if len(args) == 0 {
+			chosen, err := r.promptProvider()
+			if err != nil {
+				return err
+			}
+			args = []string{chosen}
+		}
+		return r.cloudAccountAdd(ctx, client, args)
+	}
+}
+
+func teamAddKey(r srRunner, ctx context.Context, args []string) error {
+	provider, err := parseAddKeyProviderArgs(args)
+	if err != nil {
+		return err
+	}
+	if provider != accounts.ProviderCodex {
+		return fmt.Errorf("hosted credential storage does not support %s API keys; use 'sr storage local' or a self-hosted remote", provider)
+	}
+	return teamAdd("openai-key")(r, ctx, nil)
+}
+
+func teamImport(r srRunner, ctx context.Context, args []string) error {
+	_, _, client, err := loadCloudClient(true)
+	if err != nil {
+		return err
+	}
+	return r.cloudAccountImport(ctx, client, args)
+}
+
+func teamChooses(srRunner, context.Context, []string) error {
+	return errors.New("hosted cmux selects an account per request; use 'sr account list' or switch with 'sr storage local'")
+}
+
+func noTeamKimi(srRunner, context.Context, []string) error {
+	return errors.New("hosted Kimi profile management is not available yet; use 'sr storage local' or a box of your own")
+}
+
 func (r srRunner) cloudAccountAdd(
 	ctx context.Context,
 	client *broker.Client,
 	args []string,
 ) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: %s account add <codex|claude|openai-key|anthropic-key>", r.programOrSubrouter())
+		return r.usageError("account add")
 	}
 	if client.Config.HostedReady() {
 		return r.hostedAccountAdd(ctx, client, args)
@@ -1341,15 +1385,14 @@ func (r srRunner) cloudAccountRepair(
 	client *broker.Client,
 	args []string,
 ) error {
-	flags := flag.NewFlagSet("account repair", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	deviceAuth := flags.Bool("device-auth", false, "use Codex device authorization")
+	flags := optionsOf("account repair")
+	deviceAuth := flags.Bool("device-auth", false, "")
 	positional, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
 		return err
 	}
 	if len(positional) != 1 {
-		return fmt.Errorf("usage: sr account repair [--device-auth] <account-id>")
+		return r.usageError("account repair")
 	}
 	accountID := positional[0]
 	shared, err := client.ListAccounts(ctx)
@@ -1477,19 +1520,16 @@ func (r srRunner) cloudAccountImport(
 	client *broker.Client,
 	args []string,
 ) error {
-	flags := flag.NewFlagSet("account import", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	all := flags.Bool("all", false, "import every local Codex and Claude credential")
-	only := flags.String("only", "", "import one local credential by label or kind:label")
-	dryRun := flags.Bool("dry-run", false, "show what would be uploaded")
-	yes := flags.Bool("yes", false, "confirm a bulk upload after reviewing a dry run")
+	flags := optionsOf("account import")
+	all := flags.Bool("all", false, "")
+	only := flags.String("only", "", "")
+	dryRun := flags.Bool("dry-run", false, "")
+	yes := flags.Bool("yes", false, "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
 	}
 	if *all == (strings.TrimSpace(*only) != "") {
-		return fmt.Errorf(
-			"usage: sr account import (--only <label|kind:label> | --all) [--dry-run] [--yes]",
-		)
+		return r.usageError("account import")
 	}
 
 	uploads, err := localAccountUploads(ctx, r.store)
