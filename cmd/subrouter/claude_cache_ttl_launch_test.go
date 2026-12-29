@@ -118,7 +118,7 @@ func TestClaudeCacheTTLProfilelessLaunchReadsTheHomeSettings(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", elsewhere)
 	environ := []string{"PATH=/usr/bin", "HOME=" + home, "CLAUDE_CONFIG_DIR=" + elsewhere}
 
-	env := proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", "")
+	env := proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", "", nil)
 	if n, _ := countEnvKey(env, "CLAUDE_CONFIG_DIR"); n != 0 {
 		t.Fatalf("calibration: the profileless child kept CLAUDE_CONFIG_DIR, so it does not read ~/.claude:\n%s",
 			strings.Join(env, "\n"))
@@ -134,7 +134,7 @@ func TestClaudeCacheTTLProfilelessLaunchReadsTheHomeSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{"env":{"FORCE_PROMPT_CACHING_5M":"1"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env = proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", "")
+	env = proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", "", nil)
 	if n, _ := countEnvKey(env, claudePromptCacheTTLEnv); n != 0 {
 		t.Fatalf("~/.claude records a decision, yet the launcher injected the key:\n%s", strings.Join(env, "\n"))
 	}
