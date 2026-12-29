@@ -195,6 +195,7 @@ func TestASignInForAServerIsCutOffAnywhere(t *testing.T) {
 		"it is lost before it lands":      {func(b *grammarBox) { b.cutImport, b.failImport = true, true }, false, false},
 		"the check is not sent":           {func(b *grammarBox) { b.onImport = func() { boxesOutOfReach.Store(1) } }, true, false},
 		"the server cannot use it so far": {func(b *grammarBox) { b.onImport = func() { b.unusable = true } }, true, false},
+		"its usage page leaves it out":    {func(b *grammarBox) { b.onImport = func() { b.omits = true } }, true, false}, // a box on 2026-08-28, for a day
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := noDefaultMachine(t, "home")
@@ -213,7 +214,7 @@ func TestASignInForAServerIsCutOffAnywhere(t *testing.T) {
 				want = "sk-ant-ort01-renewed"
 			}
 			armBox(box, func(b *grammarBox) {
-				b.down, b.revoked, b.cutImport, b.failImport, b.unusable, b.onImport, b.onPreflight = false, false, false, false, false, nil, nil
+				b.down, b.revoked, b.cutImport, b.failImport, b.unusable, b.omits, b.onImport, b.onPreflight = false, false, false, false, false, false, nil, nil
 			})
 			if !strings.Contains(out+err.Error(), "sr claude move work home") {
 				t.Fatalf("it does not say what to do: %v\n%s", err, out)
