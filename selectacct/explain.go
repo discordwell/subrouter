@@ -15,8 +15,6 @@ import (
 // implementation: a reporter that re-derives "why was this chosen" from the same
 // numbers is a second ranking rule, it drifts the first time the real one changes,
 // and a verifier written from the same misunderstanding agrees with itself.
-// TestExplainMatchesPick pins the invariant that Explain's winner is Pick's winner
-// across randomised pools.
 //
 // compare returns the decision AND the clause that made it, so the reason is a
 // byproduct of the actual comparison rather than a reconstruction of it.
