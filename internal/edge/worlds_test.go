@@ -775,6 +775,10 @@ func partsAt(kind string, number int) (string, error) {
 	return fmt.Sprintf("  %s\nand the other from step %d on:\n  %s", part(one, max(0, n-12)), n, part(two, n)), nil
 }
 
+// stands is the folder in a play's own one in which its process stands. What lies there afterwards was written to a path that is not
+// whole, where one of a made-up machine was meant.
+const stands = "stands"
+
 func playInItsOwnProcess(kind string, number int, dir string, more ...string) (Played, error) {
 	if *seed == 0 && len(more) == 0 {
 		defer os.RemoveAll(dir)
@@ -802,6 +806,9 @@ func playInItsOwnProcess(kind string, number int, dir string, more ...string) (P
 	if err != nil || readErr != nil {
 		return Played{}, fmt.Errorf("%w\n%s", errors.Join(err, readErr), out[:min(len(out), 3000)])
 	}
+	if stood := filepath.Join(dir, stands); os.Remove(stood) != nil { // something lies in it
+		return Played{}, fmt.Errorf("it wrote to a path that is not whole, where one of a made-up machine was meant: %v", must1(os.ReadDir(stood)))
+	}
 	var p Played
 	return p, json.Unmarshal(raw, &p)
 }
@@ -810,7 +817,8 @@ func TestOneWorld(t *testing.T) {
 	if *inside == "" {
 		t.Skip("TestWorlds plays each world in a process of its own")
 	}
-	must(os.MkdirAll(*inside, 0o700))
+	must(os.MkdirAll(filepath.Join(*inside, stands), 0o700))
+	must(os.Chdir(filepath.Join(*inside, stands)))
 	play := func(l *Lab, _ *rand.Rand) { scenario(*kind).play(&Stage{World: l.World, lab: l}) }
 	i := slices.IndexFunc(kinds, func(k Kind) bool { return k.name == *kind })
 	if i >= 0 {

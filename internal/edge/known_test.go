@@ -114,12 +114,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	before := len(must1(os.ReadDir(".")))
 	code := m.Run()
-	if left := must1(os.ReadDir(".")); *inside == "" && len(left) != before {
-		fmt.Printf("a story wrote into the source folder, where a path of its machine was meant: %v\n", left)
-		code = 1
-	}
 	skipped := flag.Lookup("test.skip").Value.String()
 	whole := *inside == "" && *kind == "" && *seed == 0 && flag.Lookup("test.run").Value.String() == "" && (skipped == "" || skipped == "TestWorlds")
 	if code == 0 && whole {
