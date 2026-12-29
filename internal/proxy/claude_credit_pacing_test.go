@@ -158,11 +158,14 @@ func TestClaudeCostStoreRefusesToOverwriteCorruptFile(t *testing.T) {
 }
 
 // The failover layer tags a response with only the account ID and credential
-// version; metering must still recognize the API key and charge its grant.
+// version; metering must still recognize the API key and charge its grant. What
+// it wrote to the cache for an hour costs more than what it wrote for five
+// minutes, and counted the same until 2026-12-29.
 func TestClaudeCreditMetersTaggedResponseAccount(t *testing.T) {
 	server, _ := claudeCreditServer(t, nil,
 		map[string]claudeCreditKeyState{"claude:k": creditState(time.Now().UTC().AddDate(0, 0, -1), 0)})
-	body := `{"id":"msg","type":"message","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000}}`
+	body := `{"id":"msg","type":"message","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,
+		"cache_creation_input_tokens":300000,"cache_creation":{"ephemeral_5m_input_tokens":100000,"ephemeral_1h_input_tokens":200000}}}`
 	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: io.NopCloser(strings.NewReader(body))}
 	req, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
@@ -176,7 +179,7 @@ func TestClaudeCreditMetersTaggedResponseAccount(t *testing.T) {
 	}
 	_ = response.Body.Close()
 	server.claudeCosts.loadedAt = time.Time{}
-	if spent := server.claudeCosts.views(time.Now())["claude:k"].SpentUSD; spent < 4.49 || spent > 4.51 {
-		t.Fatalf("spent = %v, want $4.50 metered from the tagged response", spent)
+	if spent := server.claudeCosts.views(time.Now())["claude:k"].SpentUSD; spent < 6.07 || spent > 6.08 {
+		t.Fatalf("spent = %v, want $6.075 metered from the tagged response: 3 new, 0.375 and 1.20 written, 1.50 answered", spent)
 	}
 }
