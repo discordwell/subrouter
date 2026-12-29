@@ -582,6 +582,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	var asked, putOff time.Time // when the account that answered got the turn, and when one that it may wait for first put it off
 	w.mu.Lock()
 	model, leftFor, failed, leftBy, busy, left := "", "", 0, false, false, 3 // after so many failures of the provider a chat may leave
+	lent := false                                                            // its own account puts it off, and another one answers this turn and not the chat
 	if strings.HasPrefix(c.model, "gpt") {
 		left = 2
 	}
@@ -607,7 +608,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 		if s.Kind == "shed" { // it was asked, and has put this very turn off
 			able = slices.DeleteFunc(able, func(name string) bool { return name == s.Account })
-			c.putOffBy = s.Account
+			c.putOffBy, lent = s.Account, lent || s.Account == c.was
 			if putOff.IsZero() && (s.Account == c.was || len(able) == 0) {
 				putOff = s.At
 			}
@@ -756,6 +757,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	w.mu.Lock()
 	server := w.account(a.By)
 	pauses := warm && home != nil && began.Before(home.Pauses)
+	lent = lent || pauses
 	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2+w.underWay(server) && server.WeekRolls.Sub(now) > day
 	// The answer came from another machine, or this one's way to the providers was cut under it.
 	wayCut := server != nil && c.from != nil && (server.machine != c.from.id || w.lost(c.from.id, began))
@@ -803,7 +805,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(refusalNamesAll, "it names a time at which no account is free either: %s. By the books %s", a.said(), w.allBooks(c.model))
 		}
 	}
-	if c.from != nil && !away && server != nil && a.By != c.was && a.By != c.lent && c.pin == "" && !c.aside && !c.crowded && failed == 0 && !busy && model == c.model && began.Sub(c.from.since) > settles &&
+	if c.from != nil && !away && server != nil && a.By != c.was && a.By != c.lent && !lent && c.pin == "" && !c.aside && !c.crowded && failed == 0 && !busy && model == c.model && began.Sub(c.from.since) > settles &&
 		!(c.name == "" && began.Sub(c.on[a.By]) < time.Hour) { // a script that names no session is one to each machine that serves it
 		w.mu.Lock()
 		promise, passed := weekSpentToTheEnd, ""

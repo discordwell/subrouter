@@ -644,6 +644,18 @@ var boxes = []Scenario{
 		s.say("b1 has too many requests at once and rests for half a minute, and the provider lets nobody in with b2")
 		c.turn()
 	}},
+	{"a-box-lends-a-turn-while-its-account-rests", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 40, WeekRolls: hours(60)}}, []*Account{liked("b1"), disliked("b2")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		time.Sleep(5 * time.Minute)
+		s.set("b1", func(a *Account) { a.Pauses = time.Now().Add(40 * time.Second) })
+		s.say("b1 rests for 40 seconds. For a new chat m1 on the laptop comes next, and b2 on the box long after")
+		c.turn()
+		time.Sleep(time.Minute)
+		s.say("b1 takes turns again")
+		c.turn()
+	}},
 	{"a-pin-on-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{liked("b1"), disliked("b2")})
 		for _, name := range []string{"b2", "b1", "m1"} {
