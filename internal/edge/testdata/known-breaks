@@ -8,7 +8,6 @@ step 16 | served-while-anyone-can | rented | claude-haiku-5
 step 19 | served-while-anyone-can | codex-at-its-limit-and-room-on-the-box | usage_limit_reached
 step 19 | served-while-anyone-can | a-box | usage_limit_reached
 step 19 | served-while-anyone-can | rented | usage_limit_reached
-step 15 | outage-waited-out | an-update-in-the-middle-of-a-claim | 503 "no non-exhausted
 step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused
 step 19 | served-while-anyone-can | two-boxes | usage_limit_reached
 step 16 | served-while-anyone-can | two-boxes | claude-haiku-5
