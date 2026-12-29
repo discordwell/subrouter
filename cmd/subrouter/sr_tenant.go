@@ -81,9 +81,14 @@ func (r srRunner) tenantCreate(ctx context.Context, args []string) error {
 	}
 	r.printTenantKeyOnce("local", created.ID, created.Name, key)
 	if clientToken() == "" {
-		fmt.Fprintf(r.out, "Without a tenant's key this server now asks everybody for a token, agents on this machine too. To give them one: %s config set token --from <file>, and start them again\n", r.programOrSubrouter())
+		fmt.Fprintln(r.out, tenantsAskForToken(r.programOrSubrouter()))
 	}
 	return nil
+}
+
+// tenantsAskForToken is for a server with tenants whose own programs have no token.
+func tenantsAskForToken(program string) string {
+	return fmt.Sprintf("Without a tenant's key this server asks everybody for a token, agents on this machine too. To give them one: %s config set token --from <file>, and start them again", program)
 }
 
 func (r srRunner) printTenantKeyOnce(where, id, name, key string) {
