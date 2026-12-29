@@ -369,7 +369,7 @@ func (c *Chat) able(from, to time.Time) []string {
 	c.w.mu.Lock()
 	var can []*Account
 	for _, a := range c.w.accounts {
-		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.can(c.model, to) && to.Sub(a.rolled) > settles {
+		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.can(c.model, to) && to.Sub(a.rolled) > settles && to.Sub(a.hasMoney) > 61*time.Minute {
 			can = append(can, a)
 		}
 	}
@@ -625,6 +625,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	lender := w.account(c.lent)
 	lentStill := lender != nil && began.Before(lender.Pauses)
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && began.Sub(home.rolled) > settles
+	if server := w.account(a.By); couldStay && home.pastPlan(c.model, began) {
+		couldStay = server == nil || server.pastPlan(c.model, asked) // it goes on with credits there, and leaves them for a plan
+	}
 	w.mu.Unlock()
 	broke := func(promise, format string, args ...any) {
 		if w.table && promise != answerWhole {
@@ -753,6 +756,17 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	if wait, _ := strconv.Atoi(a.Header.Get("Retry-After")); wait > 60 && c.pin == "" {
 		broke(outageWaitedOut, "it is told to wait %d seconds", wait)
+	}
+	if failed == 0 && !busy && !away && c.pin == "" && c.from != nil && began.Sub(c.from.since) > looksAgain {
+		w.mu.Lock()
+		why := ""
+		if i := slices.IndexFunc(w.calls, func(s Call) bool { return s.Turn == id && s.Kind == "begun" }); i >= 0 {
+			why = w.paidTooSoon(c.model, w.calls[i], able, asked)
+		}
+		w.mu.Unlock()
+		if why != "" {
+			broke(paidLast, "%s", why)
+		}
 	}
 	w.mu.Lock()
 	server := w.account(a.By)

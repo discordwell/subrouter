@@ -182,8 +182,11 @@ var kinds = []Kind{
 	{"codex", func(l *Lab, draw *rand.Rand) {
 		l.putsOff = true
 		mac := l.machine("mac")
+		credits := l.pastThePlans(mac)
 		mac.up()
-		mac.hold(append(l.codex(draw, "x", 2+draw.IntN(2)), l.claude(draw, "a", 1+draw.IntN(2))...)...)
+		all := append(l.codex(draw, "x", 2+draw.IntN(2)), l.claude(draw, "a", 1+draw.IntN(2))...)
+		credits(all...)
+		mac.hold(all...)
 		l.happens(draw, draw.IntN(3), mac.deploy, mac.restart)
 		l.models = []string{gpt, gpt, gpt, opus}
 		l.day(draw, mac, true)
@@ -649,6 +652,8 @@ func (l *Lab) day(draw *rand.Rand, m *Machine, faults bool) {
 type Played struct {
 	Turns    int
 	Judged   int // of them, those that were held against the promises: the others fell into something that the world had closed
+	Paid     int // for money
+	Credits  int // out of an account's credits
 	Broken   []Broken
 	Schedule uint64 // what ran and when, down to each step of each goroutine
 	Tape     string
@@ -687,9 +692,9 @@ func TestWorlds(t *testing.T) {
 				})
 			}
 			all.Wait()
-			turns, judged := 0, 0
+			turns, judged, paid, credits := 0, 0, 0, 0
 			for n, p := range played {
-				turns, judged = turns+p.Turns, judged+p.Judged
+				turns, judged, paid, credits = turns+p.Turns, judged+p.Judged, paid+p.Paid, credits+p.Credits
 				if p.Judged < p.Turns/2 {
 					t.Errorf("world %d is blind: only %d of its %d turns were judged", n, p.Judged, p.Turns)
 				}
@@ -705,7 +710,7 @@ func TestWorlds(t *testing.T) {
 					t.Errorf("broken: %s, %d times in world %d, first: %s\n    again: go test ./internal/edge -run TestWorlds -kind %s -seed %d", promise, count, n, first[promise], k.name, n)
 				}
 			}
-			t.Logf("%d worlds, %d turns, %d of them judged", last-first+1, turns, judged)
+			t.Logf("%d worlds, %d turns, %d of them judged, %d on credits, %d for money", last-first+1, turns, judged, credits, paid)
 			for _, b := range knownBreaks {
 				if b.where != k.name || b.seen == 0 {
 					continue
@@ -857,7 +862,15 @@ func TestOneWorld(t *testing.T) {
 		for _, n := range l.turns {
 			turns += n
 		}
-		p = Played{turns, l.judges, l.judge.broken, runtime.EdgeSchedule, l.tape.String()}
+		p = Played{turns, l.judges, 0, 0, l.judge.broken, runtime.EdgeSchedule, l.tape.String()}
+		for _, c := range l.calls {
+			if c.Credits {
+				p.Credits++
+			}
+		}
+		for _, n := range l.keys.costs {
+			p.Paid += n
+		}
 		time.Sleep(time.Hour)
 		if *steps {
 			var out bytes.Buffer

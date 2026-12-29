@@ -544,6 +544,7 @@ func (l *Lab) hears(draw *rand.Rand) {
 	seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 	with := Mix{codex: true, titles: draw.IntN(3) == 0}
 	var all []*Account
+	credits := l.pastThePlans(mac)
 	for i, m := range []*Machine{mac, box} {
 		m.up()
 		mine := append(l.claude(draw, []string{"m", "b"}[i], 2+draw.IntN(2)), l.codex(draw, []string{"mx", "bx"}[i], 1+draw.IntN(2))...)
@@ -563,6 +564,7 @@ func (l *Lab) hears(draw *rand.Rand) {
 				a.LoginFor = time.Duration(65+draw.IntN(120)) * time.Minute
 			}
 		}
+		credits(mine...)
 		m.hold(mine...)
 		all = append(all, mine...)
 	}

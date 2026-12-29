@@ -87,6 +87,8 @@ type Account struct {
 	Spark                float64 // percent used of the limit that the model spark has for itself, 0 for an account without one
 	Nova                 float64 // the same for a family of Claude that nobody has heard of, whose limit the provider names itself
 	Week, Five, Fable    float64 // percent used
+	Credits              float64 // what it goes on with once its plan is spent, in percents of a week: a turn then costs of these
+	Unlimited            bool    // it goes on for as long as it likes
 	WeekRolls, FiveRolls time.Time
 	FableRolls           time.Time     // when that is not with the week
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
@@ -315,6 +317,7 @@ type Call struct {
 	At                         time.Time
 	Turn, Account, Model, Kind string   // Kind: begun, wall, shed, busy, fault, login, claim
 	Full                       []string // the accounts without room for that model then, when it begun
+	Credits                    bool     // it was paid out of the account's credits
 }
 
 const (
@@ -481,6 +484,16 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 // full reports whether a limit refuses the model now. It starts no new window, as asking the provider would.
 func (a *Account) full(model string, now time.Time) bool {
+	return a.pastPlan(model, now) && !a.goesOn(model)
+}
+
+// goesOn is whether credits pay for a turn once the plan is spent, as OpenAI is assumed to do it (accounts.CreditsInfo.Left).
+func (a *Account) goesOn(model string) bool {
+	return (a.Unlimited || a.Credits > 0) && !a.WorkspaceFull && !(model == spark && a.Spark > 0)
+}
+
+// pastPlan is full by the plan alone.
+func (a *Account) pastPlan(model string, now time.Time) bool {
 	if a.WorkspaceFull {
 		return true
 	}
@@ -512,6 +525,9 @@ func (a *Account) can(model string, now time.Time) bool {
 
 // wall is the limit that refuses a model.
 func (a *Account) wall(model string) string {
+	if a.goesOn(model) {
+		return ""
+	}
 	switch {
 	case a.WorkspaceFull:
 		return "workspace"
@@ -961,7 +977,7 @@ func (a *Account) codexUsage(now time.Time) any {
 	if a.Silent == "the week" {
 		delete(whole.(map[string]any), "used_percent")
 	}
-	page := map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": whole},
+	page := map[string]any{"plan_type": a.Plan, "credits": map[string]any{"has_credits": a.Unlimited || a.Credits > 0, "unlimited": a.Unlimited, "balance": fmt.Sprintf("%.2f", a.Credits)}, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": whole},
 		"rate_limit_reset_credits": map[string]any{"available_count": len(a.held(now))}}
 	if a.Silent == "nothing" {
 		delete(page, "rate_limit_reset_credits")
@@ -1154,6 +1170,13 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		cost := w.burn
 		if w.plans {
 			cost /= a.size()
+		}
+		if call.Credits = a.goesOn(model) && (a.Week >= 100 || a.Five >= 100); call.Credits {
+			if !a.Unlimited {
+				a.Credits = max(0, a.Credits-cost)
+			}
+			w.calls = append(w.calls, call)
+			return answer
 		}
 		a.Week += cost
 		a.lasts(now)

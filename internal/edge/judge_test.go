@@ -37,6 +37,7 @@ const (
 	updateWithoutAGap     = "update-without-a-gap"
 	bytesAsSent           = "bytes-as-sent"
 	oneRealTurnFirst      = "one-real-turn-first"
+	paidLast              = "paid-last"
 )
 
 // Broken is a promise that did not hold, and where.

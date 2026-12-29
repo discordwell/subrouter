@@ -3,13 +3,18 @@
 package edge
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +86,10 @@ type keyBook struct {
 	next   map[string]string // what the next turn of a key is answered: status and error, "cut" or "drop"
 	asked  []string          // the key and the address of each turn
 	logins map[string]*signIn
+	// costs is how many turns each key has answered that costs money by use: one of Azure, Anthropic or OpenAI. may is those that may,
+	// since somebody has said so on their machine, or asked for that very key.
+	costs map[string]int
+	may   map[string]bool
 }
 
 // A signIn is somebody's login at Kimi or Grok.
@@ -134,23 +143,27 @@ func (w *World) signs(rw http.ResponseWriter, host, path string, body []byte) {
 func (w *World) byKey(rw http.ResponseWriter, r *http.Request, path string, body []byte) bool {
 	host, rest, _ := strings.Cut(path, "/")
 	login := w.keys.logins["auth.kimi.com"]
+	byUse := host == "api.openai.com" && w.who(r) == nil || host == "api.anthropic.com" && r.Header.Get("X-Api-Key") != ""
 	switch {
 	case host == "auth.kimi.com" || host == "auth.x.ai":
 		w.signs(rw, host, rest, body)
 		return true
 	case host == "cli-chat-proxy.grok.com":
 		login = w.keys.logins["auth.x.ai"]
-	case host != azureAt && !slices.ContainsFunc(vendors, func(v vendor) bool { return strings.HasPrefix(v.lands, host+"/") }):
+	case host != azureAt && !byUse && !slices.ContainsFunc(vendors, func(v vendor) bool { return strings.HasPrefix(v.lands, host+"/") }):
 		return false
 	}
 	w.leaks(path, r.Header)
 	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if key == "" {
+		key = r.Header.Get("X-Api-Key")
+	}
 	if r.Method != "POST" {
 		w.mu.Unlock()
 		fmt.Fprint(rw, `{"data":[]}`)
 		return true
 	}
-	if other := r.Header.Get("X-Api-Key"); other != "" && other != key {
+	if other := r.Header.Get("X-Api-Key"); other != "" && other != key && !byUse {
 		key += " and " + other
 	}
 	w.keys.asked = append(w.keys.asked, key+" "+path)
@@ -158,6 +171,9 @@ func (w *World) byKey(rw http.ResponseWriter, r *http.Request, path string, body
 	delete(w.keys.next, key)
 	if strings.HasPrefix(key, "access-") && (login.dead || key != login.token("access") || !time.Now().Before(login.ends)) {
 		says = `401 {"error":{"type":"authentication_error","message":"invalid access token"}}`
+	}
+	if host == azureAt || byUse {
+		w.costsMoney(key, turnID.FindString(string(body)), says)
 	}
 	w.mu.Unlock()
 	if says == "drop" {
@@ -178,7 +194,11 @@ func (w *World) byKey(rw http.ResponseWriter, r *http.Request, path string, body
 		all := events(&Account{Name: key}, "m", Answer{})
 		first, last = "data: "+strings.Join(all[:3], "\n\ndata: "), "data: "+strings.Join(all[3:], "\n\ndata: ")
 	} else if strings.Contains(path, "/responses") {
-		all := events(&Account{Name: "azure", Codex: true}, "m", Answer{})
+		name := "azure"
+		if byUse {
+			name = key
+		}
+		all := events(&Account{Name: name, Codex: true}, "m", Answer{})
 		first, last = "data: "+strings.Join(all[:2], "\n\ndata: "), "data: "+strings.Join(all[2:], "\n\ndata: ")
 	}
 	fmt.Fprint(rw, first, "\n\n")
@@ -191,10 +211,137 @@ func (w *World) byKey(rw http.ResponseWriter, r *http.Request, path string, body
 	return true
 }
 
+// costsMoney books a turn that costs money, and holds that somebody has said that it may. Whether a plan or a credit could have
+// served it is judged once its answer is there. w.mu is held.
+func (w *World) costsMoney(key, id, says string) {
+	if !w.keys.may[key] {
+		w.judge.broke(paidLast, "%s costs money with %s, and nobody has said that it may", cmp.Or(id, "a turn"), key)
+	}
+	if says != "" && says != "cut" {
+		return
+	}
+	if w.keys.costs == nil {
+		w.keys.costs = map[string]int{}
+	}
+	w.keys.costs[key]++
+	w.tape.line("  a turn costs money with %s", key)
+	if id != "" {
+		w.calls = append(w.calls, Call{At: time.Now(), Turn: id, Account: key, Kind: "begun"})
+	}
+}
+
+// pays says for this machine whether turns may cost money, as sr config set does, and names the keys that lie there.
+func (m *Machine) pays(said string, keys ...string) {
+	m.writes(func(set map[string]any) { set["pay_when_plans_are_spent"] = said })
+	time.Sleep(5 * time.Second) // until the daemon goes by it
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	if m.lab.keys.may == nil {
+		m.lab.keys.may = map[string]bool{}
+	}
+	for _, key := range keys {
+		m.lab.keys.may[key] = said == "on"
+	}
+}
+
+// logged is all that its daemons have logged.
+func (m *Machine) logged() string { return string(must1(os.ReadFile(filepath.Join(m.home, "log")))) }
+
+// azure is the environment of a machine that has a key for Azure.
+func azure(key string) []string {
+	return []string{"SUBROUTER_AZURE_CODEX_ENDPOINT=https://" + azureAt + "/openai/v1", "SUBROUTER_AZURE_CODEX_API_KEY=" + key}
+}
+
+// paidTooSoon is why a turn should not have been paid in the way that it was, for money or out of an account's credits: one of
+// these accounts could serve it on its plan, or at least on credits. w.mu is held.
+func (w *World) paidTooSoon(model string, call Call, able []string, at time.Time) string {
+	got := w.account(call.Account)
+	if got != nil && !call.Credits {
+		return ""
+	}
+	known := func(a *Account, spent bool) bool {
+		since := a.toldSince(at, spent)
+		return !since.IsZero() && at.Sub(since) > looksAgain
+	}
+	if got != nil && !known(got, true) {
+		return "" // nobody has read yet that its plan is spent
+	}
+	for _, name := range able {
+		a := w.account(name)
+		onPlan := !a.pastPlan(model, at)
+		switch {
+		case a == got, got != nil && (!onPlan || a.Meters == byUse), onPlan && !known(a, false): // a seat that is billed by use has no plan
+		case slices.ContainsFunc(w.calls, func(s Call) bool { return s.Account == name && s.Kind != "begun" && at.Sub(s.At) < 10*time.Minute }):
+			// It has just refused somebody, for whatever reason.
+		case got == nil:
+			return fmt.Sprintf("it costs money with %s, though %s could serve it (%.1f%% of its week and %.1f%% of its five hours are used, and it has %.1f credits)", call.Account, name, a.Week, a.Five, a.Credits)
+		default:
+			return fmt.Sprintf("it takes credits of %s, though %s has some of its plan left (%.1f%% of its week and %.1f%% of its five hours are used)", got.Name, name, a.Week, a.Five)
+		}
+	}
+	return ""
+}
+
+// looksAgain is after how long a chat that is past the plans has surely looked for one again, and the daemon has read the accounts.
+const looksAgain = 8 * time.Minute
+
+// toldSince is since when the daemon has been told each time that a limit of the plan is spent, or that none is nearly so. It is zero
+// where it was told something else last, or nothing lately.
+func (a *Account) toldSince(at time.Time, spent bool) (since time.Time) {
+	for i := len(a.heard) - 1; i >= 0; i-- {
+		t := a.heard[i]
+		if t.at.After(at) {
+			continue
+		}
+		if since.IsZero() && at.Sub(t.at) > 10*time.Minute || spent && t.week < 100 && t.five < 100 || !spent && (t.week > 90 || t.five > 75) {
+			break
+		}
+		since = t.at
+	}
+	return since
+}
+
+// pastThePlans is for a world in which plans run out. In two of three the machine, which has yet to start, has a key for Azure, and in
+// half of those nobody has said that it may cost money. What it gives back lets some accounts of OpenAI have credits, and in half the
+// worlds all of them have nearly used up their week. It draws numbers of its own, so that no other one of a world depends on them.
+func (l *Lab) pastThePlans(m *Machine) (credits func(...*Account)) {
+	draw := rand.New(rand.NewPCG(uint64(*seed), 13))
+	if key := "azure-key-of-" + m.name; draw.IntN(3) > 0 {
+		for _, one := range azure(key) {
+			name, value, _ := strings.Cut(one, "=")
+			m.env[name] = value
+		}
+		if draw.IntN(2) == 0 {
+			m.writes(func(set map[string]any) { set["pay_when_plans_are_spent"] = "on" })
+			l.keys.may = map[string]bool{key: true}
+		}
+	}
+	dry := draw.IntN(2) == 0
+	return func(all ...*Account) {
+		for _, a := range all {
+			what := draw.IntN(6)
+			if dry && a.Codex {
+				a.Week, what = 90+10*draw.Float64(), 2*what
+			}
+			switch {
+			case !a.Codex || a.Meters == byUse:
+			case what == 0:
+				a.Unlimited = true
+			case what < 4:
+				a.Credits = 1 + 30*draw.Float64()
+			}
+		}
+	}
+}
+
 // key puts keys of a vendor into the machine, as sr add-key does.
 func (m *Machine) key(v vendor, names ...string) {
 	for _, name := range names {
-		code, out := m.call("POST", "/_subrouter/account-import", map[string]any{"provider": v.name, "codex": map[string]any{"email": v.name + ":" + name, "auth": map[string]string{"auth_mode": "apikey", "OPENAI_API_KEY": name}}})
+		label := v.name + ":" + name
+		if v.name == "codex" {
+			label = "apikey:" + name
+		}
+		code, out := m.call("POST", "/_subrouter/account-import", map[string]any{"provider": v.name, "codex": map[string]any{"email": label, "auth": map[string]string{"auth_mode": "apikey", "OPENAI_API_KEY": name}}})
 		if code >= 300 {
 			m.stuck("does not take a key of %s: %d %s", v.name, code, out)
 		}
@@ -386,12 +533,12 @@ var keys = []Scenario{
 			m.leaves()
 		}
 	}},
-	// Azure costs money and the pool does not. So a chat goes there when no account can take it, a box's neither, and it comes
-	// back once its cache there has gone cold.
+	// Azure costs money and the pool does not. So a chat goes there when no account can take it, a box's neither, and it is back on
+	// a plan as soon as one has room.
 	{"azure-goes-on-when-no-codex-account-can", virtual, func(s *Stage) {
-		azure := []string{"SUBROUTER_AZURE_CODEX_ENDPOINT=https://" + azureAt + "/openai/v1", "SUBROUTER_AZURE_CODEX_API_KEY=azure-key"}
-		m := s.lab.machine("mac", azure...)
+		m := s.lab.machine("mac", azure("azure-key")...)
 		m.up()
+		m.pays("on", "azure-key")
 		m.hold(&Account{Name: "c1", Codex: true, Week: 40})
 		v := vendor{door: "v1/responses", model: gpt}
 		s.say("a turn: %s", m.asksByKey(v, "x1"))
@@ -400,30 +547,29 @@ var keys = []Scenario{
 		s.say("the next turn: %s", m.asksByKey(v, "x1"))
 		s.say("a new chat: %s", m.asksByKey(v, "x2"))
 		s.say("Azure was asked: %s", strings.Join(s.keys.asked, ", "))
-		s.set("c1", func(a *Account) { a.Week = 10 })
-		m.settle()
-		s.say("the account has room again, and Azure has the cache of the first chat: %s", m.asksByKey(v, "x1"))
-		s.say("a new chat: %s", m.asksByKey(v, "x3"))
 		s.mu.Lock()
 		s.keys.next = map[string]string{"azure-key": `500 {"error":{"message":"internal"}}`}
 		s.mu.Unlock()
 		s.say("Azure fails at a turn of the second chat: %s", m.asksByKey(v, "x2"))
-		s.say("and at the next one it is asked no more: %s", m.asksByKey(v, "x2"))
+		s.say("and at the next one it is asked again, since nobody else is there: %s", m.asksByKey(v, "x2"))
 		m.restart()
 		s.say("after a restart the first chat is answered by %s, and the second by %s", m.asksByKey(v, "x1"), m.asksByKey(v, "x2"))
-		for range 2 {
-			time.Sleep(25 * time.Minute)
-			s.say("25 minutes later the first chat goes on, and is answered by %s", m.asksByKey(v, "x1"))
-		}
+		s.set("c1", func(a *Account) { a.Week = 10 })
+		m.settle()
+		s.say("the account has room again: the first chat is answered by %s, the second by %s, and a new one by %s", m.asksByKey(v, "x1"), m.asksByKey(v, "x2"), m.asksByKey(v, "x3"))
+		s.say("Codex begins the first chat anew, on a socket, which cannot read what Azure has sealed:")
+		m.chat("x1", gpt).socketTry("")
 		time.Sleep(time.Hour)
-		s.say("after an hour without a turn it is answered by %s", m.asksByKey(v, "x1"))
+		s.say("and an hour later, when nothing of it is at Azure any more:")
+		m.chat("x1", gpt).socketTry("")
 		var booked struct{ Requests int }
 		_, out := m.call("GET", "/_subrouter/azure-codex-cost", nil)
 		_ = json.Unmarshal(out, &booked)
 		s.say("of the %d times that Azure was asked, all but the one that failed are booked: %d", len(s.keys.asked), booked.Requests)
 
-		air, box := s.lab.machine("air", azure...), s.lab.machine("box").box()
+		air, box := s.lab.machine("air", azure("azure-key")...), s.lab.machine("box").box()
 		air.up()
+		air.pays("on", "azure-key")
 		box.up()
 		c2 := &Account{Name: "c2", Codex: true, Week: 40}
 		box.hold(c2)
@@ -435,20 +581,168 @@ var keys = []Scenario{
 		s.say("the box's has nothing left either. Codex opens a socket, which Azure does not have, and by a 426 it asks again without one:")
 		air.chat("y2", gpt).socketTry("")
 		s.say("it is answered by %s", air.asksByKey(v, "y2"))
-
-		// Until 2026-12-29 the first of these went to Azure, and the chat stayed there, though two accounts had room.
-		pro := s.lab.machine("pro", azure...)
-		pro.up()
-		pro.hold(&Account{Name: "c3", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c4", Codex: true, Week: 40, WeekRolls: hours(120)})
 		s.set("c2", func(a *Account) { a.Week = 40 })
 		box.settle()
+		s.say("the box's has room again, and the chat is answered by %s", air.asksByKey(v, "y2"))
+
+		// Until 2026-12-29 the first of these went to Azure, and the chat stayed there, though two accounts had room.
+		pro := s.lab.machine("pro", azure("azure-key")...)
+		pro.up()
+		pro.pays("on", "azure-key")
+		pro.hold(&Account{Name: "c3", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c4", Codex: true, Week: 40, WeekRolls: hours(120)})
 		pro.knows(box)
-		s.say("a laptop with two accounts, and its box has room again: %s", pro.asksByKey(v, "z1"))
+		s.say("a laptop with two accounts, and its box has one: %s", pro.asksByKey(v, "z1"))
 		spent := func(a *Account) { a.Week, a.Next = 100, []Answer{{Inside: "usage_limit_reached"}} }
 		s.set("c3", spent)
 		s.say("its account says inside a 200 that it has nothing left: %s", pro.asksByKey(v, "z1"))
 		s.set("c2", spent)
 		s.set("c4", spent)
 		s.say("the two others say so too: %s", pro.asksByKey(v, "z1"))
+	}},
+	// Nobody pays without having said so, also where a key has been set up for long, and is told what lies there.
+	{"nothing-costs-money-until-somebody-says-so", virtual, func(s *Stage) {
+		m := s.lab.machine("mac", append(azure("azure-key"), "SUBROUTER_CLAUDE_FABLE_API_KEY=fable-key")...)
+		m.up()
+		m.hold(&Account{Name: "a1", Week: 100}, &Account{Name: "c1", Codex: true, Week: 100})
+		m.settle()
+		m.key(vendor{name: "claude"}, "sk-ant-own")
+		m.key(vendor{name: "codex"}, "sk-own")
+		m.key(vendors[0], "sk-or-own")
+		m.restart()
+		notes := func(says ...string) string {
+			_, after, _ := strings.Cut(m.says(says...), "Set up here")
+			line, _, _ := strings.Cut(after, "\n")
+			return "Set up here" + line
+		}
+		s.say("sr status: %s", notes("status"))
+		s.say("the log: %d line", strings.Count(m.logged(), "set up here and not used"))
+		openai, anthropic := vendor{door: "v1/responses", model: gpt}, vendor{door: "v1/messages", model: opus}
+		turns := func() {
+			s.say("  a turn of Codex: %s", m.asksByKey(openai, "x1"))
+			s.say("  one of Claude Code: %s", m.asksByKey(anthropic, "y1"))
+			fables := anthropic
+			fables.model = fable
+			s.say("  one of Fable: %s", m.asksByKey(fables, "y2"))
+			s.say("  one of OpenRouter, for which a key is the only way: %s", m.asksByKey(vendors[0], "z1"))
+		}
+		turns()
+		s.mu.Lock()
+		s.keys.may = map[string]bool{"sk-own": true}
+		s.mu.Unlock()
+		c := m.chat("x2", gpt)
+		c.pin = "sk-own"
+		c.turn()
+		s.say("he said: sr config set pay_when_plans_are_spent on")
+		m.says("config", "set", "pay_when_plans_are_spent", "on")
+		m.pays("on", "azure-key", "fable-key", "sk-ant-own", "sk-own")
+		turns()
+		s.say("both plans have room again")
+		for _, name := range []string{"a1", "c1"} {
+			s.set(name, func(a *Account) { a.Week = 10 })
+		}
+		m.settle()
+		turns()
+		m.pays("off", "azure-key", "fable-key", "sk-ant-own", "sk-own")
+		s.say("off, and sr status says nothing of it: %v", !strings.Contains(m.says("status"), "Set up here"))
+	}},
+	// The credits of a Codex account come after every week of a plan and before anything that costs money.
+	{"codex-goes-on-with-its-credits", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac", azure("azure-key")...), s.lab.machine("box").box()
+		mac.up()
+		box.up()
+		mac.pays("on", "azure-key")
+		mac.hold(&Account{Name: "c1", Codex: true, Week: 60, WeekRolls: hours(20), Credits: 30}, &Account{Name: "c2", Codex: true, Week: 60, WeekRolls: hours(100), Unlimited: true})
+		box.hold(&Account{Name: "b1", Codex: true, Week: 60, WeekRolls: hours(150)})
+		mac.knows(box)
+		s.mu.Lock()
+		s.burn = 1
+		s.mu.Unlock()
+		x, y := mac.chat("x", gpt), mac.chat("y", gpt)
+		x.turn()
+		for _, name := range []string{"c1", "c2"} {
+			s.set(name, func(a *Account) { a.Week = 100 })
+		}
+		mac.settle()
+		s.say("both accounts here are past their plans and have credits, and the box has a plan:")
+		x.turn()
+		y.turn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		box.settle()
+		s.say("so is the box's, which has none:")
+		x.turn()
+		y.turn()
+		for _, line := range strings.Split(mac.says("status"), "\n") {
+			if strings.Contains(line, "on credits") {
+				s.say("sr status: %s ... on credits", strings.Fields(line)[0])
+			}
+		}
+		by := map[string]int{}
+		s.quietly(func() {
+			answers := make([]Answered, 6)
+			var all sync.WaitGroup
+			for i := range answers {
+				all.Go(func() { answers[i] = mac.chat(fmt.Sprintf("z%d", i), gpt).turn() })
+			}
+			all.Wait()
+			for _, a := range answers {
+				by[a.By]++
+			}
+			s.set("c1", func(a *Account) { a.Credits = 3 })
+		})
+		s.say("six chats at once spread over them: %v", by)
+		s.say("each goes on where its cache is, until the credits of c1 are used up:")
+		for range 3 {
+			x.turn()
+			y.turn()
+		}
+		s.set("b1", func(a *Account) { a.Week = 10 })
+		box.settle()
+		time.Sleep(6 * time.Minute)
+		s.say("the box has a plan again:")
+		x.turn()
+		y.turn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		s.set("c2", func(a *Account) { a.Unlimited = false })
+		box.settle()
+		mac.settle()
+		s.say("nobody has a plan or a credit:")
+		x.turn()
+		for _, m := range []*Machine{mac, box} {
+			for _, line := range strings.Split(m.logged(), "\n") {
+				if _, said, ok := strings.Cut(line, "the first answer of this kind from an account that goes on with its credits"); ok {
+					s.say("the log of %s: the first answer on credits:%s", m.name, said)
+				}
+			}
+		}
+	}},
+	// The same on Codex's socket, which stays open between the turns.
+	{"codex-goes-on-with-its-credits-on-its-socket", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
+		mac.up()
+		box.up()
+		mac.hold(&Account{Name: "c1", Codex: true, Week: 60, WeekRolls: hours(20), Credits: 50})
+		box.hold(&Account{Name: "b1", Codex: true, Week: 100, WeekRolls: hours(150), Credits: 50})
+		mac.knows(box)
+		c := mac.chat("x", gpt)
+		c.SocketTurn()
+		s.set("c1", func(a *Account) { a.Week = 100 })
+		mac.settle()
+		s.say("c1 is past its plan, and nobody else has one:")
+		c.SocketTurn()
+		s.set("b1", func(a *Account) { a.Week = 10 })
+		box.settle()
+		time.Sleep(6 * time.Minute)
+		s.say("the box has a plan again:")
+		c.SocketTurn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		box.settle()
+		time.Sleep(6 * time.Minute)
+		s.say("it is spent as well, and the chat goes on there, where its cache is, with the credits:")
+		c.SocketTurn()
+		s.set("c1", func(a *Account) { a.Week = 10 })
+		mac.settle()
+		time.Sleep(6 * time.Minute)
+		s.say("c1 has a plan again:")
+		c.SocketTurn()
 	}},
 }
