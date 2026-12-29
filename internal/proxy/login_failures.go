@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -181,7 +180,7 @@ func (b *loginBook) refuse(account accounts.Account, refusal loginRefusal) {
 		return
 	}
 	name, now := loginAccount(account), time.Now().UTC()
-	refusal.Login, refusal.at, refusal.FirstSeen = loginFingerprint(account.CredentialIdentity()), now, cmp.Or(refusal.FirstSeen, now)
+	refusal.Login, refusal.at, refusal.FirstSeen = loginFingerprint(account.CredentialIdentity()), now, now
 	kind := loginKinds[refusal.Kind]
 	lasts := kind.again == never
 	before, stood := b.find(b.kept.refusals(), account)
@@ -250,11 +249,11 @@ func (b *loginBook) out(loaded func() []accounts.Account, now time.Time) map[str
 	return out
 }
 
-// mayProbe allows one look a while at an account that nobody uses, whether its login works.
-func (b *loginBook) mayProbe(account accounts.Account, now time.Time, every time.Duration) bool {
+// mayProbe allows one look a while at an account that nobody uses, whether its login still works.
+func (b *loginBook) mayProbe(account accounts.Account, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if last, ok := b.probed[account.ID]; ok && now.Sub(last) < every {
+	if last, ok := b.probed[account.ID]; ok && now.Sub(last) < claudeLivenessProbeInterval {
 		return false
 	}
 	if b.probed == nil {

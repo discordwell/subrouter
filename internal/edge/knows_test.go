@@ -67,7 +67,6 @@ var knows = []Scenario{
 			{words: "the same, and Anthropic lets him in again after half an hour", hits: barred, after: map[int]string{30: "let in"}},
 			{words: "the same, and the daemon is restarted after ten minutes", hits: barred, after: map[int]string{10: "restart"}},
 			{words: "the same, and the login is renewed every twelve minutes", first: Account{LoginFor: 12 * time.Minute}, hits: barred},
-			{words: "that too, and Anthropic lets him in again after half an hour", first: Account{LoginFor: 12 * time.Minute}, hits: barred, after: map[int]string{30: "let in"}},
 			{words: "the same, on a box", box: true, hits: barred, after: map[int]string{30: "let in"}},
 			{words: "Anthropic refuses the turns of a login alone, and its usage page reads well", hits: turns},
 			{words: "the same, and the login is renewed every twelve minutes", first: Account{LoginFor: 12 * time.Minute}, hits: turns},

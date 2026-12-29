@@ -179,7 +179,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 					// reset, so it gets a sparse liveness probe that never
 					// touches its score.
 					if account.Provider != accounts.ProviderClaude ||
-						!s.AccountRef.logins().mayProbe(account, time.Now(), claudeLivenessProbeInterval) {
+						!s.AccountRef.logins().mayProbe(account, time.Now()) {
 						continue
 					}
 					livenessOnly = true
@@ -189,11 +189,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 		// Renewing the login of a revoked token would give it a new
 		// fingerprint and silently return it to routing.
 		account, refusal, resting := s.AccountRef.restingLogin(sweepCtx, account)
-		// An organization may let its logins in again, and no turn goes there to find that out. So a small question to Claude does.
-		barred := resting && refusal.Kind == loginForbidden && account.Provider == accounts.ProviderClaude
-		if barred && (livenessOnly || s.AccountRef.logins().mayProbe(account, time.Now(), barredProbeInterval(refusal, time.Now()))) {
-			livenessOnly = true
-		} else if resting {
+		if resting {
 			if s.Logger != nil {
 				s.Logger.Debug("skipping account whose login does not work", "account", account.ID, "kind", refusal.Kind, "error", refusal.cause)
 			}
@@ -237,9 +233,6 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				return
 			}
 			if livenessOnly {
-				if barred {
-					s.AccountRef.logins().refuse(refreshed, refusal) // the login may be a renewed one, which is no less barred
-				}
 				s.AccountRef.probeClaudeLiveness(sweepCtx, client, refreshed)
 				return
 			}
