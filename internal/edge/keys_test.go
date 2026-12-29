@@ -645,6 +645,26 @@ var keys = []Scenario{
 		m.pays("off", "azure-key", "fable-key", "sk-ant-own", "sk-own")
 		s.say("off, and sr status says nothing of it: %v", !strings.Contains(m.says("status"), "Set up here"))
 	}},
+	// Until 2026-12-29 the key was paid before the box was asked, whose plan had Fable.
+	{"fable-costs-money-only-when-no-box-has-any", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac", "SUBROUTER_CLAUDE_FABLE_API_KEY=fable-key"), s.lab.machine("box").box()
+		mac.up()
+		box.up()
+		mac.pays("on", "fable-key")
+		mac.hold(&Account{Name: "m1", Week: 20, Fable: 100})
+		box.hold(&Account{Name: "b1", Week: 20, Fable: 50, WeekRolls: hours(1)})
+		mac.knows(box)
+		c := mac.chat("x", fable)
+		s.say("nobody has Fable here, and the box has some:")
+		c.turn()
+		s.set("b1", func(a *Account) { a.Fable = 100 })
+		s.say("the box has none either:")
+		c.turn()
+		c.turn()
+		time.Sleep(100 * time.Minute)
+		s.say("the week of the box's account has rolled:")
+		c.turn()
+	}},
 	// The credits of a Codex account come after every week of a plan and before anything that costs money.
 	{"codex-goes-on-with-its-credits", virtual, func(s *Stage) {
 		mac, box := s.lab.machine("mac", azure("azure-key")...), s.lab.machine("box").box()
