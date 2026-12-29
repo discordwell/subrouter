@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 var closedQueue = newAdmissionControl().limits.ClosedQueue
@@ -418,6 +419,32 @@ func TestAStaleSessionOnAClosedQueueMovesToAnOpenAccount(t *testing.T) {
 	}
 	if got := box.pinnedTo(t, "stale"); got != "roomy" {
 		t.Fatalf("stale pinned to %q, want roomy", got)
+	}
+}
+
+// Codex takes a usage_limit_reached for its answer and sends a turn that got a 503 again. Before 2026-12-29 both chats here
+// got the refusal of the spent account, though the other only had a queue.
+func TestASpentCodexAccountDoesNotAnswerForAClosedQueue(t *testing.T) {
+	const queued = "queued@example.com"
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100}, queued: {used: 20}})
+	f.pinSession("cold", queued)
+	f.server.ActiveSessions.lastSeen[session.ScopedSessionKey("codex", "cold")] = time.Now().Add(-warmSessionIdleTTL - time.Minute)
+	f.server.admission = newAdmissionControl()
+	front := httptest.NewServer(f.server.Handler())
+	defer front.Close()
+	queue := fillQueue(t, f.server.admission, admissionKeyFor(accounts.ProviderCodex, queued, "gpt-6-astra"), closedQueue)
+	if status, body := codexEgressPost(t, front.URL, "new"); status != http.StatusServiceUnavailable {
+		t.Errorf("the new chat got %d: %.200s", status, body)
+	}
+	answer := make(chan queuedAnswer, 1)
+	go func() {
+		status, body := codexEgressPost(t, front.URL, "cold")
+		answer <- queuedAnswer{status: status, body: body}
+	}()
+	queue.awaitBefore(t, closedQueue+1, answer)
+	queue.drain()
+	if got := <-answer; got.status != http.StatusOK {
+		t.Errorf("the cold chat waited and got %+v", got)
 	}
 }
 
