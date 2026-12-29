@@ -143,7 +143,7 @@ func (s *launchd) files() ([]serviceFile, error) {
 		line += "\t\t<string>" + xmlEscape(word) + "</string>\n"
 	}
 	// launchd cuts whatever a job still does ExitTimeOut seconds after it told it to end, and after five where nobody says.
-	return []serviceFile{{path: s.plist(), mode: 0o600, kept: kept, body: `<?xml version="1.0" encoding="UTF-8"?>
+	return []serviceFile{{path: s.plist(), mode: 0o600, kept: kept, hides: secretsIn(words), body: `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>

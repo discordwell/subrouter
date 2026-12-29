@@ -85,7 +85,7 @@ func bodyOf(t *testing.T, s service) string {
 // back healthy without them. What config.json has now is in the file no more, and what serve does not know any more neither.
 func TestAnInstallKeepsWhatWasAddedByHand(t *testing.T) {
 	useTempSystemdEtc(t)
-	const words = "--openai-compatible one=https://a.example --openai-compatible two=https://b.example --fetch-usage=false --transcripts /srv/said --addr 127.0.0.1:4000 --hold-max-bytes 64MiB"
+	const words = "--openai-compatible one=https://a.example --openai-compatible two=https://b.example --fetch-usage=false --bedrock-gateway-token s3cret-word --transcripts /srv/said --addr 127.0.0.1:4000 --hold-max-bytes 64MiB"
 	mac := aMac(t)
 	putFile(t, mac.plist(), `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/x/subrouter</string><string>serve</string><string>`+
 		strings.ReplaceAll(words, " ", "</string><string>")+`</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/x</string><key>CODEX_HOME</key><string>/a &amp; b</string>`+
