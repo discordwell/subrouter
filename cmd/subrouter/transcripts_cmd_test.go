@@ -1,0 +1,113 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/discordwell/subrouter/internal/transcript"
+)
+
+// container is an Azure blob container, as far as the transcripts commands use one.
+func container(t *testing.T) string {
+	t.Helper()
+	var mu sync.Mutex
+	staged, blobs := map[string][]byte{}, map[string][]byte{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		name, query := strings.TrimPrefix(r.URL.Path, "/calls/"), r.URL.Query()
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case query.Get("comp") == "list":
+			_, _ = io.WriteString(w, "<EnumerationResults><Blobs>")
+			for name := range blobs {
+				if strings.HasPrefix(name, query.Get("prefix")) {
+					_, _ = io.WriteString(w, "<Blob><Name>"+name+"</Name></Blob>")
+				}
+			}
+			_, _ = io.WriteString(w, "</Blobs></EnumerationResults>")
+		case query.Get("comp") == "block":
+			staged[name+query.Get("blockid")] = body
+			w.WriteHeader(http.StatusCreated)
+		case query.Get("comp") == "blocklist":
+			var list struct{ Latest []string }
+			_ = xml.Unmarshal(body, &list)
+			blobs[name] = nil
+			for _, id := range list.Latest {
+				blobs[name] = append(blobs[name], staged[name+id]...)
+			}
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut:
+			blobs[name] = body
+			w.WriteHeader(http.StatusCreated)
+		case blobs[name] == nil:
+			http.NotFound(w, r)
+		default:
+			first, last := 0, len(blobs[name])-1
+			_, _ = fmt.Sscanf(r.Header.Get("x-ms-range"), "bytes=%d-%d", &first, &last)
+			_, _ = w.Write(blobs[name][first : last+1])
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL + "/calls"
+}
+
+// `transcripts recompress --delete` deletes the only copy of a chat, so what it stored has to come back whole, and a file of which
+// a part cannot be read has to stay. Until 2026-12-29 no call of a file that is written today came into the index, and `export`
+// found none.
+func TestTranscriptsMoveFromAFolderToAContainer(t *testing.T) {
+	t.Setenv("SUBROUTER_TRANSCRIPT_AZURE_SAS", "sv=test")
+	at, dir, out := container(t), t.TempDir(), filepath.Join(t.TempDir(), "calls.jsonl")
+	recorder := transcript.NewRecorder(dir)
+	const question, answer = `{"model":"m","messages":["how?"]}`, `{"model":"m","usage":{"input_tokens":5,"output_tokens":7}}`
+	for _, chat := range []string{"whole", "cut"} {
+		id, sum := map[string]any{"request_id": chat}, sha256.Sum256([]byte(answer))
+		recorder.RecordRequestMeta("claude", chat, "127.0.0.1:1", map[string]any{"transport": "http", "request_id": chat, "method": "POST", "path": "/v1/messages"})
+		recorder.RecordRequestBody("claude", chat, "http_body", "client_to_upstream", chat+"-1", []byte(question), "", id)
+		recorder.RecordPayloadChunk("claude", chat, "http_body", "upstream_to_client", chat+"-2", 0, 0, []byte(answer), id)
+		recorder.RecordPayloadSummary("claude", chat, "http_body", "upstream_to_client", chat+"-2", int64(len(answer)), hex.EncodeToString(sum[:]), 1, map[string]any{"request_id": chat, "status": 200})
+	}
+	if err := recorder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cut, err := os.OpenFile(transcript.SessionPath(dir, "claude", "cut"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cut.WriteString(`{"timestamp":"t","ty`)
+	_ = cut.Close()
+
+	if err := runTranscriptsCommand([]string{"recompress", "--local-dir", dir, "--container", at, "--delete", "--quiet", "0s"}); err != nil {
+		t.Fatal(err)
+	}
+	for chat, stays := range map[string]bool{"whole": false, "cut": true} {
+		if _, err := os.Stat(transcript.SessionPath(dir, "claude", chat)); (err == nil) != stays {
+			t.Errorf("the file of the chat %q is there: %v, want %v", chat, err == nil, stays)
+		}
+	}
+	if err := runTranscriptsCommand([]string{"verify", "--container", at}); err != nil {
+		t.Error(err)
+	}
+	if err := runTranscriptsCommand([]string{"export", "--container", at, "--session", "whole", "--out", out}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var call transcript.CallBodies
+	if err := json.Unmarshal(raw, &call); err != nil || !call.Verified || call.Row.InputTokens != 5 || !strings.Contains(string(raw), "how?") {
+		t.Errorf("the chat comes back as %s (%v)", raw, err)
+	}
+}

@@ -19,7 +19,6 @@ type segmentUpload struct {
 	checkpointTask *uploadTask
 	// guarded by uploadPool.rowsMu
 	stored  bool
-	lost    bool
 	rows    []*callRow
 	onDone  []func(ok bool)
 	settled bool
@@ -106,7 +105,7 @@ func (p *uploadPool) putBlob(blob string, data []byte, contentType string) {
 
 // checkpoint queues an interim commit of the blocks staged so far.
 func (p *uploadPool) checkpoint(seg *sessionSegment, blockIDs []string) {
-	task := &uploadTask{kind: uploadCheckpoint, seg: seg, upload: seg.upload, blob: seg.blob, blockIDs: blockIDs,
+	task := &uploadTask{kind: uploadCheckpoint, seg: seg, upload: seg.upload, blob: seg.name(), blockIDs: blockIDs,
 		meta: map[string]string{"subrouter_format": "segment-v1", "open": "true"}}
 	p.mu.Lock()
 	if seg.upload.pending > 0 {
@@ -120,7 +119,7 @@ func (p *uploadPool) checkpoint(seg *sessionSegment, blockIDs []string) {
 
 // commit queues the block list once every block of the segment is staged.
 func (p *uploadPool) commit(seg *sessionSegment, metadata map[string]string) {
-	task := &uploadTask{kind: uploadCommit, seg: seg, upload: seg.upload, blob: seg.blob, meta: metadata}
+	task := &uploadTask{kind: uploadCommit, seg: seg, upload: seg.upload, blob: seg.name(), meta: metadata}
 	p.mu.Lock()
 	if seg.upload.pending > 0 {
 		seg.upload.commitTask = task
@@ -274,12 +273,12 @@ func (p *uploadPool) retry(fn func(context.Context) error) error {
 func (p *uploadPool) settle(seg *sessionSegment, ok bool) {
 	p.rowsMu.Lock()
 	upload := seg.upload
-	upload.settled, upload.stored, upload.lost = true, ok, !ok
+	upload.settled, upload.stored = true, ok
 	rows := upload.rows
 	upload.rows = nil
 	callbacks := upload.onDone
 	upload.onDone = nil
-	var ready []IndexRow
+	var ready []*callRow
 	for _, call := range rows {
 		if ok {
 			resolvePart(call, seg)
@@ -288,12 +287,12 @@ func (p *uploadPool) settle(seg *sessionSegment, ok bool) {
 		}
 		call.waiting--
 		if call.waiting == 0 {
-			ready = append(ready, call.row)
+			ready = append(ready, call)
 		}
 	}
 	p.rowsMu.Unlock()
-	for _, row := range ready {
-		p.w.emitRow(row)
+	for _, call := range ready {
+		p.w.emitRow(call)
 	}
 	for _, callback := range callbacks {
 		callback(ok)
@@ -324,7 +323,7 @@ func (p *uploadPool) attachRow(call *callRow) {
 	ready := call.waiting == 0
 	p.rowsMu.Unlock()
 	if ready {
-		p.w.emitRow(call.row)
+		p.w.emitRow(call)
 	}
 }
 
@@ -341,21 +340,17 @@ func (p *uploadPool) onSettled(seg *sessionSegment, fn func(ok bool)) {
 	p.rowsMu.Unlock()
 }
 
-// waitIdle returns when no task is queued or running, or ctx ends.
+// waitIdle returns when no task is queued or running, or ctx ends. A commit that waits for its blocks is queued by the last of
+// them.
 func (p *uploadPool) waitIdle(ctx context.Context) {
 	stop := context.AfterFunc(ctx, p.wake)
 	defer stop()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for (len(p.tasks) > 0 || p.active > 0 || p.waitingCommits()) && ctx.Err() == nil {
+	for (len(p.tasks) > 0 || p.active > 0) && ctx.Err() == nil {
 		p.cond.Wait()
 	}
 }
-
-// waitingCommits reports commits parked behind outstanding blocks; caller
-// holds p.mu. Parked commits are queued by the block that finishes last, so
-// pending work is visible through tasks and active alone.
-func (p *uploadPool) waitingCommits() bool { return false }
 
 // waitRoom blocks the offline converter while the backlog is full.
 func (p *uploadPool) waitRoom(ctx context.Context) {
@@ -378,7 +373,7 @@ func (p *uploadPool) wake() {
 
 func (p *uploadPool) stop() {
 	p.cancel()
-	p.cond.Broadcast()
+	p.wake()
 	p.wg.Wait()
 }
 

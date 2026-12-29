@@ -1,13 +1,9 @@
 package transcript
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -73,128 +69,56 @@ func Analyze(dir string) (Analytics, error) {
 }
 
 func ReadRawSession(dir, agentType, sessionID string) ([]RawEvent, error) {
-	path := SessionPath(dir, agentType, sessionID)
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
 	var events []RawEvent
-	chunks := bodyChunkAccumulator{}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		var event Event
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			return nil, err
-		}
-		raw := RawEvent{
-			Timestamp: event.Timestamp,
-			Type:      event.Type,
-			Payload:   clonePayload(event.Payload),
-		}
+	_, err := readFile(SessionPath(dir, agentType, sessionID), func(event Event, body []byte) {
+		raw := RawEvent{Timestamp: event.Timestamp, Type: event.Type, Payload: maps.Clone(event.Payload)}
 		delete(raw.Payload, "body_base64")
-		if body, ok := chunks.bodyFromEvent(event); ok {
-			if utf8.Valid(body) {
-				raw.BodyText = string(body)
-			} else {
-				raw.BodyBase64 = base64.StdEncoding.EncodeToString(body)
-			}
+		if utf8.Valid(body) {
+			raw.BodyText = string(body)
+		} else {
+			raw.BodyBase64 = base64.StdEncoding.EncodeToString(body)
 		}
 		events = append(events, raw)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return events, nil
+	})
+	return events, err
 }
 
 func readUsageRecords(dir string) ([]usageRecord, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return nil, nil
-	}
-
-	root := filepath.Join(dir, "by-agent")
 	var records []usageRecord
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
+	err := eachFile(dir, func(_, path string) error {
+		var user, account string
+		_, err := readFile(path, func(event Event, body []byte) {
+			if next, ok := eventUser(event.Payload); ok {
+				user = next
 			}
-			return err
-		}
-		if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
-			return nil
-		}
-		fileRecords, err := usageRecordsFromFile(path)
-		if err != nil {
-			return err
-		}
-		records = append(records, fileRecords...)
-		return nil
+			if next, ok := stringValue(event.Payload["account"]); ok {
+				account = next
+			}
+			if usage, model, ok := usageOf(event, body); ok {
+				at, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
+				records = append(records, usageRecord{Timestamp: at, User: user, Account: account, Model: model, Usage: usage})
+			}
+		})
+		return err
 	})
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
 	return records, err
 }
 
-func usageRecordsFromFile(path string) ([]usageRecord, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// usageOf is what an answer says that it used. The input includes what came from a cache, whoever the provider is.
+func usageOf(event Event, body []byte) (usage Usage, model string, ok bool) {
+	if direction, _ := stringValue(event.Payload["direction"]); len(body) == 0 || direction == "client_to_upstream" {
+		return Usage{}, "", false
 	}
-	defer file.Close()
-
-	var records []usageRecord
-	var user string
-	var account string
-	chunks := bodyChunkAccumulator{}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		var event Event
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			return nil, err
-		}
-		if nextUser, ok := eventUser(event.Payload); ok {
-			user = nextUser
-		}
-		if nextAccount, ok := stringValue(event.Payload["account"]); ok {
-			account = nextAccount
-		}
-		body, ok := chunks.bodyFromEvent(event)
-		if !ok {
-			continue
-		}
-		eventTime, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
-		if model, usage, ok := usageOf(body); ok {
-			usage.PayloadBytes, _ = numericValue(event.Payload["bytes"])
-			records = append(records, usageRecord{Timestamp: eventTime, User: user, Account: account, Model: model, Usage: usage})
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return records, nil
-}
-
-// usageOf is what the answer in body used. It is false for a body that names no usage, as that of
-// a request.
-func usageOf(body []byte) (model string, usage Usage, ok bool) {
 	reader := tokencount.NewBody("")
 	reader.Write(body)
-	answer := reader.Finish()
-	return answer.Model, Usage{
-		Requests:          1,
-		InputTokens:       answer.InputTokens,
-		CachedInputTokens: answer.CachedInputTokens,
-		OutputTokens:      answer.OutputTokens,
-		ReasoningTokens:   answer.ReasoningOutputTokens,
-		TotalTokens:       answer.InputTokens + answer.OutputTokens,
-	}, answer.InputTokens+answer.OutputTokens > 0
+	said := reader.Finish()
+	if said.InputTokens+said.OutputTokens == 0 {
+		return Usage{}, "", false
+	}
+	usage = Usage{Requests: 1, InputTokens: said.InputTokens, CachedInputTokens: said.CachedInputTokens, OutputTokens: said.OutputTokens,
+		ReasoningTokens: said.ReasoningOutputTokens, TotalTokens: said.InputTokens + said.OutputTokens}
+	usage.PayloadBytes, _ = numericValue(event.Payload["bytes"])
+	return usage, said.Model, true
 }
 
 type bodyChunkAccumulator struct {
@@ -400,14 +324,6 @@ func (u *Usage) add(other Usage) {
 	u.ReasoningTokens += other.ReasoningTokens
 	u.TotalTokens += other.TotalTokens
 	u.PayloadBytes += other.PayloadBytes
-}
-
-func clonePayload(payload map[string]any) map[string]any {
-	out := make(map[string]any, len(payload))
-	for key, value := range payload {
-		out[key] = value
-	}
-	return out
 }
 
 func orUnknown(value string) string {

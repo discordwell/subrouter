@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +126,7 @@ func (p *partRef) extend(seg *sessionSegment, from, to int) bool {
 
 type callRow struct {
 	row        IndexRow
+	folder     string // whose index it goes to
 	sessionKey string
 	connection string
 	streamID   string
@@ -140,6 +142,7 @@ type callRow struct {
 func (w *segmentWriter) newCall(seg *sessionSegment, item *segmentItem) *callRow {
 	payload := item.payload
 	return &callRow{
+		folder:     seg.folder,
 		sessionKey: seg.key,
 		metaAt:     item.at,
 		touched:    item.at,
@@ -236,7 +239,7 @@ func (w *segmentWriter) noteWebSocketMessage(seg *sessionSegment, item *segmentI
 			w.closeCall(previous, true)
 			delete(w.wsCalls, connection)
 		}
-		call := &callRow{sessionKey: seg.key, connection: connection, metaAt: item.at, touched: item.at}
+		call := &callRow{folder: seg.folder, sessionKey: seg.key, connection: connection, metaAt: item.at, touched: item.at}
 		if template := w.wsConns()[connection]; template != nil {
 			template.touched = item.at
 			call.row = template.row
@@ -378,14 +381,14 @@ func (w *segmentWriter) noteSummary(seg *sessionSegment, item *segmentItem, fram
 	call.row.Status = int(status)
 	call.row.ResponseSHA256 = str(payload["sha256"])
 	call.row.ResponseBytes, _ = jsonInt64(payload["bytes"])
-	if account := str(payload["account"]); account != "" {
-		call.row.ServingAccount = account
-	}
-	if provider := str(payload["provider"]); provider != "" && call.row.Provider == "" {
-		call.row.Provider = provider
-	}
-	if route := str(payload["route"]); route != "" && call.row.Route == "" {
-		call.row.Route = route
+	call.row.ServingAccount = str(payload["account"])
+	for field, value := range map[*string]any{
+		&call.row.Account: payload["account"], &call.row.Provider: payload["provider"],
+		&call.row.Upstream: payload["upstream"], &call.row.Route: payload["route"],
+	} {
+		if *field == "" {
+			*field = str(value)
+		}
 	}
 	call.row.ServedBy = servedBy(headerMap(payload["response_headers"]))
 	call.row.Complete = true
@@ -467,24 +470,29 @@ func resolvePart(call *callRow, seg *sessionSegment) {
 	}
 }
 
-// indexBuffer collects rows for the next index blob.
+// indexBuffer collects rows for the next index blob of each folder.
 type indexBuffer struct {
 	mu     sync.Mutex
-	buf    bytes.Buffer
-	rows   int64
+	rows   map[string]*bytes.Buffer
 	serial int
 }
 
-func (w *segmentWriter) emitRow(row IndexRow) {
-	line, err := json.Marshal(row)
+func (w *segmentWriter) emitRow(call *callRow) {
+	line, err := json.Marshal(call.row)
 	if err != nil {
 		return
 	}
 	w.index.mu.Lock()
-	w.index.buf.Write(line)
-	w.index.buf.WriteByte('\n')
-	w.index.rows++
-	full := w.index.buf.Len() >= indexPartBytes
+	if w.index.rows == nil {
+		w.index.rows = map[string]*bytes.Buffer{}
+	}
+	rows := w.index.rows[call.folder]
+	if rows == nil {
+		rows = &bytes.Buffer{}
+		w.index.rows[call.folder] = rows
+	}
+	rows.Write(append(line, '\n'))
+	full := rows.Len() >= indexPartBytes
 	w.index.mu.Unlock()
 	w.up.indexRows.Add(1)
 	if full {
@@ -495,29 +503,27 @@ func (w *segmentWriter) emitRow(row IndexRow) {
 // indexPartBytes caps one index blob's raw size.
 const indexPartBytes = 16 << 20
 
-// flushIndexNow writes the rows collected so far as one index blob.
+// flushIndexNow writes the rows collected so far as one index blob for each folder.
 func (w *segmentWriter) flushIndexNow() {
 	w.index.mu.Lock()
-	if w.index.buf.Len() == 0 {
-		w.index.mu.Unlock()
-		return
-	}
-	raw := append([]byte(nil), w.index.buf.Bytes()...)
-	w.index.buf.Reset()
-	w.index.serial++
-	serial := w.index.serial
+	collected := w.index.rows
+	w.index.rows = nil
+	first := w.index.serial
+	w.index.serial += len(collected)
 	w.index.mu.Unlock()
-	encoder, err := newIndexEncoder()
-	if err != nil {
-		return
+	for folder, rows := range collected {
+		encoder, err := newIndexEncoder()
+		if err != nil {
+			return
+		}
+		compressed := encoder.EncodeAll(rows.Bytes(), nil)
+		_ = encoder.Close()
+		var random [4]byte
+		_, _ = rand.Read(random[:])
+		first++
+		name := fmt.Sprintf("index/v1/%s/%s-%d-%d-%s.jsonl.zst", w.cfg.Now().UTC().Format("2006/01/02/15"), w.cfg.Host, os.Getpid(), first, hex.EncodeToString(random[:]))
+		w.up.putBlob(path.Join(folder, name), compressed, "application/zstd")
 	}
-	compressed := encoder.EncodeAll(raw, nil)
-	_ = encoder.Close()
-	now := w.cfg.Now().UTC()
-	var random [4]byte
-	_, _ = rand.Read(random[:])
-	name := fmt.Sprintf("%s/%s/%s-%d-%d-%s.jsonl.zst", w.cfg.IndexPrefix, now.Format("2006/01/02/15"), w.cfg.Host, os.Getpid(), serial, hex.EncodeToString(random[:]))
-	w.up.putBlob(name, compressed, "application/zstd")
 }
 
 // Headers that carry the client's own session and turn ids, most specific

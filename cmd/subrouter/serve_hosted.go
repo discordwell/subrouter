@@ -76,11 +76,11 @@ func (w *worker) readHostedLogin() (err error) {
 // openTenants puts the tenants, when there are any, in front of the server.
 func (w *worker) openTenants() error {
 	w.multiTenantHandler = &proxy.MultiTenant{
-		Base:          w.server,
-		Registry:      w.tenantRegistry,
-		TranscriptDir: *w.transcriptDir,
-		Enabled:       *w.multiTenant,
-		PublicURL:     *w.publicURL,
+		Base:              w.server,
+		Registry:          w.tenantRegistry,
+		ForgetTranscripts: w.forgetTranscripts,
+		Enabled:           *w.multiTenant,
+		PublicURL:         *w.publicURL,
 	}
 	if *w.stackProjectID != "" {
 		stackHTTPClient := &http.Client{Timeout: 15 * time.Second}

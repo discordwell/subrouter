@@ -120,9 +120,7 @@ func serve(args []string) error {
 	}
 	// The turns at once on an account, re-read while this worker serves (PATCHES §70).
 	w.accountRef.StartAdmission(activeGenerationCtx, storepath.StateDir(), slog.Default())
-	if err := w.startTranscriptSync(); err != nil {
-		return err
-	}
+	w.startTranscriptSync()
 	w.startScores(activeGenerationCtx)
 
 	go w.server.RunPaceSampler(activeGenerationCtx, paceSampleInterval)

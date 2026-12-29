@@ -105,7 +105,7 @@ func whoisFunc(resolver proxy.TokenUsageWhoIs) transcript.WhoIsFunc {
 
 // transcriptStoreClient opens the container with the SAS or account key from
 // the environment. Secrets come from files, never argv.
-func transcriptStoreClient(containerURL string, read bool) (*transcript.AzureBlobSyncer, error) {
+func transcriptStoreClient(containerURL string, read bool) (*transcript.AzureBlobClient, error) {
 	sas, err := secretFromEnvironment("SUBROUTER_TRANSCRIPT_AZURE_SAS", "SUBROUTER_TRANSCRIPT_AZURE_SAS_FILE")
 	if err != nil {
 		return nil, err
@@ -596,50 +596,4 @@ func quietLegacyFiles(root string, quiet time.Duration, match string) ([]legacyF
 	})
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.Before(files[j].modTime) })
 	return files, err
-}
-
-type legacyTranscriptSyncOptions struct {
-	dir, gcsURI, azureDestination, azureKey string
-	interval, timeout, retention            time.Duration
-	maxLocalBytes, azureRate                int64
-}
-
-// startLegacyTranscriptSync runs the raw-file syncers of the local format.
-func startLegacyTranscriptSync(options legacyTranscriptSyncOptions) error {
-	gcs := transcript.NewGCSSyncer(transcript.GCSSyncerConfig{
-		SourceDir:      options.dir,
-		Destination:    options.gcsURI,
-		Interval:       options.interval,
-		Timeout:        options.timeout,
-		LocalRetention: options.retention,
-		MaxLocalBytes:  options.maxLocalBytes,
-		Logger:         slog.Default(),
-	})
-	if gcs.Enabled() {
-		go gcs.Run(context.Background())
-	}
-	azure := transcript.NewAzureBlobSyncer(transcript.AzureBlobSyncerConfig{
-		MaxBytesPerSecond: options.azureRate,
-		SourceDir:         options.dir,
-		Destination:       options.azureDestination,
-		AccountKey:        options.azureKey,
-		SASToken:          strings.TrimSpace(os.Getenv("SUBROUTER_TRANSCRIPT_AZURE_SAS")),
-		Interval:          options.interval,
-		Timeout:           options.timeout,
-		LocalRetention:    options.retention,
-		MaxLocalBytes:     options.maxLocalBytes,
-		Logger:            slog.Default(),
-	})
-	if azure.Enabled() {
-		slog.Info("transcript azure sync enabled", "destination", azure.Destination(), "interval", options.interval.String())
-		go azure.Run(context.Background())
-	} else if options.azureDestination != "" {
-		// A destination that produces no syncer means the credential is missing
-		// or the URL is malformed. Saying so at startup is the difference
-		// between a broken pipeline and a silent one.
-		slog.Warn("transcript azure sync is configured but not usable",
-			"destination", options.azureDestination,
-			"fix", "set SUBROUTER_TRANSCRIPT_AZURE_KEY_FILE (or SUBROUTER_TRANSCRIPT_AZURE_SAS) and check the container URL")
-	}
-	return nil
 }

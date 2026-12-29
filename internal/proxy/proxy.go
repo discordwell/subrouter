@@ -267,7 +267,7 @@ func (s Server) proxyHandler() http.Handler {
 		// the body and falls through to the normal pool path (which still carries
 		// its own Bedrock/API-key fallback), so this never hard-fails Fable.
 		if preferredAccountID == "" && s.FableBedrockPrimary && fableFallbackConfigured && s.Bedrock != nil && s.Bedrock.configured() {
-			if s.serveRecorded(w, r, agentTypeForProviderSession(agentType, requestProvider), sessionID, "fable-bedrock-primary", s.serveClaudeFableBedrockPrimary) {
+			if servedBy(w, r, "fable-bedrock-primary", s.serveClaudeFableBedrockPrimary) {
 				return
 			}
 		}
@@ -297,7 +297,7 @@ func (s Server) proxyHandler() http.Handler {
 				http.Error(w, azureCodexForceUnavailableMessage(s, boundLease != nil, r), http.StatusServiceUnavailable)
 				return
 			}
-			if s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
+			if servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
 				return s.serveAzureCodex(w, r, azureCodexSessionKeyFor(sessionAgentType, sessionID), -1, "forced", false)
 			}) {
 				return
@@ -309,7 +309,7 @@ func (s Server) proxyHandler() http.Handler {
 			azureCodexSessionKey = azureCodexSessionKeyFor(sessionAgentType, sessionID)
 			if !noRetry {
 				if pinned, found := s.azureCodexSessions.lookup(azureCodexSessionKey); found {
-					if s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
+					if servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
 						return s.serveAzureCodex(w, r, azureCodexSessionKey, pinned, "sticky_session", true)
 					}) {
 						return
@@ -577,7 +577,7 @@ func (s Server) proxyHandler() http.Handler {
 			return
 		}
 		if err != nil {
-			if fableFallbackConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "fable-fallback", s.serveClaudeFableFallback) {
+			if fableFallbackConfigured && servedBy(w, r, "fable-fallback", s.serveClaudeFableFallback) {
 				return
 			}
 			// No local account takes this turn on the Fable pool, and Bedrock and
@@ -693,7 +693,7 @@ func (s Server) proxyHandler() http.Handler {
 				err = pinnedAccountNotFoundError{accountID: forcedAccountID, peersAsked: true}
 			}
 			if err != nil {
-				if !noRetry && azureCodexConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
+				if !noRetry && azureCodexConfigured && servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
 					return s.serveAzureCodex(w, r, azureCodexSessionKey, -1, "no_usable_account", true)
 				}) {
 					return
@@ -786,10 +786,10 @@ func (s Server) proxyHandler() http.Handler {
 
 		auth := account.AuthorizationHeader()
 		if auth == "" {
-			if fableFallbackConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "fable-fallback", s.serveClaudeFableFallback) {
+			if fableFallbackConfigured && servedBy(w, r, "fable-fallback", s.serveClaudeFableFallback) {
 				return
 			}
-			if !noRetry && azureCodexConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
+			if !noRetry && azureCodexConfigured && servedBy(w, r, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
 				return s.serveAzureCodex(w, r, azureCodexSessionKey, -1, "no_usable_credential", true)
 			}) {
 				return
@@ -890,19 +890,7 @@ func (s Server) proxyHandler() http.Handler {
 				s.Logger.Warn("retryable request body exceeds retry buffer", "agent", sessionAgentType, "session", sessionID, "account", account.ID, "method", r.Method, "path", proxyRequest.URL.Path, "content_length", r.ContentLength, "max_bytes", replayablePostMaxBodyBytes)
 			}
 		}
-		transcriptRequestID := nextTranscriptRequestID()
-		if clientExchangeFrom(r.Context()) != nil {
-			// The client-boundary transcript records this exchange (PATCHES
-			// §71); it only learns where the turn was placed.
-			noteExchangeServed(r.Context(), localExchangeServed(account, upstream))
-		} else {
-			s.recordHTTPMeta(proxyRequest, transcriptRequestID, transcriptClientName(r), sessionAgentType, sessionID, userEmail, account, upstream)
-			if retryPost && postReplayable {
-				s.recordReplayableRequestBody(proxyRequest, transcriptRequestID, sessionAgentType, sessionID)
-			} else {
-				s.captureRequestBody(proxyRequest, transcriptRequestID, sessionAgentType, sessionID)
-			}
-		}
+		noteExchangeServed(r.Context(), localExchangeServed(account, upstream))
 
 		rp := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
@@ -1258,7 +1246,7 @@ func (s Server) proxyHandler() http.Handler {
 			if response.StatusCode >= 200 && response.StatusCode < 300 && !claudeControlPlaneRequest(requestProvider, r) {
 				s.turnServed(responseAccount, requestStarted, r.URL.Path, response)
 			}
-			s.captureResponseBodyForRequest(response, r.Context(), transcriptRequestID, sessionAgentType, sessionID, responseAccount, requestPoolModel, retryPoolModel, proxyRequest.URL.Path)
+			s.captureResponseBodyForRequest(response, r.Context(), sessionAgentType, sessionID, responseAccount, requestPoolModel, retryPoolModel, proxyRequest.URL.Path)
 			if targetAccountID != "" {
 				// After the capture, so an exhaustion it just marked is read.
 				s.stampTargetedResponse(response, responseAccount, requestPoolModel)

@@ -53,6 +53,7 @@ type exchangeRigOptions struct {
 	hold     *frontWait
 	upstream func(rig *exchangeRig, w http.ResponseWriter, r *http.Request) // default: the SSE answer
 	extra    *accounts.Account                                              // a second local account, ranked after the first
+	recorder *transcript.Recorder                                           // default: files in a folder
 }
 
 // exchangeSSE is a streamed answer large enough to cross several 64 KiB
@@ -134,7 +135,9 @@ func newExchangeRig(t *testing.T, opts exchangeRigOptions) *exchangeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.recorder = transcript.NewRecorder(filepath.Join(t.TempDir(), "transcripts"))
+	if rig.recorder = opts.recorder; rig.recorder == nil {
+		rig.recorder = transcript.NewRecorder(filepath.Join(t.TempDir(), "transcripts"))
+	}
 	t.Cleanup(func() { _ = rig.recorder.Close() })
 	server := Server{
 		ClaudeUpstream:  upstreamURL,

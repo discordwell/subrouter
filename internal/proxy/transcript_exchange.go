@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,26 +24,20 @@ import (
 
 // The client-boundary transcript (PATCHES §71).
 //
-// The JSONL recorder (--transcripts DIR) used to write a turn down only where
-// the LOCAL pool served it: proxyHandler's meta and request body, and the
-// reverse proxy's response body. A turn handed to a peer, Bedrock, the Fable
-// fallback or Azure was never written, and on a machine with peers most turns
-// are served by the peers. recordClientExchange records each HTTP exchange
-// once, as the client saw it: the request bytes the client sent and the
-// response bytes the client received, whoever served them. Serving routes only
-// annotate the exchange (noteExchangeServed and friends), and the local
-// recorders stand down for any request that carries one, so a locally served
-// turn is still written once.
+// recordClientExchange records each HTTP exchange once, as the client saw it: the request bytes the client sent and the
+// response bytes the client received, whoever served them: this machine's accounts, a peer, Bedrock, the Fable fallback or
+// Azure. Serving routes only say who answered (noteExchangeServed and friends).
 //
-// Off unless --transcripts is set. Segment mode (the Azure stream) keeps its
-// own capture points. A websocket upgrade bypasses it: the socket relays
-// record their own messages.
+// The files of --transcripts and the segments of a container are written alike. Only a request body goes to a container
+// whole, since it is kept there as what differs from the one before.
+//
+// Off unless transcripts are on. A websocket upgrade bypasses it: the socket relays record their own messages.
 
 type clientExchangeKey struct{}
 
 // clientExchangeFrom is the exchange the client-boundary recorder opened for
-// this request, or nil when it is not recording one (transcripts off, segment
-// mode, a websocket, a handler mounted without it).
+// this request, or nil when it is not recording one (transcripts off, a
+// websocket, a handler mounted without it).
 func clientExchangeFrom(ctx context.Context) *clientExchange {
 	if ctx == nil {
 		return nil
@@ -68,12 +63,14 @@ const (
 // The last report wins: a failed attempt the hold swallowed is replaced by the
 // one the client got.
 type exchangeServed struct {
-	route    string // local, peer, fallback, fable-bedrock-primary, fable-fallback, azure-codex
+	route    string // local, peer, fallback, fable-bedrock-primary, fable-fallback, azure-codex, bedrock-gateway
 	account  string // local account id
 	provider string
 	upstream string
 	peer     string
 	peerAcct string
+	source   string // of the Bedrock gateway: which of its logins, and where
+	region   string
 }
 
 // clientExchange is one HTTP request recorded at the client boundary. Every
@@ -113,12 +110,12 @@ type clientExchange struct {
 	respChunkMeta map[string]any
 }
 
-// recordClientExchange wraps the provider proxy (the "/" route, outside the
-// hold) in the client-boundary recorder. With transcripts off, or in segment
-// mode, it returns next unchanged.
+// recordClientExchange wraps a route that answers for a provider (outside the
+// hold) in the client-boundary recorder. With transcripts off it returns next
+// unchanged.
 func (s Server) recordClientExchange(next http.Handler) http.Handler {
 	recorder := s.Transcripts
-	if recorder == nil || !recorder.Enabled() || recorder.SegmentMode() {
+	if !recorder.Enabled() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -249,10 +246,10 @@ func identifyClientExchange(r *http.Request, agentType, sessionID, model string)
 	}
 	x.recorder.RecordRequestMeta(agentType, sessionID, x.remoteAddr, x.meta)
 	x.meta = nil
-	if !x.reqOverflow && len(x.reqPending) > 0 {
+	if !x.recorder.SegmentMode() && len(x.reqPending) > 0 {
 		x.recordRequestChunksLocked(x.reqPending)
+		x.reqPending = nil
 	}
-	x.reqPending = nil
 	if x.reqEOF {
 		x.finishRequestLocked()
 	}
@@ -305,9 +302,14 @@ func (x *clientExchange) requestRead(p []byte, eof bool) {
 	if len(p) > 0 {
 		_, _ = x.reqHash.Write(p)
 		x.reqBytes += int64(len(p))
+		whole := x.state == exchangeRecording && x.recorder.SegmentMode() && x.reqChunks == 0
 		switch {
 		case x.reqOverflow:
+		case whole && len(x.reqPending)+len(p) <= requestBodyMaxWhole:
+			x.reqPending = append(x.reqPending, p...)
 		case x.state == exchangeRecording:
+			x.recordRequestChunksLocked(x.reqPending) // of a body too long to go whole
+			x.reqPending = nil
 			x.recordRequestChunksLocked(p)
 		case len(x.reqPending)+len(p) > requestBodyMaxWhole:
 			// Not held whole before the handler named the session: the
@@ -358,6 +360,11 @@ func (x *clientExchange) finishRequestLocked() {
 	}
 	if x.reqOverflow {
 		payload["truncated"] = true
+	}
+	if x.recorder.SegmentMode() && x.reqChunks == 0 && !x.reqOverflow {
+		x.recorder.RecordRequestBody(x.agentType, x.sessionID, "http_body", "client_to_upstream", x.reqStream, x.reqPending, x.encoding, payload)
+		x.reqPending = nil
+		return
 	}
 	x.recorder.RecordPayloadSummary(x.agentType, x.sessionID, "http_body", "client_to_upstream", x.reqStream, x.reqBytes, hex.EncodeToString(x.reqHash.Sum(nil)), x.reqChunks, payload)
 }
@@ -411,9 +418,8 @@ func (x *clientExchange) finish(aborted, clientGone bool) {
 		// Never named as a turn (a refusal, a health probe, an early error).
 		x.state = exchangeSkipped
 	}
-	x.reqPending = nil
 	if x.state != exchangeRecording {
-		x.reqDone = true
+		x.reqDone, x.reqPending = true, nil
 		return
 	}
 	x.finishRequestLocked()
@@ -460,6 +466,16 @@ func (x *clientExchange) finish(aborted, clientGone bool) {
 		}
 	default:
 		payload["account"] = served.route
+		payload["provider"] = cmp.Or(served.provider, served.route)
+		if served.upstream != "" {
+			payload["upstream"] = served.upstream
+		}
+		if served.source != "" {
+			payload["bedrock_source"], payload["bedrock_region"] = served.source, served.region
+		}
+	}
+	if served.route != "" && served.route != "local" {
+		payload["route"] = served.route
 	}
 	x.recorder.RecordPayloadSummary(x.agentType, x.sessionID, "http_body", "upstream_to_client", x.respStream, x.respBytes, hex.EncodeToString(x.respHash.Sum(nil)), x.respChunks, payload)
 }
@@ -532,7 +548,7 @@ func (w *exchangeResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // then name. Before, the messages were recorded with nothing saying what the
 // socket was or who served it. r comes back unchanged when nothing records.
 func (s Server) recordPeerWebSocketMeta(r *http.Request, peer, peerAccount, agentType, sessionID string) *http.Request {
-	if s.Transcripts == nil || !s.Transcripts.Enabled() || s.Transcripts.SegmentMode() || !transcriptWorthRecording(sessionID) {
+	if !s.Transcripts.Enabled() || !transcriptWorthRecording(sessionID) {
 		return r
 	}
 	requestID := nextTranscriptRequestID()
@@ -541,6 +557,7 @@ func (s Server) recordPeerWebSocketMeta(r *http.Request, peer, peerAccount, agen
 		"exchange_id": requestID,
 		"request_id":  requestID,
 		"served_by":   "peer",
+		"route":       "peer",
 		"account":     "peer:" + peer,
 		"peer":        peer,
 		"method":      r.Method,

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -208,40 +207,6 @@ func TestRecorderIdleFilesCloseAndFlusherStops(t *testing.T) {
 	}
 }
 
-func TestRecorderReadersSeeFlushedEvents(t *testing.T) {
-	dir := t.TempDir()
-	recorder := newRecorder(dir, testRecorderOptions)
-	defer recorder.Close()
-	recorder.RecordMeta("codex", "reader:0", map[string]any{"user": "u"})
-	recorder.RecordPayload("codex", "reader:0", "http_body", "client_to_upstream", []byte(`{"x":1}`), nil)
-
-	if err := recorder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	summaries, err := ListSummaries(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(summaries) != 1 || summaries[0].EventCount != 2 {
-		t.Fatalf("summaries = %+v, want one session with 2 events", summaries)
-	}
-	raw, err := ReadRawSession(dir, "codex", "reader")
-	if err != nil || len(raw) != 2 {
-		t.Fatalf("ReadRawSession = %d events, %v; want 2", len(raw), err)
-	}
-	sanitized, err := ReadSanitizedSession(dir, "codex", "reader")
-	if err != nil || len(sanitized) != 2 {
-		t.Fatalf("ReadSanitizedSession = %d events, %v; want 2", len(sanitized), err)
-	}
-	if _, err := Analyze(dir); err != nil {
-		t.Fatal(err)
-	}
-	files, _, err := collectTranscriptFiles(dir)
-	if err != nil || len(files) != 1 {
-		t.Fatalf("sync sees %d files, %v; want 1", len(files), err)
-	}
-}
-
 // The syncers archive and delete transcript files, then prune empty
 // directories, while the recorder may still hold the file open.
 func TestRecorderReopensFileRemovedBySync(t *testing.T) {
@@ -257,9 +222,7 @@ func TestRecorderReopensFileRemovedBySync(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := pruneEmptyDirs(dir); err != nil {
-		t.Fatal(err)
-	}
+	pruneEmptyDirs(dir)
 	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
 		t.Fatalf("session directory survived pruning: %v", err)
 	}
@@ -334,149 +297,6 @@ func TestRecordersShareProcessBufferBudget(t *testing.T) {
 	}
 }
 
-func TestRecorderEndsTornLineBeforeAppending(t *testing.T) {
-	dir := t.TempDir()
-	recorder := newRecorder(dir, testRecorderOptions)
-	path := recorder.PathForSession("codex", "torn")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"timestamp":"t","type":"x","payload":{}}`+"\n"+`{"timestamp":"t","ty`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	recorder.RecordMeta("codex", "torn", map[string]any{"n": 1})
-	if err := recorder.Close(); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
-	if len(lines) != 3 || lines[1] != `{"timestamp":"t","ty` {
-		t.Fatalf("lines = %q, want the torn line kept on its own", lines)
-	}
-	var event Event
-	if err := json.Unmarshal([]byte(lines[2]), &event); err != nil || event.Payload["n"] != float64(1) {
-		t.Fatalf("appended line %q did not parse: %v", lines[2], err)
-	}
-}
-
-func TestRecorderOutputMatchesLegacyFormat(t *testing.T) {
-	events := []struct {
-		agent, session string
-		event          Event
-	}{
-		{"codex", "fmt:0", Event{Timestamp: "2026-01-01T00:00:00Z", Type: "subrouter_meta", Payload: map[string]any{"a": 1, "html": "<&>"}}},
-		{"Claude", "fmt:1", Event{Timestamp: "2026-01-01T00:00:01Z", Type: "http_body", Payload: map[string]any{"body_base64": "eA=="}}},
-		{"codex", "fmt:2", Event{Timestamp: "2026-01-01T00:00:02Z", Type: "http_body_chunk", Payload: map[string]any{"chunk_index": 3}}},
-	}
-	legacyDir := t.TempDir()
-	newDir := t.TempDir()
-	recorder := newRecorder(newDir, testRecorderOptions)
-	for _, e := range events {
-		legacyWrite(filepath.Join(legacyDir, relSessionPath(e.agent, e.session)), e.event)
-		recorder.write(e.agent, e.session, e.event)
-	}
-	if err := recorder.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for _, rel := range []string{relSessionPath("codex", "fmt"), relSessionPath("claude", "fmt")} {
-		want, err := os.ReadFile(filepath.Join(legacyDir, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(newDir, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("%s differs from legacy output:\ngot  %q\nwant %q", rel, got, want)
-		}
-		assertMode(t, filepath.Join(newDir, rel), 0o600)
-	}
-}
-
-func BenchmarkRecorderWrite(b *testing.B) {
-	for _, bc := range []struct {
-		name string
-		// write returns the per-event writer and a close that reports how
-		// many events were dropped.
-		write func(dir string) (func(session int, event Event), func() int64)
-	}{
-		{"legacy", func(dir string) (func(int, Event), func() int64) {
-			var mu sync.Mutex
-			return func(session int, event Event) {
-				path := filepath.Join(dir, relSessionPath("codex", fmt.Sprintf("bench-%d", session)))
-				mu.Lock()
-				legacyWrite(path, event)
-				mu.Unlock()
-			}, func() int64 { return 0 }
-		}},
-		{"buffered", func(dir string) (func(int, Event), func() int64) {
-			recorder := NewRecorder(dir)
-			return func(session int, event Event) {
-					recorder.write("codex", fmt.Sprintf("bench-%d", session), event)
-				}, func() int64 {
-					if err := recorder.Close(); err != nil {
-						b.Fatal(err)
-					}
-					return recorder.DroppedEvents()
-				}
-		}},
-	} {
-		for _, chunkBytes := range []int{512, 16 << 10} {
-			b.Run(fmt.Sprintf("%s/chunk=%d", bc.name, chunkBytes), func(b *testing.B) {
-				write, closeFn := bc.write(b.TempDir())
-				event := Event{
-					Timestamp: now(),
-					Type:      "http_body_chunk",
-					Payload: map[string]any{
-						"agent_type":  "codex",
-						"body_chunk":  true,
-						"body_base64": strings.Repeat("A", chunkBytes),
-					},
-				}
-				var next sync.Mutex
-				session := 0
-				b.SetBytes(int64(chunkBytes))
-				b.ResetTimer()
-				b.RunParallel(func(pb *testing.PB) {
-					next.Lock()
-					mine := session % 64
-					session++
-					next.Unlock()
-					for pb.Next() {
-						write(mine, event)
-					}
-				})
-				b.StopTimer()
-				// Writers can outrun the disk; the recorder then drops rather
-				// than blocks. Report it so ns/op is not read as free.
-				b.ReportMetric(float64(closeFn())/float64(b.N), "dropped/op")
-			})
-		}
-	}
-}
-
-// legacyWrite is the recorder's previous write path, kept as the format and
-// benchmark baseline: open, append one line, close, per event.
-func legacyWrite(path string, event Event) {
-	body, err := json.Marshal(event)
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	_, _ = file.Write(append(body, '\n'))
-}
-
 func relSessionPath(agentType, sessionID string) string {
 	return filepath.Join("by-agent", safeFilename(normalizeAgentType(agentType)), "by-session", safeFilename(BaseSessionID(sessionID))+".jsonl")
 }
@@ -512,5 +332,38 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 	}
 	if got := info.Mode() & (os.ModeDir | os.ModePerm); got != want {
 		t.Fatalf("%s mode = %v, want %v", path, got, want)
+	}
+}
+
+// A crash or a full disk cuts a line off. Until 2026-12-29 one such line hid every session of the folder, and the dashboard.
+func TestACutLineHidesNoSession(t *testing.T) {
+	dir := t.TempDir()
+	path := SessionPath(dir, "codex", "torn")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"timestamp":"t","type":"x","payload":{}}`+"\n"+`{"timestamp":"t","ty`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := NewRecorder(dir)
+	for _, session := range []string{"torn", "whole"} { // the recorder ends the cut line and goes on
+		recorder.RecordPayload("codex", session, "http_body", "upstream_to_client", []byte(`{"model":"m","usage":{"input_tokens":1,"output_tokens":1}}`), nil)
+	}
+	if err := recorder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cut := map[string]int{}
+	summaries, err := ListSummaries(dir)
+	for _, summary := range summaries {
+		cut[summary.SessionID] = summary.CutLines
+	}
+	if err != nil || len(cut) != 2 || cut["torn"] != 1 || cut["whole"] != 0 {
+		t.Errorf("sessions with their cut lines: %v (%v)", cut, err)
+	}
+	if analytics, err := Analyze(dir); err != nil || analytics.Totals.Requests != 2 {
+		t.Errorf("the dashboard counts %d requests (%v), want 2", analytics.Totals.Requests, err)
+	}
+	if events, err := ReadRawSession(dir, "codex", "torn"); err != nil || len(events) != 2 {
+		t.Errorf("the session shows %d events (%v), want 2", len(events), err)
 	}
 }

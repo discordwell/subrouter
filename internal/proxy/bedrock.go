@@ -24,6 +24,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tokencount"
+	"github.com/discordwell/subrouter/session"
 )
 
 // BedrockConfig configures the Bedrock signing gateway. When enabled, requests
@@ -94,7 +95,8 @@ func (s Server) bedrockHandler() http.Handler {
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
 			return
 		}
-		transcriptAgent, transcriptSession, transcriptRequestID := s.recordBedrockGatewayRequest(r, upstreamPath, body)
+		// This gateway stands beside the pool, which names a turn's session to the transcript.
+		identifyClientExchange(r, "claude", cmp.Or(session.ExtractRoutingID(r), "bedrock-gateway"), "")
 		upstreamPath, body = rewriteClaudeCodeAutoClassifierRequest(upstreamPath, body)
 
 		headers := http.Header{}
@@ -108,7 +110,7 @@ func (s Server) bedrockHandler() http.Handler {
 			http.Error(w, "bedrock upstream request failed", http.StatusBadGateway)
 			return
 		}
-		s.recordBedrockGatewayResponse(resp, transcriptAgent, transcriptSession, transcriptRequestID, sourceName, region)
+		noteExchangeServed(r.Context(), exchangeServed{route: "bedrock-gateway", provider: "bedrock", upstream: "bedrock-runtime" + upstreamPath, source: sourceName, region: region})
 		model := bedrockModelFromPath(upstreamPath)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			if s.Logger != nil {

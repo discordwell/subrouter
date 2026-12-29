@@ -2,8 +2,11 @@ package transcript
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +26,8 @@ type Summary struct {
 	Account      string `json:"account,omitempty"`
 	HasBodies    bool   `json:"has_bodies"`
 	SizeBytes    int64  `json:"size_bytes"`
+	// CutLines are lines that a crash or a full disk cut off.
+	CutLines int `json:"cut_lines,omitempty"`
 }
 
 type SanitizedEvent struct {
@@ -38,39 +43,66 @@ func (r *Recorder) Dir() string {
 	return r.dir
 }
 
-func ListSummaries(dir string) ([]Summary, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return nil, nil
+// readFile goes through a saved file. body is what an event completes: its own, or the pieces of a stream put together, and nil
+// for one that completes none. A line that a crash or a full disk cut off holds no event, and the ones after it do: the recorder
+// ends such a line before it goes on (appender.writeFile).
+func readFile(path string, visit func(event Event, body []byte)) (cut int, err error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
 	}
-
-	root := filepath.Join(dir, "by-agent")
-	var summaries []Summary
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
+	defer file.Close()
+	chunks := bodyChunkAccumulator{}
+	reader := bufio.NewReaderSize(file, 64<<10)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if line = bytes.TrimSpace(line); len(line) > 0 {
+			var event Event
+			if json.Unmarshal(line, &event) != nil {
+				cut++
+			} else {
+				body, _ := chunks.bodyFromEvent(event)
+				visit(event, body)
 			}
-			return err
 		}
-		if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
+		if errors.Is(err, io.EOF) {
+			return cut, nil
+		}
+		if err != nil {
+			return cut, err
+		}
+	}
+}
+
+// eachFile visits the saved files below dir. One that cannot be read hides no other.
+func eachFile(dir string, visit func(root, path string) error) error {
+	if dir = strings.TrimSpace(dir); dir == "" {
+		return nil
+	}
+	root := filepath.Join(dir, "by-agent")
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-
-		summary, err := summarizeFile(root, path)
-		if err != nil {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".jsonl" {
 			return err
 		}
-		summaries = append(summaries, summary)
+		if err := visit(root, path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("a saved transcript cannot be read; the others are shown", "path", path, "error", err)
+		}
 		return nil
 	})
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+}
 
+func ListSummaries(dir string) ([]Summary, error) {
+	var summaries []Summary
+	err := eachFile(dir, func(root, path string) error {
+		summary, err := summarizeFile(root, path)
+		if err == nil {
+			summaries = append(summaries, summary)
+		}
+		return err
+	})
 	sort.Slice(summaries, func(i, j int) bool {
 		left := summaries[i].LastEventAt
 		right := summaries[j].LastEventAt
@@ -79,35 +111,19 @@ func ListSummaries(dir string) ([]Summary, error) {
 		}
 		return left > right
 	})
-	return summaries, nil
+	return summaries, err
 }
 
 func ReadSanitizedSession(dir, agentType, sessionID string) ([]SanitizedEvent, error) {
-	path := SessionPath(dir, agentType, sessionID)
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
 	var events []SanitizedEvent
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		var event Event
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			return nil, err
-		}
+	_, err := readFile(SessionPath(dir, agentType, sessionID), func(event Event, _ []byte) {
 		events = append(events, SanitizedEvent{
 			Timestamp: event.Timestamp,
 			Type:      event.Type,
 			Payload:   sanitizePayload(event.Payload),
 		})
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return events, nil
+	})
+	return events, err
 }
 
 func SessionPath(dir, agentType, sessionID string) string {
@@ -133,31 +149,13 @@ func summarizeFile(root, path string) (Summary, error) {
 	}
 	summary.SessionID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 
-	file, err := os.Open(path)
-	if err != nil {
-		return Summary{}, err
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	chunks := bodyChunkAccumulator{}
-	for scanner.Scan() {
-		var event Event
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			return Summary{}, err
-		}
+	summary.CutLines, err = readFile(path, func(event Event, body []byte) {
 		applyEvent(&summary, event)
-		if body, ok := chunks.bodyFromEvent(event); ok {
-			if _, usage, ok := usageOf(body); ok {
-				summary.Usage.add(usage)
-			}
+		if usage, _, ok := usageOf(event, body); ok {
+			summary.Usage.add(usage)
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return Summary{}, err
-	}
-	return summary, nil
+	})
+	return summary, err
 }
 
 func applyEvent(summary *Summary, event Event) {
