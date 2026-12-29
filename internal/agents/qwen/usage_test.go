@@ -106,7 +106,7 @@ func TestOnlyAnEndedConsoleLoginAsksForAPerson(t *testing.T) {
 // Alibaba's own program needs the key of the plan while somebody signs in in his browser. Its folder does not keep it, and when it
 // ends well without a login, since nobody went through with it, that is no sign-in. One that somebody did finish goes into the pool and
 // to a box with the region and the site that the program chose, or another console is asked, which does not know it.
-func TestASignInThatNobodyFinishedIsNone(t *testing.T) {
+func TestASignInLeavesTheLoginAndNotTheKey(t *testing.T) {
 	const chosen = `"access_token":"secret","console_region":"eu","console_site":"domestic","console_switch_agent":7`
 	for _, finished := range []bool{true, false} {
 		root := t.TempDir()

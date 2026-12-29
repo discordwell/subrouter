@@ -126,25 +126,37 @@ func TestAnAccountIsItsUserAndNotItsAddress(t *testing.T) {
 	moved, other := ownerAuth("after@example.com", "user-1", "team", "second"), ownerAuth("before@example.com", "user-2", "team", "third")
 	store := storeWith(t, StoredCodexAccount{Email: "before@example.com", OAuthCredentialOrigin: CodexOAuthOriginIsolatedServerLogin, Auth: first})
 	keys := map[string]bool{}
-	for i, auth := range []CodexAuthFile{first, moved, other, ownerAuth("before@example.com", "user-1", "home", "fourth"), ownerAuth("before@example.com", "user-1", "club", "fifth"), ownerAuth("before@example.com", "user-3", "home", "sixth")} {
-		if err := WriteActiveCodexAuth(auth); err != nil {
+	for _, c := range []struct {
+		who  string
+		auth CodexAuthFile
+		same bool // it is the account that is there
+	}{
+		{"the one that is there", first, true},
+		{"the same with another address", moved, true},
+		{"another user of its first address", other, false},
+		{"its user at home", ownerAuth("before@example.com", "user-1", "home", "fourth"), false},
+		{"its user in a club", ownerAuth("before@example.com", "user-1", "club", "fifth"), false},
+		{"a third user, in a workspace of that name", ownerAuth("before@example.com", "user-3", "home", "sixth"), false},
+	} {
+		if err := WriteActiveCodexAuth(c.auth); err != nil {
 			t.Fatal(err)
 		}
 		account, existed, err := store.ImportActive()
 		active, activeErr := store.DetectActiveAccount()
-		if keys[account.Email] = true; errors.Join(err, activeErr) != nil || existed != (i < 2) || (account.Email == "before@example.com") != (i < 2) || active != account.Email {
-			t.Errorf("import %d: %q, was there %v, and Codex is said to have %q (%v)", i, account.Email, existed, active, errors.Join(err, activeErr))
+		if keys[account.Email] = true; errors.Join(err, activeErr) != nil || existed != c.same || (account.Email == "before@example.com") != c.same || active != account.Email {
+			t.Errorf("%s: imported as %q, was there %v, and Codex is said to have %q (%v)", c.who, account.Email, existed, active, errors.Join(err, activeErr))
 		}
 		if account.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
-			t.Errorf("import %d is of %q", i, account.OAuthCredentialOrigin)
+			t.Errorf("%s: imported as one of %q", c.who, account.OAuthCredentialOrigin)
 		}
-		if all, _ := store.List(); i == 1 && (len(all) != 1 || all[0].Email != "after@example.com" || all[0].Token != moved.Tokens.AccessToken) {
-			t.Errorf("after the change of its address the store has %+v", all)
+		address, _ := ExtractEmailFromJWT(c.auth.Tokens.IDToken)
+		if all, _ := store.List(); c.same && (len(all) != 1 || all[0].Email != address || all[0].Token != c.auth.Tokens.AccessToken) {
+			t.Errorf("%s: the store has %+v", c.who, all)
 		}
 	}
 	all, err := store.List()
 	if err != nil || len(all) != 5 || len(keys) != 5 {
-		t.Errorf("six imports made %v, and the store has %+v (%v)", keys, all, err)
+		t.Errorf("the six are %v, and the store has %+v (%v), want five", keys, all, err)
 	}
 	for _, one := range all {
 		if one.AccountID == "" {

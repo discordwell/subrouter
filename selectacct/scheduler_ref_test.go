@@ -211,22 +211,23 @@ func TestTheLaterReadingStays(t *testing.T) {
 	for _, c := range []struct {
 		name        string
 		beside      func(ref *SchedulerRef, revision uint64) (published bool) // while the refresh reads
-		generation  uint64
-		claude, cdx float64 // what is left in the end
-		stale       bool    // and whether another refresh is due
+		came        uint64                                                    // the generation of accounts that is there in the end
+		published   bool                                                      // whether the refresh is, when it ends
+		claude, cdx float64                                                   // what is left then
+		due         bool                                                      // whether another refresh is
 	}{
-		{"nothing", func(*SchedulerRef, uint64) bool { return true }, 0, 0.7, 0.7, false},
+		{"nothing", func(*SchedulerRef, uint64) bool { return true }, 0, true, 0.7, 0.7, false},
 		{"somebody reads the page", func(ref *SchedulerRef, revision uint64) bool {
 			return ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(left(0.6), 0, revision)
-		}, 0, 0.7, 0.7, false},
+		}, 0, true, 0.7, 0.7, false},
 		{"a command reads Codex", func(ref *SchedulerRef, revision uint64) bool {
 			_, published := ref.MergeScoresForAccountGenerationAtScoreRevision(codex, 0, revision)
 			return published
-		}, 0, 0.5, 0.9, true},
+		}, 0, false, 0.5, 0.9, true},
 		{"the accounts are read anew", func(ref *SchedulerRef, revision uint64) bool {
 			return ref.SetForAccountGenerationAtScoreRevision(left(0.8), 0, revision)
-		}, 0, 0.8, 0.8, false},
-		{"an account comes", func(ref *SchedulerRef, _ uint64) bool { ref.AdvanceAccountGeneration(1); return true }, 1, 0.5, 0.5, true},
+		}, 0, false, 0.8, 0.8, false},
+		{"an account comes", func(ref *SchedulerRef, _ uint64) bool { ref.AdvanceAccountGeneration(1); return true }, 1, false, 0.5, 0.5, true},
 	} {
 		ref := due()
 		ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(left(0.5), 0, ref.ScoreRevision()) // somebody has just read the page
@@ -237,22 +238,21 @@ func TestTheLaterReadingStays(t *testing.T) {
 		if !c.beside(ref, revision) {
 			t.Errorf("%s: not published", c.name)
 		}
-		lost := c.stale || c.claude == 0.8
-		if c.generation == 0 && begins(ref, 0) {
+		if c.came == 0 && begins(ref, 0) {
 			t.Errorf("%s: a second refresh begins before the first has ended", c.name)
 		}
-		if ref.FinishRefreshForAccountGeneration(left(0.7), true, 0) == lost {
-			t.Errorf("%s: the refresh was published: %v", c.name, !lost)
+		if ref.FinishRefreshForAccountGeneration(left(0.7), true, 0) != c.published {
+			t.Errorf("%s: the refresh was published: %v", c.name, !c.published)
 		}
 		s := ref.Get()
 		if claude, cdx := s.ScoreFor(account.ProviderClaude, "a").Headroom, s.ScoreFor(account.ProviderCodex, "c").Headroom; claude != c.claude || cdx != c.cdx {
 			t.Errorf("%s: %v of Claude and %v of Codex are left, want %v and %v", c.name, claude, cdx, c.claude, c.cdx)
 		}
-		if again := begins(ref, c.generation); again != c.stale {
+		if again := begins(ref, c.came); again != c.due {
 			t.Errorf("%s: another refresh begins at once: %v", c.name, again)
 		}
-		// Whoever read before all that comes last.
-		if c.name != "nothing" && c.generation == 0 {
+		// Whoever began to read before all that comes last, and is too late where somebody has published since.
+		if c.name != "nothing" && c.came == 0 {
 			if _, published := ref.MergeScoresForAccountGenerationAtScoreRevision([]Score{{AccountID: "c", Provider: account.ProviderCodex}}, 0, revision); published {
 				t.Errorf("%s: an older reading of a command is published", c.name)
 			}
