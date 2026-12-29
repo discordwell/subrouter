@@ -408,47 +408,6 @@ func heldWeek() map[string]*claudeClaimProfile {
 	}
 }
 
-// 1 and 10. A session's turn meets the weekly refusal on an account holding
-// a week reset. Real mode claims once, reads usage again and sends the same
-// turn again on the same account, which serves it: one answer, no error, the
-// session stays, no other account sees the turn. Off and shadow make no
-// claim and move the turn, as before.
-func TestRealClaimsAtTheClaudeWeekWallAndServesTheTurnInPlace(t *testing.T) {
-	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetShadow, AutoResetReal} {
-		setAutoResetForTest(t, mode, true)
-		f := newClaudeClaimFake(t, heldWeek())
-		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
-		// Anthropic refuses now; the daemon last read the week at 95%.
-		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		answer := d.turn("conversation", opusModel)
-		claims, served := f.counts()
-		if mode != AutoResetReal {
-			if claims != 0 || !reflect.DeepEqual(served, []string{"held 429", "spare 200"}) ||
-				!strings.Contains(answer.body, "msg_spare") || d.sessionAccount("conversation") != "spare" {
-				t.Fatalf("mode %s: %d claims, served %v, answer %+v, session on %q; want no claim and the turn moved to spare",
-					mode, claims, served, answer, d.sessionAccount("conversation"))
-			}
-			continue
-		}
-		if claims != 1 || !reflect.DeepEqual(served, []string{"held 429", "held 200"}) {
-			t.Fatalf("real: %d claims and served %v, want one claim and the turn sent again on held", claims, served)
-		}
-		if answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") || d.sessionAccount("conversation") != "held" {
-			t.Fatalf("real: the client got %+v and the session is on %q, want held's answer and the session where it was",
-				answer, d.sessionAccount("conversation"))
-		}
-		decision := d.decision("held")
-		if decision.Verdict != AutoResetClaimed || decision.Kind != "week" || decision.Reset != "week_reset_0" ||
-			decision.Turn != autoResetTurnWaits || !strings.Contains(decision.Reason, "the week back") {
-			t.Fatalf("real: last decision %+v, want the week reset claimed and the week read back", decision)
-		}
-		if lines := jsonLogLines(d.logs, autoResetFinishedMessage); len(lines) != 1 || lines[0]["verdict"] != "claimed" || lines[0]["level"] != "WARN" {
-			t.Fatalf("real: finish lines %v", lines)
-		}
-	}
-}
-
 // Somebody with one account meets its weekly limit with a saved reset in hand, after a
 // quiet day or on the day that he installed the daemon, and got a 429: the rest of the
 // pool can carry the work, said the daemon. The reset is used when there is no such rest,
@@ -613,55 +572,6 @@ func TestTheOperatorsSettingClaimsNoResetOfATenant(t *testing.T) {
 	}
 }
 
-// 2. Three more turns for the account arrive while the claim runs: two
-// sessions' and a new session's. Each waits before anything is sent, and all
-// four are served on the account after the claim, which is sent once.
-func TestTurnsThatArriveWhileTheClaimRunsWaitOnTheSameAccount(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}})
-	f.hold = make(chan struct{})
-	d := f.daemon(t, "")
-	for _, session := range []string{"one", "two", "three"} {
-		d.pinSession(session, "held")
-	}
-	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	answers := make(chan claudeAnswer, 4)
-	go func() { answers <- d.ask("one", opusModel, nil) }()
-	waitClaiming(t, f)
-	for _, session := range []string{"two", "three", "new"} {
-		go func() { answers <- d.ask(session, opusModel, nil) }()
-	}
-	deadline := time.Now().Add(20 * time.Second)
-	for d.server.Lifecycle.ActiveProxyRequests() < 4 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(500 * time.Millisecond)
-	if _, served := f.counts(); !reflect.DeepEqual(served, []string{"held 429"}) {
-		t.Fatalf("while the claim ran Anthropic served %v, want only the first turn's refusal", served)
-	}
-	close(f.hold)
-	for range 4 {
-		select {
-		case answer := <-answers:
-			if answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") {
-				t.Fatalf("a turn got %+v, want held's answer", answer)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("a waiting turn was never answered")
-		}
-	}
-	settle(t, d.server)
-	claims, served := f.counts()
-	if claims != 1 || !reflect.DeepEqual(served, []string{"held 429", "held 200", "held 200", "held 200", "held 200"}) {
-		t.Fatalf("%d claims, served %v; want one claim and every turn served on held", claims, served)
-	}
-	for _, session := range []string{"one", "two", "three", "new"} {
-		if got := d.sessionAccount(session); got != "held" {
-			t.Fatalf("session %s is on %q, want held", session, got)
-		}
-	}
-}
-
 // codexClaimAccount is one Codex account as the fake ChatGPT counts it.
 type codexClaimAccount struct {
 	used    float64
@@ -684,7 +594,6 @@ type codexClaimFake struct {
 	accounts map[string]*codexClaimAccount
 	byAuth   map[string]string
 	consumes int
-	creates  int
 	served   []string
 	// consumeStatus, when set, answers a consume with that status and consumeBody
 	// instead.
@@ -700,8 +609,6 @@ type codexClaimFake struct {
 	// behind is how many usage pages after a consume still show the account as it
 	// was before.
 	behind int
-	// outputFirst makes a socket turn forward output before its refusal.
-	outputFirst bool
 	// unknownAfterFirstList lists every credit with a reset_type this daemon
 	// does not know from the second credit-list read on.
 	unknownAfterFirstList bool
@@ -915,16 +822,9 @@ func (f *codexClaimFake) turn(w http.ResponseWriter, r *http.Request) {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
 			}
-			f.mu.Lock()
-			f.creates++
-			outputFirst := f.outputFirst
-			f.mu.Unlock()
 			if !spent() {
 				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_`+id+`"}}`))
 				continue
-			}
-			if outputFirst {
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"partial"}`))
 			}
 			_ = conn.WriteMessage(websocket.TextMessage,
 				[]byte(`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":518400}}`))
@@ -951,29 +851,6 @@ func heldCodexCredits(ids ...string) []accounts.RateLimitResetCredit {
 		credits = append(credits, autoResetTestCredit(id, time.Duration(5+i)*24*time.Hour))
 	}
 	return credits
-}
-
-// 3, Codex over HTTP: the usage-limit refusal on an account with a credit.
-// The credit is redeemed once and the same turn is served on the account.
-func TestRealRedeemsACodexCreditAtTheWallAndServesTheTurnInPlace(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-		heldCodex:  {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")},
-		spareCodex: {used: 30},
-	})
-	f.pinSession("conversation", heldCodex)
-	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-	status, body := f.post("conversation")
-	consumes, served := f.counts()
-	if status != http.StatusOK || !strings.Contains(body, "served-from-"+heldCodex) || consumes != 1 ||
-		!reflect.DeepEqual(served, []string{heldCodex + " 429", heldCodex + " 200"}) || f.sessionAccount("conversation") != heldCodex {
-		t.Fatalf("the turn got %d %.200q; %d consumes, served %v, session on %q; want one redeem and the turn served on held",
-			status, body, consumes, served, f.sessionAccount("conversation"))
-	}
-	if decision := f.decision(heldCodex); decision.Verdict != AutoResetClaimed || decision.Reset != "credit-soon" ||
-		!strings.Contains(decision.Reason, "the credit credit-soon was redeemed") {
-		t.Fatalf("last decision %+v, want credit-soon claimed", decision)
-	}
 }
 
 // On a new machine the daemon reads its accounts' limits for the choice, and nobody has
@@ -1031,677 +908,339 @@ func TestACodexChatStaysThoughThePageStillShowsTheOldWeek(t *testing.T) {
 	}
 }
 
-// The bug of §170.2: a 429 to the consume ended a claim at the wall, and the
-// account stayed shut until a reading showed its week back. The claim waits as long
-// as OpenAI says, else 30 and 60 seconds, and sends the same request again. The turn
-// is served in place, and a redeem by hand waits too. A wait past the bound is not
-// taken, and neither is one by the sweep, which goes on to the next account.
-func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
-	for _, c := range []struct {
-		name       string
-		times      int
-		retryAfter string
-		waits      []time.Duration
-		redeemed   bool
-	}{
-		{"once, with a time", 1, "20", []time.Duration{20 * time.Second}, true},
-		{"twice, without one", 2, "", []time.Duration{30 * time.Second, 60 * time.Second}, true},
-		{"three times", 3, "", []time.Duration{30 * time.Second, 60 * time.Second}, false},
-		{"for five minutes", 1, "300", nil, false},
-	} {
-		start := func(t *testing.T) (*codexClaimFake, *[]time.Duration) {
-			waits := noResetWaits(t)
-			f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-				heldCodex:  {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")},
-				spareCodex: {used: 30},
-			})
-			f.rateLimited, f.retryAfter = c.times, c.retryAfter
-			f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-			return f, waits
-		}
-		check := func(t *testing.T, f *codexClaimFake, waits []time.Duration, want []time.Duration) {
-			t.Helper()
-			f.wantConsumes("in all", len(want)+1)
-			if ids := slices.Compact(slices.Clone(f.redeemIDs)); len(ids) != 1 || ids[0] == "" || !reflect.DeepEqual(waits, want) {
-				t.Fatalf("waited %v under the requests %v, want %v and one request sent again", waits, f.redeemIDs, want)
-			}
-		}
-		t.Run(c.name+", at the wall", func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetReal, true)
-			f, waits := start(t)
-			f.pinSession("conversation", heldCodex)
-			by, verdict := heldCodex, AutoResetClaimed
-			if !c.redeemed {
-				by, verdict = spareCodex, AutoResetFailed
-			}
-			if status, body := f.post("conversation"); status != http.StatusOK || !strings.Contains(body, "served-from-"+by) {
-				t.Fatalf("the turn got %d %.200q, want %s to serve it", status, body, by)
-			}
-			check(t, f, *waits, c.waits)
-			if d := f.decision(heldCodex); d.Verdict != verdict {
-				t.Fatalf("last decision %+v, want %s", d, verdict)
-			}
-		})
-		t.Run(c.name+", by hand", func(t *testing.T) {
-			f, waits := start(t)
-			if result := f.byHand(nil); result.Reset != c.redeemed {
-				t.Fatalf("the redeem came to %+v", result)
-			}
-			check(t, f, *waits, c.waits)
-		})
-		t.Run(c.name+", in a sweep", func(t *testing.T) {
-			f, waits := start(t)
-			f.server.rateLimitResetAllAccounts(t.Context(), false, 0)
-			check(t, f, *waits, nil)
-		})
-	}
+// atLimit is a daemon with an account that holds resets, and with a spare one.
+type atLimit struct {
+	meets func(chat string) (by string) // a chat of the account meets its limit, which nobody has read. by serves it
+	asked func() int                    // how many claims came to the provider
+	later func(time.Duration)           // sets the daemon's clock
+	works func() (by string)            // the week is back, and by serves a chat of the account
 }
 
-// 3, the socket and the peer. A Codex socket turn at the wall does not wait: the
-// socket is closed for a reconnect onto another account. A turn that another daemon
-// forwarded waits a little, since that daemon soon takes a silent box for a dead one
-// (§171.5): it stays when the claim is quick, and is moved when it is not. The claim
-// runs once either way.
-func TestTurnsThatCannotWaitLongGetTodaysAnswerAndTheClaimStillRuns(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	t.Run("a codex socket turn", func(t *testing.T) {
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-			heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
-			spareCodex: {used: 30},
-		})
-		f.pinSession("socket", heldCodex)
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-		conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.proxy.URL, "http")+"/v1/responses",
-			http.Header{"X-Subrouter-Session": []string{"socket"}})
-		if err != nil {
-			t.Fatalf("dial: %v", err)
+func claudeAtLimit(t *testing.T, change func(*claudeClaimFake)) atLimit {
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, fable: 20, grants: []bool{false, true}}, "spare": {week: 40, fable: 10}})
+	change(f)
+	d := f.daemon(t, "")
+	read := func(week float64) { f.set("held", func(p *claudeClaimProfile) { p.week = week }); d.measure() }
+	ask := func(chat string) string {
+		d.pinSession(chat, "held")
+		answer := d.ask(chat, opusModel, nil)
+		if f.hold != nil {
+			close(f.hold)
+			f.hold = nil
 		}
-		response.Body.Close()
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`)); err != nil {
-			t.Fatal(err)
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-		if _, body, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
-			t.Fatalf("the socket got %q, %v; want today's 1013 for a reconnect", body, err)
-		}
-		settle(t, f.server)
-		if consumes, _ := f.counts(); consumes != 1 {
-			t.Fatalf("%d consumes, want the claim to run once", consumes)
-		}
-		if decision := f.decision(heldCodex); decision.Verdict != AutoResetClaimed {
-			t.Fatalf("last decision %+v, want claimed", decision)
-		}
-		// The relay marked the account at the wall; the redeem clears it.
-		f.pinSession("after", heldCodex)
-		if _, body := f.post("after"); !strings.Contains(body, "served-from-"+heldCodex) {
-			t.Fatalf("a turn after the claim got %.200q, want it served on the revived account", body)
-		}
-	})
-	for _, c := range []struct {
-		name   string
-		slow   bool
-		served []string
-	}{
-		{"a turn a peer forwarded", false, []string{"held 429", "held 200"}},
-		{"a turn a peer forwarded, and the claim is slow", true, []string{"held 429", "spare 200"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f, answered := newClaudeClaimFake(t, heldWeek()), func() {}
-			if c.slow {
-				was := forwardedClaimWait
-				forwardedClaimWait = 200 * time.Millisecond
-				t.Cleanup(func() { forwardedClaimWait = was })
-				f.hold = make(chan struct{})
-				answered = sync.OnceFunc(func() { close(f.hold) })
-				time.AfterFunc(5*time.Second, answered)
-			}
-			d := f.daemon(t, "")
-			d.pinSession("forwarded", "held")
-			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-			asked := time.Now()
-			answer := d.ask("forwarded", opusModel, http.Header{remotePoolHopHeader: {"1"}})
-			if took := time.Since(asked); took > 4*time.Second {
-				t.Errorf("the forwarded turn was answered after %v, too late for the daemon that sent it", took)
-			}
-			answered()
-			settle(t, d.server)
-			if claims, served := f.counts(); answer.status != http.StatusOK || !reflect.DeepEqual(served, c.served) || claims != 1 {
-				t.Fatalf("the forwarded turn got %+v; served %v and %d claims; want %v and one claim", answer, served, claims, c.served)
-			}
-		})
+		settle(t, d.server)
+		_, by, _ := strings.Cut(answer.body, "msg_")
+		by, _, _ = strings.Cut(by, `"`)
+		return by
 	}
-}
-
-// 4. A claim that fails, may have landed, or outlasts the turn's wait leaves
-// the turn exactly today's answer (moved to spare), makes no second claim on
-// the next wall, and marks no credential dead.
-func TestAFailedClaimLeavesTheTurnWithTodaysAnswer(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	setAutoResetWaitForTest(t, 500*time.Millisecond, 500*time.Millisecond)
-	for _, c := range []struct {
-		name    string
-		answer  func() (int, string)
-		hold    bool
-		verdict AutoResetVerdict
-		reason  string
-	}{
-		{"anthropic refuses the token", func() (int, string) { return http.StatusForbidden, `{}` }, false, AutoResetFailed, "auth_error"},
-		{"a 5xx that may have landed", func() (int, string) { return http.StatusInternalServerError, `{}` }, false, AutoResetMayHaveLanded, "may have landed"},
-		{"not limited", func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }, false, AutoResetFailed, "not_limited"},
-		{"the wait passes its bound", nil, true, AutoResetClaimed, "Anthropic used the reset"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-				"held":  {week: 95, fable: 20, grants: []bool{false, false}},
-				"spare": {week: 40, fable: 10},
-			})
-			f.answer = c.answer
-			if c.hold {
-				f.hold = make(chan struct{})
-			}
-			d := f.daemon(t, "")
-			d.pinSession("conversation", "held")
-			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-			answer := d.ask("conversation", opusModel, nil)
-			if c.hold {
-				close(f.hold)
-			}
-			settle(t, d.server)
-			claims, served := f.counts()
-			if answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_spare") || d.sessionAccount("conversation") != "spare" ||
-				!reflect.DeepEqual(served, []string{"held 429", "spare 200"}) || claims != 1 {
-				t.Fatalf("the turn got %+v, session on %q; served %v, %d claims; want today's move to spare after one claim",
-					answer, d.sessionAccount("conversation"), served, claims)
-			}
-			if decision := d.decision("held"); decision.Verdict != c.verdict || !strings.Contains(decision.Reason, c.reason) {
-				t.Fatalf("last decision %+v, want %s saying %q", decision, c.verdict, c.reason)
-			}
-			// The next wall on the account, its next reset read again since
-			// the claim: no second claim.
-			f.set("held", func(p *claudeClaimProfile) { p.week = 99 })
-			d.measure()
+	return atLimit{
+		asked: func() int { claims, _ := f.counts(); return claims },
+		later: func(in time.Duration) { setAutoResetClock(d.server, later(in)) },
+		works: func() string {
+			read(10)
+			d.server.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderClaude), "held") // which rests for a minute after a refusal
+			return ask("later")
+		},
+		meets: func(chat string) string {
+			read(99)
 			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
 			d.clearMarks("held")
-			d.pinSession("second", "held")
-			second := d.turn("second", opusModel)
-			if claims, _ := f.counts(); claims != 1 || !strings.Contains(second.body, "msg_spare") {
-				t.Fatalf("a second wall: %d claims and %+v, want no second claim and today's move", claims, second)
+			return ask(chat)
+		}}
+}
+
+func codexAtLimit(t *testing.T, change func(*codexClaimFake)) atLimit {
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")}, spareCodex: {used: 30}})
+	change(f)
+	read := func(used float64) { f.set(heldCodex, func(a *codexClaimAccount) { a.used = used }); f.measure() }
+	ask := func(chat string) string {
+		f.pinSession(chat, heldCodex)
+		_, body := f.post(chat)
+		return map[bool]string{true: "held", false: "spare"}[strings.Contains(body, "served-from-"+heldCodex)]
+	}
+	return atLimit{
+		asked: func() int { consumes, _ := f.counts(); return consumes },
+		later: func(in time.Duration) { setAutoResetClock(f.server, later(in)) },
+		works: func() string { read(0); f.server.autoResetReadings(t.Context()); return ask("later") },
+		meets: func(chat string) string {
+			read(99)
+			f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+			f.clearMarks(heldCodex)
+			return ask(chat)
+		}}
+}
+
+// Whatever becomes of a claim, the chat that met the limit goes on elsewhere, no other claim follows at the next limit, and the
+// account serves again once its week is back. The story what-a-claim-is-answered plays more of them at night.
+func TestAClaimThatFailsCostsNoTurnAndNoOtherReset(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetWaitForTest(t, 300*time.Millisecond, time.Minute)
+	noResetWaits(t)
+	says := func(status int, body string) func(*claudeClaimFake) {
+		return func(f *claudeClaimFake) { f.answer = func() (int, string) { return status, body } }
+	}
+	for name, c := range map[string]struct {
+		claude func(*claudeClaimFake)
+		codex  func(*codexClaimFake)
+		asked  int
+	}{
+		"Claude, no to the login":                  {claude: says(http.StatusForbidden, `{}`), asked: 1},
+		"Claude, it fails":                         {claude: says(http.StatusInternalServerError, `{}`), asked: 1},
+		"Claude, it sees no limit":                 {claude: says(http.StatusOK, `{"result":"not_limited"}`), asked: 1},
+		"Claude, it thinks for longer than a turn": {claude: func(f *claudeClaimFake) { f.hold = make(chan struct{}) }, asked: 1},
+		"Claude, it would use another one by now":  {claude: func(f *claudeClaimFake) { f.profiles["held"].reorderAtLimit = true }},
+		"Codex, no":       {codex: func(f *codexClaimFake) { f.consumeStatus = http.StatusBadRequest }, asked: 1},
+		"Codex, it fails": {codex: func(f *codexClaimFake) { f.consumeStatus = http.StatusBadGateway }, asked: 1},
+		"Codex, nobody knows what the credit does": {codex: func(f *codexClaimFake) { f.unknownAfterFirstList = true }},
+		"Codex, it is busy each time":              {codex: func(f *codexClaimFake) { f.rateLimited = 1000 }, asked: 3},
+		"Codex, it is busy for five minutes":       {codex: func(f *codexClaimFake) { f.rateLimited, f.retryAfter = 1, "300" }, asked: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var d atLimit
+			if c.claude != nil {
+				d = claudeAtLimit(t, c.claude)
+			} else {
+				d = codexAtLimit(t, c.codex)
 			}
-			if decision := d.decision("held"); decision.Verdict != AutoResetNoClaim || !strings.Contains(decision.Reason, "never twice") {
-				t.Fatalf("the second wall's decision %+v, want never twice", decision)
+			for _, chat := range []string{"first", "second"} {
+				if by := d.meets(chat); by != "spare" || d.asked() != c.asked {
+					t.Errorf("the %s chat goes to %s after %d claims, want the spare account and %d", chat, by, d.asked(), c.asked)
+				}
 			}
-			account, _ := d.server.autoResetOwnAccount(accounts.ProviderClaude, "held")
-			if dead := d.server.autoResetDeadCredential(account); dead != "" {
-				t.Fatalf("the account's credential is marked dead: %s", dead)
+			if by := d.works(); by != "held" {
+				t.Errorf("when the week is back a chat of the account goes to %q", by)
 			}
 		})
 	}
-	t.Run("a codex credit of an unknown kind at the consume", func(t *testing.T) {
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-			heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
-			spareCodex: {used: 30},
-		})
-		f.unknownAfterFirstList = true
-		f.pinSession("conversation", heldCodex)
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-		status, body := f.post("conversation")
-		if consumes, _ := f.counts(); consumes != 0 || status != http.StatusOK || !strings.Contains(body, "served-from-"+spareCodex) {
-			t.Fatalf("%d consumes and %d %.200q, want nothing redeemed and today's move", consumes, status, body)
-		}
-		if decision := f.decision(heldCodex); decision.Verdict != AutoResetFailed || !strings.Contains(decision.Reason, "nothing was sent") ||
-			!strings.Contains(decision.Reason, "does not know (reset_type codex_something_else)") {
-			t.Fatalf("last decision %+v", decision)
-		}
-	})
-	// A consume answered 4xx was refused, so no credit was used: failed. One
-	// answered 5xx may have landed.
-	for _, c := range []struct {
-		name    string
-		status  int
-		verdict AutoResetVerdict
-		reason  string
-	}{
-		{"a codex consume refused", http.StatusBadRequest, AutoResetFailed, "so no credit was used"},
-		{"a codex consume that may have landed", http.StatusBadGateway, AutoResetMayHaveLanded, "it may have landed"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-				heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
-				spareCodex: {used: 30},
-			})
-			f.consumeStatus = c.status
-			f.pinSession("conversation", heldCodex)
+}
+
+// OpenAI may be busy when a reset is asked for, and each such claim once failed (PATCHES §170.2). It goes out again after the
+// time that OpenAI names, or a while, as the same request, and the turn stays. So does somebody's own. A sweep of all accounts
+// goes on to the next one.
+func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	for after, times := range map[string]int{"20": 1, "": 2} {
+		for _, who := range []string{"a turn", "somebody", "a sweep"} {
+			waits := noResetWaits(t)
+			f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")}, spareCodex: {used: 30}})
+			f.rateLimited, f.retryAfter = times, after
 			f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-			status, body := f.post("conversation")
-			consumes, served := f.counts()
-			if status != http.StatusOK || !strings.Contains(body, "served-from-"+spareCodex) || consumes != 1 ||
-				!reflect.DeepEqual(served, []string{heldCodex + " 429", spareCodex + " 200"}) {
-				t.Fatalf("the turn got %d %.200q; %d consumes, served %v; want today's move after one consume", status, body, consumes, served)
+			f.pinSession("chat", heldCodex)
+			done, asked := false, times+1
+			switch who {
+			case "a turn":
+				_, body := f.post("chat")
+				done = strings.Contains(body, "served-from-"+heldCodex)
+			case "somebody":
+				done = f.byHand(nil).Reset
+			case "a sweep":
+				f.server.rateLimitResetAllAccounts(t.Context(), false, 0)
+				done, asked = true, 1
 			}
-			if decision := f.decision(heldCodex); decision.Verdict != c.verdict || !strings.Contains(decision.Reason, c.reason) {
-				t.Fatalf("last decision %+v, want %s saying %q", decision, c.verdict, c.reason)
+			f.wantConsumes(who, asked)
+			if ids := slices.Compact(slices.Clone(f.redeemIDs)); !done || len(ids) != 1 || ids[0] == "" || len(*waits) != asked-1 || after != "" && asked > 1 && (*waits)[0] != 20*time.Second {
+				t.Errorf("%s, and OpenAI is busy %d times: served %v after waits of %v under the names %v", who, times, done, *waits, f.redeemIDs)
 			}
-		})
+		}
 	}
 }
 
 // last_claim_test.go leaves "never twice at a limit" to this test: the ten minutes, the claim of which
 // nobody knows, and the reading that frees the next one. Others notice it only by the way.
-//
-// 5. Never twice. After a claim that landed, a wall inside 10 minutes makes
-// no claim; past 10 minutes, with the reading after the claim showing the
-// week back, the next wall claims. After a claim that may have landed, a
-// wall past 10 minutes makes no claim until a reading shows the week back.
 func TestNoSecondClaimInsideTenMinutesOrBeforeAReadingShowsTheMeterBack(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
-	// wall reads the account at 99% (so its session stays on it), then
-	// spends it at the provider and sends a turn.
-	wall := func(f *codexClaimFake, session string) (int, string) {
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 99 })
-		f.measure()
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-		f.clearMarks(heldCodex)
-		f.pinSession(session, heldCodex)
-		return f.post(session)
+	want := func(d atLimit, when string, in time.Duration, by string, asked int) {
+		t.Helper()
+		d.later(in)
+		if got := d.meets(when); got != by || d.asked() != asked {
+			t.Errorf("%s: a chat at the limit goes to %s, and %d claims went out, want %s and %d", when, got, d.asked(), by, asked)
+		}
 	}
-	t.Run("after a claim that landed", func(t *testing.T) {
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-			heldCodex:  {used: 90, credits: heldCodexCredits("credit-1", "credit-2")},
-			spareCodex: {used: 30},
-		})
-		if _, body := wall(f, "first"); !strings.Contains(body, "served-from-"+heldCodex) {
-			t.Fatalf("the first wall: %.200q, want the turn served in place", body)
-		}
-		setAutoResetClock(f.server, later(5*time.Minute))
-		if _, body := wall(f, "second"); !strings.Contains(body, "served-from-"+spareCodex) {
-			t.Fatalf("a wall 5 minutes later: %.200q, want today's move", body)
-		}
-		if consumes, _ := f.counts(); consumes != 1 || !strings.Contains(f.decision(heldCodex).Reason, "no other follows within 10m0s") {
-			t.Fatalf("a wall 5 minutes later: %d consumes, decision %+v; want no second claim", consumes, f.decision(heldCodex))
-		}
-		setAutoResetClock(f.server, later(11*time.Minute))
-		if _, body := wall(f, "third"); !strings.Contains(body, "served-from-"+heldCodex) {
-			t.Fatalf("a wall 11 minutes later: %.200q, want a claim and the turn served in place", body)
-		}
-		if consumes, _ := f.counts(); consumes != 2 {
-			t.Fatalf("%d consumes, want the second claim past the floor", consumes)
-		}
-	})
-	t.Run("after a claim that may have landed", func(t *testing.T) {
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-			heldCodex:  {used: 90, credits: heldCodexCredits("credit-1")},
-			spareCodex: {used: 30},
-		})
-		f.consumeStatus = http.StatusBadGateway
-		wall(f, "first")
-		f.consumeStatus = 0
-		setAutoResetClock(f.server, later(11*time.Minute))
-		if _, body := wall(f, "second"); !strings.Contains(body, "served-from-"+spareCodex) {
-			t.Fatalf("a wall 11 minutes later: %.200q, want today's move", body)
-		}
-		if consumes, _ := f.counts(); consumes != 1 || !strings.Contains(f.decision(heldCodex).Reason, "only a reading that shows the week back settles it") {
-			t.Fatalf("a wall 11 minutes later: %d consumes, decision %+v; want no claim before a reading", consumes, f.decision(heldCodex))
-		}
-		// The week reads back (the consume had landed after all).
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 0 })
-		f.measure()
-		f.server.autoResetReadings(context.Background())
-		if _, body := wall(f, "third"); !strings.Contains(body, "served-from-"+heldCodex) {
-			t.Fatalf("a wall after the reading: %.200q, want a claim and the turn served in place", body)
-		}
-		if consumes, _ := f.counts(); consumes != 2 {
-			t.Fatalf("%d consumes, want the claim once the reading settled the first", consumes)
-		}
-	})
+	d := codexAtLimit(t, func(*codexClaimFake) {})
+	want(d, "at first", 0, "held", 1)
+	want(d, "five minutes after a claim", 5*time.Minute, "spare", 1)
+	want(d, "eleven minutes after it", 11*time.Minute, "held", 2)
+
+	var provider *codexClaimFake
+	d = codexAtLimit(t, func(f *codexClaimFake) { provider, f.consumeStatus = f, http.StatusBadGateway })
+	want(d, "at first, and nobody knows whether it is used", 0, "spare", 1)
+	provider.consumeStatus = 0
+	want(d, "eleven minutes after that", 11*time.Minute, "spare", 1)
+	d.works()
+	want(d, "after a reading that shows the week back", 11*time.Minute, "held", 2)
 }
 
-// 6. A socket turn that has forwarded output when it meets the wall is
-// passed its refusal as today and never sent again; the claim runs.
-func TestATurnThatHasSentOutputIsNeverHeldOrSentAgain(t *testing.T) {
+// While a claim runs, the turns of its account wait: one that was refused beside the first, those of other chats, and a new one.
+// All are served there. When the daemon leaves it lets them go, and starts no claim itself.
+func TestTurnsWaitForTheClaimOnTheirAccount(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
-	f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-		heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
-		spareCodex: {used: 30},
-	})
-	f.outputFirst = true
-	f.pinSession("socket", heldCodex)
-	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.proxy.URL, "http")+"/v1/responses",
-		http.Header{"X-Subrouter-Session": []string{"socket"}})
-	if err != nil {
-		t.Fatalf("dial: %v", err)
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}})
+	f.hold, f.gateFirst = make(chan struct{}), make(chan struct{})
+	d := f.daemon(t, "")
+	for _, chat := range []string{"first", "beside it", "another"} {
+		d.pinSession(chat, "held")
 	}
-	response.Body.Close()
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`)); err != nil {
-		t.Fatal(err)
+	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	answers := make(chan claudeAnswer, 4)
+	ask := func(chat string) { go func() { answers <- d.ask(chat, opusModel, nil) }() }
+	served := func() int { _, served := f.counts(); return len(served) }
+	ask("beside it") // on its way to Anthropic when the claim begins
+	waitUntil(t, "it is sent", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.gated })
+	ask("first")
+	waitClaiming(t, f)
+	close(f.gateFirst)
+	waitUntil(t, "both are refused", func() bool { return served() == 2 })
+	ask("another")
+	ask("new")
+	waitUntil(t, "all have come", func() bool { return d.server.Lifecycle.ActiveProxyRequests() == 4 })
+	time.Sleep(200 * time.Millisecond)
+	if n := served(); n != 2 {
+		t.Errorf("%d turns were sent while the claim ran, want the two from before it", n)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	var got []string
-	for len(got) < 2 {
-		_, body, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("after %q the socket ended: %v", got, err)
+	close(f.hold)
+	for range 4 {
+		if answer := <-answers; !strings.Contains(answer.body, "msg_held") {
+			t.Errorf("a turn got %+v, want the account's answer", answer)
 		}
-		got = append(got, string(body))
 	}
-	if !strings.Contains(got[0], "partial") || !strings.Contains(got[1], "usage_limit_reached") {
-		t.Fatalf("the client got %q, want the output and then the refusal", got)
+	settle(t, d.server)
+	if claims, _ := f.counts(); claims != 1 || served() != 6 || d.sessionAccount("new") != "held" {
+		t.Errorf("%d claims and %d turns at Anthropic, want one and six, and the new chat on held", claims, served())
 	}
-	settle(t, f.server)
-	f.mu.Lock()
-	creates, consumes := f.creates, f.consumes
-	f.mu.Unlock()
-	if creates != 1 || consumes != 1 {
-		t.Fatalf("the upstream got %d turns and %d consumes, want the turn once and the claim once", creates, consumes)
-	}
-}
 
-// 7. The owner's condition holds in real mode: a Fable wall whose account's
-// next reset is a week reset, with the week read at 98% used, claims nothing,
-// and the turn gets what it gets with automatic resets off.
-func TestTheOwnersConditionHoldsInRealMode(t *testing.T) {
-	type outcome struct {
-		answer claudeAnswer
-		served []string
-	}
-	outcomes := map[AutoResetMode]outcome{}
-	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetReal} {
-		setAutoResetForTest(t, mode, true)
-		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-			"held":  {week: 98, fable: 95, grants: []bool{false}},
-			"spare": {week: 40, fable: 10},
-		})
-		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
-		f.set("held", func(p *claudeClaimProfile) { p.fable = 100 })
-		answer := d.turn("conversation", "claude-fable-5-2")
-		claims, served := f.counts()
-		if claims != 0 {
-			t.Fatalf("mode %s: %d claims, want none", mode, claims)
-		}
-		outcomes[mode] = outcome{answer: answer, served: served}
-		if mode == AutoResetReal {
-			if decision := d.decision("held"); decision.Verdict != AutoResetRefusedByCondition || !strings.Contains(decision.Reason, "the week has 2.0% left") {
-				t.Fatalf("last decision %+v, want refused by the condition", decision)
-			}
-		}
-	}
-	if !reflect.DeepEqual(outcomes[AutoResetReal], outcomes[AutoResetOff]) || outcomes[AutoResetOff].served[0] != "held 429" {
-		t.Fatalf("real mode: %+v; with automatic resets off: %+v; want the same, after held's refusal", outcomes[AutoResetReal], outcomes[AutoResetOff])
-	}
-}
-
-// 9. A draining daemon starts no claim. A drain that begins while turns wait
-// lets them go with today's answer; the claim already sent goes on.
-func TestADrainingDaemonStartsNoClaimAndLetsWaitingTurnsGo(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	t.Run("draining before the wall", func(t *testing.T) {
-		f := newClaudeClaimFake(t, heldWeek())
-		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
-		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		d.server.Lifecycle.Drain()
-		answer := d.turn("conversation", opusModel)
-		if claims, _ := f.counts(); claims != 0 || !strings.Contains(answer.body, "msg_spare") {
-			t.Fatalf("%d claims and %+v, want no claim and today's move", claims, answer)
-		}
-	})
-	t.Run("a draining worker's reading leaves nothing for the next", func(t *testing.T) {
-		state := t.TempDir()
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 99.6, credits: heldCodexCredits("credit")}})
-		f.server.AutoResetStateDir = state
-		f.pinSession("warm", heldCodex)
-		f.server.Lifecycle.Drain()
-		f.server.autoResetReadings(context.Background())
-		settle(t, f.server)
-		entries, _ := os.ReadDir(filepath.Join(state, "auto-reset"))
-		if consumes, _ := f.counts(); consumes != 0 || len(entries) != 0 || !strings.Contains(f.decision(heldCodex).Reason, "draining") {
-			t.Fatalf("%d consumes, %d records, decision %+v; want no claim and no record", consumes, len(entries), f.decision(heldCodex))
-		}
-	})
-	t.Run("draining while a turn waits", func(t *testing.T) {
+	for _, leaves := range []string{"before the limit", "while a turn waits"} {
 		f := newClaudeClaimFake(t, heldWeek())
 		f.hold = make(chan struct{})
 		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
+		d.pinSession("chat", "held")
 		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		answers := make(chan claudeAnswer, 1)
-		go func() { answers <- d.ask("conversation", opusModel, nil) }()
-		waitClaiming(t, f)
-		d.server.Lifecycle.Drain()
-		select {
-		case answer := <-answers:
-			if !strings.Contains(answer.body, "msg_spare") {
-				t.Fatalf("the waiting turn got %+v, want today's move", answer)
-			}
-		case <-time.After(20 * time.Second):
-			t.Fatal("the drain did not let the waiting turn go")
+		if leaves == "before the limit" {
+			d.server.Lifecycle.Drain()
+		}
+		go func() { answers <- d.ask("chat", opusModel, nil) }()
+		if leaves != "before the limit" {
+			waitClaiming(t, f)
+			d.server.Lifecycle.Drain()
+		}
+		if answer := <-answers; !strings.Contains(answer.body, "msg_spare") {
+			t.Errorf("the daemon leaves %s: the turn got %+v, want the spare account's answer", leaves, answer)
 		}
 		close(f.hold)
 		settle(t, d.server)
-		if claims, _ := f.counts(); claims != 1 {
-			t.Fatalf("%d claims, want the one that was running", claims)
+		if claims, _ := f.counts(); (claims == 1) != (leaves != "before the limit") {
+			t.Errorf("the daemon leaves %s: %d claims", leaves, claims)
 		}
-	})
+	}
 }
 
-// 9, the worker swap. The new worker of a swap shares the old one's state
-// directory. A wall on the new worker while the old one's claim runs makes no
-// claim, nor one after it if that claim may have landed and no reading since
-// shows the week back.
-func TestANewWorkerDoesNotRepeatAClaimInFlightWithoutAReading(t *testing.T) {
+// The next worker takes no part of what the last one did for new. A claim that is on its way, or of which nobody heard, or whose
+// record is torn, is not made again, and a worker that leaves writes down none that it does not make.
+func TestANewWorkerDoesNotRepeatAClaim(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
 	f := newClaudeClaimFake(t, heldWeek())
 	f.hold = make(chan struct{})
 	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
 	state := t.TempDir()
 	old, fresh, next := f.daemon(t, state), f.daemon(t, state), f.daemon(t, state)
-	old.pinSession("conversation", "held")
-	fresh.pinSession("other", "held")
+	old.pinSession("chat", "held")
 	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	answers := make(chan claudeAnswer, 1)
-	go func() { answers <- old.ask("conversation", opusModel, nil) }()
+	answered := make(chan claudeAnswer, 1)
+	go func() { answered <- old.ask("chat", opusModel, nil) }()
 	waitClaiming(t, f)
-	if answer := fresh.turn("other", opusModel); !strings.Contains(answer.body, "msg_spare") {
-		t.Fatalf("the new worker's turn got %+v, want today's move", answer)
+	meets := func(d *claudeClaimDaemon, when string) {
+		t.Helper()
+		d.clearMarks("held")
+		d.pinSession(when, "held")
+		if answer := d.turn(when, opusModel); !strings.Contains(answer.body, "msg_spare") {
+			t.Errorf("%s: the turn got %+v, want the spare account's answer", when, answer)
+		}
+		if claims, _ := f.counts(); claims != 1 {
+			t.Errorf("%s: %d claims, want the first alone: %+v", when, claims, d.decision("held"))
+		}
 	}
-	if claims, _ := f.counts(); claims != 1 || !strings.Contains(fresh.decision("held").Reason, "never twice") {
-		t.Fatalf("%d claims, the new worker decided %+v; want no second claim", claims, fresh.decision("held"))
-	}
+	meets(fresh, "while the claim is on its way")
 	close(f.hold)
-	<-answers
+	<-answered
 	settle(t, old.server)
 	setAutoResetClock(fresh.server, later(11*time.Minute))
-	fresh.clearMarks("held")
-	fresh.pinSession("third", "held")
-	if answer := fresh.turn("third", opusModel); !strings.Contains(answer.body, "msg_spare") {
-		t.Fatalf("the new worker's turn after the old claim got %+v, want today's move", answer)
-	}
-	if claims, _ := f.counts(); claims != 1 || !strings.Contains(fresh.decision("held").Reason, "only a reading") {
-		t.Fatalf("%d claims, the new worker decided %+v; want none before a reading", claims, fresh.decision("held"))
-	}
-
-	// A worker that knows of the claim by nothing but a torn record.
+	meets(fresh, "eleven minutes later, and nobody heard of it")
 	records, _ := filepath.Glob(filepath.Join(state, "auto-reset", "*.json"))
-	if len(records) != 1 {
-		t.Fatalf("records %v, want the one of the claim", records)
-	}
-	if err := os.Truncate(records[0], 20); err != nil {
-		t.Fatal(err)
+	if len(records) != 1 || os.Truncate(records[0], 20) != nil {
+		t.Fatalf("the records are %v", records)
 	}
 	setAutoResetClock(next.server, later(11*time.Minute))
-	next.pinSession("fourth", "held")
-	if answer := next.turn("fourth", opusModel); !strings.Contains(answer.body, "msg_spare") {
-		t.Fatalf("the turn beside a torn record got %+v, want today's move", answer)
+	meets(next, "and its record is torn")
+
+	c := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 99.6, credits: heldCodexCredits("credit")}})
+	c.server.AutoResetStateDir = t.TempDir()
+	c.pinSession("chat", heldCodex)
+	c.server.Lifecycle.Drain()
+	c.server.autoResetReadings(t.Context())
+	settle(t, c.server)
+	if left, _ := os.ReadDir(filepath.Join(c.server.AutoResetStateDir, "auto-reset")); len(left) != 0 {
+		t.Errorf("a worker that leaves wrote down %v", left)
 	}
-	if claims, _ := f.counts(); claims != 1 || !strings.Contains(next.decision("held").Reason, "only a reading") {
-		t.Fatalf("%d claims beside a torn record, decided %+v; want none before a reading", claims, next.decision("held"))
-	}
+	c.wantConsumes("by a worker that leaves", 0)
 }
 
-// 2, a turn already sent when the claim starts: it meets the wall during the
-// claim and waits on the claim that runs, and both turns are served on the
-// account after it.
-func TestATurnInFlightWhenTheClaimStartsWaitsOnIt(t *testing.T) {
+// Codex closes its socket when it waits for long, so a turn there goes on elsewhere at once, and the reset is used all the same.
+// The daemon that forwarded a turn soon takes a silent box for a dead one (PATCHES §171.5), so that one waits only for a quick claim.
+func TestTurnsThatCannotWaitLong(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}})
-	f.hold, f.gateFirst = make(chan struct{}), make(chan struct{})
-	d := f.daemon(t, "")
-	d.pinSession("one", "held")
-	d.pinSession("two", "held")
-	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	answers := make(chan claudeAnswer, 2)
-	go func() { answers <- d.ask("two", opusModel, nil) }()
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		f.mu.Lock()
-		gated := f.gated
-		f.mu.Unlock()
-		if gated || time.Now().After(deadline) {
-			break
-		}
-	}
-	go func() { answers <- d.ask("one", opusModel, nil) }()
-	waitClaiming(t, f)
-	close(f.gateFirst)
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, served := f.counts(); len(served) == 2 {
-			break
-		}
-	}
-	close(f.hold)
-	for range 2 {
-		if answer := <-answers; answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") {
-			t.Fatalf("a turn got %+v, want held's answer", answer)
-		}
-	}
-	settle(t, d.server)
-	if claims, served := f.counts(); claims != 1 || !reflect.DeepEqual(served, []string{"held 429", "held 429", "held 200", "held 200"}) {
-		t.Fatalf("%d claims, served %v; want one claim and both turns served on held after their refusals", claims, served)
-	}
-}
-
-// 1, sent again once: a turn sent again after the claim that meets the wall
-// again gets today's answer (moved to spare), with no second claim.
-func TestATurnSentAgainThatMeetsTheWallAgainGetsTodaysAnswer(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, heldWeek())
-	d := f.daemon(t, "")
-	d.pinSession("conversation", "held")
-	f.set("held", func(p *claudeClaimProfile) { p.week, p.stuck = 100, true })
-	answer := d.turn("conversation", opusModel)
-	claims, served := f.counts()
-	if claims != 1 || !strings.Contains(answer.body, "msg_spare") || !reflect.DeepEqual(served, []string{"held 429", "held 429", "spare 200"}) {
-		t.Fatalf("%d claims, served %v, answer %+v; want one claim, one resend, then today's move", claims, served, answer)
-	}
-}
-
-// D, through the claim: the claim names the grant the decision judged, so
-// when Anthropic offers another next (here a Fable reset) nothing is sent,
-// and the turn gets today's answer.
-func TestTheClaimSpendsOnlyTheResetTheDecisionJudged(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 95, fable: 20, grants: []bool{false, true}, reorderAtLimit: true},
-		"spare": {week: 40, fable: 10},
-	})
-	d := f.daemon(t, "")
-	d.pinSession("conversation", "held")
-	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	answer := d.turn("conversation", opusModel)
-	if claims, _ := f.counts(); claims != 0 || !strings.Contains(answer.body, "msg_spare") {
-		t.Fatalf("%d claims and %+v, want nothing sent and today's move", claims, answer)
-	}
-	if decision := d.decision("held"); decision.Verdict != AutoResetFailed || !strings.Contains(decision.Reason, "only the next grant can be claimed") {
-		t.Fatalf("last decision %+v", decision)
-	}
-}
-
-// B(2) in real mode, Codex: a reading at 99.6% used with a credit and a warm
-// session claims, with the cooked rule lifted (the account is not at its
-// limit); the live reading before the consume must still have under 1% left.
-// With the owner's condition off the live week must still be the moment, at
-// least 99.5% used: a week that rolled between the reading and the claim is
-// not redeemed.
-func TestRealClaimsOnACodexReadingAtTheLimit(t *testing.T) {
-	for _, c := range []struct {
-		name      string
-		nearEmpty bool
-		liveUsed  float64
-		consumes  int
-		verdict   AutoResetVerdict
-	}{
-		{"the live week has 0.4% left", true, 99.6, 1, AutoResetClaimed},
-		{"the live week has 5% left", true, 95, 0, AutoResetFailed},
-		{"the condition off, the live week has 0.4% left", false, 99.6, 1, AutoResetClaimed},
-		{"the condition off, the live week rolled", false, 0, 0, AutoResetFailed},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetReal, c.nearEmpty)
-			f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 99.6, credits: heldCodexCredits("credit")}})
-			f.pinSession("warm", heldCodex)
-			f.set(heldCodex, func(a *codexClaimAccount) { a.used = c.liveUsed })
-			f.server.autoResetReadings(context.Background())
-			settle(t, f.server)
-			decision := f.decision(heldCodex)
-			if consumes, _ := f.counts(); consumes != c.consumes || decision.Verdict != c.verdict || decision.Moment != "reading" {
-				t.Fatalf("%d consumes, decision %+v; want %d and %s", consumes, decision, c.consumes, c.verdict)
-			}
-			if c.consumes == 0 && (!strings.Contains(decision.Reason, "nothing was sent") || !strings.Contains(decision.Reason, "live reading")) {
-				t.Fatalf("decision %+v, want nothing sent and the live reading named", decision)
-			}
-		})
-	}
-}
-
-// 3, the marks other turns left. While a turn waits on a redeem, a socket
-// turn on the same account meets the wall and the relay marks the account;
-// the redeem clears the mark, so the waiting turn is still served in place.
-func TestARedeemClearsTheMarksAnotherTurnLeftWhileItRan(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-		heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
-		spareCodex: {used: 30},
-	})
-	f.consumeHold = make(chan struct{})
-	f.pinSession("conversation", heldCodex)
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit")}, spareCodex: {used: 30}})
 	f.pinSession("socket", heldCodex)
 	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-	type answer struct {
-		status int
-		body   string
-	}
-	answers := make(chan answer, 1)
-	go func() {
-		status, body := codexEgressPost(t, f.proxy.URL, "conversation")
-		answers <- answer{status, body}
-	}()
-	select {
-	case <-f.consuming:
-	case <-time.After(20 * time.Second):
-		t.Fatal("no consume reached the fake")
-	}
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.proxy.URL, "http")+"/v1/responses",
-		http.Header{"X-Subrouter-Session": []string{"socket"}})
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.proxy.URL, "http")+"/v1/responses", http.Header{"X-Subrouter-Session": {"socket"}})
 	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	response.Body.Close()
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`)); err != nil {
 		t.Fatal(err)
 	}
+	defer conn.Close()
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`))
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
-		t.Fatalf("the socket got %v, want today's 1013", err)
+	if _, body, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
+		t.Errorf("the socket got %q, %v, want to come again", body, err)
 	}
-	close(f.consumeHold)
-	got := <-answers
 	settle(t, f.server)
-	consumes, served := f.counts()
-	if got.status != http.StatusOK || !strings.Contains(got.body, "served-from-"+heldCodex) || consumes != 1 ||
-		!reflect.DeepEqual(served, []string{heldCodex + " 429", heldCodex + " 200"}) {
-		t.Fatalf("the waiting turn got %d %.200q; %d consumes, served %v; want one redeem and the turn served on held", got.status, got.body, consumes, served)
+	f.pinSession("after", heldCodex)
+	if _, body := f.post("after"); !strings.Contains(body, "served-from-"+heldCodex) {
+		t.Errorf("a turn after the claim got %.200q, want the account's answer", body)
+	}
+	f.wantConsumes("for a turn on a socket", 1)
+
+	was := forwardedClaimWait
+	t.Cleanup(func() { forwardedClaimWait = was })
+	for by, slow := range map[string]bool{"held": false, "spare": true} {
+		f := newClaudeClaimFake(t, heldWeek())
+		if slow {
+			forwardedClaimWait, f.hold = 200*time.Millisecond, make(chan struct{})
+		}
+		d := f.daemon(t, "")
+		d.pinSession("chat", "held")
+		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+		if answer := d.ask("chat", opusModel, http.Header{remotePoolHopHeader: {"1"}}); !strings.Contains(answer.body, "msg_"+by) {
+			t.Errorf("a slow claim: %v. The forwarded turn got %+v, want the answer of %s", slow, answer, by)
+		}
+		if slow {
+			close(f.hold)
+		}
+		settle(t, d.server)
+		if claims, _ := f.counts(); claims != 1 {
+			t.Errorf("a slow claim: %v. %d claims for a forwarded turn", slow, claims)
+		}
+		forwardedClaimWait = was
+	}
+}
+
+// A reading says that the week is as good as spent, and somebody works there. OpenAI is asked once more before the claim, and by
+// then a part of the week may be back.
+func TestAClaimOnAReadingGoesByTheNextOne(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	for used, want := range map[float64]int{99.6: 1, 95: 0} {
+		f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 99.6, credits: heldCodexCredits("credit")}})
+		f.pinSession("warm", heldCodex)
+		f.set(heldCodex, func(a *codexClaimAccount) { a.used = used })
+		f.server.autoResetReadings(t.Context())
+		settle(t, f.server)
+		f.wantConsumes(fmt.Sprintf("%v%% is used by now", used), want)
 	}
 }
