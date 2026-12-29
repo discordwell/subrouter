@@ -20,15 +20,90 @@ $ sr claude reset a3 --yes
     a3 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Sat Jan 1 20:30 UTC; 1 reset left
 he only asks
 $ sr claude reset a4 --dry-run
-    Claude account a4, held by this machine's daemon (dry run)
-      login:        a4@example.com (organization org-a4-0001)
-      left:         1 of 1, use by Mon Jan 3 12:06 UTC = 12:06 UTC (expires in 2d 11h)
-      clears:       seven_day, seven_day_overage_included
-      now:          5h 0% used (resets in 2h 59m) · 7d 100% used (resets in 4d 4h)
-      at a limit:   yes (exhausted: seven_day)
-      read:         the daemon's read 1m ago (a claim goes by it too; Anthropic decides)
-      claimable:    yes, as far as this daemon can check; Anthropic decides on the claim itself
-    Dry run: nothing was sent to Anthropic. `sr claude reset a4` claims it (one-time).
+    {
+      "account": "a4",
+      "dry_run": true,
+      "status": {
+        "eligible": true,
+        "at_limit": true,
+        "exhausted": [
+          "seven_day"
+        ],
+        "grants": [
+          {
+            "id": "reset_0",
+            "resets_total": 1,
+            "resets_left": 1,
+            "ends_at": "TIME",
+            "clears": [
+              "seven_day",
+              "seven_day_overage_included"
+            ],
+            "paused": false,
+            "usable_now": true,
+            "use_requires_limit": false
+          },
+          {
+            "id": "reset_1",
+            "resets_total": 1,
+            "resets_left": 1,
+            "ends_at": "TIME",
+            "clears": [
+              "seven_day",
+              "seven_day_overage_included"
+            ],
+            "paused": false,
+            "usable_now": true,
+            "use_requires_limit": false
+          }
+        ],
+        "next_grant_id": "reset_0"
+      },
+      "status_source": "cache",
+      "windows": [
+        {
+          "Name": "5h",
+          "UsedPercent": 0,
+          "LimitWindowSeconds": 18000,
+          "ResetAfterSeconds": 10799,
+          "reset_at": "TIME",
+          "Feature": ""
+        },
+        {
+          "Name": "7d",
+          "UsedPercent": 100,
+          "LimitWindowSeconds": 604800,
+          "ResetAfterSeconds": 361799,
+          "reset_at": "TIME",
+          "Feature": ""
+        },
+        {
+          "Name": "oauth-apps-weekly",
+          "UsedPercent": 0,
+          "LimitWindowSeconds": 604800,
+          "ResetAfterSeconds": 361799,
+          "reset_at": "TIME",
+          "Feature": "claude-fable"
+        }
+      ],
+      "grant": {
+        "id": "reset_0",
+        "resets_total": 1,
+        "resets_left": 1,
+        "ends_at": "TIME",
+        "clears": [
+          "seven_day",
+          "seven_day_overage_included"
+        ],
+        "paused": false,
+        "usable_now": true,
+        "use_requires_limit": false
+      },
+      "organization": "org-a4-0001",
+      "account_email": "a4@example.com",
+      "claimable": true,
+      "resets_left_before": 1
+    }
 he mistypes the name
 $ sr claude reset b5
     no daemon this machine can reach holds a Claude account "b5"
