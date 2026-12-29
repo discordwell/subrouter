@@ -96,6 +96,10 @@ type SchedulerRef struct {
 	burn     burnTracker
 }
 
+// NewSchedulerRef makes a daemon's shared scheduler. It knows of no refused
+// login until it is told whom to ask (AskLoginsOut), and until then a dead login
+// reads as one that may be chosen. proxy.Server.normalized tells it, which
+// Server.Handler runs: a Server used before that sees limits and no refusals.
 func NewSchedulerRef(scheduler Scheduler) *SchedulerRef {
 	now := time.Now()
 	return &SchedulerRef{
