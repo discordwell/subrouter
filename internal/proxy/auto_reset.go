@@ -833,9 +833,10 @@ func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall
 
 // claimAtLimit decides for an account at its limit and acts on the decision. It returns
 // the claim that runs on the account, or nil. One claim gives the pool a whole week. So
-// what is claimed only because nobody has room (poolSpent), and what a pass claims, waits
-// for a claim under way on another account, and is then decided by what the pool has. When
-// this process makes that claim, it is returned.
+// what is claimed only because nobody has room (poolSpent) waits for a claim under way on
+// another account, and is then decided by what the pool has. When this process makes that
+// claim, it is returned. A pool that is short by its burn needs every week at once, so
+// nothing waits there.
 func (s Server) claimAtLimit(ctx context.Context, account accounts.Account, row *AccountUsageStatus, f autoResetFacts, turn string) *autoResetClaim {
 	d, f := s.considerAutoReset(ctx, account, row, f, turn)
 	memory := s.AccountRef.sharedAutoResets()
@@ -854,7 +855,7 @@ func (s Server) claimAtLimit(ctx context.Context, account accounts.Account, row 
 	switch {
 	case worth.idle && worth.need.Answer == ResetNeedYes:
 		worth.ahead = s.goesBefore(account, f.next.kind.meter(), f.now)
-	case spent || f.moment == autoResetOnAReading:
+	case spent:
 		worth.ahead = underWay
 	}
 	again := decideAutoReset(f)
