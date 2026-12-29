@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
@@ -108,4 +110,29 @@ func TestOnlyADeadLoginSendsATurnToTheNextAccount(t *testing.T) {
 			t.Errorf("%s: %d from %q, and the chat lives on %s; want it to move: %v", says, client.Code, asked, chat.AccountID, moves)
 		}
 	}
+}
+
+// The daemon keeps back the start of a stream to see whether an overload follows, which it would send again unseen. When the
+// model thinks for longer than that, the client has all of it, from the first byte on and in its order.
+func TestAStreamThatThinksForLongLosesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _, _ := opusPoolServer(t, 1, 1)
+		server.Transport = bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			answer := claudeSSEResponse("")
+			out, in := io.Pipe()
+			answer.Body = out
+			go func() {
+				for _, part := range []string{claudeSSEMessageStart, claudeSSEContent, claudeSSETail} {
+					_, _ = io.WriteString(in, part)
+					time.Sleep(time.Minute)
+				}
+				in.Close()
+			}()
+			return answer, nil
+		})
+		client := handles(server, opusHandlerRequest(t, "s", `{"model":"claude-opus-5-5","stream":true,"messages":[]}`))
+		if got := client.Body.String(); got != claudeSSEMessageStart+claudeSSEContent+claudeSSETail {
+			t.Errorf("%d %q", client.Code, got)
+		}
+	})
 }
