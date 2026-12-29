@@ -31,8 +31,8 @@ func TestInheritedListenerNeedsToken(t *testing.T) {
 	}
 }
 
-// A public address without any token would spend the pool for whoever finds it. Asked of the check itself: were it gone, serve would
-// start a daemon here and never come back.
+// Without any token nobody could use a public address, so serve does not start with one and says how to mint a token. Asked of the
+// check itself: were it gone, serve would start a daemon here and never come back.
 func TestPublicListenerRefusesWithoutAProxyToken(t *testing.T) {
 	for _, c := range []struct {
 		addr          string
