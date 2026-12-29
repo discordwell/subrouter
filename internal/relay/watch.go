@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -241,13 +242,23 @@ func (f *Front) Run() {
 			if _, err := b.silent(); err != nil {
 				continue
 			}
+			// One answer is enough. Behind a gateway that refuses new connections those
+			// that find no open one fail, and a look then finds the open one in use: each
+			// box was silent for a second of every six (2026-12-29).
+			var each sync.WaitGroup
+			var there atomic.Bool
 			for range warmConnections {
-				asking.Go(func() {
-					if b.ask(f.life, b.transport) != nil {
-						_ = f.look(f.life, b)
+				each.Go(func() {
+					if b.ask(f.life, b.transport) == nil {
+						there.Store(true)
 					}
 				})
 			}
+			asking.Go(func() {
+				if each.Wait(); !there.Load() {
+					_ = f.look(f.life, b)
+				}
+			})
 		}
 		asking.Wait()
 		select {
