@@ -12,6 +12,7 @@ Where things live:
 |---|---|
 | `cmd/`, `internal/` and the other Go packages | subrouter itself: upstream's code with the fork's patches. |
 | `internal/models/table.go` | Every model that the program names, with its price. A new one is one row there. |
+| `internal/providers/` | The providers beside Claude and Codex, a row for each. `docs/provider-adapters.md` says how to add one. |
 | `docs/design/promises.md` | What the program promises its users, each promise with the test that holds it. |
 | `docs/design/front.md` | One page about the front (`internal/relay`), which takes each turn to the box of its chat and does the waiting. |
 | `docs/design/offers.md` | One page about how several machines choose one account: each is asked what it would give a chat. |
