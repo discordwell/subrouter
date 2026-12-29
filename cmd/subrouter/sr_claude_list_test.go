@@ -38,7 +38,7 @@ func TestTheCommandsOnADamagedProfileList(t *testing.T) {
 			t.Errorf("sr claude %v ends with %v and says %q", args, err, out.String())
 		}
 	}
-	if dir, _, err := proxyClaudeInvocation(store, []string{"run", "meadow"}); err != nil || dir != store.ClaudeConfigDir("meadow") {
+	if dir, _, _, err := proxyClaudeInvocation(store, []string{"run", "meadow"}, nil); err != nil || dir != store.ClaudeConfigDir("meadow") {
 		t.Errorf("a launch on meadow gets %q, %v", dir, err)
 	}
 	if err := run("env", "meadow"); err != nil || !strings.Contains(out.String(), store.ClaudeConfigDir("meadow")) {
@@ -56,7 +56,7 @@ func TestTheCommandsOnADamagedProfileList(t *testing.T) {
 	if err := run("addr", "harbor"); !strings.Contains(err.Error(), "sign in to each account again") {
 		t.Errorf("who has lost both files is not told what is left to do: %v", err)
 	}
-	if _, _, err := proxyClaudeInvocation(store, []string{"run", "meadow"}); !named(err) {
+	if _, _, _, err := proxyClaudeInvocation(store, []string{"run", "meadow"}, nil); !named(err) {
 		t.Errorf("a launch on meadow ends with %v", err)
 	}
 }

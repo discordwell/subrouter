@@ -715,7 +715,12 @@ refused there. See `ops/PATCHES.md` §136.
 `sr claude` starts Claude Code on this machine's daemon, which picks an account
 for each chat from all it can reach, those on your boxes included.
 `sr claude <profile>` and `sr claude run <profile>` do the same with that
-profile's folder and settings; they do not pin its account.
+profile's folder and settings, and each chat and each of its subagents begins on
+that account for as long as it takes chats. Once it has run out they go on in the
+pool like any chat, and stay where they went. When the account takes none from
+the start, one line says why and that the chats begin in the pool. The name may
+be that of an account on a box, which has no folder here: then the folder is the
+one that `sr claude` alone takes.
 `sr claude proxy` uses a folder of its own instead of a profile's, and
 `sr claude proxy --account <profile>` pins one account with no failover. An
 account can be usable in `sr status` while `sr claude list` does not have it,

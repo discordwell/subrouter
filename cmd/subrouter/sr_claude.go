@@ -104,7 +104,7 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "proxy-scope" {
 		return r.printClaudeProxyScope()
 	}
-	if err := r.claudeVerbTypo(args); err != nil {
+	if err := r.claudeVerbTypo(ctx, args); err != nil {
 		return err
 	}
 	// Opt-in first-party mode over the daemon's Unix socket (PATCHES section
@@ -488,7 +488,7 @@ func (r srRunner) proxyClaudeTo(
 	baseURL string,
 	proxyToken string,
 ) error {
-	configDir, launchArgs, err := r.claudeInvocation(args)
+	r, configDir, launchArgs, err := r.claudeInvocation(ctx, args, baseURL)
 	if err != nil {
 		return err
 	}
@@ -558,7 +558,7 @@ func (r srRunner) runProxyClaude(
 }
 
 func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL, proxyToken, configDir, accountID string) error {
-	settingsBody, err := proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID)
+	settingsBody, err := proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, r.beginsOn)
 	if err != nil {
 		return err
 	}
@@ -764,57 +764,143 @@ func withClaudeCacheTTL(env []string, settings map[string]any) []string {
 	return append(env[:len(env):len(env)], claudePromptCacheTTLEnv+"="+claudeRoutedPromptCacheTTL)
 }
 
-func (r srRunner) claudeInvocation(args []string) (configDir string, launchArgs []string, err error) {
+// claudeInvocation is the folder that Claude Code runs in and its words, without the name of an account before them. The runner that
+// comes back knows where the chats of the launch begin.
+func (r srRunner) claudeInvocation(ctx context.Context, args []string, baseURL string) (srRunner, string, []string, error) {
 	store := claude.DefaultStore()
-	if configDir, launchArgs, err = proxyClaudeInvocation(store, args); err == nil && configDir != "" {
+	configDir, launchArgs, name, err := proxyClaudeInvocation(store, args, func(word string) string { return boxClaudeAccount(ctx, word) })
+	if err != nil {
+		return r, "", nil, err
+	}
+	if configDir != "" {
 		r.sayNotShared(store.PrepareSharedStateDir(configDir))
 	}
-	return configDir, launchArgs, err
+	r.beginsOn = r.claudeWish(ctx, baseURL, name)
+	return r, configDir, launchArgs, nil
 }
 
-func proxyClaudeInvocation(
-	store claude.Store,
-	args []string,
-) (string, []string, error) {
-	name := ""
-	launchArgs := args
-	explicitProfile := false
-	switch {
-	case len(args) == 0:
-		name = store.ActiveProfile()
-	case args[0] == "run":
-		launchArgs = args[1:]
-		if len(launchArgs) > 0 && !strings.HasPrefix(launchArgs[0], "-") {
-			name = launchArgs[0]
-			explicitProfile = true
-			launchArgs = launchArgs[1:]
-		} else {
-			name = store.ActiveProfile()
-		}
-	case strings.HasPrefix(args[0], "-"):
-		name = store.ActiveProfile()
-	default:
-		explicitProfile = true
-		name = args[0]
+// proxyClaudeInvocation reads `[run] [<name>] <claude's own words>`. An account that a box has, and that has no folder here, gets the
+// folder of a launch without a name.
+func proxyClaudeInvocation(store claude.Store, args []string, onABox func(word string) string) (configDir string, launchArgs []string, account string, err error) {
+	name, launchArgs, named := "", args, false
+	run := len(args) > 0 && args[0] == "run"
+	if run {
 		launchArgs = args[1:]
 	}
-	if name == "" {
-		if explicitProfile {
-			return "", nil, fmt.Errorf("profile %q not found", name)
-		}
-		return "", launchArgs, nil
+	if len(launchArgs) > 0 && !strings.HasPrefix(launchArgs[0], "-") {
+		name, launchArgs, named = launchArgs[0], launchArgs[1:], true
 	}
-	profile, ok, err := store.MatchProfile(name)
+	if !named {
+		if name = store.ActiveProfile(); name == "" {
+			return "", launchArgs, "", nil
+		}
+	}
+	profile, found, err := store.MatchProfile(name)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
-	if !ok {
-		return "", nil, fmt.Errorf("profile %q not found", name)
+	if !found {
+		if named && onABox != nil {
+			account = onABox(name)
+		}
+		if account == "" {
+			return "", nil, "", fmt.Errorf("profile %q not found", name)
+		}
+		configDir, _, _, err = proxyClaudeInvocation(store, nil, nil)
+		return configDir, launchArgs, account, err
 	}
 	if err := setActiveForLaunch(store, profile.Name); err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
-	return store.ClaudeConfigDir(profile.Name), launchArgs, nil
+	if named {
+		account = profile.Name
+	}
+	return store.ClaudeConfigDir(profile.Name), launchArgs, account, nil
+}
+
+// boxClaudeAccount is the one Claude account of the boxes that a word names, whole or in part as MatchProfile reads it, and "" for
+// none. The daemon knows them by heart, so no box is asked.
+func boxClaudeAccount(ctx context.Context, word string) (found string) {
+	if word = strings.ToLower(strings.TrimSpace(word)); word == "" || !knowsABox() {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, claudeWishBudget)
+	defer cancel()
+	names, _ := daemonPeerAccountNames(ctx)
+	for _, name := range names {
+		if strings.EqualFold(name, word) {
+			return name
+		}
+		if strings.Contains(strings.ToLower(name), word) && name != found {
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+	}
+	return found
+}
+
+// claudeWishBudget is how long a launch waits for what this machine's daemon knows by heart.
+const claudeWishBudget = 2 * time.Second
+
+// claudeWish is the account that the chats of `sr claude <name>` begin on, "" for whichever the pool chooses. Where the daemon knows
+// already that it takes none now, one line says why they begin elsewhere. The wish goes along all the same, since the account may take
+// the next chat. The page asks no box and no provider, so a launch costs no request more.
+func (r srRunner) claudeWish(ctx context.Context, baseURL, name string) string {
+	if name == "" || !validClaudeProxyAccountID(name) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, claudeWishBudget)
+	defer cancel()
+	why := func(format string, args ...any) {
+		fmt.Fprintf(r.errOut, "%s: %s, so chats begin in the pool.\n", r.programOrSubrouter(), fmt.Sprintf(format, args...))
+	}
+	missing := func() string {
+		why("the pool has no account %s", name)
+		return ""
+	}
+	if server, hosted, err := r.launchServer(); err == nil && hosted && baseURL != localBaseURL() {
+		inventory, err := r.fetchServerAccounts(ctx, server)
+		if err != nil {
+			return name // it goes by the name itself
+		}
+		for _, account := range claudeSubscriptions(inventory) {
+			if strings.EqualFold(account.ID, name) || strings.EqualFold(account.Label, name) {
+				return strings.TrimSpace(account.ID)
+			}
+		}
+		return missing()
+	}
+	var known proxy.BudgetReport
+	if available, err := r.daemonPage(ctx, proxy.BudgetPath+"?snapshot=1", &known); err != nil || !available {
+		return name
+	}
+	var it *proxy.BudgetedEntry
+	for i, entry := range known.Accounts {
+		if entry.Provider == accounts.ProviderClaude && strings.EqualFold(entry.ID, name) && (it == nil || !it.TakesChats) {
+			it = &known.Accounts[i]
+			if away := known.UnreadPeers[entry.Pool]; away != "" {
+				it.TakesChats, it.Why = false, "it is on "+entry.Pool+", which does not answer: "+away
+			}
+		}
+	}
+	if it != nil {
+		if !it.TakesChats {
+			why("%s takes no new chats now (%s)", it.ID, it.Why)
+		}
+		return it.ID
+	}
+	if profile, ok := claude.DefaultStore().FindProfile(name); ok && profile.MovingTo != "" {
+		why("%s is on its way to %s", name, profile.MovingTo)
+		return name
+	}
+	here, _ := daemonAccountNames(ctx)
+	if slices.Contains(here, name) || boxClaudeAccount(ctx, name) == name {
+		why("%s is for pinned chats alone (%s claude proxy --account %s)", name, r.programOrSubrouter(), name)
+		return name
+	}
+	return missing()
 }
 
 func claudeSettingsChildEnvironment(environ []string, baseURL, configDir string) []string {
@@ -1953,7 +2039,8 @@ func claudeProxySessionKey() string {
 	return key
 }
 
-func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID string) ([]byte, error) {
+// proxyClaudeLaunchSettings has accountID as a pin, which no turn leaves, and beginsOn as the account that each chat begins on.
+func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID, beginsOn string) ([]byte, error) {
 	accountID = strings.TrimSpace(accountID)
 	if accountID != "" && !validClaudeProxyAccountID(accountID) {
 		return nil, fmt.Errorf("encode Claude proxy launch settings: invalid forced account ID")
@@ -1965,6 +2052,8 @@ func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID string)
 	}
 	if accountID != "" {
 		customHeaders += "\nX-Subrouter-Account-ID: " + accountID
+	} else {
+		customHeaders += claudeWishHeader(beginsOn)
 	}
 	if key := claudeProxySessionKey(); key != "" {
 		customHeaders += "\nX-Subrouter-Session: " + key
@@ -1978,6 +2067,14 @@ func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID string)
 		// Anthropic owns the model list, including models released after sr.
 		"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
 	})
+}
+
+// claudeWishHeader has the daemon begin each chat of the launch, and each of their subagents, on the account.
+func claudeWishHeader(beginsOn string) string {
+	if beginsOn == "" {
+		return ""
+	}
+	return "\nX-Subrouter-Preferred-Account-ID: " + beginsOn
 }
 
 func claudeLaunchSettingsJSON(configDir string, env map[string]string) ([]byte, error) {

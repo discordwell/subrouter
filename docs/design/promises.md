@@ -102,6 +102,12 @@ By itself the daemon reads the usage page and the saved resets of each account, 
 
 Held by `no-reset-is-used-unasked`, for a machine whose setting says no, or says nothing. The look at each request to Anthropic holds the second, in every story and world, and the look at each request for a page the third, except that a new worker doesn't know what the last one still waits for. `a-usage-page-takes-long-or-never-comes` has a page that never comes. The last is held by `what-the-daemon-asks-by-itself`, and by `ops/askcheck` for what the lab does not play: each place in the source that makes a request stands there with its reason.
 
+### Begins where it was named
+
+A chat of `sr claude <name>`, and each of its subagents, begins on that account wherever it lives, for as long as it takes chats, and stays there while it does. Once the account has run out they go on like any chat, and do not come back for having been named. Nothing is refused or waits because the account is full, and whoever starts such a chat is told why it begins elsewhere.
+
+Held by the stories `a-name-is-where-chats-begin`, `a-name-that-takes-no-chats` and `a-name-on-a-box`, whose tapes say who answers and what is told, and by every first turn of a chat whose launch names an account with room. Unlike a [pin](#pin-served-or-refused), it is a wish.
+
 ### Haiku on spent week
 
 Haiku goes on where the week is spent for the big models.

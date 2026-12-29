@@ -29,6 +29,9 @@ func (w *World) passedOver(c *Chat, got *Account, able []string, at time.Time) s
 	if strings.Contains(c.model, "haiku") || c.model == spark || len(got.held(at)) > 0 || got.waiting || len(got.claims) > 0 {
 		return "" // Haiku has a limit of its own, and a saved reset or a week that has not begun may come first
 	}
+	if slices.Contains(c.headers, got.Name) {
+		return "" // its launch names it
+	}
 	for _, name := range able {
 		a := w.account(name)
 		if a == got || w.leftToFable(c, a, at) || a.Codex != got.Codex || a.Plan != got.Plan || a.Meters != got.Meters || a.waiting || a.Keeps > 0 || got.Keeps > 0 || a.machine != got.machine && (c.from == nil || a.machine != c.from.id) {
@@ -51,6 +54,19 @@ func (w *World) passedOver(c *Chat, got *Account, able []string, at time.Time) s
 		if y, x := its[len(its)-1], others[len(others)-1]; better {
 			return fmt.Sprintf("though nobody has used %s for an hour, %d%% of its week are left, and they are lost in %v. %s has %d%% left for %v", name, 100-y.week, y.weekRolls.Sub(at).Round(time.Hour), got.Name, 100-x.week, x.weekRolls.Sub(at).Round(time.Hour))
 		}
+	}
+	return ""
+}
+
+// begunElsewhere speaks of a chat that began on another account than its launch names, though that one could answer it, nobody else
+// worked there, and it had plenty left. w.mu is held.
+func (w *World) begunElsewhere(c *Chat, got *Account, able []string) string {
+	i := slices.Index(c.headers, "X-Subrouter-Preferred-Account-ID")
+	if i < 0 || c.was != "" || c.headers[i+1] == got.Name || !slices.Contains(able, c.headers[i+1]) {
+		return ""
+	}
+	if named := w.account(c.headers[i+1]); !named.PinnedOnly && named.Keeps == 0 && named.running == 0 && named.Week <= 80 && named.Five <= 50 {
+		return fmt.Sprintf("though its launch names %s, which has %.0f%% of its week left and no other chat", named.Name, 100-named.Week)
 	}
 	return ""
 }

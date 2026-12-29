@@ -665,6 +665,31 @@ var boxes = []Scenario{
 			c.turn()
 		}
 	}},
+	{"a-name-on-a-box", virtual, func(s *Stage) {
+		mac, box := s.macAndBox([]*Account{liked("harbor")}, []*Account{disliked("meadow"), {Name: "lantern", Week: 50, WeekRolls: hours(80)}})
+		mac.says("status") // the laptop reads the page of its box, as it does every few minutes
+		chat := mac.starts("claude", "meadow")
+		first := chat("s1")
+		first.turn()
+		chat("s2").turn()
+		chat("s1", "X-Claude-Code-Agent-Id", "agent-1").turn()
+		s.set("meadow", func(a *Account) { a.Week = 100 })
+		s.say("the week of meadow is used up")
+		first.turn()
+		s.set("meadow", func(a *Account) { a.Week, a.WeekRolls = 0, hours(168) })
+		box.settle()
+		time.Sleep(6 * time.Minute)
+		s.say("meadow has a new week")
+		first.turn()
+		time.Sleep(2 * time.Hour)
+		s.say("and two hours later")
+		first.turn()
+		chat("s3").turn()
+		s.lab.off(box, time.Hour)
+		time.Sleep(3 * time.Minute)
+		s.say("the box is silent for an hour")
+		mac.starts("claude", "run", "meadow")("s4").turn()
+	}},
 	{"esc-on-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1"), liked("b2")})
 		c := mac.chat("s1", opus)
