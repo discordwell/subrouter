@@ -130,7 +130,7 @@ The reasons are `eligible`, `exhausted`, `holdout`, `at_cap`, `short_floor`, `be
 | Claude | `5h` | The short window. Since about 2026-10-31 Anthropic sends none for Claude Max accounts. A Claude account with no `5h` reading is not floored on it (§62). |
 | Claude | `7d` | The week. This is the budget that runs out. |
 | Claude | `oauth-apps-weekly` (header `7d_oi`) | The Fable meter, read from the usage answer's `limits[]` Fable row, else from `seven_day_oauth_apps` (§64). It is independent of `7d`, and it can read over 100%. |
-| Claude | `opus-weekly`, `sonnet-weekly` | Present only when Anthropic reports them. Opus and Sonnet spend `5h` and `7d` (§24). |
+| Claude | `<family>-weekly`, such as `opus-weekly` | The weekly limit of one other family, present only while Anthropic's page shows one. Opus and Sonnet have none and spend `5h` and `7d` (§24). |
 | Codex | `primary`, `<model>/primary` | The week. Codex has no short window. |
 | Codex | `reached` | The limit is reached. |
 | Codex | `spend`, `spend/reached` | A usage-based seat's monthly spend cap (§42). |
