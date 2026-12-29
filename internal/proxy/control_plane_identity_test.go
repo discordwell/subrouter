@@ -330,6 +330,47 @@ func TestClaudeControlPlaneRefreshVerdictDoesNotRotateTheIdentity(t *testing.T) 
 	}
 }
 
+// 2026-12-20: Anthropic refused to renew the identity's login. Health went on
+// calling it pinned, and without a pin each call went to the dead login again and
+// got a 503, though another account works.
+func TestClaudeControlPlaneLeavesALoginThatCannotBeRenewed(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		upstream, upstreamURL := newIdentityUpstream(t)
+		claudeStore := agentclaude.Store{Dir: t.TempDir()}
+		var pool []accounts.Account
+		for name, lasts := range map[string]time.Duration{"alpha": -time.Hour, "mid": time.Hour} {
+			if err := claudeStore.ImportProfileCredential(name, agentclaude.CredentialInfo{
+				AccessToken: "tok-" + name, RefreshToken: "refresh-" + name, ExpiresAt: time.Now().Add(lasts).UnixMilli()}); err != nil {
+				t.Fatal(err)
+			}
+			pool = append(pool, accounts.Account{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + name})
+		}
+		server := identityServer(t, upstreamURL, "", pinned)
+		if pinned {
+			server.IdentityAccountID = "alpha"
+		}
+		server.Accounts = nil
+		server.AccountRef = &AccountRef{accounts: pool, store: accounts.CodexStore{Dir: t.TempDir()}, claudeStore: claudeStore, client: &http.Client{
+			Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)), Request: r}, nil
+			})}}
+		subrouter := httptest.NewServer(server.Handler())
+		defer subrouter.Close()
+
+		wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityRefreshFailed) // this call finds it out
+		if pinned {
+			if identity, _ := healthIdentity(t, subrouter.URL); identity.ID != "" || identity.State != identityDead {
+				t.Errorf("health = %+v of a pin that cannot be renewed, want dead", identity)
+			}
+			continue
+		}
+		reply := policyLimits(t, subrouter.URL)
+		if calls := upstream.seen(); reply.status != http.StatusOK || len(calls) != 1 || !strings.HasSuffix(calls[0], " tok-mid") {
+			t.Errorf("the next call got %+v and Anthropic saw %v, want mid's answer", reply, calls)
+		}
+	}
+}
+
 // A control-plane answer is not inference evidence. A 401 the endpoint gives
 // the identity, a 403 scope refusal and a rejected 429 each reach the client
 // and set no scheduler mark; the same 401 on inference does.

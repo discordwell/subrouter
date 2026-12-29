@@ -81,10 +81,11 @@ func (s Server) identityAccount(available []accounts.Account) (accounts.Account,
 //     current credential is recorded dead are each a 503 on /api/*, never
 //     another account. Without a socket the deterministic fallback stays, minus
 //     dead credentials, and health and the startup warning say the pin lost.
-//   - A credential recorded dead is never picked: the revoked overlay
+//   - A credential recorded dead is never picked: one that Anthropic refused to
+//     renew (terminalCredFailure), or the revoked overlay
 //     (claude_credential_health.go), set by Anthropic's 401 "has been revoked" or
-//     403 "OAuth authentication is currently not allowed for this organization",
-//     keyed to that credential, so a re-login clears it.
+//     403 "OAuth authentication is currently not allowed for this organization".
+//     Both are keyed to that credential, so a re-login clears them.
 //   - A refresh verdict against the identity never fails over to another account
 //     (refreshSelectedAccount): the call is a 503.
 //   - A control-plane answer is not inference evidence: its 401, 403 or 429 sets
@@ -153,17 +154,19 @@ func (s Server) claudeControlPlaneIdentity(available []accounts.Account) claudeI
 	return claudeIdentity{State: identityNone}
 }
 
-// claudeCredentialDead reads the revoked overlay once and reports whether an
-// account's current credential is recorded dead in it.
+// claudeCredentialDead reports whether an account's current login is over:
+// Anthropic refused its access token, or refused to renew it.
 func (s Server) claudeCredentialDead() func(accounts.Account) bool {
-	costs := s.claudeCostStore()
-	if costs == nil {
-		return func(accounts.Account) bool { return false }
+	var file claudeCostStateFile
+	if costs := s.claudeCostStore(); costs != nil {
+		file = costs.snapshot()
 	}
-	file := costs.snapshot()
 	return func(account accounts.Account) bool {
-		_, dead := claudeRevokedSince(file, account.ID, account.CredentialIdentity())
-		return dead
+		if _, refused := s.AccountRef.terminalCredFailure(account); refused {
+			return true
+		}
+		_, revoked := claudeRevokedSince(file, account.ID, account.CredentialIdentity())
+		return revoked
 	}
 }
 
