@@ -22,6 +22,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -745,26 +746,27 @@ func TestHoldNeverHoldsAPeerForward(t *testing.T) {
 }
 
 // A caller the proxy refuses gets its 401 before a byte of its body is read:
-// the hold buffers only an authorized request.
+// the hold buffers only an authorized request, and saved transcripts (--transcripts)
+// only what the turn itself reads.
 func TestHoldReadsNoBodyBeforeTheCallerIsAuthorized(t *testing.T) {
-	server := Server{
-		LocalProxyToken: holdTestProxyToken,
-		MaxBodyBytes:    1 << 20,
-	}
-	body := &countingReader{Reader: strings.NewReader(strings.Repeat("x", 4096))}
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", body)
-	// A known length, as Claude Code sends: a chunked body is never held, so
-	// without it this test could not fail.
-	req.ContentLength = 4096
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer not-the-token")
-	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", rec.Code)
-	}
-	if body.n.Load() != 0 {
-		t.Fatalf("read %d body bytes before refusing the caller, want 0", body.n.Load())
+	for _, saved := range []*transcript.Recorder{nil, transcript.NewRecorder(t.TempDir())} {
+		server := Server{
+			LocalProxyToken: holdTestProxyToken,
+			MaxBodyBytes:    1 << 20,
+			Transcripts:     saved,
+		}
+		body := &countingReader{Reader: strings.NewReader(strings.Repeat("x", 4096))}
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", body)
+		// A known length, as Claude Code sends: a chunked body is never held, so
+		// without it this test could not fail.
+		req.ContentLength = 4096
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer not-the-token")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if read := body.n.Load(); rec.Code != http.StatusUnauthorized || read != 0 {
+			t.Errorf("with transcripts saved %v: status %d after %d bytes of the body, want 401 after none", saved != nil, rec.Code, read)
+		}
 	}
 }
 
