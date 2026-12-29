@@ -27,11 +27,6 @@ func DefaultCodexAuthPath() string {
 	return filepath.Join(home, ".codex", "auth.json")
 }
 
-func (s CodexStore) SwitchActive(accountID string) error {
-	_, _, err := s.SwitchActiveStored(accountID)
-	return err
-}
-
 // SwitchActiveStored writes the latest stored credential to Codex and returns
 // the exact stored account that was activated. Callers that mirror the active
 // credential to compatible clients must use this returned snapshot rather than
