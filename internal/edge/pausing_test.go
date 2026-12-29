@@ -200,7 +200,7 @@ var pausing = []Scenario{
 		for _, m := range []*Machine{plain, mac, s.lab.rented("rented", one, two)} {
 			s.quietly(func() {
 				c, x, other := m.chat(m.name+"-1", opus, claudeCode...), m.chat(m.name+"-2", gpt, codex...), m.chat(m.name+"-3", opus)
-				for _, long := range []int{0, 40 << 10, longChat, 10, 0} { // short, packed, asked for, only what is new, and short again
+				for _, long := range []int{0, 40 << 10, 1200 << 10, 10, 0} { // short, packed, asked for, only what is new, and short again
 					if long > 0 {
 						c.sees(long)
 						other.sees(long)

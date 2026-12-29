@@ -876,8 +876,8 @@ var logins = []Scenario{
 		c.turn()
 		said, err = mac.tries("claude", "push", "harbor", "box", "--copy")
 		s.say("sr claude push harbor box --copy: %s %v", said, err)
-		time.Sleep(30 * time.Hour)
-		s.say("a day later the laptop goes by %s login, the box by %s", mac.goesBy(harbor), box.goesBy(harbor))
+		time.Sleep(9 * time.Hour) // a usual login has to be renewed by then
+		s.say("nine hours later the laptop goes by %s login, the box by %s", mac.goesBy(harbor), box.goesBy(harbor))
 		s.say("%s", mac.states())
 		s.set("harbor", func(a *Account) { a.Dead = true })
 		s.say("somebody revokes the token")

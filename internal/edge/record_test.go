@@ -711,12 +711,12 @@ var record = []Scenario{
 			time.Sleep(20 * time.Minute)
 			rolled := a.WeekRolls
 			s.set(a.Name, func(a *Account) { a.Next = c.fails })
-			began, asked := "not within three hours", 0
+			began, asked := "not within two hours", 0
 			by := ""
 			s.quietly(func() {
-				for time.Since(rolled) < 3*time.Hour {
+				for time.Since(rolled) < 2*time.Hour {
 					time.Sleep(time.Minute)
-					if s.mu.Lock(); began == "not within three hours" && time.Now().After(rolled.Add(time.Minute)) && !a.waiting {
+					if s.mu.Lock(); began == "not within two hours" && time.Now().After(rolled.Add(time.Minute)) && !a.waiting {
 						began = fmt.Sprintf("%s after the roll", about(time.Since(rolled)))
 					}
 					s.mu.Unlock()
