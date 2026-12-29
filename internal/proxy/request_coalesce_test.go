@@ -36,32 +36,28 @@ func TestFlightKeyCoversEveryRequestDimension(t *testing.T) {
 		// The bearer is deliberately not a dimension while account headers are
 		// present: tokens rotate per session and the account is what decides
 		// which data comes back. It is a dimension only when nothing else
-		// identifies the caller (TestFlightKeyTellsCallersWithoutAnAccountApart).
+		// identifies the caller: the last two rows.
 		"bearer without account headers": func(r *http.Request) {
 			r.Header.Del("chatgpt-account-id")
 			r.Header.Del("chatgpt-user-id")
 			r.Header.Set("Authorization", "Bearer bob-token")
 		},
+		"another bearer without them": func(r *http.Request) {
+			r.Header.Del("chatgpt-account-id")
+			r.Header.Del("chatgpt-user-id")
+			r.Header.Set("Authorization", "Bearer carol-token")
+		},
 	}
 	baseKey := flightKey(base())
+	keys := map[string]string{}
 	for name, mutate := range variants {
 		r := base()
 		mutate(r)
-		if flightKey(r) == baseKey {
+		if keys[name] = flightKey(r); keys[name] == baseKey {
 			t.Errorf("flightKey ignores %s: two different requests share one flight", name)
 		}
 	}
-}
-
-// Without account headers the credential is all that tells two callers apart:
-// they never share an answer.
-func TestFlightKeyTellsCallersWithoutAnAccountApart(t *testing.T) {
-	key := func(bearer string) string {
-		r := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list", nil)
-		r.Header.Set("Authorization", bearer)
-		return flightKey(r)
-	}
-	if key("Bearer a") == key("Bearer b") {
-		t.Fatal("anonymous callers with different credentials share a flight")
+	if keys["bearer without account headers"] == keys["another bearer without them"] {
+		t.Error("anonymous callers with different credentials share a flight")
 	}
 }

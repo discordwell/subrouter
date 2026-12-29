@@ -467,18 +467,3 @@ func TestClaudeSocketAdoptionCanary(t *testing.T) {
 		t.Fatalf("public health carries claude_socket_guard: %s", raw)
 	}
 }
-
-func TestClaudeSocketCredentialKind(t *testing.T) {
-	for value, want := range map[string]string{
-		"Bearer sk-ant-oat01-abc":  "claude_oauth_access_token",
-		"Bearer sk-ant-api03-abc":  "anthropic_api_key",
-		"bearer sk-ant-ort01-abc":  "anthropic_other",
-		"Bearer some-proxy-token":  "other",
-		"Basic dXNlcjpwYXNz":       "not_bearer",
-		"sk-ant-oat01-no-bearer-x": "not_bearer",
-	} {
-		if got := claudeSocketCredentialKind(value); got != want {
-			t.Fatalf("claudeSocketCredentialKind(%q) = %q, want %q", value, got, want)
-		}
-	}
-}

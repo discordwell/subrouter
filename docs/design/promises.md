@@ -22,7 +22,7 @@ Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-
 
 ### Served while anyone can
 
-A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box.
+A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box, or that its own Claude account refuses for a moment: its cache is there, and Claude Code tries again by itself.
 
 Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, by the stories `new-chats-begin-...` for a line that is slow or gone for a moment, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
 

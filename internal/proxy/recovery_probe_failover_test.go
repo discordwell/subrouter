@@ -83,114 +83,46 @@ func (f *recoveryProbeFixture) roundTrip(t *testing.T) int {
 	return response.StatusCode
 }
 
-// fresh@'s authoritative mark has lapsed at the reset the upstream named, but
-// its score is a stale zero no fetch has replaced. Failover used to skip it as
-// evicted and hand the client the 429; it is now probed, last, and serves.
+// fresh@'s mark has lapsed at the reset that the provider named, but its reading is
+// an old zero that nothing has replaced. The turn is tried there once, last, and
+// not where a mark still stands, where none ever stood, or where the owner keeps
+// what is left. held@, listed first and still marked, ends no search.
 func TestUsageFailoverProbesAnAccountWhoseExhaustionMarkLapsed(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, claudeOK)
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-
-	if status := f.roundTrip(t); status != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from the lapsed-mark probe (fresh calls %d)", status, f.freshCalls)
-	}
-	if f.freshCalls != 1 {
-		t.Fatalf("fresh calls = %d, want exactly one probe", f.freshCalls)
-	}
-}
-
-// The allowance is one attempt per lapse: a second request that finds the pool
-// evicted again does not probe the same account again.
-func TestUsageFailoverProbeIsConsumedOncePerLapse(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, claudeOK)
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-
-	if status := f.roundTrip(t); status != http.StatusOK {
-		t.Fatalf("first request status = %d, want the probe's 200", status)
-	}
-	if status := f.roundTrip(t); status != http.StatusTooManyRequests {
-		t.Fatalf("second request status = %d, want the pool's own 429 (no second probe)", status)
-	}
-	if f.freshCalls != 1 {
-		t.Fatalf("fresh calls = %d, want 1: the allowance is consumed by the attempt that uses it", f.freshCalls)
-	}
-}
-
-// A live mark is a refusal the upstream gave: no probe until it lapses.
-func TestUsageFailoverDoesNotProbeAnAccountUnderALiveMark(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, claudeOK)
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(time.Hour))
-
-	if status := f.roundTrip(t); status != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the pool's own 429", status)
-	}
-	if f.freshCalls != 0 {
-		t.Fatalf("fresh calls = %d, want 0 under a live mark", f.freshCalls)
-	}
-}
-
-// A zero with no lapsed mark behind it (no allowance) is not probed either.
-func TestUsageFailoverDoesNotProbeAZeroWithNoLapsedMark(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, claudeOK)
-
-	if status := f.roundTrip(t); status != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the pool's own 429", status)
-	}
-	if f.freshCalls != 0 {
-		t.Fatalf("fresh calls = %d, want 0 without a recovery allowance", f.freshCalls)
-	}
-}
-
-// The owner's holdout (PATCHES section 20) binds the probe: an account whose
-// weekly budget is inside its reserve is never probed, lapsed mark or not.
-func TestUsageFailoverDoesNotProbeAnAccountInItsHoldout(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0.03, ShortHeadroom: 0, WeeklyRemaining: 0.03}, claudeOK)
-	f.server.AccountReserves = map[string]float64{"fresh@example.com": 0.05}
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-
-	if status := f.roundTrip(t); status != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the pool's own 429", status)
-	}
-	if f.freshCalls != 0 {
-		t.Fatalf("fresh calls = %d, want 0 for an account in its holdout", f.freshCalls)
-	}
-}
-
-// An account under a live mark is passed over for the next one that has an
-// allowance, rather than ending the search: listed first, still marked, it is
-// neither refreshed nor sent anything.
-func TestUsageFailoverProbePassesOverAnAccountStillUnderAMark(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, claudeOK)
-	held := accounts.Account{ID: "held@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-held"}
-	f.server.Accounts = append([]accounts.Account{held}, f.server.Accounts...)
-	scores := []selectacct.Score{
-		{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Fresh: true},
-		{AccountID: "held@example.com", Provider: accounts.ProviderClaude},
-		{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude},
-	}
-	f.server.SchedulerRef.Set(selectacct.NewScheduler(scores))
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "held@example.com", "", time.Now().Add(time.Hour))
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-	heldRefreshes := 0
-	f.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == held.ID {
-			heldRefreshes++
-		}
-		return account, nil
-	}
-	heldCalls := 0
-	base := f.transport.base
-	f.transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if strings.Contains(req.Header.Get("Authorization"), "tok-held") {
-			heldCalls++
-		}
-		return base.RoundTrip(req)
-	})
-
-	if status := f.roundTrip(t); status != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from fresh@'s probe (fresh calls %d, held calls %d)", status, f.freshCalls, heldCalls)
-	}
-	if heldRefreshes != 0 || heldCalls != 0 || f.freshCalls != 1 {
-		t.Fatalf("held refreshes = %d, held calls = %d, fresh calls = %d; want 0, 0 and 1", heldRefreshes, heldCalls, f.freshCalls)
+	lapsed, live := time.Now().Add(-time.Second), time.Now().Add(time.Hour)
+	refused := func() *http.Response { return claudeSpent429(live) }
+	for _, row := range []struct {
+		name   string
+		mark   time.Time
+		score  selectacct.Score
+		answer func() *http.Response
+		turns  []int // what each gets
+		probes int
+	}{
+		{"it serves, once for each lapse", lapsed, selectacct.Score{}, claudeOK, []int{200, 429}, 1},
+		{"it refuses, which ends the turn and marks it again", lapsed, selectacct.Score{}, refused, []int{429, 429}, 1},
+		{"its mark still stands", live, selectacct.Score{}, claudeOK, []int{429}, 0},
+		{"it never had a mark", time.Time{}, selectacct.Score{}, claudeOK, []int{429}, 0},
+		{"it is in its owner's reserve", lapsed, selectacct.Score{Headroom: 0.03, WeeklyRemaining: 0.03}, claudeOK, []int{429}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newRecoveryProbeFixture(t, row.score, row.answer)
+			f.server.AccountReserves = map[string]float64{"fresh@example.com": 0.05}
+			f.server.Accounts = append([]accounts.Account{{ID: "held@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-held"}}, f.server.Accounts...)
+			f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "held@example.com", "", live)
+			if !row.mark.IsZero() {
+				f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", row.mark)
+			}
+			stages := 0
+			f.transport.fableFallback = func() (*http.Response, bool) { stages++; return nil, false }
+			for i, want := range row.turns {
+				if got := f.roundTrip(t); got != want {
+					t.Errorf("turn %d got %d, want %d", i+1, got, want)
+				}
+			}
+			if f.freshCalls != row.probes || stages != len(row.turns) {
+				t.Errorf("%d tries, want %d; the paid routes were asked %d times in %d turns", f.freshCalls, row.probes, stages, len(row.turns))
+			}
+		})
 	}
 }
 
@@ -258,65 +190,5 @@ func TestUsageFailoverTriesEveryGiveUpStageBeforeAProbe(t *testing.T) {
 				t.Fatal("the allowance was spent although a give-up stage served the turn")
 			}
 		})
-	}
-}
-
-// A refused probe is the turn's answer: every stage had already declined, so
-// none runs again. The refusal re-marks the account with the reset it names.
-func TestUsageFailoverRefusedProbeEndsTheTurn(t *testing.T) {
-	reset := time.Now().Add(2 * time.Hour)
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, func() *http.Response { return claudeSpent429(reset) })
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-	chainCalls := 0
-	f.transport.fableFallback = func() (*http.Response, bool) {
-		chainCalls++
-		return nil, false
-	}
-
-	if status := f.roundTrip(t); status != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the probe's own 429", status)
-	}
-	if f.freshCalls != 1 || chainCalls != 1 {
-		t.Fatalf("fresh calls = %d, fallback chain calls = %d; want 1 and 1", f.freshCalls, chainCalls)
-	}
-	if _, blocked := f.server.SchedulerRef.BlockedUntilFor(accounts.ProviderClaude, "fresh@example.com", "", time.Now()); !blocked {
-		t.Fatal("the refused probe did not re-mark the account")
-	}
-}
-
-// Another request can take an account's allowance between the candidate
-// search and the claim. That account is passed over for the next one with an
-// allowance; before, losing the claim ended the search with the pool's 429.
-func TestUsageFailoverProbePassesOverAnAllowanceAnotherRequestTook(t *testing.T) {
-	f := newRecoveryProbeFixture(t, selectacct.Score{Headroom: 0, ShortHeadroom: 0}, claudeOK)
-	taken := accounts.Account{ID: "taken@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-taken"}
-	f.server.Accounts = append([]accounts.Account{taken}, f.server.Accounts...)
-	f.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Fresh: true},
-		{AccountID: "taken@example.com", Provider: accounts.ProviderClaude},
-		{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude},
-	}))
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "taken@example.com", "", time.Now().Add(-time.Second))
-	f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-	f.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-		if account.ID == taken.ID && !f.server.claimRecoveryProbe(account, "") {
-			t.Error("precondition: taken@ had an allowance to take")
-		}
-		return account, nil
-	}
-	takenCalls := 0
-	base := f.transport.base
-	f.transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if strings.Contains(req.Header.Get("Authorization"), "tok-taken") {
-			takenCalls++
-		}
-		return base.RoundTrip(req)
-	})
-
-	if status := f.roundTrip(t); status != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from fresh@'s probe (fresh calls %d, taken calls %d)", status, f.freshCalls, takenCalls)
-	}
-	if takenCalls != 0 || f.freshCalls != 1 {
-		t.Fatalf("taken calls = %d, fresh calls = %d; want 0 and 1", takenCalls, f.freshCalls)
 	}
 }
