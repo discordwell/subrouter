@@ -26,6 +26,7 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 ### When something goes wrong
 
 - A short "too many requests" is waited out, on Codex's WebSocket too, and the chat keeps its account and its cache.
+- You can say how long a chat waits while a provider has no room: `sr claude --retry-max-wait 20m`, `sr codex --retry-max-wait 10m`, or `overload_wait` and `capacity_wait` in the settings.
 - An answer that breaks off looks broken, also from Azure, Bedrock and a paid key.
 - A login that the provider refuses is not tried again and again. `sr status` says how to sign in, for Kimi and Grok too.
 
@@ -35,12 +36,13 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 - A reset that would end unused is used in its last hour, where the provider allows it.
 - No reset is used twice for one need, also when an answer got lost.
 - `sr reset` lists all of them and uses none. In 0.2.0 it used one, as `sr reset --best` does now.
-- A service that still has upstream's `--reset-credit-autospend spend` uses them by itself, until `config.json` has `claim_resets`.
+- A service that still has upstream's `--reset-credit-autospend spend` uses Codex's by itself, until `config.json` has `claim_resets`. That setting is about Claude's too.
+- A Codex week that has not begun is not begun by itself any more, as 0.2.0 did unless you had turned it off. `sr config set start_codex_weeks true` has the daemon do it.
 
 ### Several machines
 
 - A chat goes from your machine straight to the one that has its account. Of a long one only the new part crosses.
-- When a machine is silent, its chats wait for it as long as their cache lives. Then they go on elsewhere. A new chat goes elsewhere within seconds.
+- When a machine is silent, its chats wait for it as long as their cache lives. Then they go on elsewhere. A new chat with every other machine away begins after 2 to 12 seconds.
 - Before a chat is placed, every machine is asked at that moment what it would give it.
 - `sr box` adds, lists and removes another machine. `sr server` and `sr remote` do the same.
 - `subrouter relay` serves a machine that has no accounts.
@@ -50,7 +52,7 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 
 - `sr update` brings another build and cuts no answer. A build that does not serve its clients in its first ten minutes is taken back by itself, and `sr update previous` goes back by hand.
 - `sr update --everywhere` does that on all your machines, one after the other, and stops where one fails. It asks before it leaves out one that cannot be reached.
-- After an update or a restart the daemon goes on from what it knew, and asks the providers nothing anew.
+- After an update or a restart the daemon goes on from what it knew, so it asks the providers less.
 
 ### Commands and figures
 
@@ -67,11 +69,13 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 - On a Mac, too, a login is a private file. A silent Keychain holds up nothing.
 - A login that is about to end is announced some days before.
 - A login that is being moved to another machine ends in one place, even if the move breaks off.
+- `sr team use` that failed halfway signed the machine out of its team. It does not any more.
+- `host_id` gives a server's Codex logins to it alone, so a copy of its folder ends none of them.
 
 ### Other providers
 
 - Beside a plan nothing costs money until you say so: `sr config set pay_when_plans_are_spent on`. That holds for API keys of Claude and OpenAI, Azure and Bedrock, also where they were set up before. A chat that is there goes back to a plan as soon as one has room.
-- A Codex account with credits of its own goes on with them after its limit, once no plan has room.
+- A Codex account with credits of its own goes on with them after its limit, once no plan has room. A Claude account goes on with its extra usage only after `sr config set pay_when_plans_are_spent extra_usage`.
 - A key that has no money left hands the chat to the next key, at every provider. A key on one machine serves the chats of the others.
 - Z.AI is reached at its real address. Kimi and Grok stay signed in through a slow renewal.
 - [What has been shown for each](docs/providers.md), and how.
@@ -81,6 +85,8 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 - From the first tenant on, a server trusts nobody for the place that they come from. A tenant gets nothing of the operator's: no account, no key, no saved reset.
 - A request that comes through a web server or a tunnel needs a token on every server. [What to do before you update](docs/production.md#a-web-server-or-a-tunnel-in-front)
 - A token can be for adding and removing accounts alone (`--role import`).
+- Whoever has a tenant's key works on that server with `sr server use`, and needs no daemon.
+- `/_subrouter/metrics` for Prometheus.
 - A saved chat is deleted here only once every cloud that is set has all of it.
 
 ### Gone
