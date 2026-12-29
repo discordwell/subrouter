@@ -297,7 +297,7 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 	}{
 		"the last release":            {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`},
 		"another port":                {args: "--addr 127.0.0.1:4444", file: `{"listen":"127.0.0.1:4444"}`},
-		"an address for others":       {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"127.0.0.1:4444"}`, names: "0.0.0.0:4444 SUBROUTER_ADMIN_TOKEN subrouter\\ token\\ mint"},
+		"an address for others":       {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"127.0.0.1:4444"}`, names: `SUBROUTER_ADMIN_TOKEN subrouter\ token\ mint sr\ config\ set\ listen\ 0.0.0.0:4444"`},
 		"a public address":            {args: "--public-addr 0.0.0.0:31416", file: `{}`, names: "0.0.0.0:31416 public_listen"},
 		"tokens as flags":             {args: "--admin-token s3cret --account-import-token s3cret", file: `{}`, names: "--admin-token --account-import-token"},
 		"a shared token for turns":    {env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"token":"s3cret"}`},
