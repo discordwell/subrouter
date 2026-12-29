@@ -812,8 +812,8 @@ func (w *worker) besideTheFile(file config.Settings) (problems []string) {
 	if w.publicHanded && w.opened.public != file.PublicListen {
 		problems = append(problems, "public_listen does not say "+w.opened.public+", and that address is served all the same, since the service opens it (--public-addr). Take it out there to close it")
 	}
-	if raw := strings.TrimSpace(os.Getenv("SUBROUTER_AUTO_RESET")); raw != "" && (raw == "1") != w.claimsResets(file) {
-		problems = append(problems, fmt.Sprintf("claim_resets counts, which is %t: SUBROUTER_AUTO_RESET says something else, and nobody reads it any more", w.claimsResets(file)))
+	if raw := strings.TrimSpace(os.Getenv("SUBROUTER_AUTO_RESET")); raw != "" && (raw == "1") != (w.claimsResets(file) == proxy.AutoResetReal) {
+		problems = append(problems, fmt.Sprintf("claim_resets counts, which is %t: SUBROUTER_AUTO_RESET says something else, and nobody reads it any more", file.ClaimResets != nil && *file.ClaimResets))
 	}
 	return problems
 }

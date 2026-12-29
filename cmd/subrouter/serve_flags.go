@@ -135,7 +135,7 @@ func (w *worker) parser() *flag.FlagSet {
 	w.cloudConfigPath = flags.String("cloud-config", "", "cmux.com team credential config; defaults to ~/.config/subrouter/cloud.json")
 	w.cloudBaseURL = flags.String("cloud-base-url", "", "override the cmux.com API origin loaded from the cloud config")
 	w.cloudCredentialSource = flags.String("cloud-credential-source", "", "override the credential source loaded from the cloud config: team, local, or legacy")
-	w.autospend = flags.String("reset-credit-autospend", "off", "upstream's name for claim_resets in config.json: spend uses saved resets by itself; warn and off do not")
+	w.autospend = flags.String("reset-credit-autospend", "off", "upstream's option: spend uses Codex's saved resets by itself while config.json does not say claim_resets, which is about Claude's too; warn and off do not")
 	return flags
 }
 

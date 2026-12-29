@@ -91,7 +91,7 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	}
 
 	daemonSays(t, proxy.SettingsReport{Settings: in, ClaimsByFlag: true}, true, nil)
-	if said = m.mustRun("", "config"); !strings.Contains(strings.Join(strings.Fields(said), " "), "claim_resets true --reset-credit-autospend") {
+	if said = m.mustRun("", "config"); !strings.Contains(strings.Join(strings.Fields(said), " "), "claim_resets Codex's alone --reset-credit-autospend") {
 		t.Errorf("sr config where the service's flag has saved resets used:\n%s", said)
 	}
 

@@ -860,7 +860,7 @@ func heldCodexCredits(ids ...string) []accounts.RateLimitResetCredit {
 // opened the usage page yet. It knows the Codex resets from those readings all the same,
 // and uses one at the limit.
 func TestACodexResetIsKnownBeforeAnybodyLooks(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal)
+	setAutoResetForTest(t, AutoResetCodex) // which has Codex's used as claim_resets does
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit")}})
 	ref := f.server.AccountRef
 	ref.InvalidateUsageStatusCache()

@@ -826,7 +826,7 @@ func (s Server) loadAutoResetLatch(key string) (autoResetLatch, bool) {
 // forwarded. Nothing of it has reached the client: the retry transport
 // answers only once it is done.
 func (t usageLimitRetryTransport) autoResetWaitsInPlace(req *http.Request) bool {
-	if AutoReset() != AutoResetReal || t.server == nil || t.peerForwarded {
+	if autoResetOf(t.provider) != AutoResetReal || t.server == nil || t.peerForwarded {
 		return false
 	}
 	return t.server.AccountRef != nil && t.server.CredentialBroker == nil && !t.server.Lifecycle.Draining() && req.Context().Err() == nil

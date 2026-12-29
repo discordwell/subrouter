@@ -632,7 +632,7 @@ func TestUpstreamsFlagUsesSavedResetsUntilConfigJSONDecides(t *testing.T) {
 	}{
 		{"off", `{}`, proxy.AutoResetShadow, false},
 		{"warn", `{}`, proxy.AutoResetShadow, false},
-		{"spend", `{}`, proxy.AutoResetReal, true},
+		{"spend", `{}`, proxy.AutoResetCodex, true},
 		{"spend", `{"claim_resets":false}`, proxy.AutoResetShadow, false},
 		{"spend", `{"claim_resets":true}`, proxy.AutoResetReal, false},
 	} {
