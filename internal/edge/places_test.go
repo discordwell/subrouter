@@ -84,7 +84,7 @@ var places = []Scenario{
 		}{
 			{"the box loses more, and sooner", []*Account{disliked("m")}, []*Account{liked("b")}},
 			{"the laptop loses more, and sooner", []*Account{liked("m")}, []*Account{disliked("b")}},
-			{"the box loses a little more: the laptop's own counts double", []*Account{{Name: "m", Week: 40, WeekRolls: hours(60)}}, []*Account{{Name: "b", Week: 30, WeekRolls: hours(50)}}},
+			{"the box loses a little more", []*Account{{Name: "m", Week: 40, WeekRolls: hours(60)}}, []*Account{{Name: "b", Week: 30, WeekRolls: hours(50)}}},
 			{"the box's week rolls a day earlier", []*Account{{Name: "m", Week: 40, WeekRolls: hours(100)}}, []*Account{{Name: "b", Week: 40, WeekRolls: hours(70)}}},
 			{"a reset on the laptop ends tomorrow", []*Account{{Name: "m", Week: 60, WeekRolls: hours(140), Resets: []*Reset{{ID: "week_reset", Ends: hours(20)}}}, {Name: "m2", Week: 50, WeekRolls: hours(100)}}, []*Account{{Name: "b", Week: 40, WeekRolls: hours(80)}}},
 			{"Codex: the box loses a little more", []*Account{{Name: "m", Codex: true, Week: 40, WeekRolls: hours(60)}}, []*Account{{Name: "b", Codex: true, Week: 30, WeekRolls: hours(50)}}},

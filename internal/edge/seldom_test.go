@@ -388,7 +388,7 @@ var seldom = []Scenario{
 		// The owner's status line shows for each chat the account and the machine that it runs on.
 		m1, m2 := liked("m1"), disliked("m2")
 		m1.Five, m1.FiveRolls, m2.Five, m2.FiveRolls = 100, time.Now().Add(5*time.Minute), 100, time.Now().Add(5*time.Minute)
-		mac, box := s.macAndBox([]*Account{m1, m2}, []*Account{{Name: "b1", Week: 40, WeekRolls: hours(100)}})
+		mac, box := s.macAndBox([]*Account{m1, m2}, []*Account{{Name: "b1", Week: 5, WeekRolls: hours(165)}})
 		here, there := mac.chat("s1", opus), mac.chat("s2", opus)
 		there.turn()
 		time.Sleep(10 * time.Minute)

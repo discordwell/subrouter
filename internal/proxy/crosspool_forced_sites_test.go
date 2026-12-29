@@ -192,11 +192,11 @@ func TestADeadCredentialIsRankedAcrossEveryPool(t *testing.T) {
 	peer := newVerdictPeer(t, accounts.ProviderClaude,
 		verdictPeerAccount{Score: crossPoolClaudeScore("p", 0.9, 70*time.Hour)})
 	laptop := newCrossPoolLaptop(t, []selectacct.Score{
-		crossPoolClaudeScore("a", 0.9, 120*time.Hour),
+		crossPoolClaudeScore("a", 0.9, 60*time.Hour),
 		crossPoolClaudeScore("b", 0.3, 160*time.Hour),
 	}, peer.pool())
 	if status, served := laptop.turn(t, "s1"); status != http.StatusOK || served != "a" {
-		t.Fatalf("calibration: turn 1 status %d served by %q; want a (its own account counts double, so it goes before p)", status, served)
+		t.Fatalf("calibration: turn 1 status %d served by %q; want a (it is lost before p)", status, served)
 	}
 	laptop.server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 		if account.ID == "a" {

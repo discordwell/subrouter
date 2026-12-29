@@ -22,31 +22,6 @@ func (a *Account) lately(now time.Time) []Told {
 	return heard
 }
 
-// chatsOn is how many chats an account has answered within the hour. w.mu is held.
-func (w *World) chatsOn(a *Account, now time.Time) int {
-	names := []string{}
-	for i := len(w.calls) - 1; i >= 0 && now.Sub(w.calls[i].At) < time.Hour; i-- {
-		if s := w.calls[i]; s.Account == a.Name && s.Kind == "begun" && s.Turn != "" {
-			if name := strings.TrimRight(s.Turn, "0123456789"); !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-		}
-	}
-	return len(names)
-}
-
-// takesNow is how many chats nobody would call too many: what an account takes as a rule, and none that has to go there while
-// little is left.
-func (a *Account) takesNow() int {
-	switch {
-	case a.Week > 95 || a.Five > 90:
-		return 0
-	case a.Week > 90 || a.Five > 80:
-		return 1
-	}
-	return takes
-}
-
 // passedOver is an account that a chat should have gone to instead of the one that it was given: nobody has used it for an
 // hour, its week is lost hours sooner, and there is more left of all its limits. The daemon was told all that lately. w.mu is
 // held.
@@ -57,7 +32,7 @@ func (w *World) passedOver(c *Chat, got *Account, able []string, at time.Time) s
 	for _, name := range able {
 		a := w.account(name)
 		if a == got || w.leftToFable(c, a, at) || a.Codex != got.Codex || a.Plan != got.Plan || a.Meters != got.Meters || a.waiting || a.Keeps > 0 || got.Keeps > 0 || a.machine != got.machine && (c.from == nil || a.machine != c.from.id) {
-			continue // the laptop's own account counts more for a chat of the laptop, and never less
+			continue // another machine may not have said in time what it has
 		}
 		if slices.ContainsFunc(w.calls, func(s Call) bool { return s.Account == name && at.Sub(s.At) < time.Hour }) {
 			continue

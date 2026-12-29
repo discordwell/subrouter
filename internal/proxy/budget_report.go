@@ -283,7 +283,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 }
 
 // poolBudgets is every account that a new chat can go to from here, as it was read last, in the
-// router's order, and why a box has none. The accounts here count double for an agent here.
+// router's order for an agent here or elsewhere, and why a box has none.
 func (s Server) poolBudgets(now time.Time, here bool) (entries []BudgetedEntry, unread map[string]string) {
 	entries, unread = append([]BudgetedEntry{}, s.ownBudgets(now)...), map[string]string{}
 	peers := s.peers()
@@ -302,7 +302,7 @@ func (s Server) poolBudgets(now time.Time, here bool) (entries []BudgetedEntry, 
 	}
 	if here {
 		for i := range entries {
-			entries[i].offer = entries[i].offer.SeenHere(entries[i].Pool == poolNameLocal)
+			entries[i].offer = entries[i].offer.SeenHere()
 		}
 	}
 	sortBudgeted(entries, now)

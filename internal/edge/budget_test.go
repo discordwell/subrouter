@@ -44,15 +44,10 @@ var lostFirst = []Scenario{
 			s.say("a1 is spent under eight chats. They go on %s: %d on a2, %d on a3, %d on a4", when, by["a2"], by["a3"], by["a4"])
 		}
 	}},
-	{"the-laptops-own-account-counts-double", virtual, func(s *Stage) {
-		// The box's week is lost ten hours before the laptop's.
-		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 50, WeekRolls: hours(100), Five: 100, FiveRolls: time.Now().Add(20 * time.Minute)}},
-			[]*Account{{Name: "b1", Week: 40, WeekRolls: hours(90)}})
-		first := mac.chat("s1", opus)
-		first.turn()
-		time.Sleep(20 * time.Minute)
-		s.say("the laptop's own account has its five hours back")
-		first.turn()
-		mac.chat("s2", opus).turn()
+	{"the-laptops-own-account-counts-as-any-other", virtual, func(s *Stage) {
+		// The owner on 2026-12-28, asked whether it may stop to count double: "yes, agreed with the double rule".
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 50, WeekRolls: hours(100)}}, []*Account{{Name: "b1", Week: 40, WeekRolls: hours(90)}})
+		s.say("the box's week is lost ten hours before the laptop's")
+		mac.chat("s1", opus).turn()
 	}},
 }

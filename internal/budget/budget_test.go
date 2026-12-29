@@ -68,38 +68,13 @@ func TestASessionGoesWhereBudgetIsLostFirst(t *testing.T) {
 	}
 }
 
-// The owner, 2026-12-22: "The 2x priority is only for local system accounts ...
-// all box accounts are considered the same."
-func TestAnAgentCountsItsOwnMachinesAccountsDouble(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		own, box *Account
-		want     string
-	}{
-		{"less than twice as far off", account("own", 0.5, 100), account("box", 0.5, 60), "own"},
-		{"more than twice as far off", account("own", 0.5, 100), account("box", 0.5, 40), "box"},
-		{"lost on a box within a day", account("own", 0.5, 30), account("box", 0.5, 20), "box"},
-		{"lost in the same hour, and the box has less left", account("own", 0.8, 20), account("box", 0.3, 20), "own"},
-		{"a reset on a box expires first", account("own", 0.5, 100), account("box", 0.5, 150).with(Reset{Expires: in(60)}), "box"},
-		{"both taken, and a chat has 60% as much room here", account("own", 0.06, 90).running(9), account("box", 0.1, 90).running(9), "own"},
-		{"both taken, and a chat has 40% as much room here", account("own", 0.04, 90).running(9), account("box", 0.1, 90).running(9), "box"},
-	} {
-		own, box := c.own.Offer("opus", now), c.box.Offer("opus", now)
-		first := "own"
-		if Compare(own.SeenHere(true), box.SeenHere(false), now) > 0 {
-			first = "box"
-		}
-		if first != c.want {
-			t.Errorf("%s: %s goes first, want %s", c.name, first, c.want)
-		}
-	}
-	// It is about machines: the accounts of one keep their order.
-	for x := 1.0; x < 168; x += 1.7 {
-		for y := 1.0; y < 168; y += 2.3 {
-			a, b := account("a", 0.8, x).Offer("opus", now), account("b", 0.3, y).Offer("opus", now)
-			if alone, here := Compare(a, b, now), Compare(a.SeenHere(true), b.SeenHere(true), now); alone != here {
-				t.Fatalf("weeks that roll in %.1fh and %.1fh compare as %d, and as %d to an agent here", x, y, alone, here)
-			}
+// The owner, 2026-10-15, of the accounts that hold a saved reset: "whether they're
+// remote or on-laptop they're 2x the on-laptop".
+func TestAnAccountWhoseResetExpiresCountsDoubleToAnAgentHere(t *testing.T) {
+	for expires, holderFirst := range map[float64]bool{110: true, 130: false} {
+		holder, other := account("holder", 0.5, 150).with(Reset{Expires: in(expires)}).Offer("opus", now), account("other", 0.5, 60).Offer("opus", now)
+		if Compare(holder.SeenHere(), other.SeenHere(), now) < 0 != holderFirst || Compare(holder, other, now) < 0 {
+			t.Errorf("a reset that expires in %.0fh, against a week that rolls in 60h: it goes first for an agent here %v, want %v", expires, !holderFirst, holderFirst)
 		}
 	}
 }
@@ -479,11 +454,7 @@ func TestAnAccountThatSomebodyPutFirst(t *testing.T) {
 			t.Errorf("%s: %s, want %s", c.name, got.ID, c.want)
 		}
 	}
-	far, own := first(account("wish", 0.9, 160)).Offer("opus", now), account("own", 0.9, 5).Offer("opus", now)
-	if Compare(far.SeenHere(false), own.SeenHere(true), now) >= 0 {
-		t.Error("an account of the agent's own machine goes before it")
-	}
-	if why := far.Why(now); why != "somebody put it first" {
+	if why := first(account("wish", 0.9, 160)).Offer("opus", now).Why(now); why != "somebody put it first" {
 		t.Errorf("why: %q", why)
 	}
 }

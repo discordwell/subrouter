@@ -303,9 +303,7 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 		own := c.server.offerOf(scheduler, out.Account, now).seenFrom(here, true)
 		places[0].RoomElsewhere = places[0].RoomElsewhere || own.room()
 		if compareOffers(own, best.Offer, now) <= 0 {
-			if out.Clause, out.RunnerUp = own.Why(now), best.String(); here {
-				out.Clause += "; this machine's own counts double"
-			}
+			out.Clause, out.RunnerUp = own.Why(now), best.String()
 			return out, len(places), nil
 		}
 		if len(places) == 1 || compareOffers(own, places[1].Offer, now) <= 0 {

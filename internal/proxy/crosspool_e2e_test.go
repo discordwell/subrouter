@@ -700,42 +700,22 @@ func TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal(t *testing.T) {
 	}
 }
 
-// P2 in the owner's arithmetic, against a real box: remaining% x 7 / days to
-// the weekly reset, local doubled. Local 100%/5d = 140, x2 = 280. A box
-// account at 100%/2d = 350 wins; one at 100%/3d = 233 loses; a box burndown
-// account under its cap outranks both (burndown tier first).
-func TestE2ELocalPreferenceIsTwoXAgainstARealBox(t *testing.T) {
+// What is lost first goes first, wherever it is, against a real box.
+func TestE2EARealBoxesAccountThatIsLostFirstGoesFirst(t *testing.T) {
 	now := time.Now()
 	twoDays := e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)
-	threeDays := e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)
 	burndown := e2eUsage(now, 0, 4*time.Hour, 70, 20*time.Hour)
-	for _, tc := range []struct {
-		name  string
-		usage map[string]string
-		want  string
-	}{
-		{"box 100%/2d (350) beats local 100%/5d (280)", map[string]string{"b2d": twoDays}, "b2d"},
-		// CHARACTERIZATION half: origin/main's two-candidate decider made the same call.
-		{"box 100%/3d (233) loses to local (280)", map[string]string{"b3d": threeDays}, "loc5d"},
-		{"box burndown under its cap outranks both", map[string]string{"b2d": twoDays, "bburn": burndown}, "bburn"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			box := newE2EBox(t, tc.usage)
+	for want, usage := range map[string]map[string]string{"b2d": {"b2d": twoDays}, "bburn": {"b2d": twoDays, "bburn": burndown}} {
+		t.Run(want, func(t *testing.T) {
+			box := newE2EBox(t, usage)
 			laptop := newE2ELaptop(t, e2eFiveDays(), box.newPool())
 			e2ePrime(t, laptop.server.RemotePool)
-			if _, ok := tc.usage["bburn"]; ok {
+			if want == "bburn" {
 				box.calibrate(t, map[string]string{"bburn": selectacct.VerdictEligible, "b2d": selectacct.VerdictEligible})
 			}
 			got := laptop.turn(t, "s1")
-			turns := box.seen()
-			if tc.want == "loc5d" {
-				if got.ServedBy != "loc5d" || len(turns) != 0 {
-					t.Fatalf("served by %q, box turns %+v; want local", got.ServedBy, turns)
-				}
-				return
-			}
-			if got.Status != http.StatusOK || got.ServedBy != tc.want || len(turns) != 1 || turns[0].Target != tc.want {
-				t.Fatalf("status %d served by %q, box turns %+v; want %s, targeted", got.Status, got.ServedBy, turns, tc.want)
+			if turns := box.seen(); got.Status != http.StatusOK || got.ServedBy != want || len(turns) != 1 || turns[0].Target != want {
+				t.Fatalf("status %d served by %q, box turns %+v; want %s, targeted", got.Status, got.ServedBy, turns, want)
 			}
 		})
 	}
@@ -754,7 +734,7 @@ func TestE2ETargetRefusalRecomputesToTheNextBestAccount(t *testing.T) {
 		want  string
 	}{
 		{"the next best is another box account", map[string]string{"chip-5": chip5, "b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)}, "b2d"},
-		{"the next best is local", map[string]string{"chip-5": chip5, "b3d": e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)}, "loc5d"},
+		{"the next best is local", map[string]string{"chip-5": chip5, "b6d": e2eUsage(now, 0, 4*time.Hour, 0, 144*time.Hour)}, "loc5d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			box := newE2EBox(t, tc.usage)
@@ -841,7 +821,7 @@ func TestE2EHeldSessionWhoseAccountRunsOutIsRerankedAcrossBothPools(t *testing.T
 		usage map[string]string
 		want  string
 	}{
-		{"local now outranks what is left on the box", map[string]string{"chip-5": chip5, "b3d": e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour)}, "loc5d"},
+		{"local now outranks what is left on the box", map[string]string{"chip-5": chip5, "b6d": e2eUsage(now, 0, 4*time.Hour, 0, 144*time.Hour)}, "loc5d"},
 		{"another box account outranks local", map[string]string{"chip-5": chip5, "b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)}, "b2d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
