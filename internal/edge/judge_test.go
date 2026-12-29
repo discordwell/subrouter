@@ -24,6 +24,7 @@ const (
 	silentBox             = "silent-box"
 	resetOnceNeverLapses  = "reset-once-never-lapses"
 	nothingSpentUnasked   = "nothing-spent-unasked"
+	paidLast              = "paid-last"
 	beginsWhereNamed      = "begins-where-it-was-named"
 	haikuOnSpentWeek      = "haiku-on-spent-week"
 	weekSpentToTheEnd     = "week-spent-to-the-end"
@@ -37,7 +38,6 @@ const (
 	updateWithoutAGap     = "update-without-a-gap"
 	bytesAsSent           = "bytes-as-sent"
 	oneRealTurnFirst      = "one-real-turn-first"
-	paidLast              = "paid-last"
 )
 
 // Broken is a promise that did not hold, and where.
