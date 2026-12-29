@@ -218,6 +218,17 @@ func TestEachTeamHasItsOwnPool(t *testing.T) {
 	if code, got := h.ask("POST", "/t/"+next+"/v1/responses", `{}`, "X-Subrouter-Session", "a-chat"); code != http.StatusOK || got != first {
 		t.Errorf("the next key = %d on %q", code, got)
 	}
+
+	for _, id := range []string{"a-team", "b-team"} { // at Stack two may have one name
+		key := "srt_" + strings.Repeat(id[:1], 32)
+		if _, err := h.registry.EnsureExternal(id, "Acme", key, []tenant.Capability{tenant.CapabilityUse}); err != nil {
+			t.Fatal(err)
+		}
+		writeTenantAPIKeyAccount(t, h.registry, id, "apikey:"+id, "sk-"+id)
+		if code, got := h.ask("POST", "/t/"+key+"/v1/responses", `{}`); code != http.StatusOK || got != "Bearer sk-"+id {
+			t.Errorf("a turn of the team %s = %d on %q", id, code, got)
+		}
+	}
 }
 
 // A key that opens nothing is refused, and its turn does not go to the operator's pool, also where there is no team yet and none any more.
@@ -470,7 +481,7 @@ func TestWhatATeamMaySendOfAKey(t *testing.T) {
 	}
 }
 
-// A team's logins lie in its own folder, those of Kimi too. One may be of the person that runs the daemon: its renewal is the team's, the
+// A team's logins lie in its own folder, those of Kimi and at Alibaba too. One may be of the person that runs the daemon: its renewal is the team's, the
 // login of their own Codex stays, and the one of their own Kimi serves nobody. A team's logins come before its keys from the first chat on.
 func TestATeamsLoginsAreNotThoseOfTheDaemonsUser(t *testing.T) {
 	home := t.TempDir()
@@ -509,6 +520,15 @@ func TestATeamsLoginsAreNotThoseOfTheDaemonsUser(t *testing.T) {
 	}
 	if code, body := h.ask("POST", "/t/"+key+"/_subrouter/account-import", `{"provider":"kimi","kimi":{"label":"work","credential":{"access_token":"a","refresh_token":"r","expires_at":"2100-01-01T00:00:00Z","oauth_device_id":"d"}}}`); code != 200 {
 		t.Fatalf("a login of Kimi = %d %s", code, body)
+	}
+	if code, body := h.ask("POST", "/t/"+key+"/_subrouter/account-import", `{"provider":"qwen-token","codex":{"email":"qwen-token:work","auth":{"auth_mode":"apikey","OPENAI_API_KEY":"sk-sp"}}}`); code != 200 {
+		t.Fatalf("a key of Qwen = %d %s", code, body)
+	}
+	if code, body := h.ask("POST", "/t/"+key+"/_subrouter/qwen-console", `{"account_id":"qwen-token:work","credential":{"access_token":"a"}}`); code != http.StatusNoContent {
+		t.Fatalf("a sign-in at Alibaba = %d %s", code, body)
+	}
+	if there, err := agentqwen.HasConsoleCredentialIn(agentqwen.ConsoleRootForStore(h.codex(team)), "qwen-token:work"); err != nil || !there {
+		t.Errorf("the team's sign-in at Alibaba is not in its folder: %v", err)
 	}
 	if files, err := os.ReadDir(filepath.Join(h.registry.Dir(team), "kimi")); err != nil || len(files) == 0 {
 		t.Errorf("the team's login of Kimi is not in its folder: %v", err)

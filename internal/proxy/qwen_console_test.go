@@ -90,6 +90,7 @@ func TestQwenConsoleCredentialSyncUsesAccountStoreScope(t *testing.T) {
 
 // A console login for an account that is not here, or with escape codes in its name, which would write into every terminal that
 // lists it, is refused and not kept.
+// Nothing else asks this route what the others ask of a name (validTenantAccountText).
 func TestQwenConsoleCredentialSyncRefusesWhatItCannotShow(t *testing.T) {
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	server := Server{AdminToken: "admin-secret", Accounts: []accounts.Account{{

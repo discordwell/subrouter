@@ -329,6 +329,7 @@ func srJSONResponse(req *http.Request, status int, body string) *http.Response {
 	}
 }
 
+// Nothing else holds that sr names a login of Kimi that is torn, and shows the others beside it.
 func TestKimiListPrintsHealthyProfilesAlongsidePartialWarning(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", filepath.Join(root, "home"))
