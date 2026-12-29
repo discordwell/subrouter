@@ -3,12 +3,18 @@
 package testenv
 
 import (
+	"context"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // HomeOverrides names the variables that relocate a store the code otherwise
@@ -34,8 +40,9 @@ var HomeOverrides = []string{"SUBROUTER_STATE_DIR", "SUBROUTER_CLOUD_CONFIG", "C
 // internal/proxy builds an AccountRef on agentclaude.DefaultStore(), so a test
 // that set no HOME listed the live Claude profiles, and its failure message
 // printed their refresh tokens (PATCHES.md §61). A test that wants HOME or an
-// override still sets it with t.Setenv.
+// override still sets it with t.Setenv. It closes the network too (stayHere).
 func IsolateHome() (remove func()) {
+	stayHere(http.DefaultTransport.(*http.Transport))
 	for _, key := range HomeOverrides {
 		_ = os.Unsetenv(key)
 	}
@@ -47,6 +54,21 @@ func IsolateHome() (remove func()) {
 		panic(err)
 	}
 	return func() { _ = os.RemoveAll(home) }
+}
+
+// stayHere has transport, and each copy of it, find nobody at an address outside this
+// machine, nor where the machine's own daemon listens. `sr claude list` in a test asked
+// Anthropic with a made-up login, and on a rented machine, which has a relay at that
+// address, a test read the relay's answer for its own daemon's (2026-12-28).
+func stayHere(transport *http.Transport) {
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(address)
+		if ip := net.ParseIP(host); address == config.DefaultListen || host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return dial(ctx, network, address)
+	}
 }
 
 const (
