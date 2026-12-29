@@ -22,6 +22,9 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 	server := opencodeProviderTestServer(t, accounts.Account{ID: "kimi:main", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey, Token: "key"}, accounts.ProviderKimi, upstream.URL+"/coding/v1")
 	server.Traffic, server.StreamDrops, server.LocalProxyToken = NewTrafficStats(time.Now().Add(-time.Minute)), &StreamDropStats{}, "proxy-token"
 	server.StreamDrops.Observe("proxy", time.Now())
+	server.Bedrock = &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: http.NoBody}, nil
+	})}
 	handler := server.Handler()
 	asks := func(method, path, token string) *httptest.ResponseRecorder {
 		request := loopbackRequest(method, path, "")
@@ -34,6 +37,9 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 		if got := asks(http.MethodGet, "/kimi/models", "proxy-token").Code; got != status {
 			t.Fatalf("calibration: %d, want the provider's %d", got, status)
 		}
+	}
+	if got := asks(http.MethodPost, "/bedrock/model/anthropic.claude/invoke", "proxy-token").Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("calibration: %d, want the 503 of Bedrock", got) // its answers go another way than those of the accounts
 	}
 	upstream.Close()
 	if got := asks(http.MethodGet, "/kimi/models", "proxy-token").Code; got < 500 {
@@ -49,7 +55,7 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 		t.Fatalf("%d %s", page.Code, page.Body)
 	}
 	counts := fmt.Sprintf("%d turns %+v, failed by the provider %d and here %d, streams cut here %d", got.Requests, got.Responses, got.Upstream5xx, got.Proxy5xx, got.Streams.Proxy)
-	if want := "5 turns {Class2xx:1 Class4xx:2 Class5xx:2 Other:0}, failed by the provider 1 and here 1, streams cut here 1"; counts != want {
+	if want := "6 turns {Class2xx:1 Class4xx:2 Class5xx:3 Other:0}, failed by the provider 2 and here 1, streams cut here 1"; counts != want {
 		t.Errorf("the page counts %s, want %s", counts, want)
 	}
 	if got.UptimeSeconds < 59 || got.StartedAt == "" || got.Version == "" {
