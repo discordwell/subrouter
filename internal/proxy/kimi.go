@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"bytes"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -60,26 +58,8 @@ func validateKimiAccountImport(input kimiAccountImport) (string, agentkimi.Crede
 // responses that describe plan/model capability rather than authentication.
 // Keep these exact: an arbitrary Kimi 401 must continue to invalidate the
 // credential that produced it.
-func responseKimiModelCapabilityFailure(response *http.Response) (bool, error) {
-	if response == nil || response.StatusCode != http.StatusUnauthorized || response.Body == nil {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, err
-	}
-	if int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, nil
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return kimiModelCapabilityErrorJSON(prefix), nil
+func responseKimiModelCapabilityFailure(response *http.Response) bool {
+	return response != nil && response.StatusCode == http.StatusUnauthorized && kimiModelCapabilityErrorJSON(peekResponseBodyPrefix(response))
 }
 
 func kimiModelCapabilityErrorJSON(body []byte) bool {
@@ -92,26 +72,11 @@ func kimiModelCapabilityErrorJSON(body []byte) bool {
 	}
 }
 
-func responseKimiUsageLimit(response *http.Response) (limited, exhausted bool, err error) {
-	if response == nil || response.StatusCode != http.StatusForbidden || response.Body == nil {
-		return false, false, nil
+func responseKimiUsageLimit(response *http.Response) (limited, exhausted bool) {
+	if response == nil || response.StatusCode != http.StatusForbidden {
+		return false, false
 	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, false, err
-	}
-	if int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, false, nil
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, false, closeErr
-	}
-	message := normalizedProviderErrorMessage(prefix)
+	message := normalizedProviderErrorMessage(peekResponseBodyPrefix(response))
 	for _, quotaPrefix := range []string{
 		"you've reached your 5-hour usage limit",
 		"you've reached your weekly (7-day) usage limit",
@@ -120,13 +85,13 @@ func responseKimiUsageLimit(response *http.Response) (limited, exhausted bool, e
 		"you've reached your usage limit for this billing cycle",
 	} {
 		if providerMessageStartsWith(message, quotaPrefix) {
-			return true, true, nil
+			return true, true
 		}
 	}
 	if providerMessageStartsWith(message, "you've reached your concurrent request limit") {
-		return true, false, nil
+		return true, false
 	}
-	return false, false, nil
+	return false, false
 }
 
 func providerMessageStartsWith(message, leadingSentence string) bool {

@@ -1182,10 +1182,7 @@ func TestKimiUsageLimitClassificationMatchesOfficialErrors(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			response := &http.Response{StatusCode: test.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(test.body))}
-			limited, exhausted, credentialFailure, err := transport.responseUsageLimited(response)
-			if err != nil {
-				t.Fatal(err)
-			}
+			limited, exhausted, credentialFailure := transport.responseUsageLimited(response)
 			if limited != test.limited || exhausted != test.exhausted || credentialFailure {
 				t.Fatalf("classification = limited:%v exhausted:%v credential:%v", limited, exhausted, credentialFailure)
 			}
@@ -1229,10 +1226,7 @@ func TestKimiModelCapabilityClassificationMatchesOfficialErrors(t *testing.T) {
 				Header:     make(http.Header),
 				Body:       io.NopCloser(strings.NewReader(test.body)),
 			}
-			got, err := responseKimiModelCapabilityFailure(response)
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := responseKimiModelCapabilityFailure(response)
 			if got != test.want {
 				t.Fatalf("model capability failure = %v, want %v", got, test.want)
 			}

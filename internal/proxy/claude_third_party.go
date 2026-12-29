@@ -50,25 +50,10 @@ func claudeThirdPartyExtraUsageStatus(code int) bool {
 }
 
 // responseClaudeThirdPartyExtraUsage reports whether an Anthropic error
-// response is the third-party extra-usage refusal. It reads at most
-// usageLimitInspectMaxBytes and always leaves the body readable for the
-// caller. Successful responses (including streams) are never read.
-func responseClaudeThirdPartyExtraUsage(response *http.Response) (bool, error) {
-	if response == nil || response.Body == nil || !claudeThirdPartyExtraUsageStatus(response.StatusCode) {
-		return false, nil
-	}
-	body := response.Body
-	prefix, err := io.ReadAll(io.LimitReader(body, usageLimitInspectMaxBytes+1))
-	if err != nil || int64(len(prefix)) > usageLimitInspectMaxBytes {
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
-		return false, err
-	}
-	closeErr := body.Close()
-	response.Body = io.NopCloser(bytes.NewReader(prefix))
-	if closeErr != nil {
-		return false, closeErr
-	}
-	return claudeThirdPartyExtraUsageMessage(decodedUpstreamBody(prefix, response.Header)), nil
+// response is the third-party extra-usage refusal. Successful responses
+// (including streams) are never read.
+func responseClaudeThirdPartyExtraUsage(response *http.Response) bool {
+	return response != nil && claudeThirdPartyExtraUsageStatus(response.StatusCode) && claudeThirdPartyExtraUsageMessage(peekResponseBodyPrefix(response))
 }
 
 // claudeAPIKeyRetryCandidate picks an untried Claude API-key account that can

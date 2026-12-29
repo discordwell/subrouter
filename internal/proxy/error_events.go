@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,11 +25,10 @@ import (
 const ErrorEventsPath = "/_subrouter/errors"
 
 const (
-	errorEventMemoryLimit   = 2000
-	errorEventFileMaxBytes  = 32 << 20
-	errorEventQueueSize     = 1024
-	errorEventMessageMax    = 240
-	errorEventBodyPeekBytes = 8 << 10
+	errorEventMemoryLimit  = 2000
+	errorEventFileMaxBytes = 32 << 20
+	errorEventQueueSize    = 1024
+	errorEventMessageMax   = 240
 	// errorSnapshotReuse bounds how often a burst of failures captures a new
 	// pool snapshot. Failures inside this window share one, so a capacity
 	// storm costs one snapshot per provider and pool every few seconds.
@@ -466,11 +464,7 @@ func (s Server) recordUpstreamFailure(req *http.Request, a *upstreamAttempt, acc
 		// An event stream can stall between events; only a finished error
 		// document is safe to read ahead of the layers above.
 		if response.Body != nil && response.Body != http.NoBody && !strings.Contains(event.ContentType, "event-stream") {
-			prefix, readErr := io.ReadAll(io.LimitReader(response.Body, errorEventBodyPeekBytes))
-			response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), response.Body), Closer: response.Body}
-			if readErr == nil {
-				event.ErrorType, event.Message = upstreamErrorSummary(prefix, event.ContentType)
-			}
+			event.ErrorType, event.Message = upstreamErrorSummary(peekResponseBodyPrefix(response), event.ContentType)
 		}
 	}
 	s.ErrorEvents.record(event, func() AccountPoolSnapshot {

@@ -31,10 +31,7 @@ func TestResponseClaudeCreditExhausted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
-			got, err := responseClaudeCreditExhausted(response)
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := responseClaudeCreditExhausted(response)
 			if got != tc.want {
 				t.Fatalf("credit exhausted = %v, want %v", got, tc.want)
 			}

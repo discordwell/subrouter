@@ -278,10 +278,7 @@ func TestKeyedCredentialClassifierDoesNotConfuseQuotaOrModelErrors(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := &http.Response{StatusCode: test.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(test.body))}
-			got, err := responseKeyedCredentialFailure(response)
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := responseKeyedCredentialFailure(response)
 			if got != test.want {
 				t.Fatalf("credential failure = %v, want %v", got, test.want)
 			}
