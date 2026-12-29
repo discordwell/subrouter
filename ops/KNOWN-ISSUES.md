@@ -56,8 +56,6 @@ Current state is 2026-09-28, through PATCHES §45. CI runs the suite on Linux fo
 
 On macOS on that build, 14 tests fail every host run and CI cannot see them. Twelve are the §30 Unix-socket tests (`TestClaudeSocket*`, `TestSrClaudeUnixSocket*`): `t.TempDir()` under `/var/folders/…` exceeds the 104-byte `sun_path`, and a later fix binds them in a short dir. The other two are `TestAGenuinelyDeadCredential{StillMovesItsSessionsOnce,IsPublishedAsAVerdict}` from §28, fixed by §34.6. All 14 pass on Linux. On a tree with both fixes, any of the 14 red is a regression. The owner decided on 2026-09-29 against a macOS CI job and against a required check; the macOS suite runs locally on demand with `bin/sr-local-ci` (§45.1).
 
-`bin/sr-local-ci` leaves out four tests of `sr claude add`, because its sandbox refuses the real `/usr/bin/security` that they find. Linux runs them.
-
 Load-sensitive on macOS at load average 45 to 60: `TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL`. At that load `cmd/subrouter` and `internal/proxy` can exceed `go test`'s default 10-minute timeout, so use `-timeout 40m` (as `bin/sr-local-ci` does; it also re-runs each red alone and files passes as "load/timing reds").
 
 A shell from an ended macOS login session fails 336 test names in `cmd/subrouter`, `internal/agents/claude` and `internal/proxy`, nearly all `user: unknown userid <uid>` from Keychain paths (measured 2026-09-30, with `CGO_ENABLED=0`, a temporary `HOME` and the store variables unset). The shell is the cause; `launchctl managername` exits non-zero there. Run from a new Terminal.app window (a new Superset tab shares the ended session).
@@ -276,7 +274,7 @@ Superset's own guard did not fire. Its daemon probes trustd (`security verify-ce
 
 Remedy: open a new Terminal.app (or other non-Superset) window, since logout quits every app. A new Superset tab, tmux window or screen window is no way out. For tmux start a new server (`tmux -L <name>`; plain `tmux` joins the old one), for screen a new session (`screen`, not `screen -r`). Superset's Settings > Terminal > Terminal daemon > **Restart daemon** closes every Superset terminal and host-service starts a new daemon in the current login. That is a person's call: an agent never signals the daemon pid, which ends every Superset terminal (so `sr` does not print the pid). Quitting and relaunching Superset is not enough (it adopts the same daemon). "Quit Completely" stops host-service and the v1 terminal host, not the v2 pty-daemon (read from source, not run). No setting turns adoption off.
 
-Left open (§47.7): pooled launches (`sr claude`, `sr codex`) are refused in such a shell, not served. On a team (cmux.com) credential source `sr status` still fails there with x509 (refusals point to `sr status --why`). The quickstart script's `--peer` has no session check. The `Aqua` answer in a live GUI terminal was not observed from the shell this was built in.
+Left open (§47.7): pooled launches (`sr claude`, `sr codex`) are refused in such a shell, not served. On a team (cmux.com) credential source `sr status` still fails there with x509 (the refusal names no command for it). The quickstart script's `--peer` has no session check. The `Aqua` answer in a live GUI terminal was not observed from the shell this was built in.
 
 ## Before §50: a Fable session's first turn on the peer runs on Opus, the rest on Fable
 
