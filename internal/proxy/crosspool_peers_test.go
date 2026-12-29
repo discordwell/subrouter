@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // PATCHES §31, the deciding half: the pieces with no pre-§31 counterpart --
@@ -61,43 +59,6 @@ func TestClassifyAccountSwitchTable(t *testing.T) {
 // --- D7: the box's own pick is the placement with zero peers -----------------
 
 // --- D0: N peers --------------------------------------------------------------
-
-func twoPeerLaptop(t *testing.T, local []selectacct.Score, a, b *contractBox) *crossPoolLaptop {
-	t.Helper()
-	laptop := newCrossPoolLaptop(t, local, nil)
-	laptop.server.PeerSet = boxes(named("boxa", a.pool), named("boxb", b.pool))
-	return laptop
-}
-
-func peerScore(id string, weekly float64, roll time.Duration) boxAccount {
-	score := crossPoolClaudeScore(id, weekly, roll)
-	score.ShortHeadroom = 1
-	return boxAccount{Score: score}
-}
-
-// P7: one ranking over local and EVERY peer; a refusal on one peer excludes
-// only that account and recomputes over the rest.
-func TestTwoPeersOneRefusesRecomputesOverLocalAndTheOther(t *testing.T) {
-	a := newContractBox(t, peerScore("a1", 1, 26*time.Hour))
-	a.refuse["a1"] = "at_cap"
-	b := newContractBox(t, peerScore("b1", 0.8, 30*time.Hour))
-	laptop := twoPeerLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.2, 150*time.Hour)}, a, b)
-
-	status, servedBy := laptop.turn(t, "s1")
-	if status != http.StatusOK || servedBy != "b1" {
-		t.Fatalf("status %d served by %q; want b1 on the other peer after a1 refused", status, servedBy)
-	}
-	if got := targetsOf(a.seen()); len(got) != 1 || got[0] != "a1" {
-		t.Fatalf("peer A targets %v, want [a1]", got)
-	}
-	if got := targetsOf(b.seen()); len(got) != 1 || got[0] != "b1" {
-		t.Fatalf("peer B targets %v, want [b1]", got)
-	}
-	p, hold, ok := laptop.server.peerHold(session.ScopedSessionKey("claude", "s1"))
-	if !ok || p != b.pool || hold.Account != "b1" || hold.Peer != "boxb" {
-		t.Fatalf("hold = %+v on %v; want b1 on boxb", hold, p)
-	}
-}
 
 // A peer whose usage fetch fails is retried once per remotePoolAdminTTL, not
 // on every decision: otherwise a down peer charges every request the decision

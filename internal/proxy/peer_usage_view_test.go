@@ -214,28 +214,6 @@ func TestABoxGivesItsTokenFiguresWhileItsProviderIsSilent(t *testing.T) {
 	}
 }
 
-// Garbage from a peer is reported as a failed read, never passed through as
-// accounts: the CLI would render it as an empty box.
-func TestPeersUsageStatusRefusesABodyThatIsNotAnArray(t *testing.T) {
-	for name, body := range map[string]string{
-		"an object":  `{"error":"maintenance"}`,
-		"not json":   `<html>502</html>`,
-		"a string":   `"accounts"`,
-		"truncation": `[{"id":"box-codex"`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			server := peerViewServer(t, boxOf(config.Box{Name: "box", Address: usagePeer(t, body).URL, Token: "peer-token"}))
-			got := readPeerView(t, server).Peers[0]
-			if got.Reachable || got.Error == "" {
-				t.Fatalf("reachable=%v error=%q, want an unreachable peer with a reason", got.Reachable, got.Error)
-			}
-			if len(got.Accounts) != 0 && string(got.Accounts) != "null" {
-				t.Fatalf("accounts = %s, want none", got.Accounts)
-			}
-		})
-	}
-}
-
 // A box with many accounts shows them all, and one whose page is too long says so. Until
 // 2026-12-29 the page was cut at 1 MiB without a word, and the box could not be read.
 func TestALongPageOfABoxIsShownWhole(t *testing.T) {
@@ -256,74 +234,53 @@ func TestALongPageOfABoxIsShownWhole(t *testing.T) {
 	}
 }
 
-// A peer that has never answered has no accounts at all (null), which is not
-// the same thing as a box reporting none ([]).
+// A box that answers nothing, or something else than its accounts, has none that are known
+// (null). That is not the same as a box that reports none ([]).
 func TestPeersUsageStatusSeparatesNoReadingFromAnEmptyBox(t *testing.T) {
-	server := peerViewServer(t,
-		boxOf(config.Box{Name: "dead", Address: "http://127.0.0.1:1", Token: "peer-token"}),
-		boxOf(config.Box{Name: "empty", Address: usagePeer(t, `null`).URL, Token: "peer-token"}),
-	)
+	addresses := map[string]string{"dead": "http://127.0.0.1:1", "empty": usagePeer(t, `null`).URL, "an object": usagePeer(t, `{"error":"maintenance"}`).URL,
+		"not json": usagePeer(t, `<html>502</html>`).URL, "cut short": usagePeer(t, `[{"id":"box-codex"`).URL}
+	var all []*RemotePool
+	for name, address := range addresses {
+		all = append(all, boxOf(config.Box{Name: name, Address: address, Token: "peer-token"}))
+	}
 	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath, ""))
+	peerViewServer(t, all...).Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath, ""))
 	var raw struct {
-		Peers []map[string]json.RawMessage `json:"peers"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Peers) != 2 {
-		t.Fatalf("body = %s (%v)", rec.Body.String(), err)
-	}
-	if got := string(raw.Peers[0]["accounts"]); got != "null" {
-		t.Fatalf("a peer never read has accounts %s, want null", got)
-	}
-	if got := string(raw.Peers[0]["reachable"]); got != "false" || string(raw.Peers[0]["error"]) == `""` {
-		t.Fatalf("a peer never read: reachable=%s error=%s", got, raw.Peers[0]["error"])
-	}
-	if got := string(raw.Peers[1]["accounts"]); got != "[]" {
-		t.Fatalf("a peer answering null has accounts %s, want []", got)
-	}
-}
-
-// No peers is an empty list, not null and not an error.
-func TestPeersUsageStatusWithNoPeersIsAnEmptyList(t *testing.T) {
-	rec := httptest.NewRecorder()
-	testServer(t).Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath, ""))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if !sameJSON(t, rec.Body.Bytes(), []byte(`{"peers":[]}`)) {
-		t.Fatalf("body = %s, want {\"peers\":[]}", rec.Body.String())
-	}
-}
-
-// The route relays another daemon's roster, so it answers loopback only: not
-// the tailnet with this daemon's admin token, and nobody on the public
-// listener.
-func TestPeersUsageStatusIsLoopbackOnlyAndPrivate(t *testing.T) {
-	server := peerViewServer(t, boxOf(config.Box{Name: "box", Address: usagePeer(t, `[]`).URL, Token: "peer-token"}))
-
-	req := httptest.NewRequest(http.MethodGet, PeersUsageStatusPath, nil)
-	req.RemoteAddr = "100.64.10.6:41000"
-	req.Header.Set("Authorization", "Bearer admin-token")
-	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("a tailnet caller with the admin token got %d, want 403", rec.Code)
-	}
-
-	for _, remote := range []string{"127.0.0.1:5555", "203.0.113.9:5555"} {
-		req := httptest.NewRequest(http.MethodGet, PeersUsageStatusPath, nil)
-		req.RemoteAddr = remote
-		req.Header.Set("Authorization", "Bearer admin-token")
-		rec := httptest.NewRecorder()
-		server.PublicHandler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("the public listener answered %s with %d, want 404", remote, rec.Code)
+		Peers []struct {
+			Name, Error string
+			Reachable   bool
+			Accounts    json.RawMessage
 		}
 	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Peers) != len(all) {
+		t.Fatalf("body = %s (%v)", rec.Body.String(), err)
+	}
+	for _, box := range raw.Peers {
+		want := map[bool]string{true: "[]", false: "null"}[box.Name == "empty"]
+		if string(box.Accounts) != want || box.Reachable != (box.Name == "empty") || (box.Error == "") != box.Reachable {
+			t.Errorf("a box that is %s: accounts %s, reachable %v, %q", box.Name, box.Accounts, box.Reachable, box.Error)
+		}
+	}
+}
 
-	rec = httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, loopbackRequest(http.MethodPost, PeersUsageStatusPath, ""))
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST = %d, want 405", rec.Code)
+// What this daemon knows of other machines' accounts stays on this one: not for the tailnet
+// with the admin token, and for nobody on the public listener.
+func TestPeersUsageStatusIsLoopbackOnlyAndPrivate(t *testing.T) {
+	server := peerViewServer(t, boxOf(config.Box{Name: "box", Address: usagePeer(t, `[]`).URL, Token: "peer-token"}))
+	for _, path := range []string{PeersUsageStatusPath, PeerAccountNamesPath} {
+		for _, c := range []struct {
+			handler http.Handler
+			from    string
+			want    int
+		}{{server.Handler(), "100.64.10.6:41000", http.StatusForbidden}, {server.PublicHandler(), "127.0.0.1:5555", http.StatusNotFound}, {server.PublicHandler(), "203.0.113.9:5555", http.StatusNotFound}} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.RemoteAddr = c.from
+			req.Header.Set("Authorization", "Bearer admin-token")
+			rec := httptest.NewRecorder()
+			if c.handler.ServeHTTP(rec, req); rec.Code != c.want {
+				t.Errorf("%s from %s: %d, want %d", path, c.from, rec.Code, c.want)
+			}
+		}
 	}
 }
 

@@ -69,11 +69,3 @@ func TestPeerAccountNamesStartNoPeerRead(t *testing.T) {
 		t.Fatalf("names %+v, want %+v; and %d and %d questions to the peers, want none", got, want, readHits.Load(), unreadHits.Load())
 	}
 }
-
-// The route answers this machine only (PATCHES §32). That the public listener
-// has none of the private routes is TestPublicAdminMountsOnlyTheMarkedRoutes.
-func TestPeerAccountNamesAreLoopbackOnlyAndPrivate(t *testing.T) {
-	if got := roleRequest(peerViewServer(t).Handler(), http.MethodGet, PeerAccountNamesPath, tailnetRemote, bearer("admin-token")).Code; got != http.StatusForbidden {
-		t.Fatalf("a tailnet caller with the admin token got %d, want 403", got)
-	}
-}

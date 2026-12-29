@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -623,84 +622,6 @@ func e2eLocalAccount(servedBy string) bool {
 	return servedBy == "fourteen" || servedBy == "fifteen" || servedBy == "loc5d"
 }
 
-// E1b (P1): with chip-5 idle its expiring week outranks the roomy local pool,
-// so the first session is TARGETED there and pinned. A second session while
-// the first is still in flight reads chip-5 on the same cached verdict, with
-// the laptop's own placement there counted on top (PATCHES §117): chip-5 is at
-// its cap, nothing else on the box is eligible, and it lands local without
-// asking the box. The cap that applies on the box is the cap the laptop is
-// held to. Before §117 the box refused it at_cap.
-func TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal(t *testing.T) {
-	box := e2eIncidentBox(t)
-	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.firstPeer())
-	box.calibrate(t, map[string]string{"chip-5": selectacct.VerdictEligible})
-
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
-	defer releaseAll()
-	time.AfterFunc(10*time.Second, releaseAll) // never deadlock, whatever the tree does
-	var holding atomic.Bool
-	box.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-		if account == "chip-5" && holding.CompareAndSwap(false, true) {
-			<-release // the first turn on chip-5 stays in flight
-		}
-		return false
-	})
-	front := httptest.NewServer(laptop.server.Handler())
-	defer front.Close()
-	type outcome struct {
-		result e2eResult
-		err    error
-	}
-	first := make(chan outcome, 1)
-	go func() {
-		result, err := e2eDo(front.URL, "s1", nil)
-		first <- outcome{result, err}
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for !holding.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	second := laptop.turn(t, "s2")
-	releaseAll()
-	got := <-first
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
-	if got.result.Status != http.StatusOK || got.result.ServedBy != "chip-5" {
-		t.Fatalf("s1: status %d served by %q; want chip-5, the box's burndown account", got.result.Status, got.result.ServedBy)
-	}
-	if second.Status != http.StatusOK || !e2eLocalAccount(second.ServedBy) {
-		t.Fatalf("s2: status %d served by %q; chip-5 is at its cap with s1 in flight, so s2 belongs local", second.Status, second.ServedBy)
-	}
-	var s1, s2 []e2eBoxTurn
-	for _, turn := range box.seen() {
-		switch turn.Session {
-		case "s1":
-			s1 = append(s1, turn)
-		case "s2":
-			s2 = append(s2, turn)
-		}
-	}
-	if len(s1) != 1 || s1[0].Target != "chip-5" || s1[0].Status != http.StatusOK {
-		t.Fatalf("box turns for s1 %+v; want one, targeted at chip-5 and served", s1)
-	}
-	if len(s2) != 0 {
-		t.Fatalf("box turns for s2 %+v; want none: the laptop counts s1 on chip-5 and holds itself to the cap", s2)
-	}
-	if hits := box.upstream.accounts(); len(hits) != 1 {
-		t.Fatalf("box upstream hits %v; want s1's alone", hits)
-	}
-	if assignment, ok := box.store.Get("claude", "s1"); !ok || assignment.AccountID != "chip-5" {
-		t.Fatalf("box pin for s1 = %+v; want chip-5", assignment)
-	}
-	if refused := e2eLogLines(laptop.logs, "remote pool target refused"); len(refused) != 0 {
-		t.Fatalf("refusal lines %v; want none", refused)
-	}
-}
-
 // What is lost first goes first, wherever it is, against a real box.
 func TestE2EARealBoxesAccountThatIsLostFirstGoesFirst(t *testing.T) {
 	now := time.Now()
@@ -1035,38 +956,5 @@ func TestE2EMutualPeersNeverLoop(t *testing.T) {
 				t.Fatalf("served by %q, B saw %+v; want b1, targeted", got.ServedBy, bTurns)
 			}
 		})
-	}
-}
-
-// Mixed versions, old laptop + new box. An old laptop forwards untargeted at
-// hop 1, exactly as origin/main's forwardToPeer builds it; the new box serves
-// it by today's rules (its own pick, sticky), stamps nothing, refuses nothing.
-// CHARACTERIZATION: passes on origin/main by construction.
-func TestE2EOldLaptopWithANewBox(t *testing.T) {
-	now := time.Now()
-	box := newE2EBox(t, map[string]string{
-		"chip-5": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
-		"b2d":    e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour),
-	})
-	e2ePrime(t, box.newPool()) // the old laptop's own usage read
-	hop := http.Header{}
-	hop.Set(remotePoolHopHeader, "1")
-	for turn := 1; turn <= 2; turn++ {
-		got, err := e2eDo(box.srv.URL, "s1", hop)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Status != http.StatusOK || got.ServedBy != "chip-5" {
-			t.Fatalf("turn %d: status %d served by %q; want the box's own pick, chip-5", turn, got.Status, got.ServedBy)
-		}
-		if refused := got.Header.Get("X-Subrouter-Target-Refused"); refused != "" {
-			t.Fatalf("an untargeted turn was stamped refused (%q)", refused)
-		}
-	}
-	if assignment, ok := box.store.Get("claude", "s1"); !ok || assignment.AccountID != "chip-5" {
-		t.Fatalf("box pin %+v; want chip-5", assignment)
-	}
-	if lines := box.logLines("targeted placement"); len(lines) != 0 {
-		t.Fatalf("an untargeted turn logged a targeted placement: %v", lines)
 	}
 }

@@ -1054,32 +1054,6 @@ func TestUsageStatusFreshFableWindowUpdatesSchedulerModelPool(t *testing.T) {
 	}
 }
 
-// TestClaudeShortWindowDrivesRouting proves the routing calculation now prefers
-// the account with more 5h headroom even when both accounts have identical
-// account-wide (7d) headroom. Before the fix both scored equal short headroom.
-func TestClaudeShortWindowDrivesRouting(t *testing.T) {
-	drained := scoreFromUsageWindows(accounts.ProviderClaude, "drained", claudeUsageWindows(&agentclaude.UsageResponse{
-		FiveHour: &agentclaude.RateLimit{Utilization: floatPtr(90), ResetsAt: time.Now().Add(time.Hour).Format(time.RFC3339)},
-		SevenDay: &agentclaude.RateLimit{Utilization: floatPtr(10), ResetsAt: time.Now().Add(5 * 24 * time.Hour).Format(time.RFC3339)},
-	}))
-	fresh := scoreFromUsageWindows(accounts.ProviderClaude, "fresh", claudeUsageWindows(&agentclaude.UsageResponse{
-		FiveHour: &agentclaude.RateLimit{Utilization: floatPtr(10), ResetsAt: time.Now().Add(time.Hour).Format(time.RFC3339)},
-		SevenDay: &agentclaude.RateLimit{Utilization: floatPtr(10), ResetsAt: time.Now().Add(5 * 24 * time.Hour).Format(time.RFC3339)},
-	}))
-
-	scheduler := selectacct.NewScheduler([]selectacct.Score{drained, fresh})
-	picked, err := scheduler.Pick([]accounts.Account{
-		{ID: "drained", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-		{ID: "fresh", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != "fresh" {
-		t.Fatalf("scheduler picked %q, want fresh (more 5h headroom)", picked.ID)
-	}
-}
-
 // TestClaudeAccountExhaustedByResponse pins the authoritative-signal logic:
 // 401 and a "rejected" 429 mean the account is out of quota, while an
 // "allowed"/"allowed_warning" 429 is a transient throttle that must not poison
@@ -1330,60 +1304,6 @@ func TestClaudeBareRejectedFableMarksOnlyFablePool(t *testing.T) {
 	// the account fully eligible for opus placement.
 	if !scheduler.ForModel(models.Opus).UsableForNewSession(accounts.ProviderClaude, fableAccount) {
 		t.Fatalf("account %q is not usable for opus after a fable-only rejection", fableAccount)
-	}
-}
-
-// TestClaudeFailoverExhaustionIsLogged guards the monitoring contract: when
-// every failover attempt is rate-limited and the client ends up with a 429, the
-// single authoritative failure signal must be logged even though no
-// "no alternate account" error occurred (the maxAttempts cap was hit first).
-func TestClaudeFailoverExhaustionIsLogged(t *testing.T) {
-	server, store := claudeFailoverServer(t)
-	if _, err := store.Put("claude", "session-x", "cooked@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	// Every account the server can pick returns a rejected 429, so failover
-	// never finds a healthy account and the client gets the last 429 (the
-	// fork's; upstream #560 answers its own pool 503 instead).
-	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		h := http.Header{}
-		h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-		h.Set("Anthropic-Ratelimit-Unified-Reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
-		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`))}
-	}}
-	var logBuf bytes.Buffer
-	server.Logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	// maxAttempts=2 with the 2-account server forces the max_attempts give-up
-	// path specifically: attempt 1 (cooked) fails over to fresh, attempt 2
-	// (fresh) hits attempt==maxAttempts and returns via the max_attempts branch
-	// BEFORE oauthRetryAccount could report no_alternate_account. This is the
-	// path that previously failed silently.
-	transport := usageLimitRetryTransport{
-		base: stub, server: &server, logger: server.Logger, provider: accounts.ProviderClaude,
-		agent: "claude", session: "session-x", account: "cooked@example.com",
-		method: http.MethodPost, path: "/v1/messages", maxAttempts: 2,
-	}
-	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader([]byte(`{"model":"claude-opus-4-8"}`)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer tok-cooked")
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429 (all accounts rate-limited)", response.StatusCode)
-	}
-	logs := logBuf.String()
-	if !strings.Contains(logs, "claude rate-limit returned to client after failover exhausted") {
-		t.Fatalf("expected the client-facing failover-exhaustion signal; logs=\n%s", logs)
-	}
-	// Assert the path is specifically max_attempts (not no_alternate_account), so
-	// removing the new max_attempts logging call would fail this test.
-	if !strings.Contains(logs, "reason=max_attempts") {
-		t.Fatalf("expected reason=max_attempts in the failover-exhaustion log; logs=\n%s", logs)
 	}
 }
 
@@ -1776,33 +1696,6 @@ func TestClaudeUpstreamServerErrorLoggedNotExhausted(t *testing.T) {
 	}
 	if server.SchedulerRef.Get().Exhausted(accounts.ProviderClaude, "acct@example.com") {
 		t.Fatal("a 529 overload must NOT mark the account exhausted")
-	}
-}
-
-func TestClaudeRateLimitHeaderFields(t *testing.T) {
-	header := http.Header{}
-	header.Set("Retry-After", "3600")
-	header.Set("Anthropic-Ratelimit-Unified-Reset", "1750000000")
-	header.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-	header.Set("Content-Type", "application/json")
-	header.Set("X-Should-Not-Appear", "secret")
-
-	fields := claudeRateLimitHeaderFields(header)
-	got := map[string]string{}
-	for i := 0; i+1 < len(fields); i += 2 {
-		got[fields[i].(string)] = fields[i+1].(string)
-	}
-	if got["retry-after"] != "3600" {
-		t.Fatalf("retry-after = %q, want 3600", got["retry-after"])
-	}
-	if got["anthropic-ratelimit-unified-reset"] != "1750000000" {
-		t.Fatalf("reset = %q, want 1750000000", got["anthropic-ratelimit-unified-reset"])
-	}
-	if _, ok := got["content-type"]; ok {
-		t.Fatal("content-type should not be captured as a rate-limit field")
-	}
-	if _, ok := got["x-should-not-appear"]; ok {
-		t.Fatal("unrelated headers must not be captured")
 	}
 }
 

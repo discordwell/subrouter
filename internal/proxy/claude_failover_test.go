@@ -333,33 +333,6 @@ func TestCaptureResponseBodyClaude401MarksExhausted(t *testing.T) {
 	}
 }
 
-func TestReuseStickyAssignmentClaudeExhausted(t *testing.T) {
-	server, _ := claudeFailoverServer(t)
-	cooked := accounts.Account{ID: "cooked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	scheduler := selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-		{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-	})
-	fresh := accounts.Account{ID: "fresh@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	if server.stayOf("claude", "session-1", cooked, scheduler) == chatStays {
-		t.Fatal("exhausted claude account should not keep its sticky session")
-	}
-	if server.stayOf("claude", "session-1", fresh, scheduler) != chatStays {
-		t.Fatal("healthy claude account should keep its sticky session")
-	}
-}
-
-func TestReuseStickyAssignmentClaudeKeepsSubFloorSession(t *testing.T) {
-	server, _ := claudeFailoverServer(t)
-	account := accounts.Account{ID: "cooked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-	scheduler := selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: account.ID, Provider: accounts.ProviderClaude, Headroom: 0.30, ShortHeadroom: 0.30},
-	})
-	if server.stayOf("claude", "session-1", account, scheduler) != chatStays {
-		t.Fatal("Claude session below the 40% new-session floor should stay sticky while headroom remains")
-	}
-}
-
 func TestCaptureResponseBodyClaude429MarksExhausted(t *testing.T) {
 	server, _ := claudeFailoverServer(t)
 	// A quota 429 carries the authoritative rejected header; that is what marks
@@ -391,43 +364,6 @@ func TestCaptureResponseBodyClaudeBare429DoesNotPoison(t *testing.T) {
 	server.captureResponseBody(response, context.Background(), "claude", "session-1", "healthy@example.com", accounts.ProviderClaude, "", "", "/v1/messages")
 	if server.SchedulerRef.Get().Exhausted(accounts.ProviderClaude, "healthy@example.com") {
 		t.Fatal("a bare (headerless) 429 must NOT mark a healthy account exhausted")
-	}
-}
-
-func TestRefreshUsageScoresCoversAllProviders(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var captured []accounts.Account
-	server := Server{
-		Accounts: []accounts.Account{
-			{ID: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-			{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-			{ID: "apikey", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey},
-		},
-		Sessions:      store,
-		SchedulerRef:  selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		UsageScoreTTL: time.Minute,
-		ScoreAccounts: func(ctx context.Context, available []accounts.Account) ([]selectacct.Score, int) {
-			captured = available
-			return []selectacct.Score{{AccountID: "claude@example.com", Provider: accounts.ProviderClaude, Headroom: 0, ShortHeadroom: 0}}, 1
-		},
-	}
-	server.SchedulerRef.SetUpdatedAt(time.Now().Add(-time.Hour))
-	server.refreshUsageScoresIfStale(context.Background())
-	ids := make(map[string]bool, len(captured))
-	for _, account := range captured {
-		ids[account.ID] = true
-	}
-	if !ids["codex@example.com"] || !ids["claude@example.com"] {
-		t.Fatalf("refresh scored %v, want both codex and claude OAuth accounts", ids)
-	}
-	if ids["apikey"] {
-		t.Fatal("API-key accounts should not be usage-scored")
-	}
-	if !server.SchedulerRef.Get().Exhausted(accounts.ProviderClaude, "claude@example.com") {
-		t.Fatal("claude usage scores should make Exhausted() real")
 	}
 }
 

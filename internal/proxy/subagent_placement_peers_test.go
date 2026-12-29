@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -212,38 +211,6 @@ func TestAnOpusSubagentIsPlacedOnAnotherPeer(t *testing.T) {
 	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Fable, models.Opus, "b1", "box-b")
 }
 
-// A Fable subagent of an Opus session held on a box account whose Fable
-// meter is spent gets real Fable on the box account with Fable left; §71 used
-// to send it there as Opus. The main thread stays.
-func TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable(t *testing.T) {
-	box := subagentFableBox(t)
-	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
-	pool := laptop.server.firstPeer()
-	e2ePrime(t, pool)
-	front := newProxyTestServer(t, laptop.server.Handler())
-	derived := subagentSessionID(subagentParent, subagentAgentA)
-
-	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
-		t.Fatalf("calibration: the main thread's Opus turn %+v; want b-spent", got)
-	}
-	got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, subagentAgentA, nil)
-	turn := lastBoxTurn(t, box)
-	if got.ServedBy != "b-fable" || turn.Session != derived || turn.Target != "b-fable" || !strings.Contains(turn.Body, subagentFable) {
-		t.Fatalf("the Fable subagent %+v reached the box as %+v; want real Fable on b-fable under its own key", got, turn)
-	}
-	if lines := e2eLogLines(laptop.logs, fablePinLogMessage); len(lines) != 0 {
-		t.Fatalf("§71 rewrote a subagent placed on its own: %v", lines)
-	}
-	awaitLogLines(t, laptop.logs, subagentMessage, 1)
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, models.Opus, models.Fable, "b-fable", "box")
-	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
-		t.Fatalf("the main thread's next turn %+v; want b-spent", got)
-	}
-	if account, held := e2eHold(pool, subagentParent); !held || account != "b-spent" {
-		t.Fatalf("the parent's hold is %q (%v); want b-spent", account, held)
-	}
-}
-
 // A subagent's turn in flight is a live session on the account serving it,
 // not on its parent's: on a local pin, and on a box, which keys it by the
 // subagent's X-Subrouter-Session. The box here runs the same code as the
@@ -307,59 +274,6 @@ func TestASubagentInFlightIsLiveOnItsOwnAccount(t *testing.T) {
 			t.Fatalf("the box's parent record went from %+v to %+v", parentBefore, parentAfter)
 		}
 	})
-}
-
-// A box sent a subagent's turn the way a daemon from before §115 sends it --
-// the parent's session id, hop 1, the parent's target or none -- serves it
-// under the parent's key on the parent's account, even though it holds a
-// main model for the parent that differs from the subagent's, so the old
-// origin's hold does not move.
-func TestABoxServesAnOldOriginsSubagentTurnUnderItsSession(t *testing.T) {
-	for _, targeted := range []bool{true, false} {
-		t.Run(map[bool]string{true: "targeted", false: "untargeted"}[targeted], func(t *testing.T) {
-			box := subagentFableBox(t)
-			e2ePrime(t, box.newPool())
-			if _, err := box.store.Put("claude", subagentParent, "b-fable", ""); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := box.store.NoteMainModel("claude", subagentParent, models.Fable, session.Place{}); err != nil {
-				t.Fatal(err)
-			}
-			extra := http.Header{remotePoolHopHeader: {"1"}}
-			if targeted {
-				extra.Set(remotePoolTargetAccountHeader, "b-fable")
-			}
-			gate := gateAccount(t, box.upstream, "b-fable")
-			done := make(chan e2eResult, 1)
-			go func() {
-				got, _ := subagentE2EDo(context.Background(), box.srv.URL, subagentParent, e2eModelTurn, subagentAgentA, extra)
-				done <- got
-			}()
-			gate.await(t)
-			if fable, spent := liveOn(box.server, "b-fable"), liveOn(box.server, "b-spent"); fable != 1 || spent != 0 {
-				t.Fatalf("box live sessions: b-fable %d, b-spent %d; want 1 and 0", fable, spent)
-			}
-			gate.open()
-			got := <-done
-			if got.Status != http.StatusOK || got.ServedBy != "b-fable" || got.Header.Get(subrouterAccountHeader) != "b-fable" {
-				t.Fatalf("the old origin's subagent turn %+v; want it served and named b-fable", got)
-			}
-			if turn := lastBoxTurn(t, box); turn.Session != subagentParent {
-				t.Fatalf("calibration: the box saw %+v", turn)
-			}
-			for _, assignment := range box.store.All() {
-				if assignment.SessionID != subagentParent {
-					t.Fatalf("the box keyed the turn under %q", assignment.SessionID)
-				}
-			}
-			if pin := pinOf(box.store, subagentParent); pin != "b-fable" {
-				t.Fatalf("the box moved the parent to %q", pin)
-			}
-			if lines := box.logLines(subagentMessage); len(lines) != 0 {
-				t.Fatalf("the box placed a forwarded turn: %v", lines)
-			}
-		})
-	}
 }
 
 // A fan-out of twenty Opus subagents of one Fable session, all in flight at

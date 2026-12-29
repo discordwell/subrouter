@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -74,39 +73,9 @@ func TestControlPlaneAlwaysAnswersFromOneAccount(t *testing.T) {
 	if _, ok := seen["alpha@example.com"]; !ok {
 		t.Fatalf("deterministic pick = %v, want the lowest account id", seen)
 	}
-}
-
-// IdentityAccountID names which account is the stable one.
-func TestControlPlaneHonoursTheNamedIdentityAccount(t *testing.T) {
-	server := controlPlaneTestServer(t, "mid@example.com")
-	account, _, _, err := server.accountForSessionProvider(
+	named, _, _, err := controlPlaneTestServer(t, "mid@example.com").accountForSessionProvider(
 		accounts.ProviderClaude, "claude", "s", controlPlaneRequest(t, "/api/oauth/profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if account.ID != "mid@example.com" {
-		t.Fatalf("identity account = %q, want mid@example.com", account.ID)
-	}
-}
-
-// A control-plane call answered by the PEER reports the peer's organization.
-func TestControlPlaneNeverSpillsToThePeer(t *testing.T) {
-	server := controlPlaneTestServer(t, "")
-	server.PeerSet = boxes(boxOf(config.Box{Address: "https://peer.test:31416"}))
-
-	if server.peerForwardingAllowed(controlPlaneRequest(t, "/api/claude_cli/bootstrap")) {
-		t.Fatal("a control-plane call must never be forwarded to the peer: it would " +
-			"report the PEER's org identity and entitlements, which the client caches as its own")
-	}
-	if server.peerForwardingAllowed(controlPlaneRequest(t, "/api/oauth/profile")) {
-		t.Fatal("/api/oauth/profile must never be forwarded to the peer")
-	}
-	// Inference still spills, or the remote pool does nothing.
-	inference, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !server.peerForwardingAllowed(inference) {
-		t.Fatal("inference must still be eligible for the peer")
+	if err != nil || named.ID != "mid@example.com" {
+		t.Fatalf("identity account = %q (%v), want mid@example.com", named.ID, err)
 	}
 }

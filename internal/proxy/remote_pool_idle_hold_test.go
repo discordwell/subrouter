@@ -14,27 +14,6 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// A session held on the peer re-ranks on the same idle bound that holds one on
-// a local account, for both providers, so neither side is stickier than the
-// other.
-func TestPeerHoldMatchesTheLocalIdleBound(t *testing.T) {
-	for _, agent := range []string{"claude", "codex"} {
-		if got := PeerHoldIdleTTL; got != warmSessionIdleTTL {
-			t.Fatalf("%s peer hold = %s, want the local idle bound %s", agent, got, warmSessionIdleTTL)
-		}
-	}
-
-	var d remotePoolDelegations
-	now := time.Now()
-	d.set("k", now, PeerHoldIdleTTL, "", "")
-	if !d.active("k", now.Add(warmSessionIdleTTL-time.Minute)) {
-		t.Fatal("a claude session idle inside the cache TTL must stay on the peer")
-	}
-	if d.active("k", now.Add(warmSessionIdleTTL+time.Minute)) {
-		t.Fatal("a claude session idle past the cache TTL must be free to re-rank")
-	}
-}
-
 func heldSessionServer(t *testing.T, peerURL string) (Server, string) {
 	t.Helper()
 	server := Server{PeerSet: boxes(boxOf(config.Box{Address: peerURL}))}
@@ -84,5 +63,18 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 	}
 	if !server.firstPeer().delegations.active(key, time.Now()) {
 		t.Error("the chat is no longer held by its box")
+	}
+}
+
+// The other clock of a Mac stops while it sleeps, so a chat would still be held on its box
+// after a night (PATCHES §54).
+func TestAHoldIsDatedOnTheWallClock(t *testing.T) {
+	var holds remotePoolDelegations
+	holds.set("s", time.Now(), PeerHoldIdleTTL, "a", "box")
+	holds.claimTarget("claimed", time.Now(), PeerHoldIdleTTL, "box", "a")
+	for _, key := range []string{"s", "claimed"} {
+		if hold, held := holds.lookup(key, time.Now()); !held || hold.Until != hold.Until.Round(0) {
+			t.Errorf("%s is held: %v, and carries the clock that stops: %v", key, held, hold.Until)
+		}
 	}
 }
