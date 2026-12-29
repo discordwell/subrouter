@@ -403,7 +403,7 @@ func newCodexLaptop(t *testing.T, local []selectacct.Score, peer *RemotePool) *c
 		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 			return account, nil
 		},
-		RemotePool:            peer,
+		PeerSet:               boxes(peer),
 		MaxBodyBytes:          1 << 20,
 		CodexOverloadFailover: withoutCapacityRetry(),
 		Logger:                slog.New(slog.NewJSONHandler(l.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),

@@ -18,6 +18,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/gorilla/websocket"
 )
@@ -820,7 +821,7 @@ func TestNeverForAPeersAccount(t *testing.T) {
 	}
 	box := newAutoResetCodex(t, map[string]*autoResetCodexAccount{boxAccount: spent()})
 	laptop := newAutoResetCodex(t, map[string]*autoResetCodexAccount{laptopAccount: spent()})
-	laptop.server.RemotePool = NewRemotePool(box.proxy.URL, "", "")
+	laptop.server.PeerSet = boxes(boxOf(config.Box{Address: box.proxy.URL}))
 	laptop.pinSession("on-the-box", boxAccount)
 	laptop.pinSession("on-the-laptop", laptopAccount)
 	var board poolBoard

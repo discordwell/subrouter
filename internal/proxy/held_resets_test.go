@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -562,8 +563,8 @@ func TestTheCreditListIsNeverReadForAPeersAccount(t *testing.T) {
 	}))
 	t.Cleanup(peer.Close)
 	d := newCreditDaemon(t, map[string]int{creditAccount: 1}, map[string][]map[string]any{creditAccount: threeCredits(base)[:1]})
-	d.server.RemotePool = NewRemotePool(peer.URL, "", "")
-	if snapshot := d.server.RemotePool.usageForDecision(time.Now().Add(5 * time.Second)); !strings.Contains(string(snapshot.Body), "peer@example.com") {
+	d.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
+	if snapshot := d.server.firstPeer().usageForDecision(time.Now().Add(5 * time.Second)); !strings.Contains(string(snapshot.Body), "peer@example.com") {
 		t.Fatalf("calibration: the daemon did not read the peer's credits: %+v", snapshot)
 	}
 	d.pass(base)
@@ -896,8 +897,8 @@ func TestTheRowSaysWhetherASavedResetCanBeUsedNow(t *testing.T) {
 		t.Fatalf("the rows say %v, want %v", got, want)
 	}
 	older := `[{"id":"older","provider":"claude","complimentary_reset":{"known":true,"available":true,"source":"cedar_ember"}}]`
-	view := readPeerView(t, peerViewServer(t, NewRemotePool(usagePeer(t, string(body)).URL, "peer-token", "").WithName("box"),
-		NewRemotePool(usagePeer(t, older).URL, "peer-token", "").WithName("older")))
+	view := readPeerView(t, peerViewServer(t, boxOf(config.Box{Name: "box", Address: usagePeer(t, string(body)).URL, Token: "peer-token"}),
+		boxOf(config.Box{Name: "older", Address: usagePeer(t, older).URL, Token: "peer-token"})))
 	if got := said(view.Peers[0].Accounts); !maps.Equal(got, want) {
 		t.Fatalf("the peer's rows say %v, want %v", got, want)
 	}

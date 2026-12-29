@@ -119,9 +119,9 @@ func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
 // names no account, and the row still says the box serves it.
 func TestAHeldSessionWithNoLocalPinHasItsMainModelRecorded(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"b1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 100*time.Hour)})
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, map[string]string{}, named("box", box.newPool()))
 	(&frontWait{}).on(&laptop.server)
-	e2ePrime(t, laptop.server.RemotePool)
+	e2ePrime(t, laptop.server.firstPeer())
 
 	got, err := e2eDoBody(context.Background(), newProxyTestServer(t, laptop.server.Handler()).URL, mainModelSession,
 		`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`, nil)

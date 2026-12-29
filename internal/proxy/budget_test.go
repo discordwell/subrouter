@@ -474,7 +474,7 @@ func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 		return map[string]string{id: e2eUsage(time.Now(), 5, 3*time.Hour, 10, 90*time.Hour)}
 	}
 	box := newE2EBox(t, usage("theirs"))
-	laptop := newE2ELaptop(t, usage("ours"), box.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, usage("ours"), named("box", box.newPool()))
 	read := func() (report BudgetReport) {
 		answer := httptest.NewRecorder()
 		laptop.server.Handler().ServeHTTP(answer, loopbackAdminRequest(http.MethodGet, BudgetPath, nil))
@@ -487,7 +487,7 @@ func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 		t.Errorf("the report is %+v", report)
 	}
 	box.srv.Close()
-	laptop.server.RemotePool = box.newPool().WithName("box")
+	laptop.server.PeerSet = boxes(named("box", box.newPool()))
 	if report := read(); len(report.Accounts) != 1 || report.UnreadPeers["box"] == "" {
 		t.Errorf("with the box gone the report is %+v", report)
 	}

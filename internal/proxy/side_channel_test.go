@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -95,7 +96,7 @@ func newSidePeer(t *testing.T, status int) (*RemotePool, *sidePeer) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	t.Cleanup(srv.Close)
-	return NewRemotePool(srv.URL, "", "box"), peer
+	return boxOf(config.Box{Address: srv.URL}), peer
 }
 
 // coldCodexSideFixture is hotCodexFixture served through the handler, with
@@ -111,7 +112,7 @@ func coldCodexSideFixture(t *testing.T, pool *RemotePool) (Server, *session.Stor
 	}
 	upstream, rec := newSideUpstream(t)
 	server.Upstream = mustURL(t, upstream.URL)
-	server.RemotePool = pool
+	server.PeerSet = boxes(pool)
 	logs := &syncBuffer{}
 	server.Logger = slog.New(slog.NewTextHandler(logs, nil))
 	return server, store, rec, logs

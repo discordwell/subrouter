@@ -398,7 +398,7 @@ func (s Server) anotherTakes(r *http.Request, agent, sessionID, model string) bo
 		// it reaches.
 		turn := relayTurnOf(r.Context())
 		boxes := slices.DeleteFunc(slices.Clone(s.peers()), func(p *RemotePool) bool {
-			return !p.allows(clientRemoteIP(r)) || turn != nil && !turn.here && !p.handsTo(r.Context())
+			return turn != nil && !turn.here && !p.handsTo(r.Context())
 		})
 		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor), boxes, question, func() bool { return false }, heardBox.hasRoom) {
 			asked, found = append(asked, h.String()), found || takes(h.Offers)

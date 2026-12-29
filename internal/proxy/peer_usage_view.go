@@ -11,7 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,11 +175,7 @@ func (v PeerUsageView) Stands() (relay.State, string) {
 }
 
 func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {
-	view := PeerUsageView{
-		Name: p.name(),
-		URL:  (&url.URL{Scheme: p.URL.Scheme, Host: p.URL.Host}).String(),
-	}
-	view.Reachable = usage.Reachable
+	view := PeerUsageView{Name: p.name(), URL: strings.TrimRight(p.Address, "/"), Reachable: usage.Reachable}
 	view.Error, view.FailingSince = usage.Err, usage.Failing.UTC()
 	if len(usage.Body) == 0 {
 		return view

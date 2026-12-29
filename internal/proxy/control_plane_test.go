@@ -2,12 +2,12 @@ package proxy
 
 import (
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -91,12 +91,8 @@ func TestControlPlaneHonoursTheNamedIdentityAccount(t *testing.T) {
 
 // A control-plane call answered by the PEER reports the peer's organization.
 func TestControlPlaneNeverSpillsToThePeer(t *testing.T) {
-	peer, err := url.Parse("https://peer.test:31416")
-	if err != nil {
-		t.Fatal(err)
-	}
 	server := controlPlaneTestServer(t, "")
-	server.RemotePool = &RemotePool{URL: peer}
+	server.PeerSet = boxes(boxOf(config.Box{Address: "https://peer.test:31416"}))
 
 	if server.peerForwardingAllowed(controlPlaneRequest(t, "/api/claude_cli/bootstrap")) {
 		t.Fatal("a control-plane call must never be forwarded to the peer: it would " +

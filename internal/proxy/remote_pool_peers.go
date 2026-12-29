@@ -9,31 +9,12 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-// N peers (PATCHES §31, D0; owner rule P7): a deciding daemon ranks its own
-// accounts and the accounts of EVERY peer it is configured to use -- "the best
-// across everything you can see".
-//
-
-// peers is every configured peer in configuration order: the boxes of
-// config.json (PeerSet, re-read while serving, PATCHES §125). RemotePeers and
-// RemotePool are for tests.
+// peers is each box of config.json that turns may go to, in its order.
 func (s Server) peers() []*RemotePool {
-	if s.PeerSet != nil {
-		return s.PeerSet.Peers()
+	if s.PeerSet == nil {
+		return nil
 	}
-	if len(s.RemotePeers) > 0 {
-		out := make([]*RemotePool, 0, len(s.RemotePeers))
-		for _, p := range s.RemotePeers {
-			if p != nil && p.URL != nil {
-				out = append(out, p)
-			}
-		}
-		return out
-	}
-	if s.RemotePool != nil && s.RemotePool.URL != nil {
-		return []*RemotePool{s.RemotePool}
-	}
-	return nil
+	return s.PeerSet.Peers()
 }
 
 // peerForwardingAllowed is about the REQUEST, not about any one peer: no broker or lease mode, not
@@ -71,12 +52,6 @@ func (s Server) peerForwardingAllowed(r *http.Request) bool {
 		return false
 	}
 	return true
-}
-
-// peerOpenTo is about ONE peer: this caller may spend its accounts, and the turn's front can
-// take the turn there.
-func (s Server) peerOpenTo(p *RemotePool, r *http.Request) bool {
-	return p != nil && p.handsTo(r.Context()) && p.allows(clientRemoteIP(r))
 }
 
 // peerHold reports where a session is held, if anywhere: the first live hold
@@ -118,24 +93,12 @@ func (s Server) clearHoldElsewhere(key string, keep *RemotePool) {
 	}
 }
 
-// WithName names the peer for logs, holds and X-Subrouter-Peer.
-func (p *RemotePool) WithName(name string) *RemotePool {
-	if p == nil {
-		return nil
-	}
-	p.Name = strings.TrimSpace(name)
-	return p
-}
-
 // --- usage pages of the boxes ---------------------------------------------
 
 // usageForDecision returns the cached usage body, starting ONE background
 // fetch when it is older than remotePoolAdminTTL (or absent) and waiting at
 // most until deadline for it. A zero deadline never waits.
 func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
-	if p == nil || p.URL == nil {
-		return AdminSnapshot{Err: "no peer configured"}
-	}
 	path := remotePoolUsagePath
 	p.admin.mu.Lock()
 	cached, ok := p.admin.entries[path]
@@ -183,9 +146,6 @@ func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
 
 // cachedUsage is the last good usage body with no fetch at all.
 func (p *RemotePool) cachedUsage() AdminSnapshot {
-	if p == nil {
-		return AdminSnapshot{}
-	}
 	p.admin.mu.Lock()
 	defer p.admin.mu.Unlock()
 	cached, ok := p.admin.entries[remotePoolUsagePath]
@@ -195,10 +155,6 @@ func (p *RemotePool) cachedUsage() AdminSnapshot {
 	return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: cached.err == "", Err: cached.err, Failing: cached.failing}
 }
 
-// --- per-peer target marks -------------------------------------------------
-
-// --- the boxes of config.json ---------------------------------------------
-
 // BoxesForTurns is the boxes that a turn may go to. One without a token for turns takes commands alone.
 func BoxesForTurns(settings config.Settings) (boxes []config.Box) {
 	for _, box := range settings.Boxes {
@@ -207,11 +163,4 @@ func BoxesForTurns(settings config.Settings) (boxes []config.Box) {
 		}
 	}
 	return boxes
-}
-
-// poolOf is the link to a box for turns: near first while this machine is on the tailnet, then its address.
-func poolOf(box config.Box) *RemotePool {
-	p := NewRemotePool(box.Address, string(box.Token), "").WithFingerprint(box.Pin).WithName(box.Name)
-	p.SharesClients, p.near = box.SharesClients, box.Near
-	return p
 }

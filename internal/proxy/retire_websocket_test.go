@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 const testResponseCreate = `{"type":"response.create","model":"gpt-5.6-sol"}`
@@ -111,7 +113,7 @@ func hereAndOnABox(t *testing.T, story func(t *testing.T, serve func(*url.URL, *
 	for name, server := range map[string]func(*testing.T, *url.URL, *Lifecycle) Server{
 		"here": shutdownDrainTestServer,
 		"on a box": func(t *testing.T, upstream *url.URL, lifecycle *Lifecycle) Server {
-			return Server{RemotePool: NewRemotePool(daemonBefore(t, upstream), "peer-token", ""), Sessions: newSessionStore(t), Lifecycle: lifecycle}
+			return Server{PeerSet: boxes(boxOf(config.Box{Address: daemonBefore(t, upstream), Token: "peer-token"})), Sessions: newSessionStore(t), Lifecycle: lifecycle}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

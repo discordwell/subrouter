@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // PATCHES §92.2: burn per account, the pool figure and its trend, and the
@@ -315,7 +316,7 @@ func claudeBurnPeer(t *testing.T, now time.Time, id string, weekRate, fableRate 
 		writeJSON(w, rows)
 	}))
 	t.Cleanup(peer.Close)
-	pool := NewRemotePool(peer.URL, "", "")
+	pool := boxOf(config.Box{Address: peer.URL})
 	pool.Name = "claude-box"
 	return pool, peer
 }
@@ -344,7 +345,7 @@ func TestTheBurnRouteCountsLocalAndPeerAccounts(t *testing.T) {
 		return line(0.10+weekShare(span-burnDay), 2, burnDay)(ago)
 	}, fixedRoll(roll)))
 	seedSeries(boxHistory, codex("steady@example.com"), now, span, 0, codexRising(line(0.30, 0, span), fixedRoll(roll)))
-	boxPool := NewRemotePool(box.proxy.URL, "", "")
+	boxPool := boxOf(config.Box{Address: box.proxy.URL})
 	boxPool.Name = "box"
 
 	old := codexBox(t, codexWeekScore("old@example.com", 50, 400000))
@@ -360,7 +361,7 @@ func TestTheBurnRouteCountsLocalAndPeerAccounts(t *testing.T) {
 	// A series 30 hours long has the last 24 hours and not the 24 before.
 	seedSeries(h, codex("newer@example.com"), now, 30*time.Hour, 0, codexRising(line(0.05, 3, 30*time.Hour), fixedRoll(roll)))
 	claudePeer, claudeServer := claudeBurnPeer(t, now, "opus@example.com", 0.5, 1.5)
-	laptop.server.RemotePeers = []*RemotePool{boxPool, claudePeer, old.pool}
+	laptop.server.PeerSet = boxes(boxPool, claudePeer, old.pool)
 
 	report := burnReport(t, laptop.server)
 	week := poolMeter(t, report, "codex", usageMeterWeek)
@@ -529,9 +530,9 @@ func TestSelectionIsTheSameWithBurnPublished(t *testing.T) {
 				}
 			}
 		}
-		pool := NewRemotePool(box.proxy.URL, "", "")
+		pool := boxOf(config.Box{Address: box.proxy.URL})
 		pool.Name = "box"
-		laptop.server.RemotePool = pool
+		laptop.server.PeerSet = boxes(pool)
 		laptop.read(t)
 		published := 0
 		for _, d := range []*unstartedCodexDaemon{box, laptop} {

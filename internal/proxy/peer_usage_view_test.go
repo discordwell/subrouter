@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // PATCHES §32: /_subrouter/peers/usage-status hands `sr status` every peer's
@@ -38,7 +40,7 @@ func usagePeer(t *testing.T, body string) *httptest.Server {
 func peerViewServer(t *testing.T, peers ...*RemotePool) Server {
 	t.Helper()
 	server := testServer(t)
-	server.RemotePeers = peers
+	server.PeerSet = boxes(peers...)
 	return server
 }
 
@@ -78,8 +80,8 @@ func TestPeersUsageStatusReturnsEveryPeerVerbatim(t *testing.T) {
 	bodyB := `[{"id":"two-claude","provider":"claude","auth_mode":"oauth","auth_valid":true,"label":"two"}]`
 	a, b := usagePeer(t, bodyA), usagePeer(t, bodyB)
 	server := peerViewServer(t,
-		NewRemotePool(a.URL, "peer-token", "").WithName("boxa"),
-		NewRemotePool(b.URL, "peer-token", "").WithName("boxb"),
+		boxOf(config.Box{Name: "boxa", Address: a.URL, Token: "peer-token"}),
+		boxOf(config.Box{Name: "boxb", Address: b.URL, Token: "peer-token"}),
 	)
 
 	before := time.Now().Add(-time.Second)
@@ -143,7 +145,7 @@ func TestALookForTokenFiguresIsAPlainOneWithTokenFigures(t *testing.T) {
 				fmt.Fprintf(w, `[{"id":"a1","used":10%s}]`, tokens)
 			}
 		}))
-		pool := NewRemotePool(box.URL, "peer-token", "").WithName("box")
+		pool := boxOf(config.Box{Name: "box", Address: box.URL, Token: "peer-token"})
 		pool.admin.entries = map[string]remotePoolAdminEntry{remotePoolUsagePath: {body: []byte(`[{"id":"a1","used":5}]`), at: time.Now().Add(-time.Hour)}}
 		handler := peerViewServer(t, pool).Handler()
 		look := func(query string) (PeerUsageView, row) {
@@ -195,7 +197,7 @@ func TestABoxGivesItsTokenFiguresWhileItsProviderIsSilent(t *testing.T) {
 			return provider.RoundTrip(r)
 		}
 	})}
-	pool := box.newPool().WithName("box")
+	pool := named("box", box.newPool())
 	e2ePrime(t, pool)
 	close(silent)
 	ref.usageWindowsMu.Lock()
@@ -222,7 +224,7 @@ func TestPeersUsageStatusRefusesABodyThatIsNotAnArray(t *testing.T) {
 		"truncation": `[{"id":"box-codex"`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := peerViewServer(t, NewRemotePool(usagePeer(t, body).URL, "peer-token", "").WithName("box"))
+			server := peerViewServer(t, boxOf(config.Box{Name: "box", Address: usagePeer(t, body).URL, Token: "peer-token"}))
 			got := readPeerView(t, server).Peers[0]
 			if got.Reachable || got.Error == "" {
 				t.Fatalf("reachable=%v error=%q, want an unreachable peer with a reason", got.Reachable, got.Error)
@@ -243,8 +245,8 @@ func TestALongPageOfABoxIsShownWhole(t *testing.T) {
 	}
 	long, tooLong := page(3<<20), page(remotePoolAdminMaxBody)
 	server := peerViewServer(t,
-		NewRemotePool(usagePeer(t, long).URL, "peer-token", "").WithName("long"),
-		NewRemotePool(usagePeer(t, tooLong).URL, "peer-token", "").WithName("too-long"))
+		boxOf(config.Box{Name: "long", Address: usagePeer(t, long).URL, Token: "peer-token"}),
+		boxOf(config.Box{Name: "too-long", Address: usagePeer(t, tooLong).URL, Token: "peer-token"}))
 	peers := readPeerView(t, server).Peers
 	if !peers[0].Reachable || !sameJSON(t, peers[0].Accounts, []byte(long)) {
 		t.Errorf("a page of %d bytes: reachable %v, %q, %d bytes shown", len(long), peers[0].Reachable, peers[0].Error, len(peers[0].Accounts))
@@ -258,8 +260,8 @@ func TestALongPageOfABoxIsShownWhole(t *testing.T) {
 // the same thing as a box reporting none ([]).
 func TestPeersUsageStatusSeparatesNoReadingFromAnEmptyBox(t *testing.T) {
 	server := peerViewServer(t,
-		NewRemotePool("http://127.0.0.1:1", "peer-token", "").WithName("dead"),
-		NewRemotePool(usagePeer(t, `null`).URL, "peer-token", "").WithName("empty"),
+		boxOf(config.Box{Name: "dead", Address: "http://127.0.0.1:1", Token: "peer-token"}),
+		boxOf(config.Box{Name: "empty", Address: usagePeer(t, `null`).URL, Token: "peer-token"}),
 	)
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath, ""))
@@ -296,7 +298,7 @@ func TestPeersUsageStatusWithNoPeersIsAnEmptyList(t *testing.T) {
 // the tailnet with this daemon's admin token, and nobody on the public
 // listener.
 func TestPeersUsageStatusIsLoopbackOnlyAndPrivate(t *testing.T) {
-	server := peerViewServer(t, NewRemotePool(usagePeer(t, `[]`).URL, "peer-token", "").WithName("box"))
+	server := peerViewServer(t, boxOf(config.Box{Name: "box", Address: usagePeer(t, `[]`).URL, Token: "peer-token"}))
 
 	req := httptest.NewRequest(http.MethodGet, PeersUsageStatusPath, nil)
 	req.RemoteAddr = "100.64.10.6:41000"
@@ -328,7 +330,7 @@ func TestPeersUsageStatusIsLoopbackOnlyAndPrivate(t *testing.T) {
 // `sr status` stops waiting after 5 s. Its hang-up must not cut the peer read
 // short, or the cache would record a failure the routing path then trusts.
 func TestPeersUsageStatusReadOutlivesTheCaller(t *testing.T) {
-	pool := NewRemotePool(usagePeer(t, `[{"id":"box-codex","provider":"codex"}]`).URL, "peer-token", "").WithName("box")
+	pool := boxOf(config.Box{Name: "box", Address: usagePeer(t, `[{"id":"box-codex","provider":"codex"}]`).URL, Token: "peer-token"})
 	server := peerViewServer(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -364,7 +366,7 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(peer.Close)
-	pool := NewRemotePool(peer.URL, "peer-token", "").WithName("box")
+	pool := boxOf(config.Box{Name: "box", Address: peer.URL, Token: "peer-token"})
 	server := peerViewServer(t, pool)
 
 	first := readPeerView(t, server).Peers[0]

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // Whoever reads the last page of a box once decoded all of it again: 5% of a box's processor
@@ -16,7 +17,7 @@ func TestAPageOfABoxIsDecodedOnce(t *testing.T) {
 		rows = append(rows, verdictPeerAccount{Score: crossPoolClaudeScore(fmt.Sprintf("p%d", i), 0.9, 30*time.Hour)})
 	}
 	peer := newVerdictPeer(t, accounts.ProviderClaude, rows...)
-	pool := NewRemotePool("http://peer.invalid", "", "")
+	pool := boxOf(config.Box{Address: "http://peer.invalid"})
 	page := peer.usageBody()
 	look := func() { _, _ = pool.decoded.rows(page) }
 	look()

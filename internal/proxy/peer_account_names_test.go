@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // PATCHES §136: /_subrouter/peers/account-names hands tab completion the
@@ -55,9 +57,9 @@ func TestPeerAccountNamesStartNoPeerRead(t *testing.T) {
 	]`
 	read, readHits := countingPeer(t, body)
 	unread, unreadHits := countingPeer(t, `[]`)
-	box := NewRemotePool(read.URL, "peer-token", "").WithName("box")
+	box := boxOf(config.Box{Name: "box", Address: read.URL, Token: "peer-token"})
 	box.admin.store(remotePoolUsagePath, []byte(body), nil)
-	got := readPeerAccountNames(t, peerViewServer(t, box, NewRemotePool(unread.URL, "peer-token", "").WithName("box2")))
+	got := readPeerAccountNames(t, peerViewServer(t, box, boxOf(config.Box{Name: "box2", Address: unread.URL, Token: "peer-token"})))
 	want := []PeerAccountName{
 		{Peer: "box", Provider: "claude", Name: "work"},
 		{Peer: "box", Provider: "codex", Name: "alice@example.com"},

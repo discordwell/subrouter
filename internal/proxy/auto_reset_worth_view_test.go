@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // PATCHES §94.3: the views of §94.2's rule. Every fake is the one §93 and
@@ -181,9 +182,9 @@ func TestUsageStatusCarriesWhatTheRuleUsed(t *testing.T) {
 		box.pinSession("conversation", "held")
 		box.turn("conversation", opusModel, "")
 		laptop := newAutoResetClaude(t, heldAtTheWall(ends, false, 0))
-		boxPool := NewRemotePool(box.proxy.URL, "", "")
+		boxPool := boxOf(config.Box{Address: box.proxy.URL})
 		boxPool.Name = "box"
-		laptop.server.RemotePeers = []*RemotePool{boxPool}
+		laptop.server.PeerSet = boxes(boxPool)
 		if body := boxPool.usageForDecision(time.Now().Add(5 * time.Second)).Body; len(body) == 0 {
 			t.Fatal("calibration: the laptop never read the box")
 		}

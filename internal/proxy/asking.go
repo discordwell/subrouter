@@ -218,7 +218,7 @@ func (c *crossPoolRanking) hear(room func() bool) {
 		if i := of(p); i >= 0 && !known[i].old && known[i].is != noWord && known[i].is != silent {
 			continue
 		}
-		if !c.turn.peerDown(p.name()) && c.server.peerOpenTo(p, r) {
+		if !c.turn.peerDown(p.name()) && p.handsTo(r.Context()) {
 			ask = append(ask, p)
 		}
 	}

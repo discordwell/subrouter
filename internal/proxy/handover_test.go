@@ -297,11 +297,8 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
 	store := accesstoken.Store{Path: accesstoken.PathIn(box.dir)}
 	server.AccessTokens = accesstoken.NewChecker(store.Path, nil)
-	server.SharedClients = &SharedClients{Store: store, Boxes: []string{"a", "b"}}
-	set := NewPeerSet(PeerSetConfig{StateDir: box.dir, Logger: server.Logger})
-	set.every = 0
-	set.next.Store(0)
-	server.PeerSet = set
+	server.SharedClients = &SharedClients{Store: store}
+	server.PeerSet = NewPeerSet(PeerSetConfig{StateDir: box.dir, Logger: server.Logger})
 	waitsFor(2 * time.Second).on(&server)
 	box.server = server.normalized()
 
@@ -351,12 +348,13 @@ func (b *pairBox) mint(t testing.TB, name string, role accesstoken.Role) string 
 
 // asBox is what the box of that name says of b in its config.json.
 func (b *pairBox) asBox(t testing.TB, there string) config.Box {
-	return config.Box{Name: b.name, Address: b.back.URL, Token: config.Secret(b.mint(t, "box-"+there, accesstoken.RolePeer)), Pin: b.pin}
+	return config.Box{Name: b.name, Address: b.back.URL, Token: config.Secret(b.mint(t, "box-"+there, accesstoken.RolePeer)), Pin: b.pin, SharesClients: true}
 }
 
 func (b *pairBox) peerWith(t testing.TB, other *pairBox) {
 	t.Helper()
 	writeBoxes(t, b.dir, other.asBox(t, b.name))
+	b.server.PeerSet.lookAgain()
 }
 
 func (b *pairBox) peer() *RemotePool {

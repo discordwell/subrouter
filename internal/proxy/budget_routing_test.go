@@ -111,7 +111,7 @@ func TestWithThePeerUnreadTheLaptopsAccountTakesOnlyWhatItCanPayFor(t *testing.T
 	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)})
 	e2eMeasure(t, box.server)
 	box.usageDelay = time.Minute
-	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 80, 60*time.Hour)}, box.newPool().WithName("box"))
+	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 80, 60*time.Hour)}, named("box", box.newPool()))
 	release := holdUpstream(t, laptop.upstream)
 	releaseBox := holdUpstream(t, box.upstream)
 	turns := startBurst(newProxyTestServer(t, laptop.server.Handler()).URL, "s", sessions)

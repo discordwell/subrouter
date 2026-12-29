@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -107,7 +108,7 @@ func TestNoInternalHeaderReachesAnthropicOnABoxServedTurn(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)})
 	anthropic := newProviderRecorder(t, box.upstream.serve)
 	box.server.ClaudeUpstream = anthropic.url
-	pool := NewRemotePool(box.srv.URL, "", "")
+	pool := boxOf(config.Box{Address: box.srv.URL})
 	laptop := newE2ELaptop(t, e2eFiveDays(), pool)
 	e2ePrime(t, pool)
 
@@ -194,7 +195,7 @@ func TestNoInternalHeaderReachesChatGPTOnCodexTurns(t *testing.T) {
 				}))
 				t.Cleanup(box.Close)
 				// The laptop holds no Codex account, so the turn goes to the box.
-				daemon = Server{RemotePool: NewRemotePool(box.URL, "", ""), Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20}
+				daemon = Server{PeerSet: boxes(boxOf(config.Box{Address: box.URL})), Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20}
 			}
 			front := httptest.NewServer(daemon.Handler())
 			t.Cleanup(front.Close)

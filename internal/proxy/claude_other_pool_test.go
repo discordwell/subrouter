@@ -105,9 +105,9 @@ func TestHaikuOnSpentWeeksGoesWhereItsFiveHoursHaveRoom(t *testing.T) {
 		"one with a week":    {map[string]string{"a": spent(5, 100), "b": spent(5, 60)}, "b"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			laptop := newE2ELaptop(t, c.own, box.newPool().WithName("box"))
+			laptop := newE2ELaptop(t, c.own, named("box", box.newPool()))
 			laptop.server.Accounts = append(laptop.server.Accounts, accounts.Account{ID: "a-key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-a-key"})
-			e2ePrime(t, laptop.server.RemotePool)
+			e2ePrime(t, laptop.server.firstPeer())
 			got, err := e2eDoBody(t.Context(), newProxyTestServer(t, laptop.server.Handler()).URL, "for "+c.want, haiku, nil)
 			if err != nil || got.ServedBy != c.want {
 				t.Errorf("it was served by %+v %v, want %s", got, err, c.want)

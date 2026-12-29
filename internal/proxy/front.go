@@ -27,24 +27,6 @@ import (
 // whether the turn is served, belongs on another box, or could be served later.
 // It does not wait and passes nothing on.
 
-// frontBox is a peer as the front reaches it, nil for an address that is none.
-type frontBox struct {
-	once sync.Once
-	box  *relay.Box
-}
-
-func (p *RemotePool) forFront() *relay.Box {
-	p.front.once.Do(func() {
-		if p.URL == nil {
-			return
-		}
-		at := relay.At{Name: p.name(), Address: p.URL.String(), Pin: p.Fingerprint, Token: p.Token, Refusal: &p.refusal,
-			Near: p.near, OnTailnet: thisHost.onTailnet}
-		p.front.box, _ = relay.NewBox(at, PinnedTLSConfig)
-	})
-	return p.front.box
-}
-
 // NewFront is a front to the peers of s, whose turns it carries once it is
 // s.Front, for as long as life.
 func (s Server) NewFront(life context.Context) *relay.Front {
@@ -76,9 +58,7 @@ func (s Server) frontBoxes(r *http.Request) (boxes []*relay.Box) {
 		return nil
 	}
 	for _, p := range s.peers() {
-		if box := p.forFront(); box != nil && (r == nil || p.allows(clientRemoteIP(r))) {
-			boxes = append(boxes, box)
-		}
+		boxes = append(boxes, p.forFront())
 	}
 	return boxes
 }

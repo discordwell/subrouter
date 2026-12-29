@@ -221,7 +221,7 @@ func TestAModelChangeAfterARestartReleases(t *testing.T) {
 func heldModelChangeLaptop(t *testing.T, peers ...*RemotePool) *crossPoolLaptop {
 	t.Helper()
 	laptop := newCrossPoolLaptop(t, opusPoolScores(0, 0, "loc"), nil)
-	laptop.server.RemotePeers = peers
+	laptop.server.PeerSet = boxes(peers...)
 	laptop.server.AdminToken = "admin"
 	for _, peer := range peers {
 		peer.usageForDecision(time.Now().Add(5 * time.Second))
@@ -242,7 +242,7 @@ func peerTargets(turns []verdictPeerTurn) []string {
 // hold follows.
 func TestAHeldSessionMovesToAnotherAccountOnItsBox(t *testing.T) {
 	box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-	pool := box.pool().WithName("box")
+	pool := named("box", box.pool())
 	laptop := heldModelChangeLaptop(t, pool)
 	front := newProxyTestServer(t, laptop.server.Handler())
 
@@ -272,7 +272,7 @@ func TestAHeldSessionMovesToAnotherAccountOnItsBox(t *testing.T) {
 func TestAHeldSessionMovesToAnotherBox(t *testing.T) {
 	first := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("one-fab", 0.9, 0.3))
 	second := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("two-opu", 0.3, 0.9))
-	firstPool, secondPool := first.pool().WithName("box-one"), second.pool().WithName("box-two")
+	firstPool, secondPool := named("box-one", first.pool()), named("box-two", second.pool())
 	laptop := heldModelChangeLaptop(t, firstPool, secondPool)
 	(&frontWait{}).on(&laptop.server)
 	front := newProxyTestServer(t, laptop.server.Handler())
@@ -303,7 +303,7 @@ func TestAHeldSessionMovesToAnotherBox(t *testing.T) {
 func TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel(t *testing.T) {
 	t.Run("subagent", func(t *testing.T) {
 		box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-		pool := box.pool().WithName("box")
+		pool := named("box", box.pool())
 		laptop := heldModelChangeLaptop(t, pool)
 		front := newProxyTestServer(t, laptop.server.Handler())
 		requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the session's first turn, Fable")
@@ -318,7 +318,7 @@ func TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel(t *testing.T) 
 	})
 	t.Run("no main model", func(t *testing.T) {
 		box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-		pool := box.pool().WithName("box")
+		pool := named("box", box.pool())
 		laptop := heldModelChangeLaptop(t, pool)
 		holdOn(t, pool, mainModelSession, "b-fab")
 		front := newProxyTestServer(t, laptop.server.Handler())

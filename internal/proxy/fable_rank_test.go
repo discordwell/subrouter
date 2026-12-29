@@ -35,9 +35,9 @@ func newFableRankRig(t *testing.T, box map[string][3]float64) fableRankRig {
 		usage[name] = fableRankUsage(now, used)
 	}
 	b := newE2EBox(t, usage)
-	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{66, 100, 160})}, b.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
-	return fableRankRig{laptop: laptop, box: b, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
+	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{66, 100, 160})}, named("box", b.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
+	return fableRankRig{laptop: laptop, box: b, pool: laptop.server.firstPeer(), front: newProxyTestServer(t, laptop.server.Handler()).URL}
 }
 
 func fableRankUsage(now time.Time, used [3]float64) string {
@@ -186,9 +186,9 @@ func TestAForcedSwitchOffASpentFableAccountGoesWhereFableIsLeft(t *testing.T) {
 func TestAFableTurnALocalAccountRefusesGoesToAPeerWithFableBeforeOpus(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b-spent": fableRankUsage(now, [3]float64{10, 100, 50}), "b-fable": fableRankUsage(now, [3]float64{50, 20, 100})})
-	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 90})}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
-	r := fableRankRig{laptop: laptop, box: box, pool: laptop.server.RemotePool, front: newProxyTestServer(t, laptop.server.Handler()).URL}
+	laptop := newE2ELaptop(t, map[string]string{"own": fableRankUsage(now, [3]float64{50, 50, 90})}, named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
+	r := fableRankRig{laptop: laptop, box: box, pool: laptop.server.firstPeer(), front: newProxyTestServer(t, laptop.server.Handler()).URL}
 	r.requireOpusLeadsOnTheBox(t, "calibration")
 	laptop.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
 		e2eRejected(w)
@@ -223,8 +223,8 @@ func TestARefusedFableTurnWithFableLeftLocallyIsNotSentAsOpus(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{"b-held": fableRankUsage(now, [3]float64{0, 50, 40})})
 	laptop := newE2ELaptop(t, map[string]string{"own": subagentUsage(now, 66, 100), "loc-fable": subagentUsage(now, 50, 80)},
-		box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
+		named("box", box.newPool()))
+	e2ePrime(t, laptop.server.firstPeer())
 	front := newProxyTestServer(t, laptop.server.Handler()).URL
 	const sessionID = "refused-local-fable"
 	if got := subagentE2ETurn(t, front, sessionID, subagentFableTurn, "", nil); got.ServedBy != "b-held" {

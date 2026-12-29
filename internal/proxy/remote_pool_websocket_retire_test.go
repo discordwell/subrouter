@@ -6,18 +6,20 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func TestStoppingWaitsForATurnForwardedToAPeer(t *testing.T) {
 	var creates atomic.Int64
 	release := make(chan struct{})
 	peerURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	pool := NewRemotePool(daemonBefore(t, peerURL), "peer-token", "")
+	pool := boxOf(config.Box{Address: daemonBefore(t, peerURL), Token: "peer-token"})
 	if pool == nil {
 		t.Fatal("NewRemotePool returned nil")
 	}
 	lifecycle := NewLifecycle()
-	busy, _, err := dialThroughSubrouter(t, Server{RemotePool: pool, Sessions: newSessionStore(t), Lifecycle: lifecycle}, "/v1/responses")
+	busy, _, err := dialThroughSubrouter(t, Server{PeerSet: boxes(pool), Sessions: newSessionStore(t), Lifecycle: lifecycle}, "/v1/responses")
 	if err != nil {
 		t.Fatal(err)
 	}

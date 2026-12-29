@@ -381,9 +381,12 @@ func everyDoor(t *testing.T) string {
 		}
 		table(name, doors, "TALURIXCDHWYSOKB", len(places), slices.Concat(callers, more), s.Lifecycle)
 	}
+	other := httptest.NewServer(asDaemon(http.NotFoundHandler()))
+	defer other.Close()
 	box := func() Server {
 		s := pool(checker)
-		s.SharedClients = &SharedClients{Store: tokens.store, Boxes: []string{"other"}}
+		s.SharedClients = &SharedClients{Store: tokens.store}
+		s.PeerSet = boxes(boxOf(config.Box{Name: "other", Address: other.URL, SharesClients: true}))
 		return s
 	}
 	out.WriteString("\nEvery door, each set of tokens and settings, and callers with two credentials. First what is granted, then what is refused and how.\n")

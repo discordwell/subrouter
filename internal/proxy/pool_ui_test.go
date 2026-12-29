@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -420,7 +421,7 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 	defer peer.Close()
 
 	server := poolTestServer(t, nil)
-	server.RemotePool = NewRemotePool(peer.URL, "token", "")
+	server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL, Token: "token"}))
 
 	board := server.poolBoard(t.Context(), "", "")
 	if !board.Boxes[0].Reachable {
@@ -433,12 +434,12 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 
 	// Kill the peer and expire the cache so the next board really re-fetches.
 	hangs.Store(true)
-	server.RemotePool.admin.mu.Lock()
-	for path, entry := range server.RemotePool.admin.entries {
+	server.firstPeer().admin.mu.Lock()
+	for path, entry := range server.firstPeer().admin.entries {
 		entry.at = time.Now().Add(-time.Hour)
-		server.RemotePool.admin.entries[path] = entry
+		server.firstPeer().admin.entries[path] = entry
 	}
-	server.RemotePool.admin.mu.Unlock()
+	server.firstPeer().admin.mu.Unlock()
 
 	began := time.Now()
 	board = server.poolBoard(t.Context(), "", "")
@@ -506,13 +507,13 @@ func TestBoardCarriesEachAccountsLabel(t *testing.T) {
 
 	server := poolTestServer(t, []accounts.Account{{ID: owner("a"), Provider: accounts.ProviderCodex,
 		AuthMode: accounts.AuthModeOAuth, Label: "owner-a@example.com", Email: owner("a")}})
-	server.RemotePool = NewRemotePool(peer.URL, "token", "")
+	server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL, Token: "token"}))
 	for sessionID, accountID := range map[string]string{"here": owner("a"), "there": owner("a"), "nowhere": "gone-from-this-daemon"} {
 		if _, err := server.Sessions.Put("codex", sessionID, accountID, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	server.noteChosen("codex", "there", session.Chosen{Place: session.Place{Account: owner("b"), On: server.RemotePool.name()}})
+	server.noteChosen("codex", "there", session.Chosen{Place: session.Place{Account: owner("b"), On: server.firstPeer().name()}})
 
 	board := server.poolBoard(t.Context(), "", "")
 	labels := map[string]string{}
@@ -623,6 +624,7 @@ func TestTheBoardKnowsAChatOnABox(t *testing.T) {
 	c := newPairBox(t, "c", p.provider.srv.URL, map[string]string{"cat": usageRolling(0, 150*time.Hour)}, nil)
 	e2eMeasure(t, c.server)
 	writeBoxes(t, p.a.dir, p.b.asBox(t, "a2"), c.asBox(t, "a2"))
+	p.a.server.PeerSet.lookAgain()
 	ask := p.laptop(t)
 	var during poolBoard
 	p.provider.mu.Lock()
@@ -687,6 +689,7 @@ func TestTheBoardLetsGoOfABoxThatIsOffTheList(t *testing.T) {
 		t.Fatalf("calibration: served by %s and %s, want the box's bee", went, rested)
 	}
 	writeBoxes(t, p.a.dir)
+	p.a.server.PeerSet.lookAgain()
 	here := turn("goes-on")
 	for _, chat := range boardShows(t, p.a.server).Sessions {
 		if chat.On != "" || chat.SessionID == "goes-on" && chat.AccountID != here {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 )
 
@@ -227,8 +228,8 @@ func TestAPageThatDoesNotComeCallsNoBoxDown(t *testing.T) {
 		_, _ = io.WriteString(w, "[]")
 	}))
 	t.Cleanup(peer.Close)
-	p := NewRemotePool(peer.URL, "peer-token", "").WithFingerprint(CertificateFingerprint(peer.Certificate().Raw))
-	s := Server{RemotePeers: []*RemotePool{p}, Logger: slog.New(slog.DiscardHandler)}
+	p := boxOf(config.Box{Address: peer.URL, Token: "peer-token", Pin: CertificateFingerprint(peer.Certificate().Raw)})
+	s := Server{PeerSet: boxes(p), Logger: slog.New(slog.DiscardHandler)}
 	s.Front = relay.NewFront(t.Context(), func() []*relay.Box { return []*relay.Box{p.forFront()} }, s.Logger)
 	page := func() PeerUsageView {
 		p.admin.mu.Lock()

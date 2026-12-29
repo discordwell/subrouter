@@ -16,22 +16,15 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
-// The deciding half of PATCHES §31 (owner rules P1-P9), driven end to end
-// through Server.Handler() against a peer that speaks the contract.
-//
-// These tests use only what origin/main already had -- Server.RemotePool, the
-// handler, the hold table -- so each one runs unchanged on the pre-§31 tree and
-// is watched failing there (or is marked a characterization test of behaviour
-// that must not change). The peer computes its published verdicts with the
-// REAL selectacct.Scheduler.NewSessionVerdict over its own scores and its own
-// live session counts, never with hand-written booleans: the laptop must agree
-// with the box because it reads the box's answer, not because a fixture
-// restated the rules.
+// The choice between machines (PATCHES §31, owner rules P1-P9), through Server.Handler()
+// against a made-up box. Its offers come from the real scheduler over its own scores and
+// counts, never from booleans written by hand.
 
 // --- the peer: a box that publishes verdicts and honours targets ----------
 
@@ -91,7 +84,7 @@ func newContractBox(t *testing.T, accounts ...boxAccount) *contractBox {
 	box := &contractBox{accounts: accounts, refuse: map[string]string{}, pins: map[string]string{}}
 	box.srv = httptest.NewServer(http.HandlerFunc(box.serve))
 	t.Cleanup(box.srv.Close)
-	box.pool = NewRemotePool(box.srv.URL, "", "")
+	box.pool = boxOf(config.Box{Address: box.srv.URL})
 	return box
 }
 
@@ -304,7 +297,7 @@ func newCrossPoolLaptop(t *testing.T, local []selectacct.Score, peer *RemotePool
 			RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 				return account, nil
 			},
-			RemotePool:   peer,
+			PeerSet:      boxes(peer),
 			MaxBodyBytes: 1 << 20,
 			// Debug: see e2eMeasuredServer.
 			Logger: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -902,8 +895,8 @@ func TestMutualPeersNeverLoop(t *testing.T) {
 	}
 	a, aCount, aSrv := newDaemon(t, "a-spent")
 	b, bCount, bSrv := newDaemon(t, "b-spent")
-	a.RemotePool = NewRemotePool(bSrv.URL, "", "")
-	b.RemotePool = NewRemotePool(aSrv.URL, "", "")
+	a.PeerSet = boxes(boxOf(config.Box{Address: bSrv.URL}))
+	b.PeerSet = boxes(boxOf(config.Box{Address: aSrv.URL}))
 
 	req, err := http.NewRequest(http.MethodPost, aSrv.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	if err != nil {

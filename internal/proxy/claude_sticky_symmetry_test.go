@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -99,7 +100,7 @@ func offeredToHealthyPeer(t *testing.T, server Server, provider accounts.Provide
 	offers := httptest.NewRecorder()
 	question, _ := json.Marshal(server.questionFor(r, agent, sessionID, "", nil))
 	answeredOffers(offers, httptest.NewRequest(http.MethodPost, offerPath, bytes.NewReader(question)), func() []byte { return body })
-	heard := heardBox{peer: NewRemotePool("http://peer.invalid", "", ""), is: answered, at: time.Now()}
+	heard := heardBox{peer: boxOf(config.Box{Address: "http://peer.invalid"}), is: answered, at: time.Now()}
 	if err := json.Unmarshal(offers.Body.Bytes(), &heard.offerAnswer); err != nil {
 		t.Fatal(err)
 	}

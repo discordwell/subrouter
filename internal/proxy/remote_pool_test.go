@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func forwardRequest(t *testing.T, method, path string, body []byte) *http.Request {
@@ -68,88 +69,24 @@ func TestWhatABoxIsToldOfATurn(t *testing.T) {
 // broker's lease is of this machine alone, and what came from another daemon is served here or
 // refused.
 func TestWhichTurnsMayGoToABox(t *testing.T) {
-	open := Server{RemotePool: NewRemotePool("http://box.example:31415", "", "100.64.10.3")}
+	open := Server{PeerSet: boxes(boxOf(config.Box{Address: "http://box.example:31415"}))}
 	leased := open
 	leased.RequireSessionLease = true
 	for name, c := range map[string]struct {
 		server Server
-		from   string
 		hop    string
 		want   bool
 	}{
-		"a caller on the list":        {open, "100.64.10.3:51000", "", true},
-		"one that is not":             {open, "100.64.10.5:51000", "", false},
-		"no box":                      {Server{}, "100.64.10.3:51000", "", false},
-		"a machine that takes leases": {leased, "100.64.10.3:51000", "", false},
-		"a turn of another daemon":    {open, "100.64.10.3:51000", "1", false},
+		"a turn of a client":          {open, "", true},
+		"no box":                      {Server{}, "", false},
+		"a machine that takes leases": {leased, "", false},
+		"a turn of another daemon":    {open, "1", false},
 	} {
 		r := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-		r.RemoteAddr = c.from
 		r.Header.Set(remotePoolHopHeader, c.hop)
 		if got := c.server.peerForwardingAllowed(r) && len(c.server.frontBoxes(r)) > 0; got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
-	}
-}
-
-func TestNewRemotePoolConfigParsing(t *testing.T) {
-	if pool := NewRemotePool("", "", ""); pool != nil {
-		t.Fatal("empty config must disable the feature")
-	}
-	if pool := NewRemotePool("not a url", "", ""); pool != nil {
-		t.Fatal("unparseable config must disable the feature")
-	}
-	if pool := NewRemotePool("http://box.example:31415/", "", ""); pool == nil {
-		t.Fatal("a valid peer must be accepted")
-	} else if pool.URL.Path != "" {
-		t.Fatalf("trailing slash must be trimmed, got path %q", pool.URL.Path)
-	}
-	// Loopback is intentionally permitted: two daemons on one host with
-	// different ports are legitimate, and a genuine self-target terminates via
-	// the hop guard rather than being rejected here. See the constructor.
-	if pool := NewRemotePool("http://127.0.0.1:31999", "", ""); pool == nil {
-		t.Fatal("loopback peers must be allowed; the hop counter handles loops")
-	}
-}
-
-// Whose subscription gets spent is a policy question. On a shared box an
-// unrestricted peer quietly turns one person's personal accounts into everyone
-// else's overflow capacity.
-func TestRemotePoolSourceFilter(t *testing.T) {
-	for _, tc := range []struct {
-		name, allow, from string
-		want              bool
-	}{
-		{"open by default", "", "100.99.99.99", true},
-		{"explicit star is open", "*", "100.99.99.99", true},
-		{"single ip allowed", "100.64.10.3", "100.64.10.3", true},
-		{"single ip blocks others", "100.64.10.3", "100.64.10.5", false},
-		{"cidr allowed", "100.64.10.0/30", "100.64.10.3", true},
-		{"cidr blocks outside", "100.64.10.0/30", "100.64.10.5", false},
-		{"list matches second", "10.0.0.1,100.64.10.3", "100.64.10.3", true},
-		// A source we cannot parse cannot be shown to be permitted, and this
-		// gate guards someone's subscription.
-		{"unparseable source fails closed", "100.64.10.3", "not-an-ip", false},
-		{"unparseable source still open when unfiltered", "", "not-an-ip", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := NewRemotePool("http://box.example:31415", "", tc.allow)
-			if pool == nil {
-				t.Fatal("pool must be configured")
-			}
-			if got := pool.allows(tc.from); got != tc.want {
-				t.Fatalf("allows(%q) with allow=%q = %v, want %v", tc.from, tc.allow, got, tc.want)
-			}
-		})
-	}
-
-	// A malformed entry must not silently widen the filter to everything.
-	pool := NewRemotePool("http://box.example:31415", "", "garbage,100.64.10.3")
-	if pool.allows("100.64.10.5") {
-		t.Fatal("a malformed entry must not open the filter")
-	}
-	if !pool.allows("100.64.10.3") {
-		t.Fatal("the valid entry must still apply")
 	}
 }
 
