@@ -9,7 +9,8 @@ import (
 )
 
 // How far a model with a limit of its own runs short (budget.Scarcity), which is
-// Fable today. It is measured, and no setting and no name of a model turns it on.
+// Fable today. It is measured, unless the owner has said that such a model always
+// counts as short, or never (spare_scarce_models).
 
 // scarcityWindows are the hours that the spending is taken from, the highest of
 // them: the last hour sees a model that has just come out, and the longer ones keep
@@ -86,7 +87,21 @@ func (s Server) noteScarcity(now time.Time) {
 			}
 		}
 	}
-	scarce := Scarcity(pool, now)
+	scarce := map[string]float64{}
+	switch s.SpareScarceModels {
+	case "off":
+	case "on":
+		for _, account := range pool {
+			if account.Holds != nil {
+				for _, m := range account.Holds.Meters[1:] {
+					scarce[m.Model] = 1
+				}
+			}
+		}
+		delete(scarce, "")
+	default:
+		scarce = Scarcity(pool, now)
+	}
 	s.AccountRef.scarce.Store(&scarce)
 }
 

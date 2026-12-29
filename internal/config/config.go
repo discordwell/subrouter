@@ -63,6 +63,9 @@ type Settings struct {
 	ClaimResets bool `json:"claim_resets,omitempty"`
 	// StartCodexWeeks has the daemon send one tiny request to start a Codex week.
 	StartCodexWeeks bool `json:"start_codex_weeks,omitempty"`
+	// SpareScarceModels is whether chats on other models leave alone the week that a model with a limit of its own (Fable) still
+	// needs: "auto", as far as that model runs short, "on", always, "off", never.
+	SpareScarceModels string `json:"spare_scarce_models,omitempty"`
 	// Memory is Go's limit for the process. 0 is 60% of a Linux machine's memory, and none on a Mac.
 	Memory Size `json:"memory,omitempty"`
 	// Turns is how many turns run at once on one account.
@@ -178,7 +181,7 @@ func ParseSize(text string) (Size, error) {
 
 // Default is a machine that was told nothing.
 func Default() Settings {
-	return Settings{Listen: DefaultListen, Turns: DefaultTurns, LogLevel: "info"}
+	return Settings{Listen: DefaultListen, SpareScarceModels: "auto", Turns: DefaultTurns, LogLevel: "info"}
 }
 
 // PathIn is the file in a state folder.
@@ -613,6 +616,10 @@ func settle(s *Settings) (problems []string) {
 	if s.ClaudeSocket != "" && !filepath.IsAbs(s.ClaudeSocket) {
 		say("claude_socket is no absolute path; there is no socket")
 		s.ClaudeSocket = ""
+	}
+	if !slices.Contains([]string{"auto", "on", "off"}, s.SpareScarceModels) {
+		say("spare_scarce_models is not auto, on or off; auto counts")
+		s.SpareScarceModels = defaults.SpareScarceModels
 	}
 	if s.Memory != 0 && s.Memory < 64<<20 {
 		say("memory is under 64MiB; it counts as not set")

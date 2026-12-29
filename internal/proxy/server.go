@@ -146,6 +146,8 @@ type Server struct {
 	// poolable, which is the previous behaviour. The holdout is lifted in the
 	// last day before the account's weekly roll (PATCHES §60).
 	AccountReserves map[string]float64
+	// SpareScarceModels is config.Settings.SpareScarceModels.
+	SpareScarceModels string
 	// TailnetAuth authenticates callers with the tailnet itself instead of a
 	// token, for self-hosted servers whose port is already restricted to a
 	// tailnet by ACL. Identity comes from this machine's tailscaled, so it is

@@ -928,6 +928,7 @@ Until December 2026 the settings stood in the environment and flags of the servi
 | `claude_socket`, `identity` | none | The Unix socket for Claude Code (§30), and the account that answers its account calls there. |
 | `claim_resets` | `false` | Whether a saved reset is claimed, or only logged ([Automatic resets](#automatic-resets)). |
 | `start_codex_weeks` | `false` | Whether the daemon starts a Codex week that has not begun (§90). |
+| `spare_scarce_models` | `auto` | Whether chats on other models leave alone the week that a model with a limit of its own (Fable) still needs: `auto`, as far as it runs short, `on`, always, `off`, never. Fable becomes Opus when no account has any left, whatever this says. |
 | `memory` | 60% of a Linux machine's, no limit on a Mac | Go's limit for the process, such as `2500MiB`. |
 | `turns` | 6 | Turns at once on one account, before the daemon tunes it. |
 | `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
