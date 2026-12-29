@@ -30,22 +30,14 @@ import (
 // a 401 "OAuth access token has been revoked." and a 403 permission_error
 // "OAuth authentication is currently not allowed for this organization."
 // Either one is final for that credential. The router records the death in
-// the existing revoked overlay of claude-cost-state.json (which keeps the
-// account out of routing until a re-login changes the credential), logs one
-// event per alive-to-dead transition, and appends the transition to an
-// append-only ledger.
+// the revoked overlay of claude-cost-state.json, which keeps the account out
+// of routing until a re-login changes the credential, and logs one event per
+// alive-to-dead transition.
 
 const (
-	claudeCredentialLedgerFile = "claude-credential-deaths.jsonl"
-	// Not *.json: the account store dir parses every *.json file as an
-	// account record.
-	claudeCredentialLastOKFile = "claude-credential-last-ok.state"
 	// claudeLivenessProbeInterval bounds liveness probes of accounts the
 	// usage sweep otherwise skips (exhausted until a known reset).
 	claudeLivenessProbeInterval = 15 * time.Minute
-	// claudeLastOKFlushEvery bounds last_ok writes: the time only needs to
-	// say roughly when the credential last worked.
-	claudeLastOKFlushEvery = 5 * time.Minute
 	// claudeAliveRecheckEvery bounds how often a stream of successful
 	// responses rereads the dead overlay to notice a recovery.
 	claudeAliveRecheckEvery = time.Minute
@@ -58,90 +50,38 @@ const (
 	claudeDeathSourceProbe = "probe"
 )
 
-// ClaudeCredentialEvent is one ledger line: a credential death or recovery.
-type ClaudeCredentialEvent struct {
-	At           time.Time  `json:"at"`
-	Event        string     `json:"event"` // "dead" or "recovered"
-	Account      string     `json:"account"`
-	Kind         string     `json:"kind"`
-	Status       int        `json:"status,omitempty"`
-	ErrorType    string     `json:"error_type,omitempty"`
-	ErrorMessage string     `json:"error_message,omitempty"`
-	RequestID    string     `json:"request_id,omitempty"`
-	Source       string     `json:"source"`
-	FirstSeen    time.Time  `json:"first_seen"`
-	LastOKAt     *time.Time `json:"last_ok_at,omitempty"`
-	Session      string     `json:"session,omitempty"`
-	Path         string     `json:"path,omitempty"`
-}
-
-// claudeDeathEvidence is what one upstream answer proves.
-type claudeDeathEvidence struct {
-	Kind         string
-	Status       int
-	ErrorType    string
-	ErrorMessage string
-	RequestID    string
-	Source       string
-	Session      string
-	Path         string
-}
-
-// claudeCredentialHealth keeps the death ledger, the last successful
-// upstream answer per account, and the liveness probe schedule.
+// claudeCredentialHealth is when each account was last looked at: for a recovery,
+// and by a liveness probe.
 type claudeCredentialHealth struct {
-	ledgerPath string
-	lastOKPath string
-
-	logMu  sync.Mutex
-	logger *slog.Logger
-
-	ledgerMu sync.Mutex
-
-	mu            sync.Mutex
-	lastOK        map[string]time.Time
-	lastOKLoaded  bool
-	lastOKFlushed map[string]time.Time
-	aliveChecked  map[string]time.Time
-	probeAt       map[string]time.Time
-	flushing      bool
+	mu           sync.Mutex
+	logger       *slog.Logger
+	aliveChecked map[string]time.Time
+	probeAt      map[string]time.Time
 }
 
-func newClaudeCredentialHealth(dir string, logger *slog.Logger) *claudeCredentialHealth {
-	h := &claudeCredentialHealth{
-		logger:        logger,
-		lastOK:        map[string]time.Time{},
-		lastOKFlushed: map[string]time.Time{},
-		aliveChecked:  map[string]time.Time{},
-		probeAt:       map[string]time.Time{},
-	}
-	if dir != "" {
-		h.ledgerPath = filepath.Join(dir, claudeCredentialLedgerFile)
-		h.lastOKPath = filepath.Join(dir, claudeCredentialLastOKFile)
-	}
-	return h
+func newClaudeCredentialHealth(logger *slog.Logger) *claudeCredentialHealth {
+	return &claudeCredentialHealth{logger: logger, aliveChecked: map[string]time.Time{}, probeAt: map[string]time.Time{}}
 }
 
 func (h *claudeCredentialHealth) setLogger(logger *slog.Logger) {
 	if h == nil || logger == nil {
 		return
 	}
-	h.logMu.Lock()
+	h.mu.Lock()
 	h.logger = logger
-	h.logMu.Unlock()
+	h.mu.Unlock()
 }
 
 func (h *claudeCredentialHealth) log() *slog.Logger {
-	h.logMu.Lock()
-	defer h.logMu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.logger != nil {
 		return h.logger
 	}
 	return slog.Default()
 }
 
-// claudeHealth returns the ref's shared tracker, created on first use under
-// the account store dir.
+// claudeHealth returns the ref's shared tracker, created on first use.
 func (r *AccountRef) claudeHealth() *claudeCredentialHealth {
 	if r == nil {
 		return nil
@@ -149,7 +89,7 @@ func (r *AccountRef) claudeHealth() *claudeCredentialHealth {
 	if h := r.claudeHealthTracker.Load(); h != nil {
 		return h
 	}
-	r.claudeHealthTracker.CompareAndSwap(nil, newClaudeCredentialHealth(r.store.Dir, nil))
+	r.claudeHealthTracker.CompareAndSwap(nil, newClaudeCredentialHealth(nil))
 	return r.claudeHealthTracker.Load()
 }
 
@@ -162,90 +102,16 @@ func (s Server) claudeHealth() *claudeCredentialHealth {
 	return s.claudeHealthFallback
 }
 
-func (h *claudeCredentialHealth) loadLastOKLocked() {
-	if h.lastOKLoaded {
-		return
-	}
-	h.lastOKLoaded = true
-	if h.lastOKPath == "" {
-		return
-	}
-	data, err := os.ReadFile(h.lastOKPath)
-	if err != nil {
-		return
-	}
-	var stored claudeLastOKFileShape
-	if json.Unmarshal(data, &stored) != nil {
-		return
-	}
-	for id, at := range stored.LastOK {
-		if at.After(h.lastOK[id]) {
-			h.lastOK[id] = at
-		}
-		h.lastOKFlushed[id] = at
-	}
-}
-
-func (h *claudeCredentialHealth) lastOKAt(accountID string) *time.Time {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.loadLastOKLocked()
-	at, ok := h.lastOK[accountID]
-	if !ok {
-		return nil
-	}
-	at = at.UTC()
-	return &at
-}
-
-// noteOK records a successful upstream answer and reports whether the
+// noteOK takes in a successful upstream answer and reports whether the
 // caller should check the dead overlay for a recovery now.
 func (h *claudeCredentialHealth) noteOK(accountID string, now time.Time) bool {
 	h.mu.Lock()
-	h.loadLastOKLocked()
-	h.lastOK[accountID] = now
-	flush := !h.flushing && h.lastOKPath != "" && now.Sub(h.lastOKFlushed[accountID]) >= claudeLastOKFlushEvery
-	var snapshot map[string]time.Time
-	if flush {
-		h.flushing = true
-		snapshot = make(map[string]time.Time, len(h.lastOK))
-		for id, at := range h.lastOK {
-			snapshot[id] = at.UTC()
-		}
+	defer h.mu.Unlock()
+	if now.Sub(h.aliveChecked[accountID]) < claudeAliveRecheckEvery {
+		return false
 	}
-	recheck := now.Sub(h.aliveChecked[accountID]) >= claudeAliveRecheckEvery
-	if recheck {
-		h.aliveChecked[accountID] = now
-	}
-	h.mu.Unlock()
-	if flush {
-		// On the caller's goroutine: a write handed to its own goroutine
-		// outlives the request that noted it, and Shutdown with it.
-		h.flushLastOK(snapshot)
-	}
-	return recheck
-}
-
-func (h *claudeCredentialHealth) flushLastOK(snapshot map[string]time.Time) {
-	err := writeFileAtomic(h.lastOKPath, claudeLastOKFileShape{LastOK: snapshot})
-	h.mu.Lock()
-	h.flushing = false
-	if err == nil {
-		for id, at := range snapshot {
-			h.lastOKFlushed[id] = at
-		}
-	}
-	h.mu.Unlock()
-	if err != nil {
-		h.log().Warn("claude credential last-ok write failed", "path", h.lastOKPath, "error", err)
-	}
-}
-
-type claudeLastOKFileShape struct {
-	LastOK map[string]time.Time `json:"claude_last_ok"`
+	h.aliveChecked[accountID] = now
+	return true
 }
 
 func writeFileAtomic(path string, value any) error {
@@ -274,73 +140,23 @@ func (h *claudeCredentialHealth) claimLivenessProbe(accountID string, now time.T
 	return true
 }
 
-// appendLedger writes one transition. O_APPEND keeps whole lines from the
-// old and new worker apart during a swap.
-func (h *claudeCredentialHealth) appendLedger(event ClaudeCredentialEvent) {
-	if h.ledgerPath == "" {
-		return
-	}
-	line, err := json.Marshal(event)
-	if err != nil {
-		return
-	}
-	h.ledgerMu.Lock()
-	defer h.ledgerMu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(h.ledgerPath), 0o700); err != nil {
-		return
-	}
-	file, err := os.OpenFile(h.ledgerPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		h.log().Warn("claude credential ledger write failed", "path", h.ledgerPath, "error", err)
-		return
-	}
-	defer file.Close()
-	_, _ = file.Write(append(line, '\n'))
-}
-
 // markClaudeCredentialDead records a dead Claude OAuth credential in the
 // revoked overlay, which keeps it out of routing until its credential
-// changes. The first answer for a credential logs and ledgers the death;
-// repeats are silent.
-func markClaudeCredentialDead(costs *claudeCostStore, health *claudeCredentialHealth, account accounts.Account, identity string, evidence claudeDeathEvidence) bool {
-	if costs == nil || account.ID == "" || identity == "" || evidence.Kind == "" {
-		return false
+// changes. The first answer for a credential logs the death, with turn, what
+// is known of the turn that met it; repeats are silent.
+func markClaudeCredentialDead(costs *claudeCostStore, health *claudeCredentialHealth, account accounts.Account, identity string, evidence claudeRevokedState, turn ...any) {
+	if costs == nil || account.ID == "" || identity == "" {
+		return
 	}
-	stored, transition := costs.markDead(account.ID, identity, claudeRevokedState{
-		Kind: evidence.Kind, Status: evidence.Status, ErrorType: evidence.ErrorType,
-		ErrorMessage: evidence.ErrorMessage, RequestID: evidence.RequestID, Source: evidence.Source,
-	})
+	stored, transition := costs.markDead(account.ID, identity, evidence)
 	if !transition || health == nil {
-		return transition
+		return
 	}
-	event := ClaudeCredentialEvent{
-		At: time.Now().UTC(), Event: "dead", Account: account.ID, Kind: stored.kind(),
-		Status: evidence.Status, ErrorType: evidence.ErrorType, ErrorMessage: evidence.ErrorMessage,
-		RequestID: evidence.RequestID, Source: evidence.Source, FirstSeen: stored.FirstSeen.UTC(),
-		LastOKAt: health.lastOKAt(account.ID),
-	}
-	if evidence.Source == claudeDeathSourceProxy {
-		event.Session, event.Path = evidence.Session, evidence.Path
-	}
-	fields := []any{
-		"account", event.Account, "kind", event.Kind, "status", event.Status,
-		"error_type", event.ErrorType, "error_message", event.ErrorMessage, "request_id", event.RequestID,
-		"source", event.Source, "first_seen", event.FirstSeen.Format(time.RFC3339),
-		"last_ok_at", formatOptionalTime(event.LastOKAt),
-	}
-	if event.Source == claudeDeathSourceProxy {
-		fields = append(fields, "session", event.Session, "path", event.Path)
-	}
-	health.log().Warn("claude account credential dead", fields...)
-	health.appendLedger(event)
-	return true
-}
-
-func formatOptionalTime(at *time.Time) string {
-	if at == nil {
-		return ""
-	}
-	return at.UTC().Format(time.RFC3339)
+	health.log().Warn("claude account credential dead", append([]any{
+		"account", account.ID, "kind", stored.kind(), "status", stored.Status,
+		"error_type", stored.ErrorType, "error_message", stored.ErrorMessage, "request_id", stored.RequestID,
+		"source", stored.Source, "first_seen", stored.FirstSeen.UTC().Format(time.RFC3339),
+	}, turn...)...)
 }
 
 // noteClaudeCredentialAlive records a successful Messages answer for the
@@ -370,15 +186,8 @@ func noteClaudeCredentialAlive(costs *claudeCostStore, health *claudeCredentialH
 	if !cleared {
 		return
 	}
-	at := now.UTC()
-	event := ClaudeCredentialEvent{
-		At: at, Event: "recovered", Account: account.ID, Kind: prior.kind(), Source: source,
-		FirstSeen: prior.FirstSeen.UTC(), LastOKAt: &at,
-	}
 	health.log().Info("claude account credential recovered",
-		"account", event.Account, "kind", event.Kind, "source", source,
-		"dead_since", event.FirstSeen.Format(time.RFC3339), "last_ok_at", at.Format(time.RFC3339))
-	health.appendLedger(event)
+		"account", account.ID, "kind", prior.kind(), "source", source, "dead_since", prior.FirstSeen.UTC().Format(time.RFC3339))
 }
 
 // claudeOAuthDeathCandidate reports whether account is a Claude OAuth
@@ -412,16 +221,16 @@ func (s Server) noteClaudeCredentialResponse(account accounts.Account, status in
 	if costs == nil {
 		costs = s.AccountRef.claudeCostStore()
 	}
-	markClaudeCredentialDead(costs, s.claudeHealth(), account, identity, claudeDeathEvidence{
+	markClaudeCredentialDead(costs, s.claudeHealth(), account, identity, claudeRevokedState{
 		Kind: kind, Status: status, ErrorType: envelope.Type, ErrorMessage: envelope.Message,
-		RequestID: envelope.RequestID, Source: claudeDeathSourceProxy, Session: session, Path: path,
-	})
+		RequestID: envelope.RequestID, Source: claudeDeathSourceProxy,
+	}, "session", session, "path", path)
 	return kind
 }
 
 // noteClaudeProxySuccess records a successful Claude Messages answer. It
 // runs on every 2xx, so it skips the auth-mode lookup: an API key never has
-// a dead record, and its last-ok time is harmless.
+// a dead record.
 func (s Server) noteClaudeProxySuccess(account accounts.Account) {
 	if account.ID == "" || account.AuthMode == accounts.AuthModeAPIKey {
 		return
@@ -497,7 +306,7 @@ func (r *AccountRef) noteClaudeProbeResult(account accounts.Account, result agen
 	if kind == "" {
 		return
 	}
-	markClaudeCredentialDead(costs, health, account, account.CredentialIdentity(), claudeDeathEvidence{
+	markClaudeCredentialDead(costs, health, account, account.CredentialIdentity(), claudeRevokedState{
 		Kind: kind, Status: failure.StatusCode, ErrorType: failure.ErrorType, ErrorMessage: failure.Message,
 		RequestID: failure.RequestID, Source: claudeDeathSourceProbe,
 	})

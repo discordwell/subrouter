@@ -415,12 +415,7 @@ func (s Server) normalized() Server {
 		s.AccountRef.claudeCosts.CompareAndSwap(nil, s.claudeCosts)
 	}
 	if s.AccountRef == nil && s.claudeHealthFallback == nil {
-		// The ledger lives next to the cost state that holds the dead overlay.
-		dir := ""
-		if s.claudeCosts != nil && s.claudeCosts.path != "" {
-			dir = filepath.Dir(s.claudeCosts.path)
-		}
-		s.claudeHealthFallback = newClaudeCredentialHealth(dir, s.Logger)
+		s.claudeHealthFallback = newClaudeCredentialHealth(s.Logger)
 	}
 	s.claudeHealth().setLogger(s.Logger)
 	if s.AccountRef != nil && s.SchedulerRef != nil {

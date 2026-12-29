@@ -160,8 +160,8 @@ func TestATurnWhoseLoginIsRenewedOnTheWayStaysOnItsAccount(t *testing.T) {
 			if got := strings.Join(asked, " "); got != "old new new" {
 				t.Errorf("the provider was asked with %q, want the old pass once and then the new one", got)
 			}
-			if dead := server.credentialDeaths().Dead; len(dead) != 0 {
-				t.Errorf("%+v count as ended", dead)
+			if _, ended := claudeRevokedSince(ref.claudeCostStore().snapshot(), "one", server.claudeCredentialIdentity("one")); ended {
+				t.Error("the renewed login counts as ended")
 			}
 		})
 	}

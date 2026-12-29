@@ -1,16 +1,13 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -44,37 +41,11 @@ func brotliBytes(t *testing.T, body string) []byte {
 	return out.Bytes()
 }
 
-func readCredentialLedger(t *testing.T, path string) []ClaudeCredentialEvent {
-	t.Helper()
-	file, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var events []ClaudeCredentialEvent
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		var event ClaudeCredentialEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			t.Fatalf("ledger line %q: %v", scanner.Text(), err)
-		}
-		events = append(events, event)
-	}
-	return events
-}
-
-// TestClaudeCredentialDeathsFromCompressedUpstreamAnswers drives requests
-// through Server.Handler() against an Anthropic stand-in that answers one
-// account with a brotli-compressed 401 "token has been revoked" and another
-// with the 403 "OAuth authentication is currently not allowed for this
-// organization". Both requests must fail over; both accounts must leave
-// routing; each death must produce one log event, one ledger line, and an
-// entry in the read-only endpoint, with the decoded error type, message,
-// and request id but no credential.
-func TestClaudeCredentialDeathsFromCompressedUpstreamAnswers(t *testing.T) {
+// A login that Anthropic has ended leaves the choice at its first answer, also when
+// that answer is compressed: with a 401 "token has been revoked", and with a 403
+// "not allowed for this organization". The turn goes on elsewhere, the account's
+// row says what happened, and no credential reaches the log.
+func TestAnEndedClaudeLoginLeavesAtItsFirstAnswer(t *testing.T) {
 	var revokedHits, orgHits, healthyHits atomic.Int32
 	revokedBody := brotliBytes(t, anthropicRevokedBodyWithID)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -172,58 +143,18 @@ func TestClaudeCredentialDeathsFromCompressedUpstreamAnswers(t *testing.T) {
 	logMu.Lock()
 	logs := logBuf.String()
 	logMu.Unlock()
-	if got := strings.Count(logs, "claude account credential dead"); got != 2 {
-		t.Fatalf("death events = %d, want one per account; logs=\n%s", got, logs)
-	}
-	for _, want := range []string{
-		"kind=revoked", "error_type=authentication_error", "request_id=req_revoked_1",
-		"kind=org_oauth_disallowed", "error_type=permission_error", "request_id=req_org_1",
-		"source=proxy", "session=s-revoked", "path=/v1/messages",
-	} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("logs missing %q; logs=\n%s", want, logs)
-		}
-	}
 	if strings.Contains(logs, "tok-") {
 		t.Fatalf("a credential reached the log; logs=\n%s", logs)
 	}
 
-	ledger := readCredentialLedger(t, filepath.Join(dir, claudeCredentialLedgerFile))
-	if len(ledger) != 2 {
-		t.Fatalf("ledger = %+v, want one line per death", ledger)
-	}
-	kinds := map[string]ClaudeCredentialEvent{}
-	for _, event := range ledger {
-		if event.Event != "dead" || event.Source != "proxy" || event.FirstSeen.IsZero() {
-			t.Fatalf("ledger event = %+v, want a proxy-sourced death", event)
-		}
-		kinds[event.Account] = event
-	}
-	if kinds["revoked@example.com"].Kind != agentclaude.CredentialDeathRevoked ||
-		kinds["revoked@example.com"].ErrorMessage != "OAuth access token has been revoked." ||
-		kinds["orgoff@example.com"].Kind != agentclaude.CredentialDeathOrgOAuthDisallowed ||
-		kinds["orgoff@example.com"].Status != http.StatusForbidden {
-		t.Fatalf("ledger kinds = %+v", kinds)
-	}
-
-	report := server.credentialDeaths()
-	if len(report.Dead) != 2 || len(report.Events) != 2 {
-		t.Fatalf("endpoint = %+v, want both dead accounts and both events", report)
-	}
-	dead := map[string]ClaudeDeadCredential{}
-	for _, entry := range report.Dead {
-		dead[entry.Account] = entry
-	}
-	if dead["revoked@example.com"].Kind != agentclaude.CredentialDeathRevoked ||
-		dead["orgoff@example.com"].Kind != agentclaude.CredentialDeathOrgOAuthDisallowed ||
-		dead["orgoff@example.com"].RequestID != "req_org_1" {
-		t.Fatalf("endpoint dead = %+v", dead)
-	}
 	statuses := server.withClaudeCostTiers([]AccountUsageStatus{
+		{AccountStatus: AccountStatus{ID: "revoked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
 		{AccountStatus: AccountStatus{ID: "orgoff@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
 	})
-	if statuses[0].RevokedSince.IsZero() || statuses[0].RevokedKind != agentclaude.CredentialDeathOrgOAuthDisallowed {
-		t.Fatalf("status = %+v, want the org-disabled death with its first-seen time", statuses[0])
+	for i, want := range []string{agentclaude.CredentialDeathRevoked, agentclaude.CredentialDeathOrgOAuthDisallowed} {
+		if statuses[i].RevokedSince.IsZero() || statuses[i].RevokedKind != want {
+			t.Errorf("status = %+v, want %s and since when", statuses[i], want)
+		}
 	}
 }
 
@@ -280,49 +211,29 @@ func (c *claudeProbeTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}, nil
 }
 
-// TestClaudeLivenessProbeFindsDeathOfExhaustedAccount covers an account
-// the usage sweep skips because it waits for a known quota reset. Its
-// credential death must still be found without traffic, by at most one
-// probe per interval, and a re-login must log a recovery.
+// The usage sweep skips an account that waits for a known reset. The end of its login
+// is found all the same, without traffic and by at most one question per interval,
+// and a new sign-in ends the record.
 func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 	transport := &claudeProbeTransport{}
 	transport.set(http.StatusUnauthorized, anthropicRevokedBodyWithID)
 	ref := cacheTestAccountRef(t, transport)
-	var logMu sync.Mutex
-	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, w: &logBuf}, nil))
 	account := accounts.Account{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
 	server := Server{
 		AccountRef:   ref,
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{futureExhaustedQuota(account, time.Now().Add(3*time.Hour))})),
-		Logger:       logger,
 	}
-	ref.claudeHealth().setLogger(logger)
-
-	for pass := 0; pass < 4; pass++ {
+	dead := func(account accounts.Account) bool {
+		_, dead := claudeCredentialRevokedSince(ref.claudeCostStore(), account)
+		return dead
+	}
+	for range 4 {
 		server.scoreAccounts(context.Background(), []accounts.Account{account})
 	}
-	if got := transport.calls("tok"); got != 1 {
-		t.Fatalf("liveness probes = %d, want exactly one within the probe interval", got)
-	}
-	logMu.Lock()
-	logs := logBuf.String()
-	logMu.Unlock()
-	if got := strings.Count(logs, "claude account credential dead"); got != 1 ||
-		!strings.Contains(logs, "source=probe") || !strings.Contains(logs, "request_id=req_revoked_1") {
-		t.Fatalf("death events = %d, want one probe-sourced event; logs=\n%s", got, logs)
-	}
-	ledgerPath := filepath.Join(ref.store.Dir, claudeCredentialLedgerFile)
-	if ledger := readCredentialLedger(t, ledgerPath); len(ledger) != 1 || ledger[0].Source != "probe" || ledger[0].Kind != agentclaude.CredentialDeathRevoked {
-		t.Fatalf("ledger = %+v, want one probe-sourced revoked death", ledger)
-	}
-	report := server.credentialDeaths()
-	if len(report.Dead) != 1 || report.Dead[0].Account != account.ID || report.Dead[0].Source != "probe" {
-		t.Fatalf("endpoint = %+v, want the dead account", report)
+	if got := transport.calls("tok"); got != 1 || !dead(account) {
+		t.Fatalf("%d questions, want exactly one within the interval; dead = %v", got, dead(account))
 	}
 
-	// A re-login replaces the credential; its first live Messages answer
-	// clears the death and logs a recovery.
 	transport.set(http.StatusOK, `{"id":"msg_probe","type":"message"}`)
 	if err := ref.claudeStore.ImportProfileCredential(account.ID, agentclaude.CredentialInfo{
 		AccessToken: "tok-relogged", RefreshToken: "ref-relogged", SubscriptionType: "max",
@@ -337,35 +248,9 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 	}))
 	server.scoreAccounts(context.Background(), []accounts.Account{relogged})
 	if transport.calls("tok-relogged") == 0 {
-		t.Fatal("re-logged credential was not probed")
+		t.Fatal("the new login was not asked")
 	}
-	logMu.Lock()
-	logs = logBuf.String()
-	logMu.Unlock()
-	if got := strings.Count(logs, "claude account credential recovered"); got != 1 {
-		t.Fatalf("recovery events = %d, want 1; logs=\n%s", got, logs)
-	}
-	ledger := readCredentialLedger(t, ledgerPath)
-	if len(ledger) != 2 || ledger[1].Event != "recovered" || ledger[1].LastOKAt == nil {
-		t.Fatalf("ledger = %+v, want the death then one recovery", ledger)
-	}
-	if report := server.credentialDeaths(); len(report.Dead) != 0 || len(report.Events) != 2 {
-		t.Fatalf("endpoint after re-login = %+v, want no dead account and both events", report)
-	}
-}
-
-// A noted answer's last-ok time is on disk when noting it returns, so a
-// daemon restarted right after reads it. The write used to run on a goroutine
-// nothing waited for: it outlived the request, the handler and Shutdown, and
-// in this package's tests it was still writing into a store dir that TempDir
-// cleanup was removing ("directory not empty").
-func TestANotedClaudeAnswerIsOnDiskWhenNotingReturns(t *testing.T) {
-	dir := t.TempDir()
-	account := accounts.Account{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	before := time.Now()
-	noteClaudeCredentialAlive(nil, newClaudeCredentialHealth(dir, nil), account, account.CredentialIdentity, claudeDeathSourceProxy)
-	restarted := newClaudeCredentialHealth(dir, nil)
-	if got := restarted.lastOKAt(account.ID); got == nil || got.Before(before) {
-		t.Fatalf("a restart right after the answer reads last_ok %v, want this answer's time (at or after %v)", got, before.UTC())
+	if left := ref.claudeCostStore().snapshot().Revoked; len(left) != 0 {
+		t.Fatalf("after the new sign-in the record still stands: %+v", left)
 	}
 }

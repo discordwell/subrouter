@@ -88,10 +88,6 @@ func multiProfileAccountRef(t *testing.T, transport http.RoundTripper, n int) (*
 		claudeStore: agentclaude.Store{Dir: claudeDir},
 		client:      &http.Client{Transport: transport},
 	}
-	// These tests exercise status-sweep coordination, not credential-health
-	// persistence. Keep last-ok updates in memory so asynchronous disk writes
-	// cannot outlive the sweep and race TempDir cleanup.
-	ref.claudeHealthTracker.Store(newClaudeCredentialHealth("", nil))
 	return ref, accts
 }
 

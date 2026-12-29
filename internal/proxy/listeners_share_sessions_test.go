@@ -25,7 +25,6 @@ func TestPublicListenerRefusesAtCapForATurnInFlightOnThePrivateListener(t *testi
 		}
 	}
 	box.server.AccountRef.claudeStore = claudeStore
-	awaitLastOKWrite(t, box.server.AccountRef)
 	box.pin(t, "busy", "chip-5")
 
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -90,28 +89,4 @@ func targetTurnRequest(t *testing.T, baseURL, sessionID, target string) *http.Re
 		req.Header.Set(remotePoolTargetAccountHeader, target)
 	}
 	return req
-}
-
-// awaitLastOKWrite holds the account store's TempDir cleanup until the
-// last-ok file a served Claude turn writes in the background
-// (claudeCredentialHealth.noteOK) has landed.
-func awaitLastOKWrite(t *testing.T, ref *AccountRef) {
-	t.Helper()
-	t.Cleanup(func() {
-		health := ref.claudeHealth()
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			health.mu.Lock()
-			flushing := health.flushing
-			health.mu.Unlock()
-			if !flushing {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Error("the last-ok write did not finish in 5s")
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	})
 }
