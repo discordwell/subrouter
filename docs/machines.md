@@ -1,0 +1,131 @@
+# Several machines
+
+You can have accounts on several machines and use them as one pool. Three words:
+
+- A **box** is another machine of yours whose daemon has accounts. A small Linux server that is always on is the usual one.
+- The **front** is the part of the daemon that takes a chat to the box that has its account.
+- A **relay** is the front alone, on a machine that has no accounts.
+
+An account lives on one machine only ([why](logins.md#one-login-one-place)). An agent talks to its own machine, and the front there brings each request to the right box. In everyday work you notice nothing of it.
+
+## What you get
+
+- All accounts are ranked together. A new chat goes to the best one, wherever it is.
+- A server goes on when the laptop is closed.
+- When a box is away, its chats wait for it as long as their cache lives, an hour at most. Then they go on with an account of another machine. New ones go elsewhere at once.
+- Only the new part of a long chat crosses the line.
+
+## Add a box
+
+For a small server on AWS, [the guide](../ops/deploy/lightsail/GUIDE.md) does all of this. It is written so that you can give it to your agent. What has been tried of it stands at its top: nobody has gone through all of it on AWS yet.
+
+For any Linux server with systemd:
+
+1. On the server, install the program and the service. It gets a system user of its own, and its folder is `/var/lib/subrouter`.
+
+   ```bash
+   curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo sh
+   sudo sr install-systemd
+   ```
+
+2. Make two tokens for your laptop, one for its chats and one for its commands. Each is shown once, so copy it.
+
+   ```bash
+   S=/var/lib/subrouter/sessions.json
+   sudo subrouter token mint laptop --role peer --sessions $S
+   sudo subrouter token mint laptop-commands --role admin --sessions $S
+   ```
+
+3. Open an address that the laptop can reach. It has TLS, with a certificate that the server makes itself. The second line lets the laptop give commands over the internet ([what that means](#commands-for-a-box)); leave it out when both machines are on Tailscale. Then start the daemon anew, and print the pin of its certificate.
+
+   ```bash
+   sudo sr config set public_listen 0.0.0.0:31416
+   sudo sr config set public_admin true
+   sudo sr daemon restart
+   sudo subrouter fingerprint --sessions $S
+   ```
+
+4. Open port 31416 in the firewall of the server, if it has one. On the laptop, put each token into a file that only you can read, and add the box. It counts within two seconds.
+
+   ```bash
+   sr box add server --address https://203.0.113.10:31416 --pin <pin> \
+     --token-file chats.token --admin-token-file commands.token
+   sr box
+   ```
+
+   `sr box` says `yes` under `TURNS` when chats get through, and under `COMMANDS` how many ways commands have. You can delete the two files then.
+
+5. Give the box accounts: [move one](logins.md#move-an-account-to-another-machine), or sign in to a new one there. After some seconds `sr status` shows them below your own.
+
+   ```bash
+   sr claude move work server
+   SUBROUTER_CODEX_SERVER=server sr codex add you@example.com
+   ```
+
+Take the pin from the server itself and from nowhere else. When another certificate answers there, nothing is sent.
+
+With Tailscale on both machines, add `--near <its Tailscale address>`. It is tried first, with the same port and the same pin, and after 2 seconds without a connection the other address is tried beside it.
+
+### Commands for a box
+
+`sr status` shows the accounts of every box. `sr claude reset`, `sr status <account>` and `sr claude first` find the box that has the account by themselves. A command that adds or removes needs its name: `sr claude remove home --server server`, or `SUBROUTER_CODEX_SERVER=server sr codex remove you@example.com`.
+
+From the internet a box takes such commands only after `sr config set public_admin true` on the box. Over Tailscale it always does. Think about that: whoever has the token for commands can then use up every saved reset on the box, from anywhere, until you take the token back.
+
+### A box that answers on Tailscale alone
+
+A daemon can also listen on its Tailscale address without TLS, since Tailscale encrypts what goes there. On the server:
+
+```bash
+sudo subrouter token mint me --role admin --sessions /var/lib/subrouter/sessions.json
+sudo sr install-systemd --addr 100.64.0.9:31415
+```
+
+On a Mac it is `subrouter token mint me --role admin`, `sr config set listen 100.64.0.9:31415` and `sr daemon restart`. Either way the address needs an administrator's token first, and `sr` refuses it without one: until one exists, whoever reaches the address would be an administrator.
+
+Give the address as a number and not as a name. It is there before Tailscale can answer for names, and a name can lead anywhere. On the other machine: `sr box add server --address http://100.64.0.9:31415`, with the two token files and no pin. While Tailscale is off there, or its interface has no address in `fd7a:115c:a1e0::/48`, nothing is sent. A Claude login never goes to an address without TLS.
+
+Tailscale decides who reaches the daemon, and not what they may do. Each caller needs a token all the same. `tailscale_access` in `config.json` names people or tags of your tailnet who may give commands without one:
+
+```json
+{"tailscale_access": {"users": ["you@example.com"], "tags": ["tag:laptop"]}}
+```
+
+## A machine without accounts
+
+Such a machine runs the relay and nothing else. Give it a token of the role `membership`, which is good for chats only. The first line is typed on a box, the others on the machine, with the token in the file:
+
+```bash
+sudo subrouter token mint build-7 --role membership --expires 30d --sessions $S
+chmod 600 ~/.subrouter-token
+subrouter relay --token-file ~/.subrouter-token --box https://203.0.113.10:31416#<pin>
+```
+
+With several boxes, name each with a `--box` of its own, because no box passes a chat on. For the token to be good at all of them, each box has to know the others with `--shares-clients`.
+
+Point Claude Code and Codex at `http://127.0.0.1:31415` ([by hand](clients.md#by-hand)). `curl -s 127.0.0.1:31415/_subrouter/health` shows which boxes the relay reaches.
+
+Whoever can use that machine can use the relay, with no token of their own. So run it only where you trust everybody.
+
+## Tokens
+
+| Role | Opens |
+|---|---|
+| `membership` | chats, and nothing else |
+| `peer` | chats, and reading what the accounts have left. For the daemon of another machine |
+| `import` | adding and removing accounts, and nothing else |
+| `admin` | commands: accounts, resets, stopping. Over an address that is not public it opens chats too |
+
+Each token has a name and an end, 90 days unless you say otherwise. `subrouter token list` shows them, and `subrouter token revoke <name>` ends one from its next request on. On a server both need `sudo` and `--sessions $S`. Give each machine its own, so that you can take one back without the others.
+
+`sr status` and the log name a token that ends within two weeks. To replace one, make another under a new name, give it to the machine (`sr box add server --token-file <file>`), and revoke the old one. Nothing has to be started anew.
+
+On the machine itself no token is needed, unless you set one ([Settings](running.md#settings)).
+
+## Update all of them
+
+`sr update --everywhere` brings the boxes and this machine to one build, over ssh: the first box, then a few, then the rest. It stops where one fails. [Updates](upgrades.md#how-an-update-goes) says how.
+
+## How it works inside
+
+[The front](design/front.md) is one page on how a request travels, and on what happens when a box is silent. [How several machines choose one account](design/offers.md) is one page on the choice.

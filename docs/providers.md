@@ -1,0 +1,76 @@
+# Providers
+
+Claude and Codex plans are what Subrouter is made for and used with. It can do more. This page says of each provider what has been shown, and how, so that you know what you are the first to try.
+
+- **Used** means real work, every day.
+- **Upstream reports** means that the authors of the original project wrote that they had used it, by October 2026. Here only tests have.
+- **Made-up only** means that tests play the provider: the address, the sign-in, the change to another key and each refusal work as this page says. How a provider refuses is taken from its own pages, read on 2026-12-29, where the last column does not say otherwise. Such a test is not a real answer, and cannot see that a provider changed something.
+
+| Provider | Address on the daemon | Shown | A key without money is known by |
+|---|---|---|---|
+| Claude, a plan | `/` | Used | |
+| Codex, a ChatGPT plan | `/v1` | Used | |
+| Claude, a key | `/` | Upstream reports | |
+| OpenAI, a key | `/v1` | Upstream reports | |
+| Kimi, a subscription or a key | `/kimi/v1/messages` | Upstream reports | 429, where the words say if it is the plan, too many requests or no room |
+| Qwen Token Plan | `/qwen-token/v1`, and `/qwen-anthropic/v1/messages` for programs that speak to Anthropic | Upstream reports its status page. An answer: made-up only | 429 with `insufficient_quota` or "allocated quota exceeded" |
+| Qwen Coding Plan | `/qwen/v1` | Made-up only | the same |
+| Grok, a key | `/grok/v1` | Made-up only | 403, from memory |
+| Grok, a subscription | `/grok/v1` | Made-up only. One login, and on its own machine alone | nobody has seen it |
+| OpenRouter | `/openrouter/v1` | Made-up only | 402, and 403 for the key's own limit |
+| DeepSeek | `/deepseek/v1` | Made-up only | 402 |
+| Together | `/together/v1` | Made-up only | 402 |
+| Fireworks | `/fireworks/v1` | Made-up only | 402, and 412 for a suspended account |
+| OpenCode Zen | `/opencode-zen/v1` | Made-up only | 401 with `CreditsError`, from memory |
+| Z.AI | `/zai/v1` | Made-up only | 429 with 1113, 1308, 1309, 1310 or 1314 |
+| Any other that speaks as OpenAI does | `/<name>/v1` | Made-up only | 402, or the usual words |
+| Azure OpenAI, when no Codex account can answer | none | Upstream reports | |
+| Amazon Bedrock | `/bedrock` | Upstream reports | |
+
+Google logins are not supported: Google allows them in its own programs alone. Subscriptions of Cursor and GitHub Copilot are not supported either.
+
+## A provider with a key
+
+```bash
+sr add-key --provider deepseek
+```
+
+It asks for a name and the key. Then point your program at `http://127.0.0.1:31415/deepseek/v1`, with any word as its key, or the [token of the daemon](running.md#settings) if it has one. Subrouter puts the real key in its place.
+
+Add a second key, and a chat goes on with that one when the first has no money left, is refused, or is asked too fast. When no key is left, the program gets the provider's own answer. A key on a box serves the chats of your other machines too.
+
+What a key has left is shown only where the provider tells it. For most of them `sr status` says whether the key works, and no more.
+
+Each provider's address can be changed with a word for `serve`, such as `--qwen-upstream`, for another region or a gateway. For Beijing, Qwen's are `https://coding.dashscope.aliyuncs.com/v1` (`--qwen-upstream`), `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` (`--qwen-token-upstream`) and `https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic` (`--qwen-anthropic-upstream`).
+
+**A provider that is not in the list** needs no new version, if it speaks as OpenAI does: `subrouter serve --openai-compatible acme=https://gateway.acme.test/v1`. On a server that goes into `SUBROUTER_EXTRA_ARGS` in `/etc/default/subrouter`. After `sr setup`, add it behind `--` in the file of the service, the LaunchAgent or the systemd service. A later `sr setup` leaves it there. To add one to the program itself, see [Add a provider](provider-adapters.md).
+
+## Kimi, Qwen and Grok with a subscription
+
+`sr kimi add <label>` signs a Kimi subscription in, beside the login of the Kimi program itself. `sr kimi -p "..."` starts Kimi on the pool. Only `-p` works: in its window the Kimi program could switch to another login.
+
+`sr qwen` starts Qwen Code on your Token Plan keys. It leaves out your saved settings, extensions and tools, and cannot go on with an old session. `sr qwen login <account>` signs in at Alibaba's console, with Alibaba's own program `bl`. That is only for the figures in `sr status`.
+
+With both, `--account <name>` stays on one account, and then nothing goes to another one. `sr kimi --help` and `sr qwen --help` say the rest. Plain `kimi` and `qwen` go past Subrouter.
+
+`sr grok add` signs a Grok subscription in. It has no program of its own here: point one at `/grok/v1`.
+
+## A paid way out
+
+When no plan has room, Codex can go on at Azure OpenAI or with an OpenAI key, and Claude's Fable at Amazon Bedrock. Each request then costs money. Nothing of it is there until you name an address or a key, and from then on it is used by itself.
+
+**Codex.** Set these for the daemon:
+
+```bash
+SUBROUTER_AZURE_CODEX_ENDPOINT=https://<resource>.openai.azure.com/openai/v1
+SUBROUTER_AZURE_CODEX_API_KEY_FILE=<file with the key>
+SUBROUTER_AZURE_CODEX_MODELS="gpt-6*"          # which models may go there; without it all
+```
+
+`https://api.openai.com/v1` with an OpenAI key works in the same way. A request goes there only after the pool has failed, on every machine. The chat then stays there, for its cache, until it has rested for 30 minutes. A request that the provider refuses because of what it says is not sent there. `SUBROUTER_AZURE_CODEX_DEPLOYMENTS="<model>=<deployment>"` is for a deployment with another name than its model, and `SUBROUTER_AZURE_CODEX_CONFIG_FILE` names a file with several resources.
+
+`sr az` shows what is set. `sr az test gpt-6.2-sol` sends one request to Azure only, and `sr az codex` starts Codex there. `sr oai codex` starts it on the OpenAI key. `SUBROUTER_AZURE_CODEX_DISABLED=1` turns all of it off.
+
+**Claude.** `serve --bedrock --bedrock-region us-east-1` opens Bedrock with the AWS login of the daemon's user. `sr claude-aws` starts Claude Code there, and a Fable request goes there when no plan has Fable left. Set `--bedrock-gateway-token` too on a machine that others can reach.
+
+`sr az cost` and `sr spend` add up what both have cost, at the list prices that the program knows. A model that it does not know counts as nothing. The bill of the provider is what counts.

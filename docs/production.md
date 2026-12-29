@@ -1,32 +1,49 @@
-# Production readiness
+# A server
 
-Use this checklist before putting a shared Subrouter on a tailnet or a public-facing VM.
+This page is for a Linux server that keeps accounts for other machines. [Several machines](machines.md#add-a-box) has the shortest way to one. Here is what that leaves out.
 
-## Listener
-
-- Bind public/shared servers to the tailnet address or a private network. Avoid raw internet exposure.
-- Keep `/_subrouter/health` unauthenticated for liveness checks.
-- Use `/_subrouter/ready` for readiness checks. It returns 503 while the process is draining.
-- Give each caller a token of its own (`subrouter token mint`): `membership` for turns, `peer` for the daemon of another machine, `import` for adding and removing accounts and nothing else, `admin` for commands. Each has an expiry, and is revoked alone.
-- Credential transfer uses authenticated HTTP `GET` and `POST`, never SSH, SCP, or gcloud.
-
-## Linux install
+## Install it
 
 ```bash
+curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo sh
 sudo sr install-systemd
-sudo subrouter token mint me --role admin --sessions /var/lib/subrouter/sessions.json
-sudo sr install-systemd --addr <private address>:31415
 ```
 
-The first run makes the service on `127.0.0.1:31415`. The daemon does not listen where other machines reach it while no token is good on it, and `install-systemd` refuses such an address while it has no administrator's.
+That makes the system user `subrouter`, the folder `/var/lib/subrouter`, the service `subrouter.service` with its socket, and the environment file `/etc/default/subrouter`. The program goes to `/usr/local/bin`. The daemon listens on `127.0.0.1:31415` only.
 
-To give it commands from another machine, mint that machine tokens of its own on the server (`subrouter token mint <machine> --role admin`, and `--role peer` for turns), and add the server there with `sr box add` ([OPERATING.md](../ops/OPERATING.md#give-the-laptop-a-box)).
+Type it again at any time. What you gave it before stays, and so does every line in the environment file that you added yourself. No request is cut unless the address changes.
 
-The settings of the service are in `/var/lib/subrouter/config.json` ([OPERATING.md](../ops/OPERATING.md#settings)). `install-systemd` begins that file and writes `--addr` into it as `listen`. Without `--addr` it keeps the address that the file names, and it keeps the switch interval, the session store and `--extra-args` whenever their flags are omitted, so a binary upgrade changes none of them. When a reinstall changes the listen address, it restarts `subrouter.socket` as well as the service, because an active socket keeps its old address until the socket unit itself restarts. Every other line of `/etc/default/subrouter` that sets a key it does not write (a hand-set `CODEX_HOME`) is carried over as written.
+| Option | What it does |
+|---|---|
+| `--addr <address>:31415` | the address for this machine and its private network. One that others reach needs an administrator's token first ([how](machines.md#a-box-that-answers-on-tailscale-alone)) |
+| `--extra-args "<words>"` | more words for `subrouter serve`. One that it does not know is refused before anything is written |
+| `--install-path /opt/bin/subrouter` | where the program goes, on a machine that keeps `/usr` as it is |
+| `--user`, `--group`, `--home` | whose the service and its files are, and where they lie |
+| `--service <name>` | a second service beside the first (below) |
+| `--replace-legacy` | ends any service called `switchboard` or `gateway`, as Subrouter was before it had its name, and takes over its accounts and its words. Without the option that is done only where `/etc/default/<name>` shows that it is one, by `GATEWAY_EXTRA_ARGS`. With `=false` it is never done |
+| `--dry-run` | prints the files of the service and writes nothing |
 
-The program goes to `/usr/local/bin`. On a machine that keeps `/usr` as it is, `--install-path /opt/bin/subrouter` names another place. `--user` and `--group` say whose the service and its files are. A later install keeps all three when they are omitted.
+Settings are in `/var/lib/subrouter/config.json` ([the table](running.md#settings)). `sudo sr config` shows and changes them.
 
-### A second service on the same machine
+To sign in on the server itself, take the daemon's user and folder:
+
+```bash
+sudo -H -u subrouter env SUBROUTER_STATE_DIR=/var/lib/subrouter /usr/local/bin/sr claude addr work
+```
+
+## Before others can reach it
+
+- Put it on a private network such as Tailscale, or open the address with TLS (`public_listen`). Never give the address without TLS to the internet.
+- Give each caller a token of its own, with the smallest [role](machines.md#tokens) that does.
+- An address that others reach is refused while nobody has an administrator's token. One that somebody wrote into the file by hand serves this machine alone until then.
+- `/_subrouter/health` and `/_subrouter/ready` answer without a token, for whoever watches the server.
+- Logins travel in requests with a token, and never by ssh or a copy of files.
+
+### A web server or a tunnel in front
+
+A request that says that it was made for another machine needs a token. It says so by `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, which web servers and tunnels write. Without one it gets a 401. Make one for each agent that comes that way: `subrouter token mint <name> --role membership`. Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`, any other program as `Authorization: Bearer <token>`. Pages and commands need one with `--role admin`.
+
+## A second service on the same machine
 
 A second Subrouter has a name, an address and accounts of its own:
 
@@ -39,81 +56,29 @@ Its settings and logins lie in `/var/lib/second` (`--home` names another folder)
 
 `sudo sr cleanup --service second --yes` takes it away and leaves the first alone, and `--purge` deletes its folder too.
 
-## Who renews a Codex login
+## Stop it with care
 
-OpenAI takes each refresh token once. If a state folder is copied to a second server that runs too, both show the same token, and the login ends until somebody signs in again. To guard against that, give each server a name of its own:
-
-```bash
-sr config set host_id team-east-1
-```
-
-The daemon writes that name into the record of each Codex login that it holds, and into each new one. A daemon or a command with another name, or with none, renews no such login and gives none to Codex with `sr switch`. Its turns go to other accounts, and `sr status` names the host that has the login. `sr config set` puts a mark of the machine behind the name, so a folder that is copied with its `config.json` counts as another host.
-
-- Keep the name. After another one, or none, no claimed login is renewed until the old name is back or the account is signed in again.
-- To move an account, stop serving it on the old host and sign it in on the new one with `sr codex add <email>`. That login is the new host's.
-- When the whole folder moves to a new machine and the old one is gone, type the same `sr config set host_id` there.
-- Without `host_id` nothing is claimed, and a claim that a login has still counts.
-
-## Docker
-
-Use [`deploy/docker/compose.yaml`](../deploy/docker/compose.yaml) for local-account or cmux.com team mode. Both profiles run non-root on a read-only root filesystem, bind loopback by default, and enforce a 256 MiB memory limit. See [`deploy/docker/README.md`](../deploy/docker/README.md).
-
-## Transcripts
-
-Transcript recording is off by default because it stores full request and response payloads and can grow quickly. For a shared server, only enable it with cloud upload and local cleanup:
+An update cuts nothing ([Updates](upgrades.md#how-an-update-goes)). Before you stop the machine for another reason, have the daemon take no new chats, and look what still runs:
 
 ```bash
-sudo sed -i 's|^SUBROUTER_TRANSCRIPTS=.*|SUBROUTER_TRANSCRIPTS=/var/lib/subrouter/transcripts|' /etc/default/subrouter
-sudo sed -i 's|^SUBROUTER_TRANSCRIPT_ARGS=.*|SUBROUTER_TRANSCRIPT_ARGS="--transcripts=/var/lib/subrouter/transcripts"|' /etc/default/subrouter
-sudo sed -i 's|^SUBROUTER_EXTRA_ARGS=.*|SUBROUTER_EXTRA_ARGS="--transcript-gcs-uri=gs://<bucket>/<prefix> --transcript-gcs-sync-interval=5m --transcript-gcs-sync-timeout=30m --transcript-local-retention=24h --transcript-max-local-bytes=2GiB"|' /etc/default/subrouter
-sudo install -d -o subrouter -g subrouter -m 0750 /var/lib/subrouter/transcripts
-sudo systemctl restart subrouter
+sudo subrouter drain
+sudo subrouter drain-status
 ```
 
-That is for a machine of Google's own. For Azure give `--transcript-azure-url` instead, or both ([README](../README.md#server-deployment)). A local file is deleted only once every destination that is set has all of it.
+`sudo subrouter resume` takes that back. When the service is stopped, its answers have 7 minutes to end.
 
-## Draining
-
-Before replacing a process, ask it to drain:
+## Is it well?
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:31415/_subrouter/drain
-curl -fsS http://127.0.0.1:31415/_subrouter/drain-status
+curl -fsS http://127.0.0.1:31415/_subrouter/ready
+sudo -H -u subrouter env SUBROUTER_STATE_DIR=/var/lib/subrouter sr status
+sudo journalctl -u subrouter -n 50
 ```
 
-Drain mode rejects new proxy sessions but allows active sessions to continue. This is enough for a controlled shutdown, but it does not keep the listener available for new clients while the old process drains.
+From another machine, `sr box status <name>` shows what it has.
 
-## Upgrades
+## More
 
-Current production-safe behavior:
-
-- SIGTERM/SIGINT switches the process into drain mode.
-- The HTTP server waits up to `--shutdown-timeout` for in-flight proxy requests to finish.
-- systemd units use `TimeoutStopSec=10min`.
-- `subrouter supervise` opens the addresses that `config.json` names and holds the sockets. It copies no byte: each worker accepts on them itself. `sr` gives the daemon its commands over `control.sock` in the state folder, a mode-0600 socket of the active worker that takes no token and no turns. An update starts the next worker, looks at it and only then has it accept, and the old one ends its answers and leaves ([upgrades.md](upgrades.md#supervised-handoff)).
-- SIGTERM/SIGINT closes the sockets, and the workers have `--drain-timeout` (default `10m`) and `--worker-stop-grace` (default `2m`) to end their answers.
-
-This fork's deploy scripts put a daemon behind the supervisor and upgrade it: `ops/deploy/macos/` for a Mac ([LAPTOP.md](../ops/LAPTOP.md)) and `ops/deploy/lightsail/` for a Linux box. The move is the last upgrade that restarts the daemon. Later ones replace only the worker.
-
-## Launch checks
-
-Run these before announcing a shared server:
-
-```bash
-curl -fsS http://<server>:31415/_subrouter/health
-curl -fsS http://<server>:31415/_subrouter/ready
-sr box status team
-```
-
-These client-side checks are the launch gate. Infrastructure operators can inspect the service journal or Cloud Logging separately, but ordinary users never need shell access to the VM.
-
-### Deployment visibility
-
-`/_subrouter/health` includes a `build` object (version, commit, build time, and
-link-time provenance) and hourly
-`recovery_counters` per provider. Release builds stamp `origin/main`; binaries
-built from a checkout report `local-build`. Upstream's `sr status` rollout and
-version-warning block and `sr doctor` version and provenance checks are not
-carried in this fork, since a local build would always read as provenance
-drift. Compare `/_subrouter/health`'s `build` with the CLI's `sr version` by
-hand.
+- [Serving other people](hosting.md), each with accounts of their own.
+- [Save whole chats](transcripts.md). A file is deleted on the server only once every cloud that is set has all of it.
+- [In a container](../deploy/docker/README.md).

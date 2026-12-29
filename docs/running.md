@@ -1,0 +1,189 @@
+# Running and updating
+
+Subrouter is one program that runs in the background. The page begins with installing it and ends with taking it off again.
+
+## Install
+
+| | Mac | Linux, for yourself | Linux, as a server |
+|---|---|---|---|
+| Command | `sr setup` | `sr setup` | `sudo sr install-systemd` |
+| Runs as | a LaunchAgent, from your login on | a systemd service of yours, from your login on | a systemd service with a user of its own, from the start of the machine |
+| Program | `~/bin` | `~/.local/bin` | `/usr/local/bin` |
+| Folder | `~/.subrouter` | `~/.subrouter` | `/var/lib/subrouter` |
+| Log | `~/Library/Logs/subrouter.err.log` | `journalctl --user -u subrouter` | `journalctl -u subrouter` |
+
+`sr daemon logs` follows the log on each of them.
+
+**The install line** checks the download against the release's `SHA256SUMS` and starts nothing. For a server write `| sudo sh` at its end, so that root finds the program. `SUBROUTER_VERSION=0.3.0` before the `sh` takes a certain release, and `SUBROUTER_INSTALL_DIR` another folder. An `sr` or `cx` of another program stays where it is.
+
+**`sr setup`** looks at the machine, lists what is missing, and does it after one Enter. It can be stopped anywhere and typed again.
+
+| You want | Type |
+|---|---|
+| To see the list and change nothing | `sr setup --plan` |
+| No question, for a script. It opens no browser, so it leaves out a client that has no account yet | `sr setup --yes` |
+| The daemon, and Claude Code and Codex as they are | `sr setup --no-config` |
+| The daemon in this terminal, for as long as it is open | `sr setup --no-background` |
+| One client alone | `sr setup claude`, `sr setup codex` |
+
+On Linux the daemon stays after you log out, where the system allows it. If not, setup prints the command for that. A machine without systemd runs the daemon in the terminal, or you start `subrouter serve` yourself.
+
+What you add to the service yourself stays at the next `sr setup` and at an update: a proxy, a higher limit, more words for `serve`.
+
+The daemon listens on `127.0.0.1:31415`, so only this machine reaches it. Any user of the machine can give it commands, and use the pool unless there is a [token](#settings). Do not run it on a machine that you share with people whom you don't trust.
+
+A server for other machines, or two of them on one machine: [A server](production.md). In a container: [`deploy/docker`](../deploy/docker/README.md).
+
+**From source.** You need Go 1.26, and on a Mac the Xcode command-line tools:
+
+```bash
+git clone https://github.com/discordwell/subrouter.git && cd subrouter
+make build                                                    # on a Mac: builds and signs
+CGO_ENABLED=0 go build -o bin/subrouter ./cmd/subrouter       # on Linux
+./bin/subrouter setup
+```
+
+The packages called `subrouter` on npm and PyPI are not from here. They are upstream's.
+
+**Windows and BSD.** There are builds, and for Windows `sr setup` puts the daemon into a scheduled task. Nobody has shown that they run.
+
+### Tab completion
+
+`sr completion zsh` and `sr completion bash` print a script that makes Tab know the commands and the names of your accounts. For zsh, the shell of a Mac:
+
+```bash
+mkdir -p ~/.zfunc
+sr completion zsh > ~/.zfunc/_sr
+```
+
+Then add these lines at the end of `~/.zshrc`, and open a new window. The last one is needed because zsh knows another program called `sr`.
+
+```bash
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+compdef _sr sr
+```
+
+For bash, save the script with `sr completion bash > ~/.sr-completion.bash` and add `source ~/.sr-completion.bash` to `~/.bashrc`, or on a Mac to `~/.bash_profile`.
+
+## Update
+
+```bash
+sr update               # the newest release
+sr update previous      # back to the one before
+sr update --everywhere  # your boxes and this machine
+```
+
+No answer is cut, and a build that is no good is taken back by itself. [Updates](upgrades.md) has everything else about it: coming from upstream or from an older build, what is looked at, and the way back.
+
+`sr daemon restart` does cut agents: the daemon is away for a moment. You hardly need it.
+
+## When something is away
+
+A chat that moves loses its cache, and an error can end an agent's work. So Subrouter waits first.
+
+| What happens | What Subrouter does |
+|---|---|
+| Your network is gone, or the provider does not answer (500, 502, 503, 504) | It holds the request and tries again after 1, 2, 4 and then up to 30 seconds, for 8 minutes. Then the agent gets an error that it tries again |
+| Name lookups fail | It uses the last address that worked, for up to a week |
+| The provider is overloaded (529) | Two more tries on the same account. Then the agent gets the 529 and tries again |
+| "Too many requests", for a moment | The chat keeps its account and waits for up to a minute |
+| A limit is spent, or a login is refused | Another account answers, and the chat stays there |
+| Claude refuses a request with a 403 that says nothing of the account | The next box is asked, and the chat goes there only if that one answers |
+| All accounts are spent | The agent gets a 503 that says when the first one is back. No answer tells an agent to wait for longer than a minute, so it notices when there is room |
+
+If the connection to the provider breaks before an answer begins, Subrouter sends the request again. In rare cases the provider has then run it twice. On the way to another of your machines it asks that machine first. An answer that breaks off in the middle reaches the agent as broken, and never as a whole one.
+
+With Claude Code, set `CLAUDE_CODE_RETRY_WATCHDOG=1` if your machine sleeps or loses its network for long. Without it Claude Code gives up after some tries. [The front](design/front.md) has measured how long each agent gets by. [Codex in detail](codex.md) says what is different on its socket.
+
+## See how it is
+
+| Command | What it says |
+|---|---|
+| `sr status` | the accounts, and below them what only you can do |
+| `sr sessions` | the chats of the last day, each with the account that serves it |
+| `sr errors` | what the providers refused lately, and what every account had left then |
+| `sr doctor` | whether requests can flow, and what stands in the way |
+| `sr daemon`, `sr daemon logs` | whether it runs, and its log |
+| `sr version` | which build this is |
+| `sr help`, `sr help all`, `sr <command> --help` | the commands of every day, all of them, one with its options |
+
+In the log, an `ERROR` line with `do=` waits for you, and says what to do. A `WARN` line says that something is worse than it should be and that the daemon copes.
+
+`http://127.0.0.1:31415/_subrouter/pool` shows the accounts as a page in the browser. [Routes and headers](http.md) lists what a program can read.
+
+`sr recover list` finds chats of Claude Code on this machine that were interrupted. `sr recover show --session <id>` says what one was at, and `sr recover prompt --session <id>` prints a brief to go on with. It only reads.
+
+## Settings
+
+All settings are in one file, `config.json` in the folder. `sr config` prints each with its value, and `sr config set <key> <value>` changes one. Most count in the running daemon within two seconds, also when you change the file by hand, and nobody is cut. The addresses, the token, `tailscale_access`, the socket, `identity` and `claude_code_version` wait for the next start of the daemon, and it prints the command for one that cuts nobody. A key that is not known and a value that is wrong are named in `sr status`, and the last good value counts.
+
+| Key | Without it | What it does |
+|---|---|---|
+| `listen` | `127.0.0.1:31415` | the address for this machine |
+| `public_listen` | none | an address with TLS for [other machines](machines.md) |
+| `public_admin` | `false` | whether commands are taken there from the internet |
+| `token` | none | if it is set, programs on this machine have to send it too. `sr claude` and `sr codex` do. Plain `codex` cannot |
+| `tailscale_access.users`, `tailscale_access.tags` | nobody | people or tags of your tailnet who may give commands |
+| `claim_resets` | `false` | whether [saved resets](resets.md) are used by themselves |
+| `start_codex_weeks` | `false` | whether the daemon begins a Codex week that has not begun |
+| `spare_scarce_models` | `auto` | whether other chats leave room for [Fable](accounts.md#fable-opus-and-haiku) |
+| `chats_per_account`, `most_chats_per_account`, `turns_per_account` | 16, 64, 64 | how much one account takes at once ([How an account is chosen](accounts.md#how-many-chats-an-account-takes)) |
+| `last_day` | 24 hours | the end of a week, when an account goes first and keeps nothing back |
+| `chat_stays_warm` | 1 hour | how long after its last answer a chat stays on its account |
+| `wait_for_boxes` | 1 minute | how long a chat without a place waits for boxes that do not answer |
+| `claim_under`, `claim_before_expiry` | 1%, 1 hour | when a saved reset is used |
+| `memory` | 60% on Linux, no limit on a Mac | how much memory the program may take, such as `2500MiB` |
+| `accounts.<name>.keep` | 0 | the part of the week that you [keep for yourself](accounts.md#keep-a-part-for-yourself) |
+| `accounts.<name>.pinned_only` | `false` | the account serves only chats that name it |
+| `accounts.<name>.turns` | `turns_per_account` | the same number for one account |
+| `claude_socket`, `identity` | none | for [Claude Code over a socket](clients.md#claude-code-over-a-socket) |
+| `claude_code_version` | built in | the version that requests about saved resets name |
+| `log_level` | `info` | `debug`, `info`, `warn` or `error` |
+
+What a few [other providers](providers.md) and [hosting](hosting.md) need is not in the file, but in variables and in the start of the service.
+
+## What it sends by itself
+
+With your accounts only Claude Code and Codex themselves call a provider, but for this:
+
+- **What is left.** The daemon reads the usage page and the saved resets of each account, or what a provider says of a key.
+- **Logins.** It renews each one before it ends.
+- **A question of one token** to a Claude model, about an account. It goes out every 15 minutes at most while the account waits for a limit. It goes out with each reading, so every two to ten minutes, where the usage page fails, names no limit for Fable or may not be read, as with a one-year token.
+- **What you switched on:** it uses a saved reset (`claim_resets`), starts a Codex week with a tiny request (`start_codex_weeks`), or asks AWS for a higher quota (`--bedrock-autobump`).
+
+All of it but what goes to AWS and to Qwen's console stands word for word, with how often, in [this record](../internal/edge/testdata/what-the-daemon-asks-by-itself.tape). A test fails when anything is added.
+
+## What lies in the folder
+
+| File | What it holds |
+|---|---|
+| `config.json`, `access-tokens.json` | settings, and the tokens for other machines |
+| `codex/accounts/`, `codex/claude/` | [the logins](logins.md) |
+| `sessions.json` | which account each chat is on |
+| `usage-history.jsonl` | the readings of your limits, 35 days |
+| `token-usage.jsonl` | tokens by hour, account and model, 30 days |
+| `account-ledger.jsonl` | what each account gave and what was used, for ever. `sr stats` reads it |
+| `error-events.jsonl` | what the providers refused, for `sr errors` |
+
+No prompt and no answer is stored there, unless you turn on [saved chats](transcripts.md) or start agents with `sr agent`, which keeps their answers under `agents/`. A box keeps the last long requests in memory for up to an hour, in no file and no log, so that a chat that pauses need not be sent again.
+
+## When it does not work
+
+| You see | What it is |
+|---|---|
+| `no accounts available` | No account for this kind of agent. Add one |
+| `no non-exhausted ... accounts available` | All of them are spent. `sr status` says until when |
+| `401 unauthorized` from plain `codex` or a client that you set up by hand | The daemon asks for a token. `sr config unset token` ends that |
+| `not serving` beside a Codex account | [Its login is not the pool's own](logins.md#a-codex-account-that-does-not-serve) |
+| `sr` says that no daemon is running | `sr daemon start` |
+| A command answers `Did you mean ...` | Nothing ran. Type the right one |
+| On a Mac: a login session that has ended | The terminal is older than your login. Open a new Terminal window |
+
+## Take it off again
+
+1. `sr cleanup` lists what it would do, and `sr cleanup --yes` does it. Claude Code and Codex get their settings back first and go on with logins of their own. What you changed in the files since then stays. Then the service goes. The logins of the pool stay.
+2. `sr cleanup --purge --yes` deletes the folder too: every login, the settings and the records.
+3. Delete `subrouter`, `subrouter.previous`, `sr` and `cx` from the folder of the program. On a Mac the logs are `~/Library/Logs/subrouter*`.
+
+A login that you delete here still counts at the provider until it ends. You can end it in the settings of your account there. The tokens that a box gave this machine stay good until you revoke them there.
