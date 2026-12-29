@@ -26,7 +26,9 @@ Trouble that passes should move nothing: a short "too many requests", an overloa
 
 Weeks that end in the same half of their last day are one group. Their accounts share the new chats by what each has left, so fewer chats have to move when one is spent.
 
-An account whose saved reset is lost first counts double, unless something is lost within a day. An account that nobody has a current reading of comes after those that are known to have room. An API key of Claude or OpenAI, and a plan that is billed by use, come after every plan.
+An account whose saved reset is lost first counts double, unless something is lost within a day. An account that nobody has a current reading of comes after those that are known to have room.
+
+After every plan come the credits of a Codex account, then a Codex seat that is billed by use, then API keys of Claude and OpenAI, and last Azure and Bedrock. From the keys on it costs money, and [nothing of that is used beside a plan](providers.md#a-paid-way-out) before you have said so. A chat that went past the plans goes back to one once it has room.
 
 ### How many chats an account takes
 

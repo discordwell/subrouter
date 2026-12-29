@@ -57,7 +57,18 @@ With both, `--account <name>` stays on one account, and then nothing goes to ano
 
 ## A paid way out
 
-When no plan has room, Codex can go on at Azure OpenAI or with an OpenAI key, and Claude's Fable at Amazon Bedrock. Each request then costs money. Nothing of it is there until you name an address or a key, and from then on it is used by itself.
+When no plan has room, Codex can go on with an API key of OpenAI or at Azure OpenAI, Claude with an API key, and Claude's Fable at Amazon Bedrock. Each request then costs money. So beside a plan nothing of it is used before you say so, on each machine that has such a key:
+
+```bash
+sr config set pay_when_plans_are_spent on
+```
+
+- Until then `sr status` names what is set up and not used. `off` in place of `on` ends that line.
+- Such a key answers once no plan and no credit of any machine has room, and the chat goes back as soon as a plan has some.
+- Where no machine has a plan of Claude, its keys serve without a word, and so do those of OpenAI where none has a Codex plan. `off` ends that too.
+- What you start by its name needs no word: a chat that names its key, `sr az codex`, `sr oai codex` and `sr claude-aws`. Nor do the other providers on this page, which have nothing but keys.
+
+**The credits of a Codex account** are no such case. An account that has some goes on with them after its limit, once no plan has room, and `sr status` says `on credits`. Nobody has seen yet what OpenAI answers there: what the program does rests on OpenAI's usage page.
 
 **Codex.** Set these for the daemon:
 
@@ -67,10 +78,10 @@ SUBROUTER_AZURE_CODEX_API_KEY_FILE=<file with the key>
 SUBROUTER_AZURE_CODEX_MODELS="gpt-6*"          # which models may go there; without it all
 ```
 
-`https://api.openai.com/v1` with an OpenAI key works in the same way. A request goes there only after the pool has failed, on every machine. The chat then stays there, for its cache, until it has rested for 30 minutes. A request that the provider refuses because of what it says is not sent there. `SUBROUTER_AZURE_CODEX_DEPLOYMENTS="<model>=<deployment>"` is for a deployment with another name than its model, and `SUBROUTER_AZURE_CODEX_CONFIG_FILE` names a file with several resources.
+`https://api.openai.com/v1` with an OpenAI key works in the same way. A request that the provider refuses because of what it says is not sent there. Nor is one that met a refusal which passes, or that could not leave this machine: it waits. What a box has of this serves only the chats that the box itself places. `SUBROUTER_AZURE_CODEX_DEPLOYMENTS="<model>=<deployment>"` is for a deployment with another name than its model, and `SUBROUTER_AZURE_CODEX_CONFIG_FILE` names a file with several resources.
 
 `sr az` shows what is set. `sr az test gpt-6.2-sol` sends one request to Azure only, and `sr az codex` starts Codex there. `sr oai codex` starts it on the OpenAI key. `SUBROUTER_AZURE_CODEX_DISABLED=1` turns all of it off.
 
-**Claude.** `serve --bedrock --bedrock-region us-east-1` opens Bedrock with the AWS login of the daemon's user. `sr claude-aws` starts Claude Code there, and a Fable request goes there when no plan has Fable left. Set `--bedrock-gateway-token` too on a machine that others can reach.
+**Claude.** `serve --bedrock --bedrock-region us-east-1` opens Bedrock with the AWS login of the daemon's user. `sr claude-aws` starts Claude Code there. A Fable request goes there when no plan of any machine has Fable left, before Opus stands in. Set `--bedrock-gateway-token` too on a machine that others can reach.
 
 `sr az cost` and `sr spend` add up what both have cost, at the list prices that the program knows. A model that it does not know counts as nothing. The bill of the provider is what counts.

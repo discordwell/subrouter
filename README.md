@@ -86,6 +86,7 @@ A login goes to its own provider and nowhere else, unless you move it to another
 - **It shows saved resets, and can use them** before they are lost. That is off until you turn it on. [Saved resets](docs/resets.md)
 - **It joins several machines into one pool.** [Several machines](docs/machines.md)
 - **It keeps each login in one place** and says some days before one ends. [Logins](docs/logins.md)
+- **It costs nothing on top of your plans** until you say so. An API key of Claude or OpenAI, Azure and Bedrock wait for that beside a plan. [A paid way out](docs/providers.md#a-paid-way-out)
 
 [What we measured](docs/what-we-measured.md) has what we learned about the plans on the way.
 

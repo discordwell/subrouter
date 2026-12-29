@@ -71,6 +71,7 @@ A login that two programs hold ends for one of them ([why](logins.md#one-login-o
 
 - **A short 429** (`rate_limit_exceeded`) says that the account pauses, not that it is spent. The turn waits behind the open socket, for up to a minute, and the chat keeps its account and its cache. If the pause is longer and another account of the machine is free, that one turn is lent to it: the socket closes with 1013, Codex connects again, and the chat is back on its own account with the next turn after the pause. A new chat, or one that rested for an hour, has no cache to keep. It goes to a free account at once and stays there.
 - **A usage limit** (`usage_limit_reached` and its kin) moves the chat. It counts as one too when OpenAI names it inside an answer that began well. The socket closes with 1013, and Codex goes on with another account, of this machine or of a box. Codex hears of the limit only when no account anywhere can take the chat, when you pinned the account, or when a part of the answer is on your screen already.
+- **An account with credits of its own** goes on with them after its limit, once no plan of any machine has room. `sr status` says `on credits` then. The chat looks every five minutes whether a plan has room again, and goes back to it. A model with a limit of its own (Spark) takes no credits.
 
 ## Use saved resets of several accounts
 

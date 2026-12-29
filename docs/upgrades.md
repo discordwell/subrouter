@@ -70,6 +70,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 4. **Name your people on Tailscale,** if you had `--tailscale-auth` without a list: `sr config set tailscale_access.users you@example.com`.
 5. **Look at your boxes** with `sr box`. Chats go to one only when it has given this machine a token of the role `peer` ([how](machines.md#add-a-box)). A server at plain `http` outside Tailscale, or a tenant's place on one, is named and not taken over.
 6. **Say again that saved resets may be used,** if you had `--reset-credit-autospend spend`: `sr config set claim_resets true`. It then also covers Claude's.
+7. **Say whether paid keys may be used,** if you have an API key of Claude or OpenAI, Azure or Bedrock beside a plan. Nothing of it is used until `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 
 `subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead.
 
@@ -154,6 +155,7 @@ Every other `SUBROUTER_` variable of 0.2.0 about the choice of an account, saved
 - **A web server or a tunnel in front of the daemon:** make a token for each agent that comes that way before you update. A request that names another machine needs one now ([how](production.md#a-web-server-or-a-tunnel-in-front)).
 - **A token in your clients:** 0.2.0's setup made one, which plain `codex` could not show. `sr setup` now takes it away.
 - **A Codex account that says `not serving`** was stored before each had a login of its own: `sr codex migrate-isolation` signs them in again.
+- **API keys of Claude and OpenAI, Azure and Bedrock** are not used beside a plan any more until you have typed `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 - `sr reset` alone lists the saved resets. It used one in 0.2.0.
 - `sr server`, `sr remote` and `sr peer` are `sr box`. `srq` is gone: `sr status --why` and `sr reset` have what it said.
 

@@ -6,7 +6,7 @@ Whether you may serve others from a plan is between you and its provider. With A
 
 ## Tenants
 
-One daemon can serve several people who do not see each other. Each has accounts, chats and figures of their own, under `tenants/<id>/` in the folder. Nothing of the server's own serves a tenant: not its accounts, its keys, its Azure or Bedrock, nor its other machines. Their saved resets are never used by themselves.
+One daemon can serve several people who do not see each other. Each has accounts, chats and figures of their own, under `tenants/<id>/` in the folder. Nothing of the server's own serves a tenant: not its accounts, its keys, its Azure or Bedrock, nor its other machines. Their saved resets are never used by themselves. Beside a plan, a tenant's own API keys of Claude and OpenAI wait for the server's setting [`pay_when_plans_are_spent`](providers.md#a-paid-way-out).
 
 ```bash
 sudo -u subrouter env SUBROUTER_STATE_DIR=/var/lib/subrouter sr tenant create alice   # on the server. Prints the key once

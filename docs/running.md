@@ -127,6 +127,7 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `tailscale_access.users`, `tailscale_access.tags` | nobody | people or tags of your tailnet who may give commands |
 | `claim_resets` | `false` | whether [saved resets](resets.md) are used by themselves |
 | `start_codex_weeks` | `false` | whether the daemon begins a Codex week that has not begun |
+| `pay_when_plans_are_spent` | not set | `on` lets [what costs money by use](providers.md#a-paid-way-out) answer once no plan has room. Not set, that is so only where no machine has a plan of that provider. `off` is never |
 | `spare_scarce_models` | `auto` | whether other chats leave room for [Fable](accounts.md#fable-opus-and-haiku) |
 | `chats_per_account`, `most_chats_per_account`, `turns_per_account` | 16, 64, 64 | how much one account takes at once ([How an account is chosen](accounts.md#how-many-chats-an-account-takes)) |
 | `last_day` | 24 hours | the end of a week, when an account goes first and keeps nothing back |
