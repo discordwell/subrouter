@@ -424,6 +424,9 @@ func TestAnOpenConnectionElsewhereProvesNothingAgainstABox(t *testing.T) {
 		if got := a.Silence().State(time.Now()); got == Down || got == Gone {
 			t.Errorf("a counts as %v, and this machine can reach nothing new: %+v", got, a.Silence())
 		}
+		if n := strings.Count(w.logged(), `"a box is silent, trying again" box=b`); n > 0 {
+			t.Errorf("b was silent %d times, and answered all the time over the connections that it had", n)
+		}
 		a.back()
 		b.back()
 		for _, got := range waits {
