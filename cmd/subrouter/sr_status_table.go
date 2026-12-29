@@ -221,7 +221,7 @@ func usageTableColumns(rows []srUsageRow, numbered bool, termWidth int) []usageG
 		}
 		lead, notes := runewidth.StringWidth(column.Title), 0
 		for _, row := range rows {
-			cell := usageGridValues(row, "")[column.Key]
+			cell := usageGridCells[column.Key](row)
 			lead = max(lead, runewidth.StringWidth(cell.Text))
 			if cell.Note != "" {
 				notes = max(notes, 1+runewidth.StringWidth(cell.Note))
@@ -273,37 +273,38 @@ func fitUsageTable(rows []srUsageRow, columns []usageGridColumn, termWidth int) 
 	return columns
 }
 
-// usageTableMeterCell is a percent column's cell: the meter's percent left,
+// meterCell is a percent column's cell: the meter's percent left,
 // colored by how much is used, and in brackets its own roll time when it
 // rolls more than an hour apart from the week, or when the row has no week
 // ("0% (2h25m)"). A meter that rolls with the week leaves its time to Rolls.
-func usageTableMeterCell(row srUsageRow, match func(accounts.UsageWindow) bool) usageGridCell {
-	window, ok := firstUsageWindow(row.windows, match)
-	if !ok {
-		return usageGridCell{}
-	}
-	cell := usageGridCell{Text: compactPercentLeft(window.UsedPercent), Style: usageColor(window.UsedPercent)}
-	if window.ResetAfterSeconds <= 0 {
-		return cell
-	}
-	if week, ok := usageRowWeeklyWindow(row); ok && week.ResetAfterSeconds > 0 {
-		apart := window.ResetAfterSeconds - week.ResetAfterSeconds
-		if apart <= 3600 && apart >= -3600 {
+func meterCell(match func(accounts.UsageWindow) bool) func(srUsageRow) usageGridCell {
+	return func(row srUsageRow) usageGridCell {
+		cell := percentCell(match)(row)
+		window, _ := firstUsageWindow(row.windows, match)
+		if window.ResetAfterSeconds <= 0 {
 			return cell
 		}
+		if week, ok := usageRowWeeklyWindow(row); ok && week.ResetAfterSeconds > 0 {
+			apart := window.ResetAfterSeconds - week.ResetAfterSeconds
+			if apart <= 3600 && apart >= -3600 {
+				return cell
+			}
+		}
+		cell.Note = "(" + compactDuration(window.ResetAfterSeconds) + ")"
+		return cell
 	}
-	cell.Note = "(" + compactDuration(window.ResetAfterSeconds) + ")"
-	return cell
 }
 
-// usageTablePercentCell is a meter's percent left alone: the week, whose roll
+// percentCell is a meter's percent left alone: the week, whose roll
 // is Rolls, and the 5h, whose time Status gives when it is out.
-func usageTablePercentCell(windows []accounts.UsageWindow, match func(accounts.UsageWindow) bool) usageGridCell {
-	window, ok := firstUsageWindow(windows, match)
-	if !ok {
-		return usageGridCell{}
+func percentCell(match func(accounts.UsageWindow) bool) func(srUsageRow) usageGridCell {
+	return func(row srUsageRow) usageGridCell {
+		window, ok := firstUsageWindow(row.windows, match)
+		if !ok {
+			return usageGridCell{}
+		}
+		return usageGridCell{Text: compactPercentLeft(window.UsedPercent), Style: usageColor(window.UsedPercent)}
 	}
-	return usageGridCell{Text: compactPercentLeft(window.UsedPercent), Style: usageColor(window.UsedPercent)}
 }
 
 // usageTableRollsCell is the time to the weekly roll, once per row: "6d15h",

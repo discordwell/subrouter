@@ -91,7 +91,7 @@ func (r srRunner) qwenLabel(ctx context.Context, selector, label string) error {
 	if err := agentqwen.SetConsoleAccountIn(root, stored.Email, label); err != nil {
 		return err
 	}
-	if err := r.syncQwenConsoleToSelectedRemoteIn(ctx, root, stored.Email); err != nil {
+	if err := r.syncQwenConsoleToSelectedRemote(ctx, root, stored.Email); err != nil {
 		return err
 	}
 	fmt.Fprintf(r.out, "Qwen console label for %s: %s\n", displayUsageAccountName(srUsageRow{email: stored.Email, provider: stored.ProviderOrDefault(), authMode: accounts.AuthModeAPIKey}), strings.TrimSpace(label))
@@ -111,7 +111,7 @@ func (r srRunner) qwenLogin(ctx context.Context, selector, consoleAccount string
 	}
 	root := agentqwen.ConsoleRootForStore(r.store)
 	return r.qwenLoginStored(ctx, root, stored, consoleAccount, func(ctx context.Context, accountID string) error {
-		return r.syncQwenConsoleToSelectedRemoteIn(ctx, root, accountID)
+		return r.syncQwenConsoleToSelectedRemote(ctx, root, accountID)
 	})
 }
 
@@ -415,11 +415,7 @@ func removeQwenLoginStage(path string, removed *bool, primary error) error {
 	return cleanupErr
 }
 
-func (r srRunner) syncQwenConsoleToSelectedRemote(ctx context.Context, accountID string) error {
-	return r.syncQwenConsoleToSelectedRemoteIn(ctx, agentqwen.DefaultConsoleRoot(), accountID)
-}
-
-func (r srRunner) syncQwenConsoleToSelectedRemoteIn(ctx context.Context, root, accountID string) error {
+func (r srRunner) syncQwenConsoleToSelectedRemote(ctx context.Context, root, accountID string) error {
 	explicitRemote := explicitServerTarget() != ""
 	if !explicitRemote {
 		config, err := cloudModeConfig()

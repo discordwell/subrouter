@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -144,48 +142,9 @@ func (r srRunner) listServerAccounts(ctx context.Context, server srServerConfig,
 }
 
 func (r srRunner) addKeyToServer(ctx context.Context, server srServerConfig, args []string) error {
-	command := r.programOrSubrouter() + " add-key"
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	providerRaw := flags.String("provider", string(accounts.ProviderCodex), "API-key provider: "+proxy.APIKeyProviderList())
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
-	}
-	provider, err := parseAPIKeyProvider(*providerRaw)
+	provider, label, key, err := r.askForAPIKey(args)
 	if err != nil {
 		return err
-	}
-	reader := bufio.NewReader(r.in)
-	label, err := promptLine(r.out, reader, "Label (e.g. work, personal): ")
-	if err != nil {
-		return err
-	}
-	keyPrompt := "API key"
-	if provider == accounts.ProviderCodex {
-		keyPrompt = "API key (sk-...)"
-	}
-	key, err := promptSecret(
-		r.out,
-		reader,
-		r.in,
-		keyPrompt+": ",
-	)
-	if err != nil {
-		return err
-	}
-	label = strings.TrimSpace(label)
-	key = strings.TrimSpace(key)
-	if label == "" {
-		return fmt.Errorf("label is required")
-	}
-	if key == "" {
-		return fmt.Errorf("API key is required")
-	}
-	if provider == accounts.ProviderCodex && !strings.HasPrefix(key, "sk-") {
-		return fmt.Errorf("invalid API key format, expected sk-...")
 	}
 	emailPrefix := "apikey:"
 	if provider != accounts.ProviderCodex {
@@ -432,7 +391,6 @@ func usageRowsFromServerUsageStatuses(statuses []proxy.AccountUsageStatus, box .
 			quotaStatus:           status.QuotaStatus,
 			accountIdentity:       status.AccountIdentity,
 			quotaUsageKnown:       status.QuotaUsageKnown,
-			usageFetchedAt:        status.UsageFetchedAt,
 			windows:               status.Windows,
 			credits:               status.Credits,
 			complimentaryReset:    status.ComplimentaryReset,
@@ -452,9 +410,6 @@ func usageRowsFromServerUsageStatuses(statuses []proxy.AccountUsageStatus, box .
 			providerHealth:        status.ProviderHealth,
 			authChecked:           status.AuthChecked,
 			authValid:             status.AuthValid,
-			providerModels:        -1,
-			providerEndpoints:     append([]string(nil), status.ProviderEndpoints...),
-			keyFingerprint:        status.KeyFingerprint,
 			assignedSessions:      status.AssignedSessions,
 			sessionsKnown:         status.SessionsKnown,
 			fromServer:            true,
@@ -474,9 +429,6 @@ func usageRowsFromServerUsageStatuses(statuses []proxy.AccountUsageStatus, box .
 		}
 		row.cooked, row.cookedReason = cookedFromWindows(status.Windows)
 		row.tempCooked, row.tempCookedReason = tempCookedFromWindows(status.Windows)
-		if status.ProviderModels != nil {
-			row.providerModels = *status.ProviderModels
-		}
 		if status.Provider == accounts.ProviderClaude {
 			// The profile's name on the server, for the re-add hint; email
 			// above prefers the account's address (PATCHES §36).

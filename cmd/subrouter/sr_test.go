@@ -70,10 +70,6 @@ func (s *fakeGrokStore) ListAccounts(context.Context) ([]baseaccount.Account, er
 	return []baseaccount.Account{s.account}, nil
 }
 
-func (s *fakeGrokStore) RefreshAccount(_ context.Context, _ *http.Client, account baseaccount.Account) (baseaccount.Account, error) {
-	return account, nil
-}
-
 func TestGrokSignInAuthorizesThenPublishesWithoutPrintingIdentityOrTokens(t *testing.T) {
 	root := t.TempDir()
 	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}

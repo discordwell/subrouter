@@ -45,8 +45,7 @@ const srStatusJSONSchemaVersion = 1
 type srStatusJSON struct {
 	SchemaVersion int    `json:"schema_version"`
 	GeneratedAt   string `json:"generated_at"`
-	// Server is the configured server name that answered, or null when the
-	// status came from local state or the hosted service.
+	// Server is always null: the accounts are this machine's, or the hosted service's.
 	Server    *string                          `json:"server"`
 	Providers map[string]*srStatusProviderJSON `json:"providers"`
 	// Boxes are the other machines that this one's daemon uses. Their accounts
@@ -327,14 +326,11 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 }
 
 // buildSRStatusJSON groups rows by provider in their display order.
-func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time, boxes []boxRead) srStatusJSON {
+func buildSRStatusJSON(rows []srUsageRow, now time.Time, boxes []boxRead) srStatusJSON {
 	result := srStatusJSON{
 		SchemaVersion: srStatusJSONSchemaVersion,
 		GeneratedAt:   now.UTC().Truncate(time.Second).Format(time.RFC3339),
 		Providers:     map[string]*srStatusProviderJSON{},
-	}
-	if server != "" {
-		result.Server = &server
 	}
 	for _, box := range boxes {
 		result.Boxes = append(result.Boxes, srStatusBoxJSON{box.name, box.asOf, box.failing, box.reason})
@@ -359,25 +355,10 @@ func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time, boxes []
 	return result
 }
 
-func writeSRStatusJSON(out io.Writer, rows []srUsageRow, server string, now time.Time, boxes ...boxRead) error {
+func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, boxes ...boxRead) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(buildSRStatusJSON(rows, server, now, boxes))
-}
-
-// serverStatusJSONFor is the --json form of serverStatusFor. It skips the
-// text-only trailing sections and refuses servers that predate usage-status,
-// whose fallback is an opaque text body.
-func (r srRunner) serverStatusJSONFor(ctx context.Context, server srServerConfig) error {
-	usage, available, err := r.fetchServerUsageStatuses(ctx, server)
-	if err != nil {
-		return err
-	}
-	if !available {
-		return fmt.Errorf("server %s does not serve /_subrouter/usage-status, so %s status --json has no data; upgrade the server", server.Name, r.programOrSubrouter())
-	}
-	rows := usageRowsFromServerUsageStatuses(usage)
-	return writeSRStatusJSON(r.out, rows, server.Name, time.Now())
+	return encoder.Encode(buildSRStatusJSON(rows, now, boxes))
 }
 
 // cloudStatusJSON is the --json form of cloudStatus for hosted credential
@@ -398,5 +379,5 @@ func (r srRunner) cloudStatusJSON(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return writeSRStatusJSON(r.out, rows, "", time.Now())
+	return writeSRStatusJSON(r.out, rows, time.Now())
 }

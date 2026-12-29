@@ -321,7 +321,6 @@ type srGrokStore interface {
 	SaveCredential(agentgrok.CredentialInfo) (baseaccount.Account, error)
 	RemoveCredential() (baseaccount.Account, bool, error)
 	ListAccounts(context.Context) ([]baseaccount.Account, error)
-	RefreshAccount(context.Context, *http.Client, baseaccount.Account) (baseaccount.Account, error)
 }
 
 type srSwitchOptions struct {
@@ -333,16 +332,11 @@ type srUsageRow struct {
 	// reports "not checked" when it does not know the daemon's configured
 	// upstream; it must not send a possibly gateway-specific key to a vendor
 	// default merely to populate this field.
-	providerHealth string
-	authChecked    bool
-	authValid      bool
-	// providerModels counts the models the key is entitled to, from that same
-	// probe. Negative means unknown.
-	providerModels    int
-	providerEndpoints []string
-	keyFingerprint    string
-	assignedSessions  int
-	sessionsKnown     bool
+	providerHealth   string
+	authChecked      bool
+	authValid        bool
+	assignedSessions int
+	sessionsKnown    bool
 	// email retains the saved selector; displayAccount is the human account name.
 	email string
 	// loginEmail is the account's login email: a local Codex record's, whose
@@ -362,7 +356,6 @@ type srUsageRow struct {
 	showShortWindow    bool
 	showLongWindow     bool
 	quotaUsageKnown    bool
-	usageFetchedAt     time.Time
 	windows            []accounts.UsageWindow
 	credits            *accounts.CreditsInfo
 	complimentaryReset *accounts.ComplimentaryResetInfo
@@ -401,7 +394,6 @@ type srUsageRow struct {
 	// "org_oauth_disallowed".
 	revokedKind      string
 	loginEndsAt      time.Time
-	apiKeySpend      *accounts.APIKeyUsageSnapshot
 	usageThrottled   bool
 	err              error
 	gtoRecommended   bool
@@ -581,14 +573,10 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "add":
 		return r.addProvider(ctx, args[1:])
-	case "logout":
-		return r.logout(ctx, args[1:])
 	case "team":
 		return r.cloudTeam(ctx, args[1:])
 	case "account", "accounts":
 		return r.cloudAccount(ctx, args[1:])
-	case "storage":
-		return r.cloudStorage(args[1:])
 	case "add-key", "add-api-key":
 		return r.addKey(ctx, args[1:])
 	case "import":
@@ -666,7 +654,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 			return fmt.Errorf("usage: %s attach-project <api-key-label> [--project-id <id-or-name>]", r.programOrSubrouter())
 		}
 		projectID := ""
-		if idx := indexOf(args, "--project-id"); idx >= 0 && idx+1 < len(args) {
+		if idx := slices.Index(args, "--project-id"); idx >= 0 && idx+1 < len(args) {
 			projectID = args[idx+1]
 		}
 		return r.attachProject(ctx, args[1], projectID)
@@ -677,17 +665,12 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.tenant(ctx, args[1:])
 	case "box", "boxes":
 		return r.box(ctx, args[1:])
-	case "help", "-h", "--help":
-		fmt.Fprint(r.out, r.helpText())
-		return nil
 	case "config":
 		return r.config(ctx, args[1:])
 	case "update":
 		return r.update(ctx, args[1:])
 	case "daemon":
 		return runDaemonCommand(ctx, args[1:], r.store, r.out, r.errOut)
-	case "setup":
-		return r.cloudSetup(ctx, args[1:])
 	case "claude":
 		return r.claude(ctx, args[1:])
 	case "claude-aws":
@@ -911,18 +894,6 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		return r.addKeyToServer(ctx, server, args[1:])
 	case "list", "ls":
 		return r.listServerAccounts(ctx, server, args[1:])
-	case "status":
-		opts, err := r.parseStatusArgs(args[1:])
-		if err != nil {
-			return err
-		}
-		if opts.account != "" {
-			return r.statusOneRemote(ctx, server, opts.account)
-		}
-		if opts.json {
-			return r.serverStatusJSONFor(ctx, server)
-		}
-		return r.serverStatusFor(ctx, server)
 	case "usage":
 		if len(args) > 1 {
 			return fmt.Errorf("remote usage does not accept a day count; use %s box status %s", r.programOrSubrouter(), server.Name)
@@ -1220,37 +1191,38 @@ func codexAddUsage(program string) string {
 	return "usage: " + program + " codex add [<email>] [--device-auth]"
 }
 
-func (r srRunner) addKey(ctx context.Context, args []string) error {
-	provider, err := parseAddKeyProviderArgs(r.programOrSubrouter()+" add-key", r.errOut, args)
-	if err != nil {
-		return err
+// askForAPIKey reads the options of add-key and asks for the label and the key.
+func (r srRunner) askForAPIKey(args []string) (provider accounts.Provider, label, key string, err error) {
+	if provider, err = parseAddKeyProviderArgs(r.programOrSubrouter()+" add-key", r.errOut, args); err != nil {
+		return "", "", "", err
 	}
 	reader := bufio.NewReader(r.in)
-	label, err := promptLine(r.out, reader, "Label (e.g. work, personal): ")
-	if err != nil {
-		return err
+	if label, err = promptLine(r.out, reader, "Label (e.g. work, personal): "); err != nil {
+		return "", "", "", err
 	}
 	if label == "" {
-		return errors.New("label is required")
+		return "", "", "", errors.New("label is required")
 	}
-	keyPrompt := "API key"
+	keyPrompt := "API key: "
 	if provider == accounts.ProviderCodex {
-		keyPrompt = "API key (sk-...)"
+		keyPrompt = "API key (sk-...): "
 	}
-	key, err := promptSecret(
-		r.out,
-		reader,
-		r.in,
-		keyPrompt+": ",
-	)
-	if err != nil {
-		return err
+	if key, err = promptSecret(r.out, reader, r.in, keyPrompt); err != nil {
+		return "", "", "", err
 	}
 	if key == "" {
-		return errors.New("API key is required")
+		return "", "", "", errors.New("API key is required")
 	}
 	if provider == accounts.ProviderCodex && !strings.HasPrefix(key, "sk-") {
-		return errors.New("invalid API key format, expected sk-...")
+		return "", "", "", errors.New("invalid API key format, expected sk-...")
+	}
+	return provider, label, key, nil
+}
+
+func (r srRunner) addKey(ctx context.Context, args []string) error {
+	provider, label, key, err := r.askForAPIKey(args)
+	if err != nil {
+		return err
 	}
 	var account accounts.StoredCodexAccount
 	var existed bool
@@ -1552,7 +1524,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		}
 		budget.tell(localPool, rows)
 		<-boxes.done
-		return writeSRStatusJSON(r.out, rows, "", time.Now(), boxes.boxes...)
+		return writeSRStatusJSON(r.out, rows, time.Now(), boxes.boxes...)
 	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
@@ -2214,7 +2186,7 @@ func cookedFromWindows(windows []accounts.UsageWindow) (bool, string) {
 }
 
 func tempCookedFromWindows(windows []accounts.UsageWindow) (bool, string) {
-	if longQuotaSaturated(windows) {
+	if cooked, _ := cookedFromWindows(windows); cooked {
 		return false, ""
 	}
 	for _, window := range windows {
@@ -2227,11 +2199,6 @@ func tempCookedFromWindows(windows []accounts.UsageWindow) (bool, string) {
 		return true, fmt.Sprintf("%s fully consumed", windowLabel(window))
 	}
 	return false, ""
-}
-
-func longQuotaSaturated(windows []accounts.UsageWindow) bool {
-	cooked, _ := cookedFromWindows(windows)
-	return cooked
 }
 
 func isShortQuotaWindow(window accounts.UsageWindow) bool {
@@ -2591,10 +2558,10 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 		if row.accountIdentity != "" {
 			identityCounts[group+"\x00"+row.accountIdentity]++
 		}
-		if usageGridShortWindowCell(*row).Text != "" {
+		if _, ok := firstUsageWindow(row.windows, accountWideWindow(isShortQuotaWindow)); ok {
 			qwenShortWindow[group] = true
 		}
-		if usageGridWindowCell(row.windows, isLongQuotaWindow).Text != "" {
+		if _, ok := firstUsageWindow(row.windows, isLongQuotaWindow); ok {
 			qwenLongWindow[group] = true
 		}
 	}
@@ -2646,9 +2613,11 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 				rowIndex = strconv.Itoa(i + 1)
 			}
 		}
-		values := usageGridValues(row, rowIndex)
 		printUsageGridLine(out, columns, func(col usageGridColumn) usageGridCell {
-			return values[col.Key]
+			if col.Key == "#" {
+				return usageGridCell{Text: rowIndex, Style: ansiDim}
+			}
+			return usageGridCells[col.Key](row)
 		}, colored, usageGridRowStyle(accountRowIndex))
 		accountRowIndex++
 		groupRowIndex++
@@ -2993,7 +2962,6 @@ func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []
 	extra = widenUsageGridColumnForRows(columns, rows, "Plan", extra, 16)
 	extra = widenUsageGridColumnForRows(columns, rows, "Account", extra, 36)
 	extra = widenUsageGridColumnForRows(columns, rows, "Pick", extra, 34)
-	extra = widenUsageGridColumnForRows(columns, rows, "Session", extra, 12)
 	extra = widenUsageGridColumnForRows(columns, rows, "Weekly", extra, 12)
 	extra = widenUsageGridColumnForRows(columns, rows, "State", extra, 20)
 	_ = widenUsageGridColumn(columns, "7d", extra, 12)
@@ -3025,7 +2993,7 @@ func shrinkUsageGridColumnsToFit(columns []usageGridColumn, termWidth int, prior
 func usageGridDesiredWidth(rows []srUsageRow, key, title string, capWidth int) int {
 	desired := runewidth.StringWidth(title)
 	for _, row := range rows {
-		desired = max(desired, runewidth.StringWidth(usageGridValues(row, "")[key].Text))
+		desired = max(desired, runewidth.StringWidth(usageGridCells[key](row).Text))
 	}
 	if capWidth <= 0 {
 		return desired
@@ -3035,7 +3003,7 @@ func usageGridDesiredWidth(rows []srUsageRow, key, title string, capWidth int) i
 
 func usageGridRowsHaveValue(rows []srUsageRow, key string) bool {
 	for _, row := range rows {
-		if usageGridValues(row, "")[key].Text != "" {
+		if usageGridCells[key](row).Text != "" {
 			return true
 		}
 	}
@@ -3045,69 +3013,45 @@ func usageGridRowsHaveValue(rows []srUsageRow, key string) bool {
 func widenUsageGridColumnForRows(columns []usageGridColumn, rows []srUsageRow, key string, extra, capWidth int) int {
 	desired := 0
 	for _, row := range rows {
-		desired = max(desired, runewidth.StringWidth(usageGridValues(row, "")[key].Text))
+		desired = max(desired, runewidth.StringWidth(usageGridCells[key](row).Text))
 	}
 	desired = min(desired, capWidth)
 	return widenUsageGridColumn(columns, key, extra, desired)
 }
 
-func usageGridValues(row srUsageRow, rowIndex string) map[string]usageGridCell {
-	_, status := usageRowStatus(row)
-	return map[string]usageGridCell{
-		"#":          {Text: rowIndex, Style: ansiDim},
-		"Account":    {Text: displayUsageAccountName(row), Style: ansiBold + ansiWhite},
-		"Plan":       {Text: usagePlanLabel(row), Style: ansiDim},
-		"Login":      {Text: row.accountIdentity, Style: ansiDim},
-		"State":      {Text: usageGridState(row), Style: usageGridStateColor(row)},
-		"Key ID":     {Text: row.keyFingerprint, Style: ansiDim},
-		"Sessions":   {Text: usageGridSessions(row), Style: ansiDim},
-		"Models":     {Text: usageGridModels(row), Style: ansiDim},
-		"Endpoints":  {Text: strings.Join(proxy.ProviderEndpoints(row.provider), " "), Style: ansiDim},
-		"Quota":      {Text: usageGridProviderQuota(row), Style: ansiDim},
-		"Pick":       {Text: compactPickReason(row), Style: usageGridPickColor(row)},
-		"5h":         usageGridProviderShortWindowCell(row),
-		"7d":         usageGridProviderLongWindowCell(row),
-		"Reset":      usageGridResetCell(row),
-		"ResetShort": usageGridResetCellUndated(row),
-		"Credits":    usageGridCreditsCell(row),
-		"Detail":     usageGridClaudeDetailCell(row),
-		"Session":    usageGridWindowCell(row.windows, isClaudeSessionWindow),
-		"Weekly":     usageGridWindowCell(row.windows, isClaudeWeeklyWindow),
-		// The Claude and Codex table's cells (sr_status_table.go, PATCHES §113).
-		"Week":            usageTablePercentCell(row.windows, accountWideWindow(isLongQuotaWindow)),
-		"Fable":           usageTableMeterCell(row, isClaudeOAuthAppsWeeklyWindow),
-		"Opus":            usageTableMeterCell(row, isClaudeOpusWeeklyWindow),
-		"Sonnet":          usageTableMeterCell(row, isClaudeSonnetWeeklyWindow),
-		"Short":           usageTablePercentCell(row.windows, accountWideWindow(isShortQuotaWindow)),
-		"Rolls":           usageTableRollsCell(row),
-		"Status":          status,
-		"Spend":           usageTableSpendCell(row),
-		"Extra":           usageGridClaudeExtraCell(row),
-		"Credit":          usageGridClaudeCreditCell(row),
-		"ExtraAutoReload": usageGridClaudeExtraAutoReloadCell(row),
-	}
-}
-
-// usageGridClaudeCreditCell shows a Claude API key's free credit:
-// "$187.20/$200 left, exp 10-24, behind, promoted" (expiry date in UTC). A "~" marks a defaulted
-// grant or expiry (set the real one with `sr key-credit set`).
-func usageGridClaudeCreditCell(row srUsageRow) usageGridCell {
-	credit := row.credit
-	if credit == nil {
-		return usageGridCell{}
-	}
-	text := fmt.Sprintf("$%.2f/$%.0f left, exp %s", credit.RemainingUSD, credit.GrantUSD, credit.ExpiresAt.UTC().Format("01-02"))
-	if credit.Defaulted {
-		text += "~"
-	}
-	if credit.Pace != "" {
-		text += ", " + credit.Pace
-	}
-	style := ansiDim
-	if credit.Promoted {
-		style = ansiYellow
-	}
-	return usageGridCell{Text: text, Style: style}
+// usageGridCells is what a column shows of a row, by the column's key.
+var usageGridCells = map[string]func(srUsageRow) usageGridCell{
+	"Account": func(row srUsageRow) usageGridCell {
+		return usageGridCell{Text: displayUsageAccountName(row), Style: ansiBold + ansiWhite}
+	},
+	"Plan": func(row srUsageRow) usageGridCell { return usageGridCell{Text: usagePlanLabel(row), Style: ansiDim} },
+	"State": func(row srUsageRow) usageGridCell {
+		return usageGridCell{Text: usageGridState(row), Style: usageGridStateColor(row)}
+	},
+	"Pick": func(row srUsageRow) usageGridCell {
+		return usageGridCell{Text: compactPickReason(row), Style: usageGridPickColor(row)}
+	},
+	"5h":      windowCell(accountWideWindow(isShortQuotaWindow)),
+	"7d":      windowCell(accountWideWindow(isLongQuotaWindow)),
+	"Weekly":  windowCell(isClaudeWeeklyWindow),
+	"Credits": usageGridCreditsCell,
+	// The Claude and Codex table's cells (sr_status_table.go).
+	"Reset":           usageGridResetCell,
+	"ResetShort":      usageGridResetCellUndated,
+	"Detail":          usageGridClaudeDetailCell,
+	"Week":            percentCell(accountWideWindow(isLongQuotaWindow)),
+	"Short":           percentCell(accountWideWindow(isShortQuotaWindow)),
+	"Fable":           meterCell(isClaudeOAuthAppsWeeklyWindow),
+	"Opus":            meterCell(isClaudeOpusWeeklyWindow),
+	"Sonnet":          meterCell(isClaudeSonnetWeeklyWindow),
+	"Rolls":           usageTableRollsCell,
+	"Spend":           usageTableSpendCell,
+	"Extra":           usageGridClaudeExtraCell,
+	"ExtraAutoReload": usageGridClaudeExtraAutoReloadCell,
+	"Status": func(row srUsageRow) usageGridCell {
+		_, status := usageRowStatus(row)
+		return status
+	},
 }
 
 // revokedLabel names a dead Claude credential for the table: "revoked" for
@@ -3248,49 +3192,10 @@ func usageGridPlan(row srUsageRow) string {
 	return "API key"
 }
 
-func usageGridSessions(row srUsageRow) string {
-	if !row.sessionsKnown {
-		return "?"
-	}
-	return strconv.Itoa(row.assignedSessions)
-}
-
-func usageGridProviderQuota(row srUsageRow) string {
-	if row.quotaStatus != "" {
-		return row.quotaStatus
-	}
-	switch usageProvider(row) {
-	case accounts.ProviderKimi:
-		return "OAuth only"
-	case accounts.ProviderQwen, accounts.ProviderQwenToken, accounts.ProviderQwenAnthropic:
-		return "console only"
-	default:
-		return "not exposed"
-	}
-}
-
-func usageGridProviderShortWindowCell(row srUsageRow) usageGridCell {
-	return usageGridShortWindowCell(row)
-}
-
-func usageGridProviderLongWindowCell(row srUsageRow) usageGridCell {
-	window, ok := usageRowWeeklyWindow(row)
-	if !ok {
-		return usageGridCell{}
-	}
-	return usageGridWindowStatusCell(window)
-}
-
 // usageRowWeeklyWindow is the window the 7d column prints, and the one
 // usageRowWeekLess orders rows by.
 func usageRowWeeklyWindow(row srUsageRow) (accounts.UsageWindow, bool) {
-	weekly := accountWideWindow(isLongQuotaWindow)
-	for _, window := range row.windows {
-		if weekly(window) {
-			return window, true
-		}
-	}
-	return accounts.UsageWindow{}, false
+	return firstUsageWindow(row.windows, accountWideWindow(isLongQuotaWindow))
 }
 
 func usageGridResetCell(row srUsageRow) usageGridCell {
@@ -3372,7 +3277,7 @@ func usageGridClaudeResetCell(row srUsageRow, dated bool) usageGridCell {
 				text += " " + expires.Local().Format("1/2")
 			}
 			if info.ReadAt != "" {
-				text += ", read " + formatAge(info.ReadAt)
+				text += ", read " + ageWords(info.ReadAt)
 			}
 		}
 		return usageGridCell{Text: text, Style: ansiGreen}
@@ -3658,32 +3563,7 @@ func usageGridState(row srUsageRow) string {
 		}
 		return "unchecked"
 	}
-	// For a keyed provider the useful state is whether the key still works,
-	// not the Codex scheduler's view of it: none of the Codex states apply to a
-	// vendor that publishes no quota.
-	if row.providerHealth != "" {
-		return row.providerHealth
-	}
-	var states []string
-	if row.active && row.gtoRecommended {
-		states = append(states, "active rec")
-	} else {
-		if row.active {
-			states = append(states, "active")
-		}
-		if row.gtoRecommended {
-			states = append(states, "rec")
-		}
-	}
-	if row.cooked {
-		states = append(states, "cooked")
-	} else if row.tempCooked {
-		states = append(states, "temp")
-	}
-	if row.err != nil {
-		states = append(states, "error")
-	}
-	return strings.Join(states, ", ")
+	return row.providerHealth
 }
 
 func usageGridStateColor(row srUsageRow) string {
@@ -3817,24 +3697,18 @@ func modelScopedWindowLabel(window accounts.UsageWindow) string {
 	}
 }
 
-func usageGridShortWindowCell(row srUsageRow) usageGridCell {
-	return usageGridWindowCell(row.windows, accountWideWindow(isShortQuotaWindow))
-}
-
 func accountWideWindow(match func(accounts.UsageWindow) bool) func(accounts.UsageWindow) bool {
-	return func(window accounts.UsageWindow) bool {
-		retiredSpark := strings.Contains(strings.ToLower(windowLabel(window)), "codex-spark")
-		return !isModelScopedWindow(window) && !retiredSpark && match(window)
-	}
+	return func(window accounts.UsageWindow) bool { return !isModelScopedWindow(window) && match(window) }
 }
 
-func usageGridWindowCell(windows []accounts.UsageWindow, match func(accounts.UsageWindow) bool) usageGridCell {
-	for _, window := range windows {
-		if match(window) {
+// windowCell shows the first window that matches.
+func windowCell(match func(accounts.UsageWindow) bool) func(srUsageRow) usageGridCell {
+	return func(row srUsageRow) usageGridCell {
+		if window, ok := firstUsageWindow(row.windows, match); ok {
 			return usageGridWindowStatusCell(window)
 		}
+		return usageGridCell{}
 	}
-	return usageGridCell{}
 }
 
 func usageGridWindowStatusCell(window accounts.UsageWindow) usageGridCell {
@@ -3864,24 +3738,12 @@ func compactPercentLeft(used float64) string {
 }
 
 func usageGridCreditsCell(row srUsageRow) usageGridCell {
-	if row.credits != nil {
-		if row.credits.Unlimited {
-			return usageGridCell{Text: "unlimited", Style: ansiGreen}
-		}
-		if row.credits.Balance != "" {
-			// Subscription accounts commonly expose a zero-valued credits
-			// object even though they are billed through their included quota.
-			// Rendering that placeholder as "$0" makes the status table look
-			// like it is reporting spend when it is not. Keep real balances,
-			// including non-zero values from a provider that omits HasCredits.
-			if parsed, err := strconv.ParseFloat(strings.TrimSpace(row.credits.Balance), 64); err == nil && parsed == 0 && !row.credits.HasCredits {
-				return usageGridCell{}
-			}
-			return usageGridCell{Text: "$" + row.credits.Balance}
-		}
-	}
-	if row.apiKeySpend != nil {
-		return usageGridCell{Text: fmtUSD(row.apiKeySpend.WeekUSD) + "/7d", Style: ansiDim}
+	switch {
+	case row.credits == nil:
+	case row.credits.Unlimited:
+		return usageGridCell{Text: "unlimited", Style: ansiGreen}
+	case row.credits.Balance != "":
+		return usageGridCell{Text: "$" + row.credits.Balance}
 	}
 	return usageGridCell{}
 }
@@ -4017,15 +3879,6 @@ func windowLabel(window accounts.UsageWindow) string {
 		}
 		return "5h limit"
 	}
-	if strings.HasSuffix(name, "/primary") {
-		return strings.TrimSuffix(name, "/primary")
-	}
-	if strings.HasSuffix(name, "/secondary") {
-		return strings.TrimSuffix(name, "/secondary") + " (weekly)"
-	}
-	if name == agentclaude.FableWindowName {
-		return "Fable (weekly)"
-	}
 	return name
 }
 
@@ -4159,24 +4012,6 @@ func formatDate(value string) string {
 	return t.Format("2006-01-02")
 }
 
-func formatAge(value string) string {
-	t, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		return value
-	}
-	age := time.Since(t)
-	switch {
-	case age < time.Minute:
-		return fmt.Sprintf("%ds ago", int(age.Seconds()))
-	case age < time.Hour:
-		return fmt.Sprintf("%dm ago", int(age.Minutes()))
-	case age < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(age.Hours()))
-	default:
-		return fmt.Sprintf("%dd ago", int(age.Hours()/24))
-	}
-}
-
 func maskSecret(value string) string {
 	if len(value) <= 18 {
 		return value
@@ -4206,36 +4041,12 @@ func fitCell(value string, width int) string {
 	return pad(value, width)
 }
 
-func indexOf(values []string, needle string) int {
-	for i, value := range values {
-		if value == needle {
-			return i
-		}
-	}
-	return -1
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 // isKeyedProviderSection reports whether a status section belongs to a
 // non-Codex/Claude API-key provider. Operator-declared providers are not in the
 // standalone status process's registry, so their stored provider identity is
 // the authoritative signal here.
 func isKeyedProviderSection(provider accounts.Provider) bool {
 	return provider != "" && provider != accounts.ProviderCodex && provider != accounts.ProviderClaude
-}
-
-// usageGridModels renders the entitled model count from the health probe.
-func usageGridModels(row srUsageRow) string {
-	if row.providerModels < 0 {
-		return "?"
-	}
-	return strconv.Itoa(row.providerModels)
 }
 
 // dropUsageGridColumn removes a column that does not apply to a section.

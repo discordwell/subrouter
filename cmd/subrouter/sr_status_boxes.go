@@ -92,9 +92,9 @@ func (box boxRead) heading() string {
 	case !dated:
 		about = append(about, "last good reading")
 	case box.current:
-		about = append(about, "as of "+formatAge(box.asOf.Format(time.RFC3339)))
+		about = append(about, "as of "+formatAgo(time.Since(box.asOf)))
 	default:
-		about = append(about, "last good as of "+formatAge(box.asOf.Format(time.RFC3339)))
+		about = append(about, "last good as of "+formatAgo(time.Since(box.asOf)))
 	}
 	if len(about) == 0 {
 		return "Server: " + title

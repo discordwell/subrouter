@@ -179,7 +179,7 @@ func newAccountPicker(provider accounts.Provider, eligible []proxy.AccountStatus
 			if name == "" {
 				name = account.ID
 			}
-			row = srUsageRow{email: name, accountID: account.ID, provider: provider, authMode: account.AuthMode, providerModels: -1}
+			row = srUsageRow{email: name, accountID: account.ID, provider: provider, authMode: account.AuthMode}
 		}
 		label := strings.TrimSpace(account.Label)
 		if label == "" {

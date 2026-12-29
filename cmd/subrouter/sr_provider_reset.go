@@ -1,30 +1,17 @@
 package main
 
-// `sr claude reset <name|email>` and `sr codex reset <name|email>` (PATCHES §46,
-// §46.7, §46.11).
+// `sr claude reset <name|email>` and `sr codex reset <name|email>`: the daemon that holds the named account claims (Codex: redeems)
+// one of its saved resets, in one call. The command asks y/N first only when the reset would be partly wasted: the week has more
+// than 10% left, or rolls on its own within a day (the owner's rule, 2026-10-01). --yes answers the question. --dry-run is for
+// testing and is never shown to a user. The account is named exactly, by its profile name, its email or the name a list shows, and
+// never by a part of one.
 //
-// One command: the verb finds the daemon that holds the named account and
-// claims (Codex: redeems) in ONE call to it. It asks y/N first only when the
-// reset would be partly wasted -- the week has more than 10% left, or rolls on
-// its own within a day (the owner's rule, 2026-10-01) -- and otherwise just
-// does it. --yes answers the question. --dry-run is a testing flag and is
-// never shown to a user. --confirm and --early from the first version are
-// still accepted, and ignored, so old invocations keep working. There is no
-// --all and no automatic pick: one account per call, named exactly -- by its
-// profile name, its account email or the name a list shows, ignoring case, never a
-// fragment.
+// The daemon that holds the account is this machine's, else the one box that has it. An account that this machine knows only
+// through its daemon's link to a box is claimed there: the link takes turns and shows how accounts stand, and is no way for
+// commands.
 //
-// The claim goes to the daemon that HOLDS the account, never from this CLI:
-// the daemon is the account's only refresher, and a claim needs a live token.
-// That is this machine's daemon when it holds the account, else a
-// box that does (through this machine's daemon, like every other
-// server command). An account this machine sees only through its daemon's
-// peer link cannot be claimed from here: the peer link carries spend traffic
-// and the usage roster, never an admin path.
-//
-// `sr reset` (verb first) is the older Codex spelling, with its own --all,
-// smart pick and --gto, and it redeems only at the weekly limit. `sr reset
-// claude|codex …` is folded into `sr claude|codex reset …` (§46.11).
+// `sr reset` (verb first) is the older Codex command, which redeems only at the weekly limit. `sr reset claude|codex` is folded into
+// this one.
 
 import (
 	"bufio"
@@ -64,7 +51,7 @@ type providerResetOptions struct {
 	account   string
 	server    string
 	hasServer bool
-	// dryRun previews: nothing is claimed or redeemed. A testing flag, never
+	// dryRun prints what the daemon would go by: nothing is claimed or redeemed. A testing flag, never
 	// named in help or in an error.
 	dryRun bool
 	// yes answers the y/N a partly wasted reset asks.
@@ -94,7 +81,7 @@ func providerResetUsage(provider accounts.Provider) string {
 // happens before any request is made.
 func parseProviderResetArgs(provider accounts.Provider, args []string) (providerResetOptions, error) {
 	opts := providerResetOptions{provider: provider}
-	var positional, confirms []string
+	var positional []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -113,21 +100,10 @@ func parseProviderResetArgs(provider accounts.Provider, args []string) (provider
 			}
 		case arg == "--dry-run":
 			opts.dryRun = true
-		// The first version's confirmation flags (§46.5): accepted and
-		// ignored since §46.7, so a script written for it still works. A
-		// --confirm value must still name the same account (below).
-		case arg == "--confirm":
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-				confirms = append(confirms, strings.TrimSpace(args[i]))
-			}
-		case strings.HasPrefix(arg, "--confirm="):
-			confirms = append(confirms, strings.TrimSpace(strings.TrimPrefix(arg, "--confirm=")))
 		case arg == "--yes", arg == "-y":
 			opts.yes = true
 		case arg == "--expiring":
 			opts.expiring = true
-		case arg == "--early" && provider == accounts.ProviderClaude:
 		case arg == "--all" || arg == "--gto" || arg == "--best":
 			return opts, fmt.Errorf("%s resets one named account; %s is not taken here (the older `sr reset` has it for Codex)", providerResetCommand(provider), arg)
 		case strings.HasPrefix(arg, "-"):
@@ -140,22 +116,7 @@ func parseProviderResetArgs(provider accounts.Provider, args []string) (provider
 		return opts, errors.New(providerResetUsage(provider))
 	}
 	opts.account = positional[0]
-	for _, confirm := range confirms {
-		if confirm != "" && !strings.EqualFold(confirm, opts.account) {
-			return opts, fmt.Errorf("--confirm %q names another account than %q; nothing was sent (--confirm is no longer needed)", confirm, opts.account)
-		}
-	}
 	return opts, nil
-}
-
-// providerResetRerun is the command that runs this reset again, as the user
-// named the account and the daemon: `sr claude reset HELD --server box`.
-func providerResetRerun(opts providerResetOptions) string {
-	command := providerResetCommand(opts.provider) + " " + opts.account
-	if opts.hasServer {
-		command += " --server " + opts.server
-	}
-	return command
 }
 
 // flagHelpError carries a usage text that is printed as help, not failure.
@@ -539,7 +500,11 @@ func (r srRunner) claudeResetAt(ctx context.Context, opts providerResetOptions, 
 		if err != nil {
 			return err
 		}
-		printClaudeResetPreview(r.out, holder, preview, opts, time.Now())
+		encoder := json.NewEncoder(r.out)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(preview); err != nil {
+			return err
+		}
 		if preview.Error != "" {
 			return fmt.Errorf("could not read the reset: %s", preview.Error)
 		}
@@ -630,11 +595,6 @@ func (r srRunner) postClaudeReset(ctx context.Context, server srServerConfig, re
 	var response proxy.ClaudeResetResponse
 	if err := json.Unmarshal(raw, &response); err != nil {
 		switch {
-		case claim && res.StatusCode == http.StatusBadRequest && bytes.Contains(raw, []byte("expected_organization")):
-			// A §46.5 daemon: it takes a claim only with a preview's
-			// organization, which the one-call CLI no longer sends.
-			return proxy.ClaudeResetResponse{}, errors.New("the holding daemon runs an older build (PATCHES §46.5) that takes a claim only after a preview; " +
-				"deploy this build there (on this machine: restart the daemon) and run the command again")
 		case claim && (readErr != nil || res.StatusCode >= 500 || (res.StatusCode >= 200 && res.StatusCode < 300)):
 			// The daemon took the request and its answer did not arrive whole.
 			return proxy.ClaudeResetResponse{}, &resetAnswerLostError{err: fmt.Errorf("%s: %s", res.Status, orPlaceholder(strings.TrimSpace(string(raw)), "unreadable body"))}
@@ -647,69 +607,6 @@ func (r srRunner) postClaudeReset(ctx context.Context, server srServerConfig, re
 		return response, errors.New(orPlaceholder(response.Error, res.Status))
 	}
 	return response, nil
-}
-
-// printClaudeResetPreview is --dry-run's answer: what a claim would go by.
-func printClaudeResetPreview(out io.Writer, holder resetHolder, preview proxy.ClaudeResetResponse, opts providerResetOptions, now time.Time) {
-	fmt.Fprintf(out, "Claude account %s, held by %s (dry run)\n", preview.Account, holder.where)
-	if preview.AccountEmail != "" || preview.Organization != "" {
-		fmt.Fprintf(out, "  login:        %s (organization %s)\n", orPlaceholder(preview.AccountEmail, "email not given"), orPlaceholder(preview.Organization, "?"))
-	}
-	status := preview.Status
-	if grant := preview.Grant; grant != nil {
-		if grant.Label != "" {
-			fmt.Fprintf(out, "  saved reset:  %s\n", grant.Label)
-		}
-		left := fmt.Sprintf("%d of %d", grant.ResetsLeft, max(grant.ResetsTotal, grant.ResetsLeft))
-		if ends, ok := agentclaude.ParseResetTime(grant.EndsAt); ok {
-			left += fmt.Sprintf(", use by %s = %s (%s)", ends.Local().Format("Mon Jan 2 15:04 MST"),
-				ends.UTC().Format("15:04 UTC"), formatExpiryFromNow(ends, now))
-		}
-		fmt.Fprintf(out, "  left:         %s\n", left)
-		if len(grant.Clears) > 0 {
-			fmt.Fprintf(out, "  clears:       %s\n", strings.Join(grant.Clears, ", "))
-		}
-	} else if status != nil && len(status.Grants) == 0 {
-		fmt.Fprintln(out, "  saved reset:  none on this account")
-	}
-	if status != nil && !status.Eligible {
-		fmt.Fprintf(out, "  eligible:     no (ineligible_reason: %s)\n", orPlaceholder(status.IneligibleReason, "none given"))
-	}
-	if line := claudeResetWindowsLine(preview.Windows); line != "" {
-		fmt.Fprintf(out, "  now:          %s\n", line)
-	}
-	if status != nil {
-		limit := yesNo(status.AtLimit)
-		if len(status.Exhausted) > 0 {
-			limit += " (exhausted: " + strings.Join(status.Exhausted, ", ") + ")"
-		}
-		fmt.Fprintf(out, "  at a limit:   %s\n", limit)
-	}
-	if preview.StatusSource == "cache" {
-		fmt.Fprintf(out, "  read:         the daemon's read %s ago (a claim goes by it too; Anthropic decides)\n", formatDuration(atLeastAMinute(preview.StatusAgeSeconds)))
-	}
-	switch {
-	case preview.Claimable:
-		fmt.Fprintln(out, "  claimable:    yes, as far as this daemon can check; Anthropic decides on the claim itself")
-	case preview.Refusal != "":
-		fmt.Fprintf(out, "  claimable:    no -- %s\n", preview.Refusal)
-	case preview.Error != "":
-		fmt.Fprintf(out, "  error:        %s\n", preview.Error)
-	}
-	if preview.EarlyUse && preview.Claimable {
-		fmt.Fprintln(out, "  ! Early use: none of the limits this reset clears is exhausted, so a claim now spends it before it is needed.")
-	}
-	if roll, ok := claudeWeeklyRoll(preview, now); ok && roll < proxy.ResetRollWaste {
-		fmt.Fprintf(out, "  ! The weekly window rolls in %s: a reset now would mostly be wasted.\n", formatDuration(int64(roll/time.Second)))
-	}
-	if wait, ok := claudeShortWindowOnlyWait(preview); ok && wait <= providerResetShortWaste {
-		fmt.Fprintf(out, "  ! Only the 5h limit is exhausted, and it resets on its own in %s: a reset now would mostly be wasted.\n", formatDuration(int64(wait/time.Second)))
-	}
-	if preview.Claimable {
-		fmt.Fprintf(out, "Dry run: nothing was sent to Anthropic. `%s` claims it (one-time).\n", providerResetRerun(opts))
-	} else {
-		fmt.Fprintln(out, "Dry run: nothing to claim; nothing was sent to Anthropic.")
-	}
 }
 
 // resetLandedCheck is where a user sees whether a reset whose answer was lost
@@ -739,60 +636,6 @@ func lostClaimLine(lost proxy.LostClaim, found bool, what, page, why string) str
 		return "still not known whether the " + what + " claimed" + when + " was used: " + why + ". No other reset was used. " + resetAskAgain
 	}
 	return "not known whether the " + what + " was used: " + why + ". " + resetAskAgain
-}
-
-// providerResetShortWaste is how close the 5h window's own reset makes a
-// reset spent only on it mostly wasted.
-const providerResetShortWaste = time.Hour
-
-// claudeShortWindowOnlyWait is how long until the 5h window resets on its own
-// when five_hour is the only exhausted limit.
-func claudeShortWindowOnlyWait(preview proxy.ClaudeResetResponse) (time.Duration, bool) {
-	if preview.Status == nil || len(preview.Status.Exhausted) != 1 || preview.Status.Exhausted[0] != "five_hour" {
-		return 0, false
-	}
-	for _, window := range preview.Windows {
-		if window.Name == "5h" && window.ResetAfterSeconds > 0 {
-			return time.Duration(window.ResetAfterSeconds) * time.Second, true
-		}
-	}
-	return 0, false
-}
-
-// claudeWeeklyRoll is how long until the account's weekly window rolls on
-// its own: the 7d meter, else the block's weekly_resets_at.
-func claudeWeeklyRoll(preview proxy.ClaudeResetResponse, now time.Time) (time.Duration, bool) {
-	for _, window := range preview.Windows {
-		if window.Name == "7d" && window.ResetAfterSeconds > 0 {
-			return time.Duration(window.ResetAfterSeconds) * time.Second, true
-		}
-	}
-	if preview.Status != nil {
-		if at, ok := agentclaude.ParseResetTime(preview.Status.WeeklyResetsAt); ok && at.After(now) {
-			return at.Sub(now), true
-		}
-	}
-	return 0, false
-}
-
-// claudeResetWindowsLine renders the 5h and 7d meters as "5h 34% (resets in
-// 2h 10m) · 7d 78% (resets in 4d 3h)".
-func claudeResetWindowsLine(windows []accounts.UsageWindow) string {
-	var parts []string
-	for _, name := range []string{"5h", "7d"} {
-		for _, window := range windows {
-			if window.Name != name {
-				continue
-			}
-			part := fmt.Sprintf("%s %g%% used", name, window.UsedPercent)
-			if window.ResetAfterSeconds > 0 {
-				part += " (resets in " + formatDuration(window.ResetAfterSeconds) + ")"
-			}
-			parts = append(parts, part)
-			break
-		}
-	}
-	return strings.Join(parts, " · ")
 }
 
 // usageWindowPercent is the named window's used percent.
@@ -1014,13 +857,6 @@ func strconvQuote(value string) string {
 	return string(raw)
 }
 
-func yesNo(value bool) string {
-	if value {
-		return "yes"
-	}
-	return "no"
-}
-
 // codexResetAt is `sr codex reset` against the holding daemon, on the same
 // /_subrouter/rate-limit-reset route `sr reset <email>` uses: one redeem of
 // that one account in one call, or with --dry-run the route's dry run.
@@ -1062,7 +898,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 				line += " (not at its weekly limit)"
 			}
 		} else {
-			line += "nothing to redeem: " + orPlaceholder(result.Error, "the server found nothing to redeem") + codexOlderDaemonHint(result)
+			line += "nothing to redeem: " + orPlaceholder(result.Error, "the server found nothing to redeem")
 		}
 		fmt.Fprintf(r.out, "%s — 7d %s (dry run; nothing was redeemed)\n", line, longUsageSummary(before))
 		return nil
@@ -1071,7 +907,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 		return answerLost(errors.New(who + ": " + lostClaimLine(*result.Lost, false, "reset credit", "", orPlaceholder(result.Lost.Why, result.Error))))
 	}
 	if !result.Reset || payload.Reset == 0 {
-		return fmt.Errorf("%s: not redeemed: %s%s", who, orPlaceholder(result.Error, "the daemon redeemed nothing"), codexOlderDaemonHint(result))
+		return fmt.Errorf("%s: not redeemed: %s", who, orPlaceholder(result.Error, "the daemon redeemed nothing"))
 	}
 	line := who + ": reset credit redeemed"
 	if result.Lost != nil {
@@ -1089,19 +925,6 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	}
 	fmt.Fprintln(r.out, line)
 	return nil
-}
-
-// codexNotCookedRefusal is what a daemon before §46.8 answers an anytime
-// redeem of an account below its weekly limit: it ignores anytime.
-const codexNotCookedRefusal = "account is not cooked; skipping"
-
-// codexOlderDaemonHint explains that refusal, which the one-account verb no
-// longer gets from a current daemon.
-func codexOlderDaemonHint(result proxy.RateLimitResetResult) string {
-	if result.Error != codexNotCookedRefusal {
-		return ""
-	}
-	return " (the holding daemon runs a build that redeems only an account at its weekly limit; deploy this build there, or restart this machine's daemon, to redeem anytime)"
 }
 
 // codexWeeklyPercent is the used percent of a Codex account's weekly window.
