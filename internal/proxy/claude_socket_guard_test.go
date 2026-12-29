@@ -171,26 +171,30 @@ func gzipped(status int, errorType, message string) http.HandlerFunc {
 
 // Claude Code goes over to the login of the person at this machine when it reads a 401, or a 403 that says that a login was
 // revoked: 39 such answers on 2026-11-19. On its socket it gets a 503 for both, of the daemon's own making or packed by a
-// box, in no words that it takes for the same, and any other refusal as it is.
+// box, in no words that it takes for the same, and any other refusal as it is. A turn is not all that it asks for.
 func TestNoRefusalOnTheSocketBringsOutThePersonsOwnLogin(t *testing.T) {
-	const revoked = "OAuth token has been revoked."
+	const turn, revoked = "POST /v1/messages", "OAuth token has been revoked."
+	stranger := newSocketGuardRig(t, socketGuardOptions{refuseLoopback: true}).server.Handler()
 	for _, row := range []struct {
 		name    string
+		asks    string
 		daemon  http.Handler
 		refusal int
 		kept    bool // from the socket
 	}{
-		{"the daemon does not know its caller", newSocketGuardRig(t, socketGuardOptions{refuseLoopback: true}).server.Handler(), 401, true},
-		{"a login was revoked", answerError(403, "permission_error", revoked), 403, true},
-		{"the same, packed", gzipped(403, "permission_error", revoked), 403, true},
-		{"a model is not for this account", answerError(403, "permission_error", "model: claude-opus-4-8 is not available to this organization"), 403, false},
-		{"a page that is longer than any refusal", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		{"the daemon does not know its caller", turn, stranger, 401, true},
+		{"nor who asks what the organization allows", "GET /api/claude_code/policy_limits", stranger, 401, true},
+		{"a login was revoked", turn, answerError(403, "permission_error", revoked), 403, true},
+		{"the same, packed", turn, gzipped(403, "permission_error", revoked), 403, true},
+		{"a model is not for this account", turn, answerError(403, "permission_error", "model: claude-opus-4-8 is not available to this organization"), 403, false},
+		{"a page that is longer than any refusal", turn, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(403)
 			_, _ = w.Write(bytes.Repeat([]byte("forbidden by a proxy in front of the API. "), 4096))
 		}), 403, false},
 	} {
 		ask := func(ctx context.Context) *httptest.ResponseRecorder {
-			request, client := requestFromHere("POST", "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-5"}`)).WithContext(ctx), httptest.NewRecorder()
+			method, path, _ := strings.Cut(row.asks, " ")
+			request, client := requestFromHere(method, path, strings.NewReader(`{"model":"claude-sonnet-5"}`)).WithContext(ctx), httptest.NewRecorder()
 			request.Header.Set("Authorization", "Bearer "+ClaudeSocketPlaceholderToken)
 			guard := NewClaudeSocketGuard(slog.New(slog.DiscardHandler))
 			guard.Handler(row.daemon).ServeHTTP(client, request)
