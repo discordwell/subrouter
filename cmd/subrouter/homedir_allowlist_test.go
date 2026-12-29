@@ -36,6 +36,9 @@ var homeDirCallers = map[string]bool{
 	// SUBROUTER_CLAUDE_SESSION_ROOT and only reads transcripts for `sr
 	// recover`.
 	"cmd/subrouter/recovery.go": true,
+	// Builds before December 2026 kept the chats' places in ~/.subrouter whatever SUBROUTER_STATE_DIR said. A first start with that
+	// variable reads them there once, and writes nothing there.
+	"cmd/subrouter/settings_moved.go": true,
 	// sr agent (PATCHES §144) honours CLAUDE_ROUTE_HOME first, as the route
 	// shims do, and only reads and runs the shims there.
 	"cmd/subrouter/sr_agent.go": true,

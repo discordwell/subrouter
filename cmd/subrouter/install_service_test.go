@@ -105,8 +105,8 @@ func TestTheServiceThatAnInstallWrites(t *testing.T) {
 }
 
 // 2026-12-29, found in the review: the services that the last release and upstream's program wrote kept a newer build from its start.
-// Each of them is started here as its file says it. The daemon answers, goes on with the token that the clients have, and an address
-// that a server's service opened for everybody serves the server alone, since no other machine has a token of its own yet.
+// Each of them is started here as its file says it. The daemon answers, and goes on with the token that the clients have, here and at
+// the address that a server's service opened for everybody.
 func TestAServiceFromBeforeStarts(t *testing.T) {
 	outside := ""
 	addresses, _ := net.InterfaceAddrs()
@@ -138,7 +138,7 @@ func TestAServiceFromBeforeStarts(t *testing.T) {
 				line = "LISTEN_FDS=1 LISTEN_PID=$$ " + line
 			}
 			output, daemon := &lockedBuffer{}, exec.Command("/bin/sh", "-c", line)
-			daemon.Env = append([]string{"PATH=/usr/bin:/bin", "HTTPS_PROXY=http://127.0.0.1:1", c.env}, serveChildSandbox(folder)...)
+			daemon.Env = append(append([]string{"PATH=/usr/bin:/bin", "HTTPS_PROXY=http://127.0.0.1:1"}, serveChildSandbox(folder)...), c.env)
 			daemon.Stdout, daemon.Stderr = output, output
 			if c.opens != "" {
 				socket, err := opened.(*net.TCPListener).File()
@@ -175,11 +175,11 @@ func TestAServiceFromBeforeStarts(t *testing.T) {
 				t.Errorf("a turn with the clients' token is answered %d, and one without it %d\n%s", with, without, output)
 			}
 			if c.opens != "" && outside != "" {
-				if code := turn(outside, "own-token"); code != http.StatusForbidden {
-					t.Errorf("another machine is answered %d\n%s", code, output)
+				if with, without := turn(outside, "own-token"), turn(outside, "another"); with == http.StatusUnauthorized || without != http.StatusUnauthorized {
+					t.Errorf("another machine is answered %d with the clients' token, and %d without it\n%s", with, without, output)
 				}
 			}
-			if said := output.String(); strings.Contains(said, "own-token") || strings.Contains(said, "shared\"") || !strings.Contains(said, "taken over") {
+			if said := output.String(); strings.Contains(said, "own-token") || strings.Contains(said, "shared\"") || !strings.Contains(said, "begun with the settings from before") {
 				t.Errorf("it says a token, or not what became of the settings:\n%s", said)
 			}
 		})

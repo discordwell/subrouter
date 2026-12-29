@@ -41,14 +41,14 @@ func TestServeStartsOnFlagsThatItDoesNotKnow(t *testing.T) {
 	clearControlSecretEnv(t)
 	log := captureDefaultLog(t)
 	w := &worker{}
-	if err := w.readFlags(strings.Fields("--hold-max-bytes 64MiB --reset-credit-autospend=spend --allow-unauthenticated-admin --fetch-usage false --shutdown-timeout 7s")); err != nil {
+	if err := w.readFlags(strings.Fields("--hold-max-bytes 64MiB --no-such-flag=spend --allow-unauthenticated-admin --fetch-usage false --shutdown-timeout 7s")); err != nil {
 		t.Fatal(err)
 	}
 	if *w.shutdownTimeout != 7*time.Second {
 		t.Error("the last flag does not count")
 	}
 	said := strings.Join(w.notKnown(), " ")
-	for _, name := range []string{"--hold-max-bytes", "--reset-credit-autospend", "--allow-unauthenticated-admin", "behind --fetch-usage"} {
+	for _, name := range []string{"--hold-max-bytes", "--no-such-flag", "--allow-unauthenticated-admin", "behind --fetch-usage"} {
 		if !strings.Contains(said, name) {
 			t.Errorf("the start does not name %s: %s", name, said)
 		}

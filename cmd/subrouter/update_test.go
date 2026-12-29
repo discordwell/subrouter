@@ -1849,7 +1849,7 @@ func TestUpdateSaysWhyItCannot(t *testing.T) {
 	was, five := fetchSettings, 5
 	t.Cleanup(func() { fetchSettings = was })
 	for want, page := range map[string]proxy.SettingsReport{
-		"from before sr update":        {},
+		"sudo sr install-systemd":      {},
 		"runs without a supervisor":    {Accounts: &five},
 		"flag provided but not define": {Accounts: &five, Untold: "flag provided but not defined: -x"},
 	} {
