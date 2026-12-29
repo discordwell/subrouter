@@ -466,7 +466,7 @@ func TestCheckCatchesEachKindOfMissingName(t *testing.T) {
 }
 
 // The skill's saved-resets section mirrors the operating guide's: each
-// setting the guide's section names, the switches that turn a reset
+// setting the guide's section sets, the switches that turn a reset
 // behaviour off, the skill names too (PATCHES §91.2), so an agent reading
 // only the skill can say how to turn each one off.
 func TestSubrouterSkillNamesEverySavedResetSetting(t *testing.T) {
@@ -482,13 +482,13 @@ func TestSubrouterSkillNamesEverySavedResetSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guideSettings := envNameRE.FindAllString(markdownSection(t, string(guide), "Saved resets"), -1)
+	guideSettings := regexp.MustCompile(`sr config set (\w+)`).FindAllStringSubmatch(markdownSection(t, string(guide), "Saved resets"), -1)
 	if len(guideSettings) == 0 {
 		t.Fatal("calibration: ops/OPERATING.md's Saved resets section names no setting")
 	}
 	mirror := markdownSection(t, string(skill), "Saved resets")
-	for _, name := range guideSettings {
-		if !strings.Contains(mirror, name) {
+	for _, set := range guideSettings {
+		if name := set[1]; !strings.Contains(mirror, name) {
 			t.Errorf("ops/OPERATING.md's Saved resets section names %s; say what it does in the Saved resets section of subrouter/SKILL.md too", name)
 		}
 	}
