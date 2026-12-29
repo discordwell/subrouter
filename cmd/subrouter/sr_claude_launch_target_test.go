@@ -189,6 +189,50 @@ func TestNakedClaudeIsThePersonsOwn(t *testing.T) {
 	}
 }
 
+// `sr naked codex` is Codex on the person's own login too. What setup wrote into config.toml led it to the pool until 2026-12-29, login
+// and all. With the real Codex 0.180 the words here had it ask what one without routes asks, its socket and its voice too.
+func TestNakedCodexIsThePersonsOwn(t *testing.T) {
+	home := sandboxHostConfig(t)
+	file := filepath.Join(home, ".codex", "config.toml")
+	t.Setenv("CODEX_HOME", filepath.Dir(file))
+	recorded := writeRecordingClaudeCLIWithArgs(t)
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), string(os.PathListSeparator))
+	if err := os.Rename(filepath.Join(bin, "claude"), filepath.Join(bin, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	const chatgpt, api = "https://chatgpt.com/backend-api/", "https://api.openai.com/v1"
+	setup := func(root string) string { return updateTopLevelTomlStrings("model = \"gpt-5\"\n", codexRoutes(root)) }
+	routes := func(call string) []string {
+		return []string{"-c", `openai_base_url=""`, "-c", `chatgpt_base_url="` + chatgpt + `"`, "-c", `experimental_realtime_ws_base_url="` + api + `"`,
+			"-c", `experimental_realtime_webrtc_call_base_url="` + call + `"`}
+	}
+	for name, tc := range map[string]struct {
+		login, config string
+		want          []string
+	}{
+		"a ChatGPT login, after setup":  {`{"auth_mode":"chatgpt","tokens":{"access_token":"made-up"}}`, setup("http://127.0.0.1:31415"), routes(chatgpt + "codex")},
+		"an API key, after setup":       {`{"auth_mode":"apikey","OPENAI_API_KEY":"made-up"}`, setup("http://127.0.0.1:31415"), routes(api)},
+		"accounts of a team's server":   {`{}`, setup("https://pool.example.com/t/made-up"), routes(chatgpt + "codex")},
+		"one line of an older setup":    {`{}`, "openai_base_url = \"http://localhost:31415/v1\"\n", routes("")[:2]},
+		"a gateway of the person's own": {`{}`, "openai_base_url = \"https://gateway.example.com/v1\"\n", nil},
+		"no settings":                   {`{}`, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			putFile(t, file, tc.config)
+			putFile(t, filepath.Join(home, ".codex", "auth.json"), tc.login)
+			if err := naked([]string{"codex", "exec", "hi"}); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := readRecordedArgs(t, recorded), append(slices.Clone(tc.want), "exec", "hi"); !slices.Equal(got, want) {
+				t.Errorf("codex %q\nwant  %q", got, want)
+			}
+			if after, err := os.ReadFile(file); err != nil || string(after) != tc.config {
+				t.Errorf("config.toml says %q now (%v), and said %q", after, err, tc.config)
+			}
+		})
+	}
+}
+
 // One thing in a profile's folder that this user may not move keeps none of its
 // other chats out of ~/.claude (on 2026-12-29 a chat that root had made did, for
 // good and without a word). The launch says in one line what stays and why, runs,

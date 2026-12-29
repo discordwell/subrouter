@@ -4,11 +4,14 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -40,12 +43,41 @@ func naked(args []string) error {
 		}
 		defer cleanup()
 	}
+	if agent == "codex" {
+		args = append(codexOwnRoutes(), args...)
+	}
 	cmd := exec.Command(path, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
 	return cmd.Run()
+}
+
+// codexOwnRoutes has Codex ask its own providers where its settings lead it to the pool: at this daemon's address, or as setup writes
+// all four of them for any. An option can take none of them back, so each says what Codex 0.180 goes by without it. Behind the empty one
+// Codex finds the address of its turns by the login. The person's own words come after these, and count.
+func codexOwnRoutes() (words []string) {
+	path, err := defaultCodexConfigPath()
+	if err != nil {
+		return nil
+	}
+	body, _ := os.ReadFile(path) // Codex says itself what is wrong with the file
+	values := topLevelTomlStrings(string(body))
+	setups := codexRoutes(codexProxyRootURL(values["openai_base_url"]))
+	maps.DeleteFunc(values, func(key, _ string) bool { return setups[key] == "" })
+	const api = "https://api.openai.com/v1"
+	own := map[string]string{"chatgpt_base_url": "https://chatgpt.com/backend-api/", "experimental_realtime_ws_base_url": api,
+		"experimental_realtime_webrtc_call_base_url": "https://chatgpt.com/backend-api/codex"}
+	if login, _, _ := accounts.ReadActiveCodexAuth(); (accounts.StoredCodexAccount{Auth: login}).IsAPIKey() {
+		own["experimental_realtime_webrtc_call_base_url"] = api
+	}
+	for _, key := range codexRoutingConfigKeys {
+		if maps.Equal(values, setups) || claudeBaseURLAddresses(values[key], codexProxyRootURL(localBaseURL())) {
+			words = append(words, "-c", key+"="+strconv.Quote(own[key]))
+		}
+	}
+	return words
 }
 
 // nakedClaude takes the way to the pool out of env, and out of what Claude Code
