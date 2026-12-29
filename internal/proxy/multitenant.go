@@ -43,8 +43,7 @@ type MultiTenant struct {
 	// TranscriptDir, when set, scopes each tenant's transcripts under
 	// <TranscriptDir>/tenants/<id>.
 	TranscriptDir string
-	// Enabled is retained for --multi-tenant CLI compatibility. Tenant-shaped
-	// credentials now always fail closed when they do not resolve.
+	// Enabled is --multi-tenant: a server of tenants before it has the first.
 	Enabled bool
 	// StackVerifier enables normal-user tenant exchange at
 	// /_subrouter/auth/stack. StackTenantKeySecret deterministically derives
@@ -75,17 +74,17 @@ type MultiTenant struct {
 // admin tenant CRUD endpoints.
 func (m *MultiTenant) Handler(fallback http.Handler) http.Handler {
 	m.resumeDelete.Do(m.resumeTenantDeletions)
+	commands := m.commands(m.Base, fallback)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.servesTenants() {
+			r = amongTenants(r)
+		}
 		if r.URL.Path == "/_subrouter/auth/stack/tenant" {
 			m.handleStackTenantDelete(w, r)
 			return
 		}
 		if r.URL.Path == "/_subrouter/auth/stack" {
 			m.handleStackAuth(w, r)
-			return
-		}
-		if r.URL.Path == "/_subrouter/tenants" || strings.HasPrefix(r.URL.Path, "/_subrouter/tenants/") {
-			m.handleTenantAdmin(w, r)
 			return
 		}
 		if key, rest, ok := splitTenantPath(r.URL.Path); ok {
@@ -108,19 +107,38 @@ func (m *MultiTenant) Handler(fallback http.Handler) http.Handler {
 			http.Error(w, "unknown tenant key", http.StatusUnauthorized)
 			return
 		}
-		if r.Method == http.MethodPost && r.URL.Path == "/_subrouter/reload-accounts" && m.Base.trustedLoopbackAdminRequest(r) {
-			// The account-upload flow POSTs the global reload endpoint from
-			// loopback after installing files; reload instantiated tenants too so
-			// tenant uploads become visible without a restart. Gated on loopback
-			// like the endpoint itself so a rejected caller triggers no work --
-			// and on the same browser and Host checks the endpoint's own gate
-			// applies (PATCHES §29), since this runs BEFORE that gate: a bare
-			// loopback test let a cross-site page reload every tenant while the
-			// global reload behind it was refused.
+		commands.ServeHTTP(w, r)
+	})
+}
+
+// ControlHandler is Base's, for control.sock, with the commands about tenants.
+func (m *MultiTenant) ControlHandler() http.Handler {
+	base := m.Base
+	base.control = true
+	return m.commands(base, base.ControlHandler())
+}
+
+// commands serves what the administrator of the whole server asks, by the gate of base, and passes every other request on.
+func (m *MultiTenant) commands(base Server, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_subrouter/tenants" || strings.HasPrefix(r.URL.Path, "/_subrouter/tenants/") {
+			m.handleTenantAdmin(base, w, r)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/_subrouter/reload-accounts" &&
+			base.adminRequestRejection(r) == "" && base.mayReloadAccounts(r) {
+			// Files that somebody put into a tenant's folder count without a restart too. By the gate of the
+			// route itself, so that a caller whom it refuses causes no work.
 			m.reloadTenantAccounts(r.Context())
 		}
-		fallback.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
+}
+
+// servesTenants reports a machine that other people use: it has a tenant, or a setting says that it will. A relay stands in front
+// of such a one, so that a caller's place counts for nothing there (mayBeRelayed).
+func (m *MultiTenant) servesTenants() bool {
+	return m.Enabled || m.PublicURL != "" || m.StackVerifier != nil || m.Registry != nil && m.Registry.HasTenants()
 }
 
 func splitTenantPath(path string) (key, rest string, ok bool) {
@@ -426,7 +444,7 @@ var tenantControlPaths = map[string]bool{
 	"/_subrouter/account-status":  true,
 	"/_subrouter/usage-status":    true,
 	"/_subrouter/sessions":        true,
-	"/_subrouter/reload-accounts": true, // loopback-only inside the Server handler
+	"/_subrouter/reload-accounts": true,
 	"/_subrouter/account-import":  true,
 	"/_subrouter/qwen-console":    true,
 }
@@ -1621,8 +1639,8 @@ func viewOf(t tenant.Tenant) tenantView {
 //	POST   /_subrouter/tenants        {"name":..}  create tenant, returns key once
 //	POST   /_subrouter/tenants/<id>/keys           mint an extra key, returns it once
 //	DELETE /_subrouter/tenants/<id>/keys/<prefix>  revoke keys matching prefix
-func (m *MultiTenant) handleTenantAdmin(w http.ResponseWriter, r *http.Request) {
-	if !m.Base.authorizeAdmin(r) {
+func (m *MultiTenant) handleTenantAdmin(base Server, w http.ResponseWriter, r *http.Request) {
+	if !base.authorizeAdmin(r) {
 		http.Error(w, "admin token required", http.StatusUnauthorized)
 		return
 	}

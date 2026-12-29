@@ -108,11 +108,6 @@ type Server struct {
 	// It is intentionally distinct from AdminToken, which can read operational
 	// state and transcripts.
 	AccountImportToken string
-	// PublicURL is the public origin this server is reached at (serve's
-	// --public-url), if any. Its host is accepted as a Host header on a
-	// loopback admin request alongside the loopback names, for a reverse proxy
-	// on the same machine that serves that name. See loopbackAdminHostAllowed.
-	PublicURL string
 	// MachinePolicy caps how many distinct machines may share one account and
 	// keeps one machine on an account at a time. Nil or off means no policy,
 	// which is the fail-open direction.

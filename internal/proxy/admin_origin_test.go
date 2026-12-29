@@ -341,9 +341,9 @@ func TestMultiTenantReloadHookSkipsRejectedLoopbackCaller(t *testing.T) {
 		t.Fatalf("cross-site reload status = %d, want 403; body = %s", resp.Code, resp.Body.String())
 	}
 
-	// Calibration: the account-upload flow's own POST does reach the tenant.
+	// Calibration: an administrator's POST does reach the tenant.
 	resp = httptest.NewRecorder()
-	handler.ServeHTTP(resp, adminOriginRequest(http.MethodPost, "/_subrouter/reload-accounts", "127.0.0.1:31415", nil))
+	handler.ServeHTTP(resp, adminOriginRequest(http.MethodPost, "/_subrouter/reload-accounts", "127.0.0.1:31415", map[string]string{"Authorization": "Bearer admin-secret"}))
 	if _, err := os.Stat(lockPath); err != nil {
 		t.Fatalf("the cli reload did not reach the tenant (lock file: %v); global status = %d", err, resp.Code)
 	}

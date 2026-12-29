@@ -131,6 +131,7 @@ func newMultiTenantFixtureWithTransport(
 		Sessions:           legacySessions,
 		Scheduler:          selectacct.NewScheduler(nil),
 		MaxBodyBytes:       1024,
+		AdminToken:         "operators-admin-token",
 		AccountImportToken: accountImportToken,
 		Transport:          transport,
 	}
@@ -288,10 +289,10 @@ func TestMultiTenantIsolatesAccountPools(t *testing.T) {
 		t.Fatalf("x-api-key routing used %q", got)
 	}
 
-	// Legacy paths without a tenant key keep the single-tenant pool.
-	resp = doProxyRequest(t, handler, "/v1/responses", "sess-legacy")
-	if got := resp.Body.String(); got != "Bearer legacy-token" {
-		t.Fatalf("legacy routing used %q", got)
+	// Without a tenant's key nobody has the operator's pool.
+	resp = doProxyRequest(t, handler, "/v1/responses", "sess-operator")
+	if resp.Code != http.StatusUnauthorized {
+		t.Fatalf("a turn with no key = %d %q", resp.Code, resp.Body.String())
 	}
 }
 
@@ -370,6 +371,7 @@ func TestMultiTenantKeyRevocationAndRotation(t *testing.T) {
 
 	// Mint a second key through the admin API, then revoke the first.
 	keysReq := loopbackAdminRequest(http.MethodPost, "/_subrouter/tenants/"+created.ID+"/keys", nil)
+	keysReq.Header.Set("Authorization", "Bearer operators-admin-token")
 	keysResp := httptest.NewRecorder()
 	handler.ServeHTTP(keysResp, keysReq)
 	if keysResp.Code != http.StatusOK {
@@ -383,6 +385,7 @@ func TestMultiTenantKeyRevocationAndRotation(t *testing.T) {
 	}
 
 	revokeReq := loopbackAdminRequest(http.MethodDelete, "/_subrouter/tenants/"+created.ID+"/keys/"+created.Keys[0].Prefix, nil)
+	revokeReq.Header.Set("Authorization", "Bearer operators-admin-token")
 	revokeResp := httptest.NewRecorder()
 	handler.ServeHTTP(revokeResp, revokeReq)
 	if revokeResp.Code != http.StatusOK {

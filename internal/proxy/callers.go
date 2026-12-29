@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/netip"
@@ -16,11 +17,13 @@ import (
 
 // Where a caller stands. A token that is not configured must never read as "everybody": the shared tokens left the settings
 // on 2026-12-23, and an empty one used to open the pool, or administration, to whoever reached the port. So whatever is
-// granted without a token is granted to a place, and the place comes from the connection alone, never from a header.
+// granted without a token is granted to a place, and the place comes from the connection. A header can only take it away.
 //
 //	place                          turns                        administration
 //	this machine                   no token, unless one is set  yes, with the browser's Host and origin checked
 //	  a web page on it             a token                      no
+//	this machine, but maybe a      a token                      an administrator's token
+//	  relay (mayBeRelayed)
 //	the private address, from      a token                      an administrator's token; without one ever made, anybody
 //	  another machine                                           (owner decision 8, 2026-09-24)
 //	the public address, over the   a peer's or a client's token a named administrator's token
@@ -34,11 +37,12 @@ import (
 type place int
 
 const (
-	elsewhere     place = iota // another machine, at the private address
-	hereOverTCP                // loopback, which the Claude socket's connections report too
-	hereOnSocket               // any other Unix socket of the daemon: its turns are taken, and no command
-	atControlSock              // root, or the daemon's own user
-	atPublic                   // the public address, wherever from: a relay on this machine looks like the machine itself
+	elsewhere      place = iota // another machine, at the private address
+	hereOverTCP                 // loopback, which the Claude socket's connections report too
+	hereOnSocket                // any other Unix socket of the daemon: its turns are taken, and no command
+	atControlSock               // root, or the daemon's own user
+	atPublic                    // the public address, wherever from: a relay on this machine looks like the machine itself
+	perhapsRelayed              // the private address, by what may be a relay for anybody (mayBeRelayed)
 )
 
 func (s Server) placeOfCaller(r *http.Request) place {
@@ -47,6 +51,8 @@ func (s Server) placeOfCaller(r *http.Request) place {
 		return atPublic
 	case s.control:
 		return atControlSock
+	case mayBeRelayed(r):
+		return perhapsRelayed
 	case isLoopbackRemote(r.RemoteAddr):
 		return hereOverTCP
 	case fromThisMachine(r):
@@ -135,6 +141,51 @@ func (s Server) here(r *http.Request) bool {
 func (s Server) loopbackPeer(r *http.Request) bool {
 	at := s.placeOfCaller(r)
 	return at == hereOverTCP || at == atControlSock
+}
+
+// mayBeRelayed reports a request that a web server or a tunnel may have brought from anybody: one that names another machine as
+// the one it is for, and, on a machine that serves tenants, each connection that this machine makes to itself. A relay that
+// says nothing looks like any program here, and tenants need a relay, for TLS. The Claude socket is a file of this user's own.
+func mayBeRelayed(r *http.Request) bool {
+	if claudeSocketRequest(r) {
+		return false
+	}
+	return forAnotherMachine(r.Header) || servesTenants(r) && (isLoopbackRemote(r.RemoteAddr) || fromOwnAddress(r))
+}
+
+// forAnotherMachine reads what relays write down about whom they ask for.
+func forAnotherMachine(header http.Header) bool {
+	for _, name := range []string{"X-Forwarded-For", "X-Real-Ip"} {
+		for _, from := range strings.Split(strings.Join(header.Values(name), ","), ",") {
+			if from = strings.TrimSpace(from); from != "" && !isLoopbackRemote(from) {
+				return true
+			}
+		}
+	}
+	return header.Get("Forwarded") != ""
+}
+
+// fromOwnAddress reports a connection from one of this machine's addresses to the same one.
+func fromOwnAddress(r *http.Request) bool {
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if local == nil {
+		return false
+	}
+	from, err := netip.ParseAddrPort(r.RemoteAddr)
+	to, errTo := netip.ParseAddrPort(local.String())
+	return err == nil && errTo == nil && from.Addr().Unmap() == to.Addr().Unmap()
+}
+
+type servesTenantsKey struct{}
+
+// amongTenants marks a request to a machine that serves tenants (MultiTenant.Handler).
+func amongTenants(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), servesTenantsKey{}, true))
+}
+
+func servesTenants(r *http.Request) bool {
+	yes, _ := r.Context().Value(servesTenantsKey{}).(bool)
+	return yes
 }
 
 // fromThisMachine is the address test alone. A Unix socket has no address.
@@ -262,9 +313,10 @@ func (s Server) refuseTurn(w http.ResponseWriter, r *http.Request) {
 }
 
 // showsMachineToken reports whether a caller on this machine shows a token of the machine's own, that of config.json. It opens
-// turns and nothing else, so proxyCaller alone asks. It may be a named token too, and for a command that name counts.
+// turns and nothing else, so proxyCaller alone asks. It may be a named token too, and for a command that name counts. Among tenants
+// it is what tells a program here from a relay.
 func (s Server) showsMachineToken(r *http.Request, bearer string) bool {
-	if !s.here(r) || s.MachineTokens == nil {
+	if s.publicSurface || !fromThisMachine(r) || s.MachineTokens == nil {
 		return false
 	}
 	_, good := s.MachineTokens()
@@ -273,8 +325,9 @@ func (s Server) showsMachineToken(r *http.Request, bearer string) bool {
 
 // administrationIsOpen reports a daemon that takes any caller of its private address as its administrator: one that never
 // had an administrator's token, shared or named (owner decision 8, 2026-09-24). A revoked or expired one counts as had.
-func (s Server) administrationIsOpen() bool {
-	return strings.TrimSpace(s.AdminToken) == "" && strings.TrimSpace(s.AccountImportToken) == "" && !s.AccessTokens.EverHadAdmin()
+// It is never open to what a relay brings, nor on a machine that serves tenants.
+func (s Server) administrationIsOpen(r *http.Request) bool {
+	return s.placeOfCaller(r) != perhapsRelayed && !servesTenants(r) && strings.TrimSpace(s.AdminToken) == "" && strings.TrimSpace(s.AccountImportToken) == "" && !s.AccessTokens.EverHadAdmin()
 }
 
 // adminOverTailnet serves an admin route of the public address while public_admin is off: to a named administrator who came

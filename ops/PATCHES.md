@@ -5743,7 +5743,7 @@ What was wrong. The route was mounted with no gate, as an unauthenticated read l
 
 - On a daemon with neither an admin token nor an import token, the tokenless fallback makes every admin route, this one now included, answer any caller that reaches the private listener with no browser metadata and no foreign `Host`. That is upstream's legacy rule (owner decision 8), not new here.
 - A deployment that puts remote callers on one of the daemon's Unix sockets would pass item 2. No shipped deployment does: the relay on a box connects over TCP from loopback.
-- A loopback caller whose `Host` equals the host of `--public-url` passes the loopback rule on every admin route. On a box that sets `--public-url` to the URL its relay publishes, the relay passes the whole admin surface, not only this route. That predates §120 and §120 does not change it.
+- Until 2026-12-29 a loopback caller whose `Host` equalled the host of `--public-url` passed the loopback rule on every admin route. A relay's caller needs a token now (`mayBeRelayed`).
 
 §120.4 Tests, in `internal/proxy/traffic_gate_test.go`, through `ops/bin/sr-local-ci` on macOS:
 

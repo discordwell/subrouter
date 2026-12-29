@@ -16,7 +16,7 @@ import (
 func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	payload := map[string]any{
 		"ok":      true,
-		"auth":    s.AuthMode(),
+		"auth":    s.AuthMode(request),
 		"version": buildversion.Version(),
 		"build":   buildversion.Get(),
 		// The status line reads this for when a session goes unlinked.

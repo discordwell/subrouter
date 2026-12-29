@@ -150,7 +150,7 @@ func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http
 //   - The Host header, only where loopback position is the credential. A
 //     rebinding page is same-origin, so it carries clean metadata; the one
 //     thing it cannot fake is the name it reached us by. A loopback peer must
-//     name a loopback host or the configured public host.
+//     name a loopback host.
 //
 // The Host check is waived where the request proves more than position: the
 // admin token, or a tenant-scoped server, which the MultiTenant router reaches only after
@@ -161,7 +161,7 @@ func (s Server) adminRequestRejection(r *http.Request) string {
 	if !adminBrowserSignalsAllowed(r) {
 		return "cross-site admin request rejected"
 	}
-	if isLoopbackRemote(r.RemoteAddr) &&
+	if s.placeOfCaller(r) == hereOverTCP &&
 		!s.tenantControlAuthorized &&
 		!s.loopbackAdminHostAllowed(r.Host) &&
 		!s.pageCaller(r).admin {
@@ -222,12 +222,11 @@ func adminPageNavigation(r *http.Request) bool {
 		strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")), "document")
 }
 
-// loopbackAdminHostAllowed reports whether a Host header names this machine's
-// loopback interface (localhost, 127.0.0.0/8, ::1) or the configured public
-// host. Only the name is compared: a rebinding page reaches our port under its
-// own name (evil.example:31415), so the port is ours either way and says
-// nothing. An empty Host (an HTTP/1.0 client) is accepted because browsers
-// always send one.
+// loopbackAdminHostAllowed reports whether a Host header names this machine's loopback
+// interface (localhost, 127.0.0.0/8, ::1). Only the name is compared: a
+// rebinding page reaches our port under its own name (evil.example:31415), so
+// the port is ours either way and says nothing. An empty Host (an HTTP/1.0
+// client) is accepted because browsers always send one.
 func (s Server) loopbackAdminHostAllowed(hostHeader string) bool {
 	hostname := normalizedHostname(hostHeader)
 	if hostname == "" {
@@ -236,16 +235,8 @@ func (s Server) loopbackAdminHostAllowed(hostHeader string) bool {
 	if hostname == "localhost" {
 		return true
 	}
-	if ip := net.ParseIP(hostname); ip != nil && ip.IsLoopback() {
-		return true
-	}
-	if public := strings.TrimSpace(s.PublicURL); public != "" {
-		if parsed, err := url.Parse(public); err == nil && parsed.Hostname() != "" &&
-			hostname == normalizedHostname(parsed.Host) {
-			return true
-		}
-	}
-	return false
+	ip := net.ParseIP(hostname)
+	return ip != nil && ip.IsLoopback()
 }
 
 // normalizedHostname lowercases a Host header and strips its port, IPv6
@@ -423,7 +414,7 @@ func (s Server) adminGranted(r *http.Request) bool {
 	// Upstream's tokenless fallback (owner decision 8, 2026-09 merge round 2)
 	// is for the private address of a daemon that never had an administrator's
 	// token.
-	return s.administrationIsOpen()
+	return s.administrationIsOpen(r)
 }
 
 func (s Server) localProxyAuthorized(r *http.Request) bool {
