@@ -13,8 +13,7 @@ import (
 	"time"
 )
 
-// A fate is what comes over the saved resets of one machine's accounts, and how often each is to be used by its owner's rules
-// (docs/design/rulings.tsv).
+// A fate is what comes over the saved resets of one machine's accounts, and how often each is to be used by its owner's rules.
 type fate struct {
 	words     string
 	uses      string // how often each reset is used, in the order in which the accounts hold them
@@ -1115,7 +1114,7 @@ func (m *Machine) leaves() {
 	}
 }
 
-// squandered is why a reset should not have been used now, by the owner's rules in docs/design/rulings.tsv and the books of
+// squandered is why a reset should not have been used now, by the owner's rules and the books of
 // its provider, or "".
 func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 	const nearlySpent, last = 99.5, time.Hour + time.Minute

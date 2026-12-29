@@ -50,7 +50,7 @@ The log says for each choice which box answered, after how long, and how long th
 
 ## What is still read from another box's usage page
 
-The page (`/_subrouter/usage-status`) decides no place. It is read for `sr status`, `sr budget` and the pool page, when somebody looks. Beside that each daemon reads it every five minutes, for three things that need the whole pool: how short Fable runs, whether a saved reset is worth its use, and the account names that Tab offers.
+The page (`/_subrouter/usage-status`) decides no place. It is read for `sr status` and the pool page, when somebody looks. Beside that each daemon reads it every five minutes, for three things that need the whole pool: how short Fable runs, whether a saved reset is worth its use, and the account names that Tab offers.
 
 ## Why a list, and why two seconds
 

@@ -1,6 +1,6 @@
 # Routes and headers
 
-For programs that talk to the daemon. A path under `/_subrouter/` asks the daemon itself. Every other one goes to a provider.
+For programs that talk to the daemon. A path under `/_subrouter/` asks the daemon itself. Nearly every other one goes to a provider.
 
 ## Headers that a client can send
 
@@ -54,4 +54,4 @@ Each row is one hour, provider, `account_id`, model and client, in the time of U
 | `ttfb_*`, `duration_*` | the time to the first byte and to the end: count, sum, most, and how many fell under 250 ms, 500 ms, 1 s and so on, doubling |
 | `stop_reasons`, `upstream_errors` | how answers ended, and which refusals were final, by status |
 
-A field that is zero is left out. No text, no address of a person and no login is stored there. What Azure or Bedrock answered in place of the pool stands under the account `fallback`.
+A field of this table that is zero is left out. No text and no login is stored there. The `account_id` of a Codex account is its email address. What Azure or Bedrock answered in place of the pool stands under the account `fallback`.

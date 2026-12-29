@@ -33,7 +33,7 @@
    sudo sr install-systemd
    ```
 
-2. Stop upstream's own updater, if there is one. It goes on after the change, and puts upstream's program back at its next release. `sr setup` and `sr doctor` say whether one runs here, with the command that stops it. On a Mac and on a server that is:
+2. Stop upstream's own updater, if there is one. It goes on after the change. On a server it puts upstream's program back at its next release, and an older one on a Mac does so too. `sr setup` and `sr doctor` say whether one runs here, with the command that stops it. On a Mac and on a server that is:
 
    ```bash
    launchctl bootout gui/$(id -u)/ai.manaflow.subrouter-cli-autoupdate; rm ~/Library/LaunchAgents/ai.manaflow.subrouter-cli-autoupdate.plist
@@ -48,7 +48,7 @@ Setup is one way. A daemon that you start in your own way goes on as well: put t
 
 ### What is taken over by itself
 
-At its first start the program writes `config.json` from the places where upstream keeps its settings, and never looks there again. It changes none of them, so upstream's program goes on where you put it back.
+At its first start the program writes `config.json` from the places where upstream keeps its settings, and never looks there again. It changes none of them. `sr setup` then writes the file of your own service anew and leaves out what `config.json` has now, so [keep a copy](#back-to-upstreams) if you may want to go back.
 
 | At upstream | Here |
 |---|---|
@@ -69,7 +69,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 
 ### What you have to do
 
-1. **Give each other machine a token, if yours have none.** Here a caller from another machine always shows one: `subrouter token mint <name> --role membership`. Programs on the machine itself need none, unless they did before.
+1. **Give each other machine a token, if yours have none.** Here a caller from another machine shows one, unless the service has `--allow-unauthenticated-proxy`: `subrouter token mint <name> --role membership`. Programs on the machine itself need none, unless they did before.
 2. **Behind a web server or a tunnel,** give each agent that comes that way a token before you update ([how](production.md#a-web-server-or-a-tunnel-in-front)).
 3. **Give each caller a token of its own within 90 days.** The shared ones end then, as every access token does. After that, take a shared one back: `subrouter token list`, `subrouter token revoke shared-admin`.
 4. **Name your people on Tailscale,** if you had `--tailscale-auth` without a list: `sr config set tailscale_access.users you@example.com`.
@@ -77,7 +77,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 6. **Look at `--reset-credit-autospend spend`,** if your service has it. It goes on using saved resets by itself, and here Claude's too. `sr config set claim_resets false` ends that, and `true` keeps it without the flag.
 7. **Say whether paid keys may be used,** if you have an API key of Claude or OpenAI, Azure or Bedrock beside a plan. Nothing of it is used until `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 
-`subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead. In the same way `install-systemd` refuses its old options for tokens, and `install-daemon` its `--addr`. Any other word of upstream's that nothing reads any more stops nothing: the log says once what there is in its place.
+`subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead. In the same way `install-systemd` refuses its old options for tokens, and `install-daemon` its `--addr`. Any other word of upstream's that nothing reads any more stops nothing. The log names most of them once, with what there is in their place.
 
 ### What answers differently
 
@@ -92,7 +92,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr setup` | a plan with questions, and a token for the programs of this machine | a list and one Enter. It makes no token, and takes the old one away, since plain `codex` cannot show it. With no terminal it needs `--yes`, or ends with 1 |
 | a first setup | keeps logins at cmux.com | keeps them on this machine. `sr setup --storage hosted` is the other way |
 | `sr cleanup --purge` | deletes accounts and settings | gives Claude Code and Codex their settings back, and deletes the whole folder |
-| `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` needs the pin of the box's certificate, and takes tokens from a file. `use`, `sync`, `install` and `rename` say what there is now: no machine is chosen for good any more, each chat finds its own |
+| `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` takes the pin of the box's certificate, and tokens from a file. `use`, `sync`, `install` and `rename` say what there is now: no machine is chosen for good any more, each chat finds its own |
 | `sr rollback`, `--list`, `--to` | one of the last three releases | the build before, since one is kept. An older release comes by `sr update v0.3.0` |
 | `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same. There is no `--auto` yet: nothing updates by itself |
 | `sr switch` to a login | gives it to Codex, OpenCode and pi | gives it to Codex alone, since the first of them to renew it would sign the others out. An API key goes to all three |
@@ -122,7 +122,12 @@ All of that code is in the history of this repository, at commit `ec86e8cb`: `gi
 
 ### Back to upstream's
 
-Put upstream's program back, and start the service again. It finds its settings and accounts as they were. If its own installer makes the service, that works too. What you set in `config.json` since then does not count there, and tokens that you made since then open nothing.
+Put upstream's program where this one is, with this name, and then:
+
+- **On your own machine** start the service again: `launchctl kickstart -k gui/$(id -u)/ai.manaflow.subrouter` on a Mac, `systemctl --user restart subrouter` on Linux.
+- **On a server** have it write its service itself, with `sudo subrouter install-systemd`. A new start alone does not do, since the service of this program is not one for upstream's.
+
+It finds the accounts, `cloud.json` and `/etc/default/subrouter` as they were. What you had written into the file of your own service, the LaunchAgent or the systemd service, `sr setup` here took out: set it again from your copy. What you set in `config.json` since then does not count there, and tokens that you made since then open nothing. Upstream's daemon asks for its token again, which plain `codex` cannot show: start that with `sr codex`.
 
 ## From an older build of this fork
 
@@ -178,7 +183,7 @@ Every other `SUBROUTER_` variable of 0.2.0 about the choice of an account, saved
 - **A Codex account that says `not serving`** was stored before each had a login of its own: `sr codex migrate-isolation` signs them in again.
 - **API keys of Claude and OpenAI, Azure and Bedrock** are not used beside a plan any more until you have typed `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
 - `sr reset` alone lists the saved resets. It used one in 0.2.0.
-- `sr server` and `sr remote` do what `sr box` and `sr daemon` do, and `sr peer` is `sr box`. `srq` is gone: `sr status --why` and `sr reset` have what it said.
+- `sr server` and `sr remote` do what `sr box` and `sr daemon` do. `sr peer` is gone: type `sr box`. `srq` is gone: `sr status --why` and `sr reset` have what it said.
 
 ## How an update goes
 
@@ -188,12 +193,12 @@ sr update v0.3.0             # a certain one
 sr update main               # the newest commit whose tests are green, as GitHub built it. A commit works too
 sr update ./subrouter        # a file that you built
 sr update previous           # back to the build before
-sr update --everywhere       # your boxes and this machine
+sr update --everywhere       # your boxes and this machine. If this one is up to date already, name the version
 ```
 
-On a server it needs `sudo`. `sr update --on you@server` does it from here, over ssh.
+On a server it needs `sudo`. `sr update --on you@server v0.3.0` does it from here, over ssh.
 
-1. The new build starts beside the old one. It has to come up with all accounts, and to refuse strangers, before it gets a single request.
+1. The new build starts beside the old one. It has to come up with all accounts before it gets a single request. Then the public address, if you have one, has to refuse strangers.
 2. Then it takes the new requests, and the old one ends the answers that it has begun. Nothing is cut.
 3. For about a minute the command looks how the new build serves, and says what it saw. The daemon goes on looking until it has served for ten minutes.
 4. **If the new build is no good, the one before serves again by itself,** and `sr update` and `sr status` say why. No good is a build that does not come up, has lost an account, fails more than half of its callers itself, or ends. What a provider, a slow network or a wrong request does is not held against it.
@@ -216,7 +221,7 @@ A command that was cut off can be given again, and goes on. It asks neither laun
 sr update previous
 ```
 
-That goes back by one build, and cuts nothing either. A build that was seen to fail is never the one that it goes back to. `sr update previous --name` says which one it is. `sr update --everywhere previous` takes all machines to the build that the first one had before.
+That goes back by one build, and cuts nothing either. A build that was seen to fail is not kept for that, unless there is no other. `sr update previous --name` says which one it is. `sr update --everywhere previous` takes all machines to the build that the first one had before.
 
 **Back to 0.2.0** it goes by hand, with a new start, since that build cannot take over the sockets:
 
@@ -225,7 +230,14 @@ curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/ins
 sr daemon restart
 ```
 
-It finds its settings where they were. If they had a token, plain `codex` is refused again, as it was.
+The second command can say that the daemon `did not become healthy`: it serves about half a minute later. If 0.2.0 had a token, plain `codex` is refused again, as it was. What you had written into the file of the service yourself, `sr setup` took out: set it again.
+
+On a server a new start alone does not do. Have 0.2.0 write its service itself:
+
+```bash
+curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo SUBROUTER_VERSION=0.2.0 sh
+sudo subrouter install-systemd
+```
 
 ### One border
 

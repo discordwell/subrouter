@@ -53,7 +53,7 @@ For any Linux server with systemd:
    sr box
    ```
 
-   `sr box` says `yes` under `TURNS` when chats get through, and under `COMMANDS` how many ways commands have. You can delete the two files then.
+   `sr box` says `yes` under `TURNS` when it has a token for chats, and under `COMMANDS` whether commands get through. `sr status` shows whether the box answers. You can delete the two files then.
 
 5. Give the box accounts: [move one](logins.md#move-an-account-to-another-machine), or sign in to a new one there. After some seconds `sr status` shows them below your own.
 
@@ -68,13 +68,13 @@ With Tailscale on both machines, add `--near <its Tailscale address>`. It is tri
 
 ### Commands for a box
 
-`sr status` shows the accounts of every box. `sr claude reset`, `sr status <account>` and `sr claude first` find the box that has the account by themselves. A command that adds or removes needs its name: `sr claude remove home --server server`, or `SUBROUTER_CODEX_SERVER=server sr codex remove you@example.com`.
+`sr status` shows the accounts of every box. `sr claude reset`, `sr status <account>` and `sr claude first` find the box that has the account by themselves. A command that adds or removes needs its name: `SUBROUTER_SERVER=server sr claude remove home`, or `SUBROUTER_CODEX_SERVER=server sr codex remove you@example.com`.
 
 From the internet a box takes such commands only after `sr config set public_admin true` on the box. Over Tailscale it always does. Think about that: whoever has the token for commands can then use up every saved reset on the box, from anywhere, until you take the token back.
 
 ### A box that answers on Tailscale alone
 
-A daemon can also listen on its Tailscale address without TLS, since Tailscale encrypts what goes there. On the server:
+A daemon can listen on its Tailscale address in place of `127.0.0.1`, without TLS, since Tailscale encrypts what goes there. Agents on that machine itself do not reach it then. On the server:
 
 ```bash
 sudo subrouter token mint me --role admin --sessions /var/lib/subrouter/sessions.json

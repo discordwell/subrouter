@@ -11,7 +11,7 @@ sudo sr install-systemd
 
 That makes the system user `subrouter`, the folder `/var/lib/subrouter`, the service `subrouter.service` with its socket, and the environment file `/etc/default/subrouter`. The program goes to `/usr/local/bin`. The daemon listens on `127.0.0.1:31415` only.
 
-Type it again at any time. What you gave it before stays, and so does every line in the environment file that you added yourself. No request is cut unless the address changes.
+Type it again at any time. What you gave it before stays, and so does every line in the environment file that you added yourself. The service starts anew then: answers have 7 minutes to end, and new requests wait for that.
 
 | Option | What it does |
 |---|---|
@@ -20,7 +20,7 @@ Type it again at any time. What you gave it before stays, and so does every line
 | `--install-path /opt/bin/subrouter` | where the program goes, on a machine that keeps `/usr` as it is |
 | `--user`, `--group`, `--home` | whose the service and its files are, and where they lie |
 | `--service <name>` | a second service beside the first (below) |
-| `--replace-legacy` | ends any service called `switchboard` or `gateway`, as Subrouter was before it had its name, and takes over its accounts and its words. Without the option that is done only where `/etc/default/<name>` shows that it is one, by `GATEWAY_EXTRA_ARGS`. With `=false` it is never done |
+| `--replace-legacy` | ends any service called `switchboard` or `gateway`, as Subrouter was before it had its name, and takes over its accounts and its words. Without the option that is done only where `/etc/default/<name>` shows that it is one, by `SWITCHBOARD_EXTRA_ARGS` or `GATEWAY_EXTRA_ARGS`. With `=false` it is never done |
 | `--dry-run` | prints the files of the service and writes nothing |
 
 Settings are in `/var/lib/subrouter/config.json` ([the table](running.md#settings)). `sudo sr config` shows and changes them.
@@ -35,7 +35,7 @@ sudo -H -u subrouter env SUBROUTER_STATE_DIR=/var/lib/subrouter /usr/local/bin/s
 
 - Put it on a private network such as Tailscale, or open the address with TLS (`public_listen`). Never give the address without TLS to the internet.
 - Give each caller a token of its own, with the smallest [role](machines.md#tokens) that does.
-- An address that others reach is refused while nobody has an administrator's token. One that somebody wrote into the file by hand serves this machine alone until then.
+- An address that others reach is refused while nobody has an administrator's token. Do not write one into the file by hand before that: without any token the daemon does not start, and with other tokens alone whoever reaches the address is an administrator.
 - `/_subrouter/health` and `/_subrouter/ready` answer without a token, for whoever watches the server.
 - Logins travel in requests with a token, and never by ssh or a copy of files.
 
