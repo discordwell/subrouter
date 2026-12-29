@@ -116,6 +116,17 @@ var pausing = []Scenario{
 		s.say("the box is restarted while the chat comes, and what came is lost with it")
 		c.until(5*time.Second, 5)
 	}},
+	{"an-update-while-a-long-chat-goes-out", virtual, func(s *Stage) {
+		// On 2026-12-27 and 28 the laptop was updated three times while a chat of 38 to 54 MB went up to its box. The
+		// process that left did not see it move, and cut it after five minutes.
+		s.lab.closed(Trouble{To: "box", Slow: 120 * time.Millisecond}, 100*time.Hour) // comes before the line of thin
+		mac, _ := s.thin()
+		c := mac.chat("s1", opus)
+		c.sees(longChat)
+		time.AfterFunc(5*time.Second, mac.deploy)
+		a := c.turn()
+		s.say("the laptop is updated while the chat goes to its box, which takes more than five minutes. Its agent has the answer: %v", a.Code == 200 && a.Took > 5*time.Minute)
+	}},
 	{"what-a-provider-sees-behind-a-box", virtual, func(s *Stage) {
 		// The same turns on a machine alone, on a laptop whose box serves them, and on a rented machine.
 		plain := s.lab.machine("plain")
