@@ -274,6 +274,24 @@ func curve(tests map[string]*verdict, all []seenBy, folder string) (rows [][]any
 	return rows
 }
 
+// distrust takes the word from each test that was red when a shift was on, which is no fault.
+func (l *lab) distrust(played []round) (shifts int, wobbly map[string]int) {
+	wobbly = map[string]int{}
+	for _, r := range played {
+		if !strings.HasSuffix(r.Fault, ":"+shift) {
+			continue
+		}
+		shifts++
+		for _, s := range slices.Concat(r.Red, r.Unsure) {
+			if t := l.named[s.Test]; t != nil {
+				wobbly[s.Test]++
+				t.reds, t.how = t.reds+1, s.How+" with nothing planted but "+r.Fault
+			}
+		}
+	}
+	return shifts, wobbly
+}
+
 // answer reads what all parts wrote, and writes the tables.
 func (l *lab) answer(most float64, without string) error {
 	said, err := rows[control](l.in("controls-*.jsonl"))
@@ -290,18 +308,7 @@ func (l *lab) answer(most float64, without string) error {
 	for _, f := range l.faults {
 		by[f.name] = f
 	}
-	shifts, wobbly := 0, map[string]int{}
-	for _, r := range played {
-		if strings.HasSuffix(r.Fault, ":"+shift) {
-			shifts++
-			for _, s := range slices.Concat(r.Red, r.Unsure) {
-				if t := l.named[s.Test]; t != nil {
-					wobbly[s.Test]++
-					t.reds, t.how = t.reds+1, s.How+" with nothing planted but "+r.Fault
-				}
-			}
-		}
-	}
+	shifts, wobbly := l.distrust(played)
 	var all []seenBy
 	var theirs []string // the packages of which faults were played
 	rounds := map[string]round{}

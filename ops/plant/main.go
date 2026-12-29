@@ -42,6 +42,7 @@ func run() error {
 		most     = flag.Float64("risk", 0.1, "call a test needless when the chance is below this that a fault still to be played makes it needed")
 		answer   = flag.Bool("answer", false, "play nothing: weigh what the journals in the folder say, from all parts")
 		without  = flag.String("without", "", "with -answer: a file of tests, one on a line. Prints the faults that nobody sees any more when they go")
+		patched  = flag.String("patch", "", "play a mistake that you wrote down as a patch, and print who notices it")
 		show     = flag.String("show", "", "print one fault as a patch, by its name in faults.tsv")
 	)
 	flag.Parse()
@@ -49,7 +50,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if *out == "" || *packages == "" && !*answer && *show == "" {
+	if *out == "" || *packages == "" && !*answer && *show == "" && *patched == "" {
 		return errors.New("name the packages and a folder: -package internal/relay -out ~/plant/relay")
 	}
 	var k, of int
@@ -84,6 +85,9 @@ func run() error {
 		return err
 	}
 	say("%d places to plant a fault, and %d tests, stories and worlds that may see one", len(l.faults), len(l.tests))
+	if *patched != "" {
+		return l.person(*patched)
+	}
 	if !*answer {
 		name := fmt.Sprintf("%dof%d", k, of)
 		if err := l.controls(name); err != nil {
