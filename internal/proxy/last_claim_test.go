@@ -192,7 +192,7 @@ func TestSomebodyAsksWhileTheDaemonsClaimEnds(t *testing.T) {
 	onRecord := daemonClaims(d.server, accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, "seven_day", "week_reset_0")
 	first := d.byHand(saw(accounts.ProviderClaude, 100, 2))
 	onRecord()
-	if first.Claimed || !strings.Contains(first.Refusal, "by the daemon itself") {
+	if first.Claimed || first.Refusal == "" || first.Lost != nil || first.Unconfirmed {
 		t.Errorf("Claude: he is told %+v", first)
 	}
 	if again := d.byHand(saw(accounts.ProviderClaude, 0, 1)); again.Result != "reset" || f.profiles["held"].used != 2 {
@@ -204,7 +204,7 @@ func TestSomebodyAsksWhileTheDaemonsClaimEnds(t *testing.T) {
 	onRecord = daemonClaims(c.server, account, codexRateLimitsResetType, "credit-0")
 	said := c.byHand(saw(accounts.ProviderCodex, 100, 2))
 	onRecord()
-	if said.Reset || !strings.Contains(said.Error, "by the daemon itself") {
+	if said.Reset || said.Error == "" || said.Lost != nil || said.Unconfirmed {
 		t.Errorf("Codex: he is told %+v", said)
 	}
 	if again := c.byHand(saw(accounts.ProviderCodex, 0, 1)); !again.Reset {
