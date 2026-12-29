@@ -272,6 +272,32 @@ func TestAChatsLifeIsWholeInTheCloud(t *testing.T) {
 	})
 }
 
+// A chat that was quiet for days goes on while the clouds are asked whether they have it.
+func TestAFileThatIsWrittenToWhileItIsBeingDeletedStays(t *testing.T) {
+	eachCloud(t, func(t *testing.T, fake *fakeCloud, cloud Cloud, spool spool) {
+		const old, more = "{\"at\":1}\n", "{\"at\":2}\n"
+		path := spool.write("chat.jsonl", old, 48*time.Hour)
+		wrote := false
+		fake.refuse = func(*http.Request) int { // each request comes by here
+			if fake.objects["host/chat.jsonl"] == old && !wrote {
+				wrote = true
+				spool.write("chat.jsonl", old+more, 0)
+			}
+			return 0
+		}
+		copier := NewCopier(CopierConfig{Dir: spool.dir, Clouds: []Cloud{cloud}, Retention: 24 * time.Hour})
+		pass(t, copier)
+		if here, err := os.ReadFile(path); !wrote || string(here) != old+more {
+			t.Fatalf("written to: %v; the file holds %q, %v", wrote, here, err)
+		}
+		spool.write("chat.jsonl", old+more, 48*time.Hour)
+		pass(t, copier)
+		if got := fake.holds("host/"); got != old+more || isThere(path) {
+			t.Errorf("the cloud holds %q, the file is here: %v", got, isThere(path))
+		}
+	})
+}
+
 // Two clouds are set, and one of them is behind.
 func TestAFileGoesOnlyWhenEveryCloudHasIt(t *testing.T) {
 	azure, google := &fakeCloud{objects: map[string]string{}, kinds: map[string]string{}}, &fakeCloud{objects: map[string]string{}}
