@@ -901,7 +901,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 						batch[accountIndex] = status
 						return
 					}
-					refreshed, refreshErr := source.RefreshAccount(sweepCtx, r.client, sourceAccount)
+					refreshed, refreshErr := source.RefreshAccount(sweepCtx, r.asks(source.Provider(), r.client), sourceAccount)
 					r.noteCredResult(sourceAccount, refreshErr)
 					if refreshErr != nil {
 						status.notRenewed(refreshErr)

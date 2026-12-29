@@ -300,7 +300,7 @@ type Server struct {
 func (s Server) normalized() Server {
 	providers.Freeze()
 	if s.AccountRef != nil {
-		s.AccountRef.configureAPIKeyUpstreams(s)
+		s.AccountRef.SetProviderUpstreams(s.ProviderUpstreams)
 	}
 	s.CredentialBroker = normalizedCredentialBroker(s.CredentialBroker)
 	if s.ActiveSessions == nil {

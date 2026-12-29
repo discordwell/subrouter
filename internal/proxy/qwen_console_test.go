@@ -14,6 +14,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 type qwenConsoleRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -141,6 +142,7 @@ func TestQwenUsageStatusPreservesQuotaWhenPlanLookupFails(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
 	})}
 	ref := NewAccountRef(store, []accounts.Account{account}, client)
+	ref.SetProviderUpstreams(providers.Set{"qwen-token": mustParseURL(t, "https://qwen.test/v1")})
 	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{
 		AccessToken: "console-secret",
 		Account:     "saved-account@example.test",
@@ -191,6 +193,7 @@ func TestQwenUsageStatusExplainsExpiredConsoleLoginOnce(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})}
 	ref := NewAccountRef(store, []accounts.Account{account}, client)
+	ref.SetProviderUpstreams(providers.Set{"qwen-token": mustParseURL(t, "https://qwen.test/v1")})
 	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{
 		AccessToken: "expired-console-token", Account: "saved-account@example.test",
 	}); err != nil {

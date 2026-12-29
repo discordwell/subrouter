@@ -19,7 +19,8 @@ func (r *AccountRef) keyedAPIUsageStatus(ctx context.Context, stored accounts.St
 		status.Error = "API-key account has no credential"
 		return status
 	}
-	probe := ProbeProviderKeyStatus(ctx, r.client, provider, r.apiKeyUpstream(provider), account.Token)
+	client := r.asks(provider, r.client)
+	probe := ProbeProviderKeyStatus(ctx, client, provider, r.apiKeyUpstream(provider), account.Token)
 	status.ProviderHealth = probe.State
 	if probe.Models >= 0 {
 		models := probe.Models
@@ -49,8 +50,8 @@ func (r *AccountRef) keyedAPIUsageStatus(ctx context.Context, stored accounts.St
 			status.QuotaStatus = "login needed"
 			return status
 		}
-		usage, usageErr := agentqwen.FetchUsageIn(ctx, r.client, r.qwenRoot(), stored.Email)
-		subscription, subscriptionErr := agentqwen.FetchSubscriptionIn(ctx, r.client, r.qwenRoot(), stored.Email)
+		usage, usageErr := agentqwen.FetchUsageIn(ctx, client, r.qwenRoot(), stored.Email)
+		subscription, subscriptionErr := agentqwen.FetchSubscriptionIn(ctx, client, r.qwenRoot(), stored.Email)
 		if subscriptionErr == nil {
 			status.PlanType = subscription.Plan
 			if status.AccountIdentity == "" {
@@ -88,7 +89,7 @@ func (r *AccountRef) keyedAPIUsageStatus(ctx context.Context, stored accounts.St
 		if !providerUpstreamUsesDefaultAuthority(provider, r.apiKeyUpstream(provider)) {
 			break
 		}
-		plan, windows, usageErr := r.kimiStore().FetchUsage(ctx, r.client, account)
+		plan, windows, usageErr := r.kimiStore().FetchUsage(ctx, client, account)
 		if usageErr == nil {
 			status.PlanType = plan + " key"
 			status.QuotaStatus = "live"
