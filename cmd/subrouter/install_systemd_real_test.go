@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,5 +93,71 @@ func TestSystemdStartsWhatSetupInstalls(t *testing.T) {
 				t.Errorf("the daemon ends with the last login of its person: loginctl was asked %q", asked)
 			}
 		})
+	}
+}
+
+// serverMachine is a Linux machine on which somebody is root: its /etc, /var and /usr/local are the test's own, and what would change
+// more than files is written down.
+type serverMachine struct{ folder string }
+
+// newServerMachine skips the test where nobody gets a machine of their own.
+func newServerMachine(t *testing.T) serverMachine {
+	t.Helper()
+	folder, err := os.MkdirTemp("/tmp", "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	for _, name := range []string{"systemctl", "getent", "id", "groupadd", "useradd", "chown"} {
+		path := filepath.Join(folder, "bin", name)
+		putFile(t, path, "#!/bin/sh\necho \""+name+" $*\" >> '"+folder+"/asked'\n")
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"etc", "var", "usr"} {
+		if err := os.Mkdir(filepath.Join(folder, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if said, err := exec.Command("unshare", "-rm", "mount", "--bind", filepath.Join(folder, "etc"), "/etc").CombinedOutput(); err != nil {
+		t.Skipf("this machine gives nobody a machine of their own: %v %s", err, said)
+	}
+	buildOf(t, filepath.Join(folder, "sr"), "v9.9.1", "", "")
+	return serverMachine{folder}
+}
+
+// root types sr there, and gets what it said and what the machine was asked for meanwhile.
+func (s serverMachine) root(words ...string) (said string, asked []string, err error) {
+	_ = os.Remove(filepath.Join(s.folder, "asked"))
+	command := exec.Command("unshare", append([]string{"-rm", "/bin/sh", "-c",
+		`mount --bind "$0/etc" /etc && mount --bind "$0/var" /var && mount --bind "$0/usr" /usr/local && PATH="$0/bin" exec "$0/sr" "$@"`, s.folder}, words...)...)
+	command.Env, command.Dir = []string{"HOME=/root", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}, "/"
+	out, err := command.CombinedOutput()
+	calls, _ := os.ReadFile(filepath.Join(s.folder, "asked"))
+	return string(out), strings.Split(strings.TrimSpace(string(calls)), "\n"), err
+}
+
+// 2026-12-29, found in the review: an install with another word for serve closed the socket too, and each turn that came while the old
+// answers ended was reset. They wait in an open one. Another address is opened by a new start of the socket and by nothing else, and
+// only while no daemon has it.
+func TestAServersInstallClosesItsSocketForAnotherAddressAlone(t *testing.T) {
+	t.Parallel()
+	server := newServerMachine(t)
+	if said, _, err := server.root("install-systemd"); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	for _, c := range []struct{ words, asks []string }{
+		{[]string{"--extra-args", "--fetch-usage=false"}, []string{"systemctl restart subrouter"}},
+		{nil, []string{"systemctl restart subrouter"}},
+		{[]string{"--addr", "127.0.0.1:4000"}, []string{"systemctl stop subrouter", "systemctl restart subrouter.socket", "systemctl restart subrouter"}},
+	} {
+		said, asked, err := server.root(append([]string{"install-systemd"}, c.words...)...)
+		asked = slices.DeleteFunc(asked, func(call string) bool {
+			return !strings.HasPrefix(call, "systemctl stop ") && !strings.HasPrefix(call, "systemctl restart ")
+		})
+		if err != nil || !slices.Equal(asked, c.asks) {
+			t.Errorf("install-systemd %q (%v) asked for\n%q, want\n%q\n%s", c.words, err, asked, c.asks, said)
+		}
 	}
 }

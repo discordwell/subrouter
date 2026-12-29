@@ -243,7 +243,7 @@ func (s *launchd) restart() error {
 	return s.runner.Run("launchctl", "bootstrap", s.domain(), s.plist())
 }
 
-func (s *launchd) load(bool) error { return s.restart() }
+func (s *launchd) load() error { return s.restart() }
 
 func (s *launchd) remove() error {
 	if err := s.refusal(); err != nil {

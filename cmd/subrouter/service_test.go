@@ -281,8 +281,7 @@ func TestAServersInstallKeepsWhatItWasTold(t *testing.T) {
 	}
 }
 
-// A server's socket is a unit of its own. systemd keeps the old address open until that one starts anew, and starts the service again for
-// whoever comes while it is up. A person's service has none.
+// A server's socket is a unit of its own, and starts the service again for whoever comes while it is up. A person's service has none.
 func TestAServersSocketGoesWithItsService(t *testing.T) {
 	useTempSystemdEtc(t)
 	runner := &recordingRunner{}
@@ -298,8 +297,6 @@ func TestAServersSocketGoesWithItsService(t *testing.T) {
 			t.Errorf("%v: systemd was asked\n%q, want\n%q", err, runner.calls, want)
 		}
 	}
-	asked(func() error { return server.load(true) }, "systemctl daemon-reload", "systemctl enable subrouter.socket subrouter", "systemctl stop subrouter", "systemctl restart subrouter.socket", "systemctl restart subrouter")
-	asked(func() error { return server.load(false) }, "systemctl daemon-reload", "systemctl enable subrouter.socket subrouter", "systemctl restart subrouter")
 	asked(server.stop, "systemctl stop subrouter.socket subrouter")
 	asked(server.remove, "systemctl disable --now subrouter.socket subrouter", "systemctl daemon-reload")
 	if left, _ := filepath.Glob(filepath.Join(systemdEtcDir, "systemd", "system", "*")); len(left) > 0 {

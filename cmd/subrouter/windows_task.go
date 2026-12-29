@@ -55,7 +55,7 @@ func (s *windowsTask) prepare() error {
 	return secureWindowsCredentialDir(storepath.StateDir(), os.Getenv("USERNAME"), s.runner)
 }
 
-func (s *windowsTask) load(bool) error {
+func (s *windowsTask) load() error {
 	if err := s.runner.Run("schtasks", "/Create", "/TN", defaultWindowsTaskName, "/XML", filepath.Join(s.folder, "tasks", "daemon.xml"), "/F"); err != nil {
 		return err
 	}

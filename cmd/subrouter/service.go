@@ -36,7 +36,7 @@ type service interface {
 	places() oldPlaces // the settings that it says itself
 	refusal() error    // why its manager cannot be asked for anything from here
 	prepare() error    // makes what has to be there before the program and the files
-	load(changed bool) error
+	load() error       // reads the files and starts the daemon anew
 	installed() bool
 	start() error
 	stop() error
@@ -120,12 +120,10 @@ func install(s service, how installation) error {
 			}
 		}
 	}
-	changed := false
 	for _, file := range files {
 		if body, err := os.ReadFile(file.path); err == nil && string(body) == file.body {
 			continue
 		}
-		changed = true
 		if err := os.MkdirAll(filepath.Dir(file.path), 0o755); err != nil {
 			return err
 		}
@@ -138,7 +136,7 @@ func install(s service, how installation) error {
 	if !how.start {
 		return nil
 	}
-	if err := s.load(changed); err != nil {
+	if err := s.load(); err != nil {
 		return err
 	}
 	fmt.Fprintf(how.out, "Started %s\n", s.describe())
