@@ -234,6 +234,27 @@ func TestASupervisorToldAtOnce(t *testing.T) {
 	}
 }
 
+// A worker that comes and is never ready may be renewing a login. The provider has ended the old one by then, so whoever kills it there
+// has a person sign in anew. It had one second, where a refused one that was ready had --worker-stop-grace (2026-12-29).
+func TestAWorkerThatIsNeverReadyEndsItsRenewal(t *testing.T) {
+	dir := claudeSocketTestDir(t)
+	config := testSupervisorConfig(t, dir)
+	config.WorkerStopGrace, config.ReadyTimeout = time.Minute, time.Second
+	ts := startTestSupervisor(t, config)
+	renewed := filepath.Join(dir, "renewed")
+	next := workerLaunch{Args: config.WorkerArgs, Env: append(os.Environ(), "SUBROUTER_TEST_FAKE_WORKER_NEVER_READY=1", "SUBROUTER_TEST_FAKE_WORKER_RENEWS="+renewed)}
+	if err := ts.upgradeWith(&next); err == nil {
+		t.Fatal("a worker that is never ready took the place of one that is")
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(renewed); err == nil {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatal("it was killed before the login was written down")
+		}
+	}
+}
+
 // Nobody waits for a worker that leaves, so one that hangs with an answer open is ended in the end, and not before.
 func TestALeaverThatFallsSilentIsEnded(t *testing.T) {
 	if testing.Short() {
