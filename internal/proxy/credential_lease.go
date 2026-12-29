@@ -23,13 +23,13 @@ func credentialLeaseOutcome(
 			statusCode == http.StatusTooManyRequests {
 			return broker.LeaseRateLimited
 		}
-		if statusCode >= 200 && statusCode < 400 {
+		if statusCode < 400 {
 			return broker.LeaseSuccess
 		}
 		return broker.LeaseProviderError
 	}
 	switch {
-	case statusCode >= 200 && statusCode < 400:
+	case statusCode < 400: // a socket opens with 101
 		return broker.LeaseSuccess
 	case statusCode == http.StatusTooManyRequests:
 		return broker.LeaseRateLimited

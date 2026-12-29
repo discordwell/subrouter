@@ -185,20 +185,29 @@ func TestWhatTheTeamIsTold(t *testing.T) {
 	}
 }
 
-// On a socket the answer that says so is a message in the middle. The agent gets it as it is, since there is no other login to go on with.
+// On a socket the answer that says so is a message in the middle, or the socket does not open. The agent gets it as it is, since there is no
+// other login to go on with.
 func TestTheTeamIsToldOfARefusalOnASocket(t *testing.T) {
+	dial := func(provider http.HandlerFunc) (*fakeCredentialBroker, *websocket.Conn, *http.Response, error) {
+		upstream := httptest.NewServer(provider)
+		t.Cleanup(upstream.Close)
+		team := borrowed(login("a", accounts.ProviderCodex))
+		daemon := httptest.NewServer(Server{Upstream: mustParseURL(t, upstream.URL), CredentialBroker: team, MaxBodyBytes: 1 << 20}.Handler())
+		t.Cleanup(daemon.Close)
+		conn, answer, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(daemon.URL, "http")+"/v1/responses", nil)
+		return team, conn, answer, err
+	}
+	team, _, answer, err := dial(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	if told, dropped := team.heard(); err == nil || answer.StatusCode != http.StatusUnauthorized || len(told) != 1 || told[0].Outcome != broker.LeaseUnauthorized || len(dropped) != 1 {
+		t.Errorf("a socket that does not open: %v, the team is told %+v, and %v is given back", err, told, dropped)
+	}
 	for said, want := range map[string]broker.LeaseOutcome{
 		`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`:                 broker.LeaseRateLimited,
 		`{"type":"error","error":{"type":"authentication_error","message":"Invalid authentication credentials"}}`:              broker.LeaseUnauthorized,
 		`{"type":"error","error":{"code":"invalid_token","message":"Invalid access token"}}`:                                   broker.LeaseUnauthorized,
-		`{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":1,"total_tokens":1}}}`: "", // and nothing is given back
+		`{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":1,"total_tokens":1}}}`: broker.LeaseSuccess, // until 2026-12-29 an error, since a socket opens with 101
 	} {
-		upstream := httptest.NewServer(onSockets(func(string) []string { return []string{said} }))
-		defer upstream.Close()
-		team := borrowed(login("a", accounts.ProviderCodex))
-		daemon := httptest.NewServer(Server{Upstream: mustParseURL(t, upstream.URL), CredentialBroker: team, MaxBodyBytes: 1 << 20}.Handler())
-		defer daemon.Close()
-		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(daemon.URL, "http")+"/v1/responses", nil)
+		team, conn, _, err := dial(onSockets(func(string) []string { return []string{said} }))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +220,7 @@ func TestTheTeamIsToldOfARefusalOnASocket(t *testing.T) {
 		}
 		_ = conn.Close()
 		eventually(t, "the team is told of "+said, func() bool { told, _ := team.heard(); return len(told) > 0 })
-		if told, dropped := team.heard(); want != "" && told[0].Outcome != want || (len(dropped) > 0) != (want != "") {
+		if told, dropped := team.heard(); told[0].Outcome != want || (len(dropped) > 0) != (want != broker.LeaseSuccess) {
 			t.Errorf("of %s the team is told %+v, and %v is given back", said, told, dropped)
 		}
 	}
