@@ -2,7 +2,7 @@
 
 Each promise holds in any situation that a test makes up. The inside of the program may change, and these may not.
 
-`go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go` and in `choice_test.go` and `reboots_test.go` beside it. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
+`go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story, and a world is made up from a number. [internal/edge/README.md](../../internal/edge/README.md) says how to read them and how to add one. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
 The promises hold across an update too, forth and back, and while the machines run different versions. `EDGE_OLD=<commit>,<commit>` puts one or two older versions beside this one, for the stories in `internal/edge/updates_test.go` and for worlds with `-old`, in which each replaced machine changes its version. A file that one version writes and the other misreads shows only there.
 
@@ -66,7 +66,7 @@ Held by a look at every file of every machine after each story and each world, a
 
 Fable becomes Opus only when every reachable box has said that it has no Fable left. A chat that became Opus stays on its account, and goes back to Fable once an account has some. A fork gets Opus where its session is.
 
-Held by `fable-is-opus-only-at-the-end`, `no-fable-is-left-and-a-box-has-the-most-to-lose`, `the-only-fable-is-at-its-number-of-chats`, `the-box-with-the-only-fable-is-silent-for-a-while`, `a-fork-sends-fable-while-its-account-awaits-its-reset` and the worlds. Not tested yet: a fork whose account has no Fable left.
+Held by `fable-is-opus-only-at-the-end`, `no-fable-is-left-and-a-box-has-the-most-to-lose`, `the-only-fable-is-at-its-number-of-chats`, `the-box-with-the-only-fable-is-silent-for-a-while`, `a-fork-sends-fable-while-its-account-awaits-its-reset`, `a-fork-whose-account-has-no-fable-left` and the worlds.
 
 A Claude model that came out today works by its family. So does a family that nobody knows, once Anthropic's usage page shows its limit: `a-family-that-nobody-knows-has-a-limit-of-its-own`.
 
