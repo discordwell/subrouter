@@ -198,7 +198,7 @@ func (f *standbyFixture) writeConfig(t *testing.T) {
 
 func (f *standbyFixture) config() standbyConfig {
 	return standbyConfig{
-		StateDir: f.stateDir, Socket: f.socket, ControlSocket: f.control, DaemonAddr: f.daemonAddr, Hold: standbyHold,
+		StateDir: f.stateDir, Socket: f.socket, ControlSocket: f.control, Hold: standbyHold,
 		StatusEvery: 20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
 		LockPoll: 10 * time.Millisecond, OpenRetry: 50 * time.Millisecond, BoxReloadEvery: 20 * time.Millisecond,
 		clock: f.clock.Now, logger: slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -399,6 +399,7 @@ func startFakeSupervisor(t *testing.T, f *standbyFixture, word string) *fakeSupe
 	}))
 	t.Cleanup(daemon.Close)
 	f.daemonAddr = daemon.Listener.Addr().String()
+	f.writeConfig(t)
 	return fake
 }
 
@@ -884,19 +885,16 @@ func TestWhatIsUnderWayWhenThePathGoesBack(t *testing.T) {
 }
 
 // The stand-in finds the daemon's paths by itself, as serve and the supervisor do. A job that was installed before config.json names
-// flags that are gone, and starts all the same.
+// flags that are gone, and starts all the same. The daemon's address is that of config.json, by which each stand-in of these tests
+// finds its own: the default was 127.0.0.1:31415 whatever stood there, and then the path never went back (2026-12-29).
 func TestTheStandInFindsWhatTheDaemonUses(t *testing.T) {
 	stateDir := storepath.StateDir()
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	daemon, err := parseSupervisorConfig(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for line, want := range map[string]standbyConfig{
-		"":    {StateDir: stateDir, Socket: filepath.Join(stateDir, "claude.sock"), ControlSocket: filepath.Join(stateDir, "supervisor.sock"), DaemonAddr: daemon.Addr, Hold: standbyHold, PolicyEvery: standbyPolicyEvery},
-		"env": {StateDir: stateDir, Socket: "/elsewhere/claude.sock", ControlSocket: filepath.Join(stateDir, "supervisor.sock"), DaemonAddr: daemon.Addr, Hold: standbyHold, PolicyEvery: standbyPolicyEvery},
+		"":    {StateDir: stateDir, Socket: filepath.Join(stateDir, "claude.sock"), ControlSocket: filepath.Join(stateDir, "supervisor.sock"), Hold: standbyHold, PolicyEvery: standbyPolicyEvery},
+		"env": {StateDir: stateDir, Socket: "/elsewhere/claude.sock", ControlSocket: filepath.Join(stateDir, "supervisor.sock"), Hold: standbyHold, PolicyEvery: standbyPolicyEvery},
 		"--peers-file /flag/peers.json --tailnet box=100.64.0.3 --worker-config /flag/worker.json --socket /flag/claude.sock --control-socket /flag/supervisor.sock --daemon-addr 127.0.0.1:1 --hold 45s --policy-every 10m": {
 			StateDir: stateDir, Socket: "/flag/claude.sock", ControlSocket: "/flag/supervisor.sock", DaemonAddr: "127.0.0.1:1", Hold: 45 * time.Second, PolicyEvery: 10 * time.Minute},
 	} {
@@ -927,8 +925,8 @@ func TestTheStandInFindsWhatTheDaemonUses(t *testing.T) {
 // standbyChild is a stand-in as a process of its own, for how it ends. TestMain runs it when SUBROUTER_TEST_STANDBY_CHILD is set. It
 // goes by the real clock, and lets nobody wait.
 type standbyChild struct {
-	StateDir, Socket, ControlSocket, DaemonAddr string
-	Fault                                       string // "keeps the lock": it can't let go of it. "says nothing": it answers no request
+	StateDir, Socket, ControlSocket string
+	Fault                           string // "keeps the lock": it can't let go of it. "says nothing": it answers no request
 }
 
 type stuckCloseListener struct{ leasedListener }
@@ -942,7 +940,7 @@ func runStandbyChild(spec string) {
 		os.Exit(2)
 	}
 	config := standbyConfig{
-		StateDir: child.StateDir, Socket: child.Socket, ControlSocket: child.ControlSocket, DaemonAddr: child.DaemonAddr,
+		StateDir: child.StateDir, Socket: child.Socket, ControlSocket: child.ControlSocket,
 		StatusEvery: 20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
 		HandBackLimit: 300 * time.Millisecond, StopGrace: 500 * time.Millisecond, SelfCheckEvery: 50 * time.Millisecond, SelfCheckTimeout: 200 * time.Millisecond, BoxReloadEvery: 20 * time.Millisecond,
 	}
@@ -1001,7 +999,7 @@ func TestAStandInDoesNotStayInTheWay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
 			supervisor := startFakeSupervisor(t, f, "yielded")
-			spec, _ := json.Marshal(standbyChild{f.stateDir, f.socket, f.control, f.daemonAddr, test.fault})
+			spec, _ := json.Marshal(standbyChild{f.stateDir, f.socket, f.control, test.fault})
 			child := exec.Command(os.Args[0])
 			child.Env, child.Stderr = append(os.Environ(), "SUBROUTER_TEST_STANDBY_CHILD="+string(spec)), f.logs
 			if err := child.Start(); err != nil {

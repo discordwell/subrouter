@@ -31,10 +31,11 @@
 #
 # The job's settings are the daemon's: SUBROUTER_STATE_DIR and
 # SUBROUTER_CLAUDE_SOCKET from the daemon plist's environment, and its
-# --control-socket and --addr. The daemon plist
+# --control-socket. The daemon plist
 # (~/Library/LaunchAgents/ai.manaflow.subrouter.plist) is only read.
 # --state-dir, --socket, --control-socket and --daemon-addr name a setting
-# outright. The boxes are those of config.json in the state dir.
+# outright. The boxes and the daemon's address are those of config.json in the
+# state dir.
 #
 # A rehearsal uses a label that starts with test.subrouter. and names
 #   --label LABEL --dir DIR [--launch-agents DIR] [--log FILE] [--daemon-plist PATH]
@@ -180,12 +181,11 @@ if [ -n "$DAEMON_PLIST" ] && [ -f "$DAEMON_PLIST" ]; then
         case "$name" in SUBROUTER_STATE_DIR) D_STATE=$value ;; SUBROUTER_CLAUDE_SOCKET) D_SOCKET=$value ;; esac
     done
     D_ARGS=$(plist_args "$DAEMON_PLIST")
-    for pair in --control-socket=--control-socket --addr=--daemon-addr; do
-        value=$(printf '%s\n' "$D_ARGS" | flag_value "${pair%%=*}")
-        [ -n "$value" ] || continue
+    value=$(printf '%s\n' "$D_ARGS" | flag_value --control-socket)
+    if [ -n "$value" ]; then
         plain "$value"
-        FLAGS+=("${pair#*=}" "$value")
-    done
+        FLAGS+=(--control-socket "$value")
+    fi
 elif [ -n "$DAEMON_PLIST" ] && [ "$VERB" = install ]; then
     echo "note: the daemon's plist $DAEMON_PLIST is not there; the stand-in gets the default settings"
 fi
