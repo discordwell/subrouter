@@ -82,7 +82,7 @@ func TestSetupWritesThroughALinkedConfig(t *testing.T) {
 			t.Errorf("%s.bak: %q, %v; want what was there", name, kept, err)
 		}
 	}
-	if err := takeClientsBack(func(string) {}); err != nil {
+	if err := takeClientsBack(func(string) bool { return true }, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	for link, before := range was {

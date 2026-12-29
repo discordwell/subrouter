@@ -62,8 +62,25 @@ check "without a token it is refused" refused root "$TURN --interface 100.64.0.1
 check "and commands take the administrator's" root '[ "$(curl -s -o /dev/null -w "%{http_code}" --interface 100.64.0.10 -H "Authorization: Bearer $(cat /root/admin)" http://100.64.0.9:31415/_subrouter/accounts)$(curl -s -o /dev/null -w "%{http_code}" --interface 100.64.0.10 -H "Authorization: Bearer $(cat /root/turns)" http://100.64.0.9:31415/_subrouter/accounts)" = 200401 ]'
 check "nothing stands beside the file" root '! journalctl -u subrouter --no-pager -o cat | grep "do not count"'
 check "install-systemd again changes nothing" root 'a=$(cat /var/lib/subrouter/config.json /etc/systemd/system/subrouter.*); /root/sr install-systemd --start=false && [ "$a" = "$(cat /var/lib/subrouter/config.json /etc/systemd/system/subrouter.*)" ]'
+# A second Subrouter beside the first: a name, an address and a folder of its own, and nothing of the first changes.
+FIRST='{ cat /etc/default/subrouter /etc/systemd/system/subrouter.* /var/lib/subrouter/config.json; systemctl show -p MainPID subrouter; }'
+HEALTH='for _ in $(seq 60); do curl -fs -m 2 http://127.0.0.1:31500/_subrouter/health && exit 0; sleep 1; done; journalctl -u second -n 30 --no-pager; exit 1'
+root "$FIRST > /root/first"
+check "a second service gets no address that the first has" root '! /root/sr install-systemd --service second --addr 100.64.0.9:31415 && [ ! -e /var/lib/second ]'
+check "install-systemd --service" root '/root/sr install-systemd --service second --addr 127.0.0.1:31500 --user router --group staff --install-path /opt/second/subrouter --extra-args "--codex-upstream http://127.0.0.1:9000/backend-api/codex --fetch-usage=false"'
+check "the second answers" root "$HEALTH"
+check "it has an account of its own" root 'python3 /tmp/box.py account /var/lib/second/codex/accounts && chown -R router:staff /var/lib/second/codex && chmod 600 /var/lib/second/codex/accounts/*.json'
+check "its files belong to its user and group" root '[ "$(stat -c "%U:%G" /var/lib/second /var/lib/second/config.json | sort -u)" = router:staff ] && [ "$(ps -o user=,group= -p "$(systemctl show -P MainPID second)" | xargs)" = "router staff" ]'
+check "sr reaches the one that is named" root 'SUBROUTER_STATE_DIR=/var/lib/second sr daemon restart && SUBROUTER_STATE_DIR=/var/lib/second sr daemon | grep 31500'
+check "and answers a turn" answered root "$TURN http://127.0.0.1:31500/v1/responses"
+check "installed again by its name alone it stays as it is" root 'a=$(cat /var/lib/second/config.json /etc/default/second /etc/systemd/system/second.*); /root/sr install-systemd --service second && [ "$a" = "$(cat /var/lib/second/config.json /etc/default/second /etc/systemd/system/second.*)" ]'
+check "the first was not touched" root "[ \"\$($FIRST)\" = \"\$(cat /root/first)\" ]"
 docker restart "$NAME" >/dev/null; sleep 3; root 'ip addr add 100.64.0.9/32 dev lo; ip addr add 100.64.0.10/32 dev lo'
 check "it comes back after a reboot" root 'for _ in $(seq 90); do curl -fs -m 2 http://100.64.0.9:31415/_subrouter/health && exit 0; sleep 1; done; journalctl -u subrouter -b -n 30 --no-pager; exit 1'
+check "and so does the second" root "$HEALTH"
+root "$FIRST > /root/first"
+check "sr cleanup takes the second away by its name" root 'sr cleanup | grep "cleanup --service second" && sr cleanup --service second --purge --yes && [ -z "$(ls -d /etc/systemd/system/second.* /etc/default/second /var/lib/second 2>/dev/null)" ] && ! curl -fs -m 2 http://127.0.0.1:31500/_subrouter/health'
+check "and the first goes on" root "[ \"\$($FIRST)\" = \"\$(cat /root/first)\" ] && curl -fs -m 2 http://100.64.0.9:31415/_subrouter/health"
 [ "$FAILS" = 0 ]
 }
 

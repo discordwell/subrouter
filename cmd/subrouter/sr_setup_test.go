@@ -64,7 +64,7 @@ func isolateDoctorClaudeSettings(t *testing.T) {
 func TestCleanupWithoutYesOnlyPrintsPlan(t *testing.T) {
 	controller := &fakeController{present: true}
 	var out bytes.Buffer
-	if err := runCleanupWith(controller, emptyStore(t), false, false, &out); err != nil {
+	if err := runCleanupWith(controller, false, emptyStore(t), false, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	if controller.removed || controller.stopped {
@@ -73,7 +73,7 @@ func TestCleanupWithoutYesOnlyPrintsPlan(t *testing.T) {
 	if !strings.Contains(out.String(), "--yes") {
 		t.Fatalf("plan should tell the user how to proceed, got %q", out.String())
 	}
-	if err := runCleanupWith(controller, emptyStore(t), true, false, &out); err != nil || !controller.stopped || !controller.removed {
+	if err := runCleanupWith(controller, false, emptyStore(t), true, false, &out); err != nil || !controller.stopped || !controller.removed {
 		t.Fatalf("with --yes: %v, stopped=%v removed=%v", err, controller.stopped, controller.removed)
 	}
 }
@@ -146,7 +146,7 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := runCleanupWith(&fakeController{present: true}, store, true, false, &out); err != nil {
+	if err := runCleanupWith(&fakeController{present: true}, false, store, true, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -160,7 +160,7 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 	}
 	out.Reset()
 
-	if err := runCleanupWith(&fakeController{present: true}, store, true, true, &out); err != nil {
+	if err := runCleanupWith(&fakeController{present: true}, false, store, true, true, &out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -197,6 +197,7 @@ func TestCleanupPurgeWarnsWhenLegacySessionCannotBeRevoked(t *testing.T) {
 	var out bytes.Buffer
 	if err := runCleanupWith(
 		&fakeController{},
+		false,
 		accounts.CodexStore{Dir: filepath.Join(home, "state", "accounts")},
 		true,
 		true,

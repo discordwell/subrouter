@@ -208,7 +208,7 @@ func personsService() (service, error) {
 	case "darwin":
 		return &launchd{label: defaultDaemonLabel, home: home, runner: commandRunner{}}, nil
 	case "linux":
-		return &systemd{home: home, state: filepath.Join(home, ".subrouter"), runner: commandRunner{}}, nil
+		return personsSystemd(home), nil
 	case "windows":
 		folder := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
 		if folder == "" {
@@ -223,23 +223,41 @@ func personsService() (service, error) {
 // environment file of a server, which stands without its unit while the server is set up.
 func servicesHere() (all []service) {
 	home, _ := os.UserHomeDir()
-	for _, s := range []service{&launchd{label: defaultDaemonLabel, home: home}, &systemd{home: home, state: filepath.Join(home, ".subrouter")}} {
+	for _, s := range []service{&launchd{label: defaultDaemonLabel, home: home}, personsSystemd(home)} {
 		if s.installed() {
 			all = append(all, s)
 		}
 	}
-	return append(all, serversService())
+	for _, s := range serversServices() {
+		all = append(all, s)
+	}
+	return all
 }
 
-// thisService is the one that runs this machine's daemon: the person's own, or a server's where there is that alone.
+// thisService is the one that runs this machine's daemon: the person's own, or a server's where there is that alone. Of several servers
+// it is the one that has the address which this machine's programs ask, and else the one with the usual name.
 func thisService() (service, error) {
 	s, err := personsService()
 	if own, ok := s.(*systemd); ok && !own.installed() {
-		if server := serversService(); server.installed() {
-			return server, nil
+		servers := slices.DeleteFunc(serversServices(), func(s *systemd) bool { return !s.installed() })
+		for _, server := range servers {
+			if server.opens(hostOf(localBaseURL())) {
+				return server, nil
+			}
+		}
+		if len(servers) > 0 && servers[0].name == defaultSystemdServiceName {
+			return servers[0], nil
 		}
 	}
 	return s, err
+}
+
+// asServer is s where it is a server's service, else nil.
+func asServer(s service) *systemd {
+	if server, is := s.(*systemd); is && server.server != nil {
+		return server
+	}
+	return nil
 }
 
 // serveWords is what the service has serve start with: its cloud.json, what it was told before and this build knows, and what is asked

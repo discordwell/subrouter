@@ -102,7 +102,10 @@ func TestSystemdStartsWhatSetupInstalls(t *testing.T) {
 
 // serverMachine is a Linux machine on which somebody is root: its /etc, /var and /usr/local are the test's own, and what would change
 // more than files is written down.
-type serverMachine struct{ folder string }
+type serverMachine struct {
+	folder string
+	env    []string
+}
 
 // newServerMachine skips the test where nobody gets a machine of their own.
 func newServerMachine(t *testing.T) serverMachine {
@@ -128,7 +131,7 @@ func newServerMachine(t *testing.T) serverMachine {
 		t.Skipf("this machine gives nobody a machine of their own: %v %s", err, said)
 	}
 	buildOf(t, filepath.Join(folder, "sr"), "v9.9.1", "", "")
-	return serverMachine{folder}
+	return serverMachine{folder: folder}
 }
 
 // root types sr there, and gets what it said and what the machine was asked for meanwhile.
@@ -136,7 +139,7 @@ func (s serverMachine) root(words ...string) (said string, asked []string, err e
 	_ = os.Remove(filepath.Join(s.folder, "asked"))
 	command := exec.Command("unshare", append([]string{"-rm", "/bin/sh", "-c",
 		`mount --bind "$0/etc" /etc && mount --bind "$0/var" /var && mount --bind "$0/usr" /usr/local && PATH="$0/bin" exec "$0/sr" "$@"`, s.folder}, words...)...)
-	command.Env, command.Dir = []string{"HOME=/root", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}, "/"
+	command.Env, command.Dir = append([]string{"HOME=/root", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}, s.env...), "/"
 	out, err := command.CombinedOutput()
 	calls, _ := os.ReadFile(filepath.Join(s.folder, "asked"))
 	return string(out), strings.Split(strings.TrimSpace(string(calls)), "\n"), err
@@ -250,8 +253,8 @@ func TestSetupBesideAServersServiceNamesTheCommandForIt(t *testing.T) {
 	}))
 	t.Cleanup(daemon.Close)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
-	putFile(t, serverUnitPath("service"), "[Service]\nUser=router\n")
-	putFile(t, serverUnitPath("socket"), "[Socket]\nListenStream="+strings.TrimPrefix(daemon.URL, "http://")+"\n")
+	putFile(t, serverUnitPath(defaultSystemdServiceName, "service"), "[Service]\nUser=router\n")
+	putFile(t, serverUnitPath(defaultSystemdServiceName, "socket"), "[Socket]\nListenStream="+strings.TrimPrefix(daemon.URL, "http://")+"\n")
 	clients := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {
 		if err := os.WriteFile(filepath.Join(clients, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -292,6 +295,90 @@ func TestAServersInstallRefusesASlipInWhatServeIsTold(t *testing.T) {
 	putFile(t, defaults, "SUBROUTER_EXTRA_ARGS=\"--of-a-build-before 1\"\n")
 	if said, _, err = server.root("install-systemd", "--extra-args", "--of-a-build-before 1 --fetch-usage=false"); err != nil || !strings.Contains(said, "warning: ") || !strings.Contains(said, "--of-a-build-before") {
 		t.Errorf("an install over a build before: %v\n%s", err, said)
+	}
+}
+
+// Who runs two Subrouters on one server names the second (install-systemd --service). It shares no file, address or folder with the first,
+// a second install finds what the first one of that name was told, and taking it away leaves the other, and the clients of the other.
+func TestTwoServicesOnOneServerLeaveEachOtherAlone(t *testing.T) {
+	t.Parallel()
+	server := newServerMachine(t)
+	server.env = []string{"HOME=/var/me"}
+	first := func() (all string) {
+		for _, file := range []string{"etc/default/subrouter", "etc/systemd/system/subrouter.service", "etc/systemd/system/subrouter.socket", "var/lib/subrouter/config.json", "var/me/.claude/settings.json"} {
+			body, err := os.ReadFile(filepath.Join(server.folder, file))
+			if err != nil {
+				t.Error(err)
+			}
+			all += string(body)
+		}
+		return all
+	}
+	seconds := func() []string {
+		left, _ := filepath.Glob(filepath.Join(server.folder, "etc", "*", "second*"))
+		units, _ := filepath.Glob(filepath.Join(server.folder, "etc", "systemd", "system", "second*"))
+		folders, _ := filepath.Glob(filepath.Join(server.folder, "var", "lib", "second*"))
+		return slices.Concat(left, units, folders)
+	}
+	root := func(works bool, words ...string) (string, []string) {
+		t.Helper()
+		said, asked, err := server.root(words...)
+		if (err == nil) != works {
+			t.Errorf("sr %q: %v\n%s", words, err, said)
+		}
+		return said, asked
+	}
+	root(true, "install-systemd")
+	putFile(t, filepath.Join(server.folder, "var/me/.claude/settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:31415","ANTHROPIC_CUSTOM_HEADERS":"`+claudeAgentHeader+`"}}`)
+	before := first()
+
+	if said, _ := root(false, "install-systemd", "--service", "second"); !strings.Contains(said, "--addr") || len(seconds()) > 0 {
+		t.Errorf("two services at one address: %s\nleft: %v", said, seconds())
+	}
+	if said, _ := root(false, "install-systemd", "--service", "second", "--addr", "127.0.0.1:31500", "--home", "/var/lib/subrouter"); !strings.Contains(said, "--home") || len(seconds()) > 0 {
+		t.Errorf("two services in one folder: %s\nleft: %v", said, seconds())
+	}
+	_, asked := root(true, "install-systemd", "--service", "second", "--addr", "127.0.0.1:31500", "--user", "router", "--group", "staff", "--install-path", "/var/opt/subrouter")
+	for _, call := range asked {
+		if strings.HasPrefix(call, "systemctl ") && call != "systemctl daemon-reload" && !strings.Contains(call, " second") || strings.Contains(call, "/var/lib/subrouter") {
+			t.Errorf("the install of the second asks for %q", call)
+		}
+	}
+	if !slices.Contains(asked, "useradd --system --gid staff --home-dir /var/lib/second --create-home --shell /usr/sbin/nologin router") && !slices.Contains(asked, "id -u router") {
+		t.Errorf("nobody looks for its user: %q", asked)
+	}
+	unit := filepath.Join(server.folder, "etc/systemd/system/second.service")
+	was, _ := os.ReadFile(unit)
+	for _, line := range []string{"User=router", "Group=staff", "Sockets=second.socket", "WorkingDirectory=/var/lib/second", "ExecStart=/var/opt/subrouter supervise --control-socket /var/lib/second/supervisor.sock"} {
+		if !strings.Contains(string(was), "\n"+line) {
+			t.Errorf("the unit of the second has no %s:\n%s", line, was)
+		}
+	}
+	root(true, "install-systemd", "--service", "second", "--sr-switch-interval", "5m")
+	if now, _ := os.ReadFile(unit); string(now) != string(was) {
+		t.Errorf("a second install of it makes the unit\n%s", now)
+	}
+	if settings, _, err := config.Read(filepath.Join(server.folder, "var/lib/second")); err != nil || settings.Listen != "127.0.0.1:31500" {
+		t.Errorf("its config.json has it listen at %q (%v)", settings.Listen, err)
+	}
+
+	putFile(t, filepath.Join(server.folder, "etc/systemd/system/other.service"), "[Unit]\nDescription=Another program\n")
+	for _, words := range [][]string{{"install-systemd", "--service", "other", "--addr", "127.0.0.1:31600"}, {"cleanup", "--service", "other", "--purge", "--yes"}} {
+		root(false, words...)
+	}
+	if said, _ := root(true, "cleanup"); !strings.Contains(said, "remove subrouter.service") || !strings.Contains(said, "cleanup --service second") {
+		t.Errorf("sr cleanup beside a second service says\n%s", said)
+	}
+	_, asked = root(true, "cleanup", "--service", "second", "--yes")
+	if left := seconds(); len(left) != 2 || !slices.Contains(asked, "systemctl stop second.socket second") { // what it was told, and its folder
+		t.Errorf("of the second there is %v, and systemd was asked %q", left, asked)
+	}
+	root(true, "cleanup", "--service", "second", "--purge", "--yes")
+	if left := seconds(); len(left) > 0 {
+		t.Errorf("after --purge there is still %v", left)
+	}
+	if now := first(); now != before {
+		t.Errorf("the first was\n%s\nand is\n%s", before, now)
 	}
 }
 

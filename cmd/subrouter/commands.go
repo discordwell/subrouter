@@ -324,8 +324,9 @@ serves again, and sr status says why. A command that was cut off can be given ag
 		{words: "cleanup", about: "Take the daemon away. Without an option it only says what it would do",
 			more: `Claude Code and Codex go their own way again first, with their settings as they were.
 
---yes     do it
---purge   every login, setting and record too`,
+--yes            do it
+--purge          every login, setting and record too
+--service NAME   the service of a server that install-systemd --service gave this name, and with --purge its folder alone`,
 			run: func(r srRunner, _ context.Context, args []string) error { return runCleanup(r.store, args, r.out) }},
 		{words: "completion", args: "zsh|bash", about: "Print a script that makes Tab know these commands", marks: loggedOut,
 			run: func(r srRunner, _ context.Context, args []string) error {

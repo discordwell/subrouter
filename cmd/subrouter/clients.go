@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -180,16 +179,9 @@ func (s *setup) signIn(c *client, name ...string) string {
 // own, so it never sees what this person signs in to.
 func serverHere(ctx context.Context) *systemd {
 	service, _ := thisService()
-	server, is := service.(*systemd)
-	asked, err := url.Parse(localBaseURL())
-	if !is || err != nil || server.server == nil || filepath.Clean(server.places().stateDir) == filepath.Clean(storepath.StateDir()) {
-		return nil
-	}
-	opens := slices.ContainsFunc(socketOpens(), func(address string) bool {
-		host, port, err := net.SplitHostPort(address)
-		return err == nil && port == asked.Port() && (host == "" || host == asked.Hostname() || net.ParseIP(host).IsUnspecified())
-	})
-	if !opens || !serverHealthy(ctx, fallbackHTTPClient(), localBaseURL()) {
+	server := asServer(service)
+	if server == nil || filepath.Clean(server.places().stateDir) == filepath.Clean(storepath.StateDir()) ||
+		!server.opens(hostOf(localBaseURL())) || !serverHealthy(ctx, fallbackHTTPClient(), localBaseURL()) {
 		return nil
 	}
 	return server
@@ -469,6 +461,25 @@ func halfTakenBack(env map[string]any) bool {
 
 const anthropicItself = "https://api.anthropic.com"
 
+// claudeComes and codexComes report a client that Subrouter sent here, and that comesHere says of its address.
+func claudeComes(env map[string]any, comesHere func(address string) bool) bool {
+	base, _ := env["ANTHROPIC_BASE_URL"].(string)
+	return (ownClaudeEnv(env) || halfTakenBack(env)) && comesHere(hostOf(base))
+}
+
+func codexComes(values map[string]string, comesHere func(address string) bool) bool {
+	return ownCodexRoutes(values) && comesHere(hostOf(values["openai_base_url"]))
+}
+
+// hostOf is the host and port of an address, "" where it has none.
+func hostOf(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
+}
+
 // codexRoute reads where Codex's settings send it. The keys that setup writes stand before the first table.
 func codexRoute(path string) (route, string) {
 	body, err := os.ReadFile(path)
@@ -498,18 +509,18 @@ func ownCodexRoutes(values map[string]string) bool {
 var openClaudeReads = 4 * time.Second
 
 // takeClientsBack has the clients that come here go their own way again, and says so. What the person changed in the files since stays.
-func takeClientsBack(say func(string)) error {
+func takeClientsBack(comesHere func(address string) bool, say func(string)) error {
 	var errs []error
 	if dir, err := defaultClaudeConfigDir(); err != nil {
 		errs = append(errs, err)
-	} else if back, err := takeClaudeBack(filepath.Join(dir, "settings.json"), say); err != nil {
+	} else if back, err := takeClaudeBack(filepath.Join(dir, "settings.json"), comesHere, say); err != nil {
 		errs = append(errs, fmt.Errorf("Claude Code: %w", err))
 	} else if back {
 		say("Claude Code goes its own way again, one that is open too")
 	}
 	if path, err := defaultCodexConfigPath(); err != nil {
 		errs = append(errs, err)
-	} else if back, err := takeCodexBack(path); err != nil {
+	} else if back, err := takeCodexBack(path, comesHere); err != nil {
 		errs = append(errs, fmt.Errorf("Codex: %w", err))
 	} else if back {
 		say("Codex goes its own way again. Start an open one again, since it still asks this computer")
@@ -517,13 +528,13 @@ func takeClientsBack(say func(string)) error {
 	return errors.Join(errs...)
 }
 
-func takeClaudeBack(path string, say func(string)) (bool, error) {
+func takeClaudeBack(path string, comesHere func(string) bool, say func(string)) (bool, error) {
 	file, err := readClaudeConfigFile(path)
 	if err != nil {
 		return false, err
 	}
 	env, _ := file.value["env"].(map[string]any)
-	if !ownClaudeEnv(env) && !halfTakenBack(env) {
+	if !claudeComes(env, comesHere) {
 		return false, nil
 	}
 	// An open Claude Code takes new values from its file, and goes on with those that only vanish. So the file names Anthropic first.
@@ -559,9 +570,9 @@ func takeClaudeBack(path string, say func(string)) (bool, error) {
 	return true, file.write()
 }
 
-func takeCodexBack(path string) (bool, error) {
+func takeCodexBack(path string, comesHere func(string) bool) (bool, error) {
 	body, err := os.ReadFile(path)
-	if err != nil || !ownCodexRoutes(topLevelTomlStrings(string(body))) {
+	if err != nil || !codexComes(topLevelTomlStrings(string(body)), comesHere) {
 		return false, nil
 	}
 	var out bytes.Buffer

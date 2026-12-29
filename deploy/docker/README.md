@@ -38,7 +38,7 @@ Run one profile at a time because both publish the same loopback port. Use `comp
 
 ## A new machine
 
-`./deploy/docker/new-linux.sh <linux build>` sets up two clean Ubuntu containers with a systemd of their own, one with `sr setup` and one with `sr install-systemd`, up to an answered turn. The provider is made up, and the containers have no network. `big.yml` runs it each night.
+`./deploy/docker/new-linux.sh <linux build>` sets up two clean Ubuntu containers with a systemd of their own, one with `sr setup` and one with `sr install-systemd`, up to an answered turn. The second gets another service beside the first, and loses it again. The provider is made up, and the containers have no network. `big.yml` runs it each night.
 
 ## Test runner caches
 

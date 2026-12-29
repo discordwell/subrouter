@@ -24,6 +24,21 @@ To give it commands from another machine, mint that machine tokens of its own on
 
 The settings of the service are in `/var/lib/subrouter/config.json` ([OPERATING.md](../ops/OPERATING.md#settings)). `install-systemd` begins that file and writes `--addr` into it as `listen`. Without `--addr` it keeps the address that the file names, and it keeps the switch interval, the session store and `--extra-args` whenever their flags are omitted, so a binary upgrade changes none of them. When a reinstall changes the listen address, it restarts `subrouter.socket` as well as the service, because an active socket keeps its old address until the socket unit itself restarts. Every other line of `/etc/default/subrouter` that sets a key it does not write (a hand-set `CODEX_HOME`) is carried over as written.
 
+The program goes to `/usr/local/bin`. On a machine that keeps `/usr` as it is, `--install-path /opt/bin/subrouter` names another place. `--user` and `--group` say whose the service and its files are. A later install keeps all three when they are omitted.
+
+### A second service on the same machine
+
+A second Subrouter has a name, an address and accounts of its own:
+
+```bash
+sudo sr install-systemd --service second --addr 127.0.0.1:31500
+sudo -H -u subrouter env SUBROUTER_STATE_DIR=/var/lib/second /usr/local/bin/sr claude addr work
+```
+
+Its settings and logins lie in `/var/lib/second` (`--home` names another folder), its environment file is `/etc/default/second`, and systemd knows it as `second.service`. Give `--service second` again to install it anew, and `SUBROUTER_STATE_DIR=/var/lib/second` to any other `sr` command that is about it. Both services run the one program in `/usr/local/bin`, unless `--install-path` gives the second its own.
+
+`sudo sr cleanup --service second --yes` takes it away and leaves the first alone, and `--purge` deletes its folder too.
+
 ## Docker
 
 Use [`deploy/docker/compose.yaml`](../deploy/docker/compose.yaml) for local-account or cmux.com team mode. Both profiles run non-root on a read-only root filesystem, bind loopback by default, and enforce a 256 MiB memory limit. See [`deploy/docker/README.md`](../deploy/docker/README.md).

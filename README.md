@@ -146,6 +146,8 @@ On a Linux server, `sr install-systemd` installs the binary and service. [`ops/d
 
 Transcript recording is off by default. Enable it explicitly with `sudo sr install-systemd --transcripts /var/lib/subrouter/transcripts`.
 
+A second Subrouter on the same server gets a name with `--service` ([docs/production.md](docs/production.md#a-second-service-on-the-same-machine)).
+
 Useful endpoints:
 
 ```text
