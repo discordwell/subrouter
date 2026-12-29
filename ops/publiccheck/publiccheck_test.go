@@ -1,162 +1,114 @@
-// Package publiccheck keeps the addresses of people's machines out of this
-// public repository. An address of 100.64.0.0/10 or fd7a:115c:a1e0::/48 is
-// one that Tailscale gave to somebody's machine, unless it is a placeholder.
-// Names, emails and hosts it can't know: the hooks in ops/hooks look for those
-// on the machine of whoever commits.
+// Package publiccheck keeps two things out of this public repository, whoever writes them and wherever: the addresses of people's
+// machines, and whatever fetches upstream's releases. Names, emails and hosts it can't know: the hooks in ops/hooks look for those on
+// the machine of whoever commits.
 package publiccheck
 
 import (
 	"bytes"
+	"net/netip"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 )
 
+// An address of 100.64.0.0/10 or fd7a:115c:a1e0::/48 is one that Tailscale gave to somebody's machine, unless it is one of these:
+// two blocks of placeholders, Tailscale's own 100.100.100.100, and made-up ones in the tests of upstream and of ops/hooks. Don't add
+// one of a real machine. New examples go into 100.64.0.0/16.
 var (
-	ipv4At = regexp.MustCompile(`^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})`)
-	ipv6RE = regexp.MustCompile(`(?i)fd7a:115c:a1e0:[0-9a-f:]*`)
+	tailnet      = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
+	placeholders = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/16"), netip.MustParsePrefix("100.88.0.0/16")}
+	madeUp       = strings.Fields(`100.100.100.100 100.100.1.2 100.99.8.37 100.99.8.38 100.99.99.99 100.80.0.5 100.82.214.112 100.94.126.75
+		fd7a:115c:a1e0:: fd7a:115c:a1e0::1 fd7a:115c:a1e0::9 fd7a:115c:a1e0::10:1 fd7a:115c:a1e0::10:3 fd7a:115c:a1e0::10:7`)
+	addressRE = regexp.MustCompile(`[0-9][0-9.]*\.[0-9.]*[0-9]|(?i:fd7a:[0-9a-f:]*)`)
 )
 
-// Addresses of nobody's machine: Tailscale's own 100.100.100.100, and made-up ones in the tests of upstream and of ops/hooks.
-// Don't add one of a real machine. New examples go into 100.64.0.0/16.
-var allowedTailnet = map[string]bool{
-	"100.100.100.100": true, "100.100.1.2": true,
-	"100.99.8.37": true, "100.99.8.38": true, "100.99.99.99": true,
-	"100.80.0.5": true, "100.82.214.112": true, "100.94.126.75": true,
-
-	// The range itself, and the placeholders in it.
-	"fd7a:115c:a1e0::": true, "fd7a:115c:a1e0::1": true, "fd7a:115c:a1e0::9": true,
-	"fd7a:115c:a1e0::10:1": true, "fd7a:115c:a1e0::10:3": true, "fd7a:115c:a1e0::10:7": true,
-}
-
-// findings returns each tailnet address in s that is neither a placeholder
-// nor in allowedTailnet.
-func findings(s string) []string {
-	var out []string
-	for _, addr := range append(tailnetIPv4(s), tailnetIPv6(s)...) {
-		if !allowedTailnet[strings.ToLower(addr)] {
-			out = append(out, addr)
+func addresses(line string) (found []string) {
+	for _, text := range addressRE.FindAllString(line, -1) {
+		at, err := netip.ParseAddr(text)
+		if err != nil { // the end of a sentence, or of a port that is not there
+			at, _ = netip.ParseAddr(strings.TrimRight(text, ":"))
+		}
+		in := func(p netip.Prefix) bool { return p.Contains(at) }
+		if slices.ContainsFunc(tailnet, in) && !slices.ContainsFunc(placeholders, in) && !slices.Contains(madeUp, at.String()) {
+			found = append(found, text)
 		}
 	}
-	return out
+	return found
 }
 
-const fix = "this repository is public, and such an address is that of somebody's machine in Tailscale; write one of 100.64.0.0/16, as in 100.64.0.10"
+// This fork publishes its own releases (ops/PATCHES.md §107), so nothing fetches, installs or verifies those of manaflow-ai/subrouter:
+// by no address of a release, of the API or of a raw file, by no gh --repo or -R and by no go install, comments and pages included. In
+// code the bare name is one too, the way a script names its default repository. A comment may credit a port, and Go may quote the old
+// import path, by which install-daemon knows a binary from before the module was renamed (§106).
+var (
+	upstreamRE = regexp.MustCompile(`(?i)(?:github\.com/manaflow-ai/subrouter/releases|\brepos/manaflow-ai/subrouter|raw\.githubusercontent\.com/manaflow-ai/subrouter|(?:--repo[= ]|-R\s*)manaflow-ai/subrouter|github\.com/manaflow-ai/subrouter/[^\s"'\x60]*@)`)
+	nameRE     = regexp.MustCompile(`(?i)manaflow-ai/subrouter`)
+	oldPathRE  = regexp.MustCompile(`(?i)"github\.com/manaflow-ai/subrouter/`)
+	codeRE     = regexp.MustCompile(`\.(?:go|sh|bash|py|js|mjs|cjs|ts|json|toml|ya?ml|service)$|(?:^|/)(?:Makefile|Dockerfile)$`)
+	commentRE  = regexp.MustCompile(`^\s*(?://|#|/\*|<!--)`)
+	starRE     = regexp.MustCompile(`^\s*\*`) // goes on with a comment in Go and JavaScript, and is an arm of a case in a shell
+)
 
-func isDigit(c byte) bool { return '0' <= c && c <= '9' }
-
-func isHexOrColon(c byte) bool {
-	return isDigit(c) || 'a' <= c|0x20 && c|0x20 <= 'f' || c == ':'
-}
-
-// tailnetIPv4 returns each address in 100.64.0.0/10 in s outside the
-// placeholder blocks 100.64.0.0/16 and 100.88.0.0/16. It tries a match at
-// every "100.", so an address never hides behind the separator of the one
-// before it (100.64.10.3,100.99.1.2).
-func tailnetIPv4(s string) []string {
-	var out []string
-	for i := 0; ; i++ {
-		j := strings.Index(s[i:], "100.")
-		if j < 0 {
-			return out
-		}
-		i += j
-		m := ipv4At.FindStringSubmatch(s[i:])
-		if m == nil || i > 0 && (isDigit(s[i-1]) || s[i-1] == '.') {
-			continue
-		}
-		end := i + len(m[0])
-		if end < len(s) && (isDigit(s[end]) || s[end] == '.' && end+1 < len(s) && isDigit(s[end+1])) {
-			continue
-		}
-		second, _ := strconv.Atoi(m[1])
-		third, _ := strconv.Atoi(m[2])
-		fourth, _ := strconv.Atoi(m[3])
-		if second < 64 || second > 127 || third > 255 || fourth > 255 || second == 64 || second == 88 {
-			continue
-		}
-		out = append(out, m[0])
+func upstreams(rel, line string, code bool) []string {
+	slashes := slices.Contains([]string{".go", ".js", ".mjs", ".cjs", ".ts"}, path.Ext(rel))
+	if urls := upstreamRE.FindAllString(line, -1); urls != nil || !code || commentRE.MatchString(line) || slashes && starRE.MatchString(line) {
+		return urls
 	}
-}
-
-// tailnetIPv6 returns each address in fd7a:115c:a1e0::/48 in s.
-func tailnetIPv6(s string) []string {
-	var out []string
-	for _, loc := range ipv6RE.FindAllStringIndex(s, -1) {
-		if loc[0] == 0 || !isHexOrColon(s[loc[0]-1]) {
-			out = append(out, s[loc[0]:loc[1]])
-		}
+	if path.Ext(rel) == ".go" {
+		line = oldPathRE.ReplaceAllString(line, "")
 	}
-	return out
+	return nameRE.FindAllString(line, -1)
 }
 
-func TestFindings(t *testing.T) {
-	for _, tc := range []struct {
-		line string
-		want []string
+func TestNothingPrivateAndNothingOfUpstreams(t *testing.T) {
+	// What it looks for, and what it lets by.
+	for _, c := range []struct {
+		rel, line string
+		addresses int
+		upstreams int
 	}{
-		{"peer at 100.113.9.9:31416", []string{"100.113.9.9"}},
-		{"100.64.10.3,100.113.9.9", []string{"100.113.9.9"}},
-		{"100.113.9.9,100.113.9.10", []string{"100.113.9.9", "100.113.9.10"}},
-		{"placeholders 100.64.10.3 and 100.88.0.9, Tailscale's 100.100.100.100", nil},
-		{"outside the range: 100.63.1.1 100.128.0.1 10.100.113.9", nil},
-		{"not an address: 1100.113.9.9 100.113.9.9.1 v100.113.9.999", nil},
-		{"peer [fd7a:115c:a1e0::dead:beef]:443", []string{"fd7a:115c:a1e0::dead:beef"}},
-		{"FD7A:115C:A1E0::1234:5678", []string{"FD7A:115C:A1E0::1234:5678"}},
-		{"İİ fd7a:115c:a1e0::dead:beef", []string{"fd7a:115c:a1e0::dead:beef"}},
-		{"fd7a:115c:a1e0::/48 holds fd7a:115c:a1e0::1 and the placeholder fd7a:115c:a1e0::10:3", nil},
+		{"a.md", "peer at 100.113.9.9:31416, and 100.64.10.3,100.113.9.10.", 2, 0},
+		{"a.md", "peer [FD7A:115C:A1E0::dead:beef]:443, or fd7a:115c:a1e0::dead:beee:", 2, 0},
+		{"a.md", "100.64.10.3 100.88.0.9 100.100.100.100 100.63.1.1 100.128.0.1 10.100.113.9 1100.113.9.9 100.113.9.9.1 fd7a:115c:a1e0::/48", 0, 0},
+		{"a.md", "a fork of manaflow-ai/subrouter; gh release download --repo manaflow-ai/subrouter; gh release view -R manaflow-ai/subrouter", 0, 2},
+		{"a.md", "curl https://github.com/Manaflow-AI/subrouter/releases/latest/x, go install github.com/manaflow-ai/subrouter/cmd/subrouter@v0.1.1", 0, 2},
+		{"a.sh", `  *) repo="manaflow-ai/subrouter" ;;`, 0, 1},
+		{"a.sh", "# from manaflow-ai/subrouter, by https://raw.githubusercontent.com/manaflow-ai/subrouter/main/x.sh", 0, 1},
+		{"a.go", `u, old := "https://api.github.com/repos/manaflow-ai/subrouter", "github.com/manaflow-ai/subrouter/cmd/subrouter"`, 0, 1},
+		{"a.go", "// Ported from upstream manaflow-ai/subrouter #370.", 0, 0},
 	} {
-		if got := findings(tc.line); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("findings(%q) = %v, want %v", tc.line, got, tc.want)
+		if a, u := addresses(c.line), upstreams(c.rel, c.line, codeRE.MatchString(c.rel)); len(a) != c.addresses || len(u) != c.upstreams {
+			t.Errorf("%s: %s\nhas %q and %q, want %d and %d", c.rel, c.line, a, u, c.addresses, c.upstreams)
 		}
 	}
-}
 
-func repoRoot(t *testing.T) string {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	root := filepath.Join("..", "..")
+	list, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return root
-}
-
-func trackedFiles(t *testing.T, root string) []string {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
-	if err != nil {
-		t.Fatalf("git ls-files: %v", err)
-	}
-	var files []string
-	for _, f := range strings.Split(string(out), "\x00") {
-		if f != "" {
-			files = append(files, f)
-		}
-	}
-	return files
-}
-
-func TestNoTailnetAddresses(t *testing.T) {
-	root := repoRoot(t)
-	self := filepath.ToSlash(filepath.Join("ops", "publiccheck")) + "/"
-
-	for _, rel := range trackedFiles(t, root) {
-		for _, addr := range findings(rel) {
-			t.Errorf("%s (the path): tailnet address %s; %s", rel, addr, fix)
-		}
-		if strings.HasPrefix(rel, self) {
+	for _, rel := range strings.Split(strings.TrimRight(string(list), "\x00"), "\x00") {
+		if strings.HasPrefix(rel, "ops/publiccheck/") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil || bytes.IndexByte(data[:min(len(data), 8192)], 0) >= 0 {
-			continue
+		text, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil || bytes.IndexByte(text[:min(len(text), 8192)], 0) >= 0 {
+			text = nil // it is gone, or no text; its name counts
 		}
-		for n, line := range strings.Split(string(data), "\n") {
-			for _, addr := range findings(line) {
-				t.Errorf("%s:%d: tailnet address %s; %s", rel, n+1, addr, fix)
+		code := codeRE.MatchString(rel) || bytes.HasPrefix(text, []byte("#!"))
+		for n, line := range strings.Split(rel+"\n"+string(text), "\n") {
+			for _, address := range addresses(line) {
+				t.Errorf("%s:%d: %s is the address of somebody's machine in Tailscale, and this repository is public; write one of 100.64.0.0/16, as in 100.64.0.10", rel, n, address)
+			}
+			if rel != "ops/PATCHES.md" { // which tells what was
+				for _, found := range upstreams(rel, line, code) {
+					t.Errorf("%s:%d: %s; fetch discordwell/subrouter's releases instead (ops/PATCHES.md §107)", rel, n, found)
+				}
 			}
 		}
 	}
