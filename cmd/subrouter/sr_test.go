@@ -2423,21 +2423,29 @@ func TestUsageRowsFromServerApplyKimiAPIKeyQuota(t *testing.T) {
 	}
 }
 
-// The name sr list prints must select the account, even when the account is
-// stored under a stable codex-owner key.
-func TestFindStoredAcceptsListedDisplayName(t *testing.T) {
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	account := accounts.StoredCodexAccount{
-		Email: "codex-owner-stable-key", AddedAt: "2026-01-01T00:00:00Z",
-		Auth: testCodexAuth("owner@example.com", "workspace-owner"),
+// The name that sr list prints is one that the commands take, for one email's two workspaces too: until 2026-12-29 sr remove alone did.
+func TestTheNameThatListPrintsIsTaken(t *testing.T) {
+	sandboxHostConfig(t)
+	store := accounts.DefaultCodexStore()
+	for _, workspace := range []string{"11111111-one", "22222222-two"} {
+		saveCodexRecord(t, store, "codex-owner-"+workspace, "", testCodexAuthOnPlan("owner@example.com", workspace, "pro"))
 	}
-	if err := store.SaveStored(account); err != nil {
-		t.Fatal(err)
+	sr := func(args ...string) string {
+		out, err := runCodexSwitch(store, "sr", "", accounts.CodexAuthFile{}, args...)
+		if err != nil {
+			t.Errorf("sr %q: %v", args, err)
+		}
+		return out
 	}
-	listed := localAccountDisplayName(account, false)
-	found, ok, err := store.FindStored(listed)
-	if err != nil || !ok || found.Email != "codex-owner-stable-key" {
-		t.Fatalf("FindStored(%q) = %q, %v, %v; want the stable-key account", listed, found.Email, ok, err)
+	for _, name := range []string{"owner@example.com (workspace 11111111)", "owner@example.com (workspace 22222222)"} {
+		if listed := sr("list"); !strings.Contains(listed, "  "+name+"  ") {
+			t.Fatalf("sr list says %q", listed)
+		}
+		sr("trace", name)
+		sr("switch", name)
+		if listed := sr("list"); !strings.Contains(listed, "  "+name+" *") {
+			t.Errorf("after sr switch %q sr list says %q", name, listed)
+		}
 	}
 }
 

@@ -601,34 +601,18 @@ func (s CodexStore) FindStored(identifier string) (StoredCodexAccount, bool, err
 	if err != nil {
 		return StoredCodexAccount{}, false, err
 	}
-	// sr list shows DisplayName ("email [plan]" or a label), so the exact
-	// text it prints must select the account it names.
-	var named []StoredCodexAccount
-	for _, account := range all {
-		if strings.EqualFold(strings.TrimSpace(account.DisplayName()), needle) {
-			named = append(named, account)
-		}
+	// A name in full comes first, as sr list prints it. One that several accounts have is ambiguous, not missing.
+	named, others := CodexRecordsNamed(all, needle)
+	if len(named) == 0 {
+		named = others
 	}
 	lower := strings.ToLower(needle)
 	var matches []StoredCodexAccount
-	sharedLogin := 0
-	for _, account := range all {
-		if strings.Contains(strings.ToLower(account.Email), lower) || strings.Contains(strings.ToLower(account.LoginEmail()), lower) {
+	for index, account := range all {
+		if slices.Contains(named, index) ||
+			len(named) == 0 && (strings.Contains(strings.ToLower(account.Email), lower) || strings.Contains(strings.ToLower(account.LoginEmail()), lower)) {
 			matches = append(matches, account)
 		}
-		if strings.EqualFold(strings.TrimSpace(account.LoginEmail()), needle) {
-			sharedLogin++
-		}
-	}
-	// A bare email shared by several workspaces stays ambiguous even when one
-	// of them displays as just that email.
-	if len(named) == 1 && sharedLogin <= 1 {
-		return named[0], true, nil
-	}
-	// Several accounts can print the same text in sr list; that is ambiguous,
-	// not missing.
-	if len(named) > 1 {
-		matches = named
 	}
 	if len(matches) == 0 {
 		return StoredCodexAccount{}, false, nil
