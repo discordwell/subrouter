@@ -62,10 +62,56 @@ func TestTheInstallerLeavesAPersonsOwnProgramAlone(t *testing.T) {
 					t.Errorf("%s holds %q (%v), want %q\n%s", filepath.Base(path), got, err, want, output)
 				}
 			}
-			if strings.Contains(string(output), "sr alone") != test.kept {
+			if strings.Contains(string(output), "sr is another program") != test.kept {
 				t.Errorf("the installer said:\n%s", output)
 			}
 		})
+	}
+}
+
+// 2026-12-29, found in the review: install.sh linked sr and cx over whatever had these names. It puts the program where this system's
+// daemon has its own, leaves another tool's name alone, and says what it put where and what comes next.
+func TestInstallScriptLeavesAnotherToolsNameAlone(t *testing.T) {
+	requireDeployScriptTools(t, "sh", "curl")
+	requireChecksumTool(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root's programs go elsewhere")
+	}
+	assets, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	asset, body := fmt.Sprintf("subrouter_9.9.9_%s_%s", runtime.GOOS, releaseArchForTest(runtime.GOARCH)), "#!/bin/sh\necho the program\n"
+	writeExecutableTestFile(t, filepath.Join(assets, asset), body)
+	writeExecutableTestFile(t, filepath.Join(assets, "SHA256SUMS"), fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(body)), asset))
+	service, err := personsService()
+	if err != nil {
+		t.Skip(err)
+	}
+	program := service.program()
+	sr, cx := filepath.Join(filepath.Dir(program), "sr"), filepath.Join(filepath.Dir(program), "cx")
+	const theirs = "#!/bin/sh\necho theirs\n"
+	putFile(t, sr, theirs)
+	if err := os.Symlink("/gone/subrouter", cx); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(mustLookPath(t, "sh"), filepath.Join("..", "..", "install.sh"))
+	command.Env = append(os.Environ(), "SUBROUTER_VERSION=9.9.9", "SUBROUTER_INSTALL_DIR=", "SUBROUTER_DOWNLOAD_BASE=file://"+assets)
+	said, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	if text, _ := os.ReadFile(program); string(text) != body {
+		t.Errorf("the program is not at %s, where the daemon has it\n%s", program, said)
+	}
+	if text, _ := os.ReadFile(sr); string(text) != theirs {
+		t.Errorf("the other tool's sr is now %q", text)
+	}
+	if target, _ := os.Readlink(cx); target != program {
+		t.Errorf("cx leads to %q", target)
+	}
+	for _, word := range []string{program, sr + " is another program", program + " setup"} {
+		if !strings.Contains(string(said), word) {
+			t.Errorf("it does not say %q:\n%s", word, said)
+		}
 	}
 }
 

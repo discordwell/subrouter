@@ -28,10 +28,11 @@ case "$*" in
 "auth status") echo '{"loggedIn":true,"email":"a1@example.com"}'; exit;;
 esac
 for word in "$@"; do [ "$last" = --settings ] && settings=$word; last=$word; done
-url=$(sed -n 's/.*"ANTHROPIC_BASE_URL": "\([^"]*\)".*/\1/p' "$settings")
+of() { sed -n 's/.*"'$1'": "\([^"]*\)".*/\1/p' "$settings"; }
+url=$(of ANTHROPIC_BASE_URL) token=$(of ANTHROPIC_AUTH_TOKEN)
 session=11111111-2222-4333-8444-555555555555
 while :; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' "$url/v1/messages?beta=true" -H "Authorization: Bearer subrouter" -H "X-Claude-Code-Session-Id: $session" -H 'Content-Type: application/json' \
+  code=$(curl -s -o /dev/null -w '%{http_code}' "$url/v1/messages?beta=true" -H "Authorization: Bearer $token" -H "X-Claude-Code-Session-Id: $session" -H 'Content-Type: application/json' \
     -d '{"model":"claude-haiku-4-5","max_tokens":9,"stream":true,"messages":[{"role":"user","content":"ready?"}]}')
   [ "$code" = 200 ] && break
   echo '{"type":"system","subtype":"api_retry","attempt":1,"error_status":'"$code"',"error":"server_error"}'; sleep 1

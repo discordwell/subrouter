@@ -216,6 +216,8 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	service, noService := thisService()
 	installed := noService == nil && service.installed()
 	switch {
+	case answers && s.o.noBackground:
+		return nil // whoever keeps it running
 	case ours && (!installed || service.describe() == serversService().describe() || isAsInstalled(service)):
 		return nil
 	case answers && !installed:
@@ -233,6 +235,9 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 			does := "run in the background from now on (" + service.describe() + ")"
 			if answers || installed {
 				does = "replace what runs in the background now, " + cmp.Or(report.Version, "an older build") + ", with " + buildversion.Version()
+				if answers && !isAsInstalled(service) { // else an update cuts nothing (runService)
+					does += ". Its service has to start anew: answers that are under way end first, and until then, some minutes at most, nobody is served"
+				}
 			}
 			s.add(does, func(ctx context.Context) error { return s.runService(ctx, service) })
 			return nil
