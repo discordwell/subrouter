@@ -123,7 +123,7 @@ make build
 This installs the binary to `~/bin/subrouter`, installs `~/bin/sr` and `~/bin/cx` as symlinks to the same Go binary, writes `~/Library/LaunchAgents/ai.manaflow.subrouter.plist`, starts the service, and runs:
 
 ```bash
-~/bin/subrouter supervise --control-socket ~/.subrouter/supervisor.sock --worker-bin ~/bin/subrouter -- --sr-switch-interval 10m
+~/bin/subrouter supervise --control-socket ~/.subrouter/supervisor.sock --worker-bin ~/bin/subrouter -- --cloud-config ~/.config/subrouter/cloud.json
 ```
 
 It listens on `127.0.0.1:31415` alone, unless `config.json` names another address. `sr update ./bin/subrouter` puts a newer build in its place and cuts no answer ([docs/upgrades.md](docs/upgrades.md#worker-upgrade)).
@@ -145,8 +145,6 @@ On a Linux server, `sr install-systemd` installs the binary and service. [`ops/d
 ```
 
 Transcript recording is off by default. Enable it explicitly with `sudo sr install-systemd --transcripts /var/lib/subrouter/transcripts`.
-
-If legacy `switchboard` or `gateway` services exist, `sr install-systemd` stops and disables them, merges their `/var/lib/...` state into `/var/lib/subrouter`, and preserves their extra service args.
 
 Useful endpoints:
 
