@@ -83,7 +83,7 @@ func TestAccountImportPublicationFailurePreservesCredentials(t *testing.T) {
 	keyBefore, keyAfter := key("apikey:openai-apikey:work", "sk-before"), key("apikey:openai-apikey:work", "sk-after")
 	for name, c := range map[string]struct {
 		asks   accountImportRequest
-		tenant string // the same as a tenant sends it, "" for what he can't
+		tenant string // the same as a tenant sends it, "" for what none can
 	}{
 		"a Codex login": {accountImportRequest{Provider: accounts.ProviderCodex, Codex: &codexAfter}, fmt.Sprintf(
 			`{"provider":"codex","accountId":%q,"targetAccountId":%q,"label":"work","tokens":{"accessToken":%q,"refreshToken":"after-refresh","idToken":%q,"accountID":%q}}`,
