@@ -1,30 +1,34 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
-	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 type bedrockRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f bedrockRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func staticBedrockCreds() aws.CredentialsProvider {
-	return aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-		return aws.Credentials{AccessKeyID: "AKIAEXAMPLE", SecretAccessKey: "secret", Source: "test"}, nil
-	})
-}
+func staticBedrockCreds() aws.CredentialsProvider { return namedBedrockCreds("AKIAEXAMPLE") }
 
 func namedBedrockCreds(accessKey string) aws.CredentialsProvider {
 	return aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
@@ -32,455 +36,214 @@ func namedBedrockCreds(accessKey string) aws.CredentialsProvider {
 	})
 }
 
-func TestBedrockHandlerSignsAndForwards(t *testing.T) {
-	var captured *http.Request
-	var capturedBody string
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		captured = req
-		b, _ := io.ReadAll(req.Body)
-		capturedBody = string(b)
-		return &http.Response{
-			StatusCode: 200,
-			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt}}
-	h := s.bedrockHandler()
-
-	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer client-token-should-be-dropped")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != 200 {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if rec.Body.String() != `{"ok":true}` {
-		t.Fatalf("body = %q, want forwarded upstream body", rec.Body.String())
-	}
-	if captured == nil {
-		t.Fatal("no upstream request captured")
-	}
-	if got := captured.URL.String(); got != "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-fable-5/invoke" {
-		t.Fatalf("upstream URL = %q", got)
-	}
-	if captured.Host != "bedrock-runtime.us-east-1.amazonaws.com" {
-		t.Fatalf("upstream Host = %q", captured.Host)
-	}
-	auth := captured.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
-		t.Fatalf("Authorization = %q, want SigV4 signature", auth)
-	}
-	if !strings.Contains(auth, "/us-east-1/bedrock/aws4_request") {
-		t.Fatalf("Authorization scope missing bedrock/us-east-1: %q", auth)
-	}
-	if captured.Header.Get("X-Amz-Date") == "" {
-		t.Fatal("missing X-Amz-Date on signed request")
-	}
-	if capturedBody != `{"anthropic_version":"bedrock-2023-05-31"}` {
-		t.Fatalf("forwarded body = %q", capturedBody)
-	}
+// buildFrame is a frame of AWS: two lengths, a checksum that nobody reads, the headers, the payload and a checksum again.
+func buildFrame(headers, payload []byte) []byte {
+	frame := binary.BigEndian.AppendUint32(nil, uint32(16+len(headers)+len(payload)))
+	frame = binary.BigEndian.AppendUint32(frame, uint32(len(headers)))
+	return append(append(append(append(frame, 0, 0, 0, 0), headers...), payload...), 0, 0, 0, 0)
 }
 
-// bedrockFable is what Bedrock calls the Fable in use.
-var bedrockFable, _ = models.Bedrock(models.Fable)
-
-func TestBedrockHandlerRoutesClaudeCodeAutoClassifierToFable(t *testing.T) {
-	var capturedPaths []string
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		capturedPaths = append(capturedPaths, req.URL.Path)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt}}
-
-	req := requestFromHere(
-		http.MethodPost,
-		"/bedrock/model/us.anthropic.claude-opus-5%5B1m%5D/invoke",
-		strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`),
-	)
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if len(capturedPaths) != 1 {
-		t.Fatal("no upstream request captured")
-	}
-	if got := capturedPaths[0]; got != "/model/"+bedrockFable+"/invoke" {
-		t.Fatalf("upstream path = %q, want Fable classifier path", got)
-	}
-
-	req = requestFromHere(
-		http.MethodPost,
-		"/bedrock/model/us.anthropic.claude-opus-5/invoke",
-		strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`),
-	)
-	rec = httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("valid Opus status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if len(capturedPaths) != 2 {
-		t.Fatalf("captured %d upstream requests, want 2", len(capturedPaths))
-	}
-	if got := capturedPaths[1]; got != "/model/us.anthropic.claude-opus-5/invoke" {
-		t.Fatalf("valid Opus upstream path = %q, want unchanged", got)
-	}
+// buildEventStreamFrame is an event of Anthropic's as Bedrock streams it.
+func buildEventStreamFrame(t *testing.T, eventJSON string) []byte {
+	t.Helper()
+	return buildFrame(nil, []byte(`{"bytes":"`+base64.StdEncoding.EncodeToString([]byte(eventJSON))+`"}`))
 }
 
-func TestBedrockHandlerRoutesResolvedClaudeCodeAutoClassifierToFable(t *testing.T) {
-	var capturedPath string
-	var capturedBody []byte
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		capturedPath = req.URL.Path
-		capturedBody, _ = io.ReadAll(req.Body)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt}}
-
-	req := requestFromHere(
-		http.MethodPost,
-		"/bedrock/model/us.anthropic.claude-opus-5/invoke",
-		strings.NewReader(`{
-			"anthropic_version":"bedrock-2023-05-31",
-			"max_tokens":64,
-			"system":[{"type":"text","text":"You are a security monitor for autonomous AI coding agents."}],
-			"messages":[{"role":"user","content":"Classify this Bash command."}],
-			"thinking":{"type":"disabled"}
-		}`),
-	)
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+// buildBedrockExceptionFrame is an error of AWS in the middle of a stream.
+func buildBedrockExceptionFrame(t *testing.T, exceptionType, body string) []byte {
+	t.Helper()
+	var headers []byte
+	for _, h := range [][2]string{{":message-type", "exception"}, {":exception-type", exceptionType}, {":event-type", exceptionType}} {
+		headers = append(append(append(headers, byte(len(h[0]))), h[0]...), 7)
+		headers = append(binary.BigEndian.AppendUint16(headers, uint16(len(h[1]))), h[1]...)
 	}
-	if capturedPath != "/model/"+bedrockFable+"/invoke" {
-		t.Fatalf("upstream path = %q, want Fable classifier path", capturedPath)
-	}
-	var capturedPayload map[string]json.RawMessage
-	if err := json.Unmarshal(capturedBody, &capturedPayload); err != nil {
-		t.Fatalf("decode captured body: %v", err)
-	}
-	if _, ok := capturedPayload["thinking"]; ok {
-		t.Fatalf("captured body still contains Fable-incompatible thinking: %s", capturedBody)
-	}
+	return buildFrame(headers, []byte(body))
 }
 
-// The selector-labelled path carries the same Opus thinking shape, and a
-// streaming classifier request must reach Fable the same way.
-func TestBedrockClassifierRewriteCoversSelectorAndStreamingPaths(t *testing.T) {
-	classifier := []byte(`{"system":"You are a security monitor for autonomous AI coding agents.","thinking":{"type":"disabled"}}`)
-	for _, tc := range []struct {
-		path string
-		want string
+// Claude Code asks the daemon as it would ask Bedrock, and the daemon signs that with an AWS login of its own: for the region
+// that it goes to, and without the token that the client came with. Turns begin with each login of each region in turn. One that
+// is throttled, or that a region cannot serve, goes on to the next, and one that is wrong in itself does not. With a gateway
+// token nobody spends on this without it.
+func TestTheBedrockGatewaySignsAndGoesRoundRobin(t *testing.T) {
+	const turn = `{"anthropic_version":"bedrock-2023-05-31"}`
+	var asked []string
+	var answers []int // one after the other, and then all is well
+	signed := regexp.MustCompile(`^AWS4-HMAC-SHA256 Credential=(\w+)/\d+/([\w-]+)/bedrock/aws4_request, `)
+	gateway := &BedrockConfig{Regions: []string{"us-east-1", "us-west-2"},
+		Sources: []BedrockCredentialSource{{Name: "a", Credentials: namedBedrockCreds("ONE")}, {Name: "b", Credentials: namedBedrockCreds("TWO")}},
+		Transport: bedrockRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			by := signed.FindStringSubmatch(r.Header.Get("Authorization"))
+			if by == nil || r.URL.String() != "https://bedrock-runtime."+by[2]+".amazonaws.com/model/m/invoke" || r.Host != r.URL.Host || r.Header.Get("X-Amz-Date") == "" {
+				t.Fatalf("%s at %s is signed %v", r.URL, r.Host, r.Header)
+			}
+			if told := internalHeaders(r.Header); len(told) > 0 {
+				t.Errorf("Bedrock is told %v", told)
+			}
+			if sent, _ := io.ReadAll(r.Body); string(sent) != turn {
+				t.Errorf("Bedrock is sent %s", sent)
+			}
+			asked = append(asked, by[2]+"/"+by[1])
+			if len(answers) == 0 {
+				return paidAnswer(200, "application/json", []byte(`{"ok":true}`)), nil
+			}
+			status := answers[0]
+			answers = answers[1:]
+			return paidAnswer(status, "application/json", []byte(`{"message":"no"}`)), nil
+		})}
+	ask := func(token string) int {
+		asked = nil
+		r, client := requestFromHere(http.MethodPost, "/bedrock/model/m/invoke", strings.NewReader(turn)), httptest.NewRecorder()
+		r.Header.Set("Authorization", "Bearer "+token)
+		saysInternal(r.Header, "m")
+		Server{Bedrock: gateway}.Handler().ServeHTTP(client, r)
+		return client.Code
+	}
+	for n, row := range []struct {
+		answers []int
+		status  int
+		asked   string
 	}{
-		{"/model/us.anthropic.claude-opus-5[1m]/invoke", "/model/" + bedrockFable + "/invoke"},
-		{"/model/us.anthropic.claude-opus-5/invoke-with-response-stream", "/model/" + bedrockFable + "/invoke-with-response-stream"},
+		{nil, 200, "us-east-1/ONE"},
+		{nil, 200, "us-east-1/TWO"},
+		{nil, 200, "us-west-2/ONE"},
+		{nil, 200, "us-west-2/TWO"},
+		{[]int{429, 503}, 200, "us-east-1/ONE us-east-1/TWO us-west-2/ONE"},
+		{[]int{429, 429, 429, 429}, 429, "us-east-1/TWO us-west-2/ONE us-west-2/TWO us-east-1/ONE"},
+		{[]int{400}, 400, "us-west-2/ONE"},
 	} {
-		path, body := rewriteClaudeCodeAutoClassifierRequest(tc.path, classifier)
-		if path != tc.want {
-			t.Fatalf("%s rewrote to %s, want %s", tc.path, path, tc.want)
-		}
-		if bytes.Contains(body, []byte("thinking")) {
-			t.Fatalf("%s kept the disabled thinking field: %s", tc.path, body)
+		answers = row.answers
+		if status := ask("of the client"); status != row.status || strings.Join(asked, " ") != row.asked {
+			t.Errorf("turn %d: %d from %q, want %d from %q", n, status, asked, row.status, row.asked)
 		}
 	}
-
-	quoted := []byte(`{"system":"You are a helpful assistant.","messages":[{"role":"user","content":"You are a security monitor for autonomous AI coding agents."}]}`)
-	if path, body := rewriteClaudeCodeAutoClassifierRequest("/model/us.anthropic.claude-opus-5/invoke", quoted); path != "/model/us.anthropic.claude-opus-5/invoke" || !bytes.Equal(body, quoted) {
-		t.Fatalf("a user message quoting the marker was rerouted: %s %s", path, body)
+	gateway.GatewayToken = "of the gateway"
+	if status := ask("of the client"); status != http.StatusUnauthorized || len(asked) > 0 {
+		t.Errorf("without the gateway's token: %d, and Bedrock was asked by %q", status, asked)
 	}
-
-	opus := []byte(`{"system":"You are a helpful assistant.","thinking":{"type":"disabled"}}`)
-	path, body := rewriteClaudeCodeAutoClassifierRequest("/model/us.anthropic.claude-opus-5/invoke-with-response-stream", opus)
-	if path != "/model/us.anthropic.claude-opus-5/invoke-with-response-stream" || !bytes.Equal(body, opus) {
-		t.Fatalf("ordinary Opus request changed: %s %s", path, body)
+	if status := ask("of the gateway"); status != http.StatusOK {
+		t.Errorf("with it: %d", status)
 	}
 }
 
-func TestBedrockHandlerRequiresGatewayToken(t *testing.T) {
-	forwarded := false
-	rt := bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		forwarded = true
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
-	})
-	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt, GatewayToken: "secret-token"}}
-	h := s.bedrockHandler()
-
-	// Missing token -> 401, never forwarded.
-	req := requestFromHere(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}"))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("missing token status = %d, want 401", rec.Code)
-	}
-	if forwarded {
-		t.Fatal("request forwarded despite missing gateway token")
-	}
-
-	// Correct bearer token -> forwarded.
-	req = requestFromHere(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}"))
-	req.Header.Set("Authorization", "Bearer secret-token")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 || !forwarded {
-		t.Fatalf("valid token status = %d forwarded = %v, want 200 + forwarded", rec.Code, forwarded)
-	}
-}
-
-func TestBedrockHandlerRetriesNextSourceOnThrottle(t *testing.T) {
-	var accessKeys []string
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		auth := req.Header.Get("Authorization")
-		switch {
-		case strings.Contains(auth, "Credential=AKIAONE/"):
-			accessKeys = append(accessKeys, "AKIAONE")
-			return &http.Response{
-				StatusCode: http.StatusTooManyRequests,
-				Body:       io.NopCloser(strings.NewReader(`{"error":"throttled"}`)),
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-			}, nil
-		case strings.Contains(auth, "Credential=AKIATWO/"):
-			accessKeys = append(accessKeys, "AKIATWO")
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-			}, nil
-		default:
-			t.Fatalf("unexpected Authorization header: %q", auth)
-			return nil, nil
+// Claude Code has each command of the auto mode judged by a model that it calls an Opus, with a [1m] that is no name at
+// Bedrock, or without it. AWS accounts refuse Opus there, so the judge is Fable, which takes no "disabled" thinking. A turn
+// that only quotes the judge's words stays with its Opus.
+func TestTheJudgeOfTheAutoModeIsFableAtBedrock(t *testing.T) {
+	const judge, opus = `"system":[{"type":"text","text":"You are a security monitor for autonomous AI coding agents."}]`, "us.anthropic.claude-opus-5"
+	fable, _ := models.Bedrock(models.Fable)
+	for _, row := range []struct {
+		model, way, body string
+		judged           bool
+	}{
+		{opus + "%5B1m%5D", "/invoke", `{"max_tokens":64}`, true},
+		{opus + "%5B1m%5D", "/invoke", `{` + judge + `,"thinking":{"type":"disabled"}}`, true},
+		{opus, "/invoke", `{` + judge + `,"thinking":{"type":"disabled"}}`, true},
+		{opus, "/invoke-with-response-stream", `{` + judge + `}`, true},
+		{opus, "/invoke", `{"system":"You help.","thinking":{"type":"disabled"},"messages":[{` + judge + `}]}`, false},
+	} {
+		var asked, sent string
+		s := fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			asked, sent = r.URL.Path, string(body)
+			return paidAnswer(200, "application/json", []byte(`{}`)), nil
+		})
+		s.Handler().ServeHTTP(httptest.NewRecorder(), requestFromHere(http.MethodPost, "/bedrock/model/"+row.model+row.way, strings.NewReader(row.body)))
+		wantModel, wantSent := fable, strings.Replace(row.body, `,"thinking":{"type":"disabled"}`, "", 1)
+		if !row.judged {
+			wantModel, wantSent = opus, row.body
 		}
-	})
-	s := Server{Bedrock: &BedrockConfig{
-		Regions: []string{"us-east-1"},
-		Sources: []BedrockCredentialSource{
-			{Name: "aw0", Credentials: namedBedrockCreds("AKIAONE")},
-			{Name: "aw1", Credentials: namedBedrockCreds("AKIATWO")},
-		},
-		Transport: rt,
-	}}
-
-	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if rec.Body.String() != `{"ok":true}` {
-		t.Fatalf("body = %q, want successful second source response", rec.Body.String())
-	}
-	if got := strings.Join(accessKeys, ","); got != "AKIAONE,AKIATWO" {
-		t.Fatalf("access key order = %s, want AKIAONE,AKIATWO", got)
-	}
-}
-
-func TestBedrockHandlerRetriesNextRegionOnThrottle(t *testing.T) {
-	var attempts []*http.Request
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		attempts = append(attempts, req)
-		switch req.Host {
-		case "bedrock-runtime.us-east-1.amazonaws.com":
-			return &http.Response{
-				StatusCode: http.StatusTooManyRequests,
-				Body:       io.NopCloser(strings.NewReader(`{"error":"throttled"}`)),
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-			}, nil
-		case "bedrock-runtime.us-west-2.amazonaws.com":
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-			}, nil
-		default:
-			t.Fatalf("unexpected host: %s", req.Host)
-			return nil, nil
-		}
-	})
-	s := Server{Bedrock: &BedrockConfig{
-		Regions:   []string{"us-east-1", "us-west-2"},
-		Sources:   []BedrockCredentialSource{{Name: "aw0", Credentials: staticBedrockCreds()}},
-		Transport: rt,
-	}}
-
-	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if len(attempts) != 2 {
-		t.Fatalf("attempts = %d, want 2", len(attempts))
-	}
-	second := attempts[1]
-	if second.Host != "bedrock-runtime.us-west-2.amazonaws.com" {
-		t.Fatalf("second Host = %q, want us-west-2 Bedrock runtime", second.Host)
-	}
-	if got := second.URL.String(); got != "https://bedrock-runtime.us-west-2.amazonaws.com/model/us.anthropic.claude-fable-5/invoke" {
-		t.Fatalf("second URL = %q", got)
-	}
-	if auth := second.Header.Get("Authorization"); !strings.Contains(auth, "/us-west-2/bedrock/aws4_request") {
-		t.Fatalf("Authorization scope missing bedrock/us-west-2: %q", auth)
-	}
-}
-
-func TestBedrockHandlerRoundRobinStartsAcrossRegionSourcePairs(t *testing.T) {
-	var starts []string
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		auth := req.Header.Get("Authorization")
-		accessKey := ""
-		switch {
-		case strings.Contains(auth, "Credential=AKIAONE/"):
-			accessKey = "AKIAONE"
-		case strings.Contains(auth, "Credential=AKIATWO/"):
-			accessKey = "AKIATWO"
-		default:
-			t.Fatalf("unexpected Authorization header: %q", auth)
-		}
-		starts = append(starts, req.Host+"/"+accessKey)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	s := Server{Bedrock: &BedrockConfig{
-		Regions: []string{"us-east-1", "us-west-2"},
-		Sources: []BedrockCredentialSource{
-			{Name: "aw0", Credentials: namedBedrockCreds("AKIAONE")},
-			{Name: "aw1", Credentials: namedBedrockCreds("AKIATWO")},
-		},
-		Transport: rt,
-	}}
-
-	for i := 0; i < 4; i++ {
-		req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
-		rec := httptest.NewRecorder()
-		s.bedrockHandler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("request %d status = %d, want 200 (body %q)", i, rec.Code, rec.Body.String())
+		if asked != "/model/"+wantModel+row.way || sent != wantSent {
+			t.Errorf("%s%s %s: Bedrock is asked %s %s, want %s %s", row.model, row.way, row.body, asked, sent, wantModel, wantSent)
 		}
 	}
-
-	want := strings.Join([]string{
-		"bedrock-runtime.us-east-1.amazonaws.com/AKIAONE",
-		"bedrock-runtime.us-east-1.amazonaws.com/AKIATWO",
-		"bedrock-runtime.us-west-2.amazonaws.com/AKIAONE",
-		"bedrock-runtime.us-west-2.amazonaws.com/AKIATWO",
-	}, ",")
-	if got := strings.Join(starts, ","); got != want {
-		t.Fatalf("start order = %s, want %s", got, want)
-	}
 }
 
-func TestBedrockConfigConfiguredRequiresRegionsAndSources(t *testing.T) {
-	if !(&BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds()}).configured() {
-		t.Fatal("expected config with region and credentials to be configured")
-	}
-	if (&BedrockConfig{Credentials: staticBedrockCreds()}).configured() {
-		t.Fatal("config without regions should not be configured")
-	}
-	if (&BedrockConfig{Regions: []string{"us-east-1"}}).configured() {
-		t.Fatal("config without sources should not be configured")
-	}
-}
-
-func TestBedrockHandlerLogsClientAttributionOnThrottle(t *testing.T) {
-	var logBuf bytes.Buffer
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Body:       io.NopCloser(strings.NewReader(`{"error":"throttled"}`)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-		}, nil
-	})
-	s := Server{
-		Logger: slog.New(slog.NewTextHandler(&logBuf, nil)),
-		Bedrock: &BedrockConfig{
-			Regions:   []string{"us-east-1"},
-			Sources:   []BedrockCredentialSource{{Name: "aw0", Credentials: namedBedrockCreds("AKIAONE")}},
-			Transport: rt,
-		},
-	}
-
-	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
-	req.Header.Set("User-Agent", "sr claude-aws")
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429 (body %q)", rec.Code, rec.Body.String())
-	}
-	logs := logBuf.String()
-	if !strings.Contains(logs, "bedrock throttled") || !strings.Contains(logs, "remote_addr=") || !strings.Contains(logs, "user_agent=\"sr claude-aws\"") {
-		t.Fatalf("expected throttle log with remote_addr and user_agent; logs=\n%s", logs)
-	}
-}
-
-func TestBedrockHandlerDisabledWithoutConfig(t *testing.T) {
-	s := Server{}
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, requestFromHere(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}")))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503 when bedrock not configured", rec.Code)
-	}
-}
-
-func TestBedrockHandlerRetriesNextSourceOn5xx(t *testing.T) {
-	var accessKeys []string
-	rt := bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		auth := req.Header.Get("Authorization")
-		switch {
-		case strings.Contains(auth, "Credential=AKIAONE/"):
-			accessKeys = append(accessKeys, "AKIAONE")
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Body:       io.NopCloser(strings.NewReader(`{"message":"Bedrock is unable to process your request."}`)),
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-			}, nil
-		case strings.Contains(auth, "Credential=AKIATWO/"):
-			accessKeys = append(accessKeys, "AKIATWO")
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-			}, nil
-		default:
-			t.Fatalf("unexpected Authorization header: %q", auth)
-			return nil, nil
+// Claude keys and Bedrock counted Opus 5.6 a quarter too high and Haiku 5.5 at ten times its price, and Azure and OpenAI's admin
+// keys counted each gpt-6 as nothing: four lists of prices, and a new model reached one of them (found 2026-12-28).
+func TestEverySpendIsCountedAtTheTablesPrices(t *testing.T) {
+	const m = 1_000_000 // as many new, read, written and answered
+	day := time.Now().UTC().Format(time.DateOnly)
+	check := func(model string, want float64, counted map[string]float64) {
+		for where, got := range counted {
+			if math.Abs(got-want) > 1e-9 {
+				t.Errorf("%s counts $%v for %s, want $%v", where, got, model, want)
+			}
 		}
-	})
-	s := Server{Bedrock: &BedrockConfig{
-		Regions: []string{"us-east-1"},
-		Sources: []BedrockCredentialSource{
-			{Name: "aw0", Credentials: namedBedrockCreds("AKIAONE")},
-			{Name: "aw1", Credentials: namedBedrockCreds("AKIATWO")},
-		},
-		Transport: rt,
-	}}
-
-	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
-	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
-	if got := strings.Join(accessKeys, ","); got != "AKIAONE,AKIATWO" {
-		t.Fatalf("access key order = %s, want AKIAONE,AKIATWO", got)
+	for _, family := range []string{models.Fable, models.Opus, models.Sonnet, models.Haiku} {
+		for _, model := range models.Versions(family) {
+			p, _, _ := models.PriceOn(model.ID, day)
+			bedrock, _ := models.Bedrock(model.ID)
+			check(model.ID, p.New+p.Read+p.ShortWrite+p.Output, map[string]float64{
+				"a Claude key": claudeAPIListCostUSD(model.ID, tokencount.Usage{InputTokens: 3 * m, CachedInputTokens: m, CacheWriteInputTokens: m, OutputTokens: m}),
+				"Bedrock":      bedrockUsage{InputTokens: m, CacheReadTokens: m, CacheWriteTokens: m, OutputTokens: m}.costUSD(bedrock),
+			})
+		}
+	}
+	for _, model := range append(models.Versions("gpt-astra"), models.Versions("gpt-sol")...) {
+		p, _, _ := models.PriceOn(model.ID, day)
+		check(model.ID, p.New+p.Read+p.Output, map[string]float64{
+			"Azure":        azureCodexUsage{InputTokens: 2 * m, CachedTokens: m, OutputTokens: m}.costUSD(model.ID),
+			"an admin key": accounts.EstimateCostUSD(model.ID, m, m, m),
+		})
+	}
+}
+
+// A provider that is paid by use breaks off in the middle of an answer. Half an
+// answer looked like a whole one to the client, which went on with it (known since
+// 2026-09-28). Now it sees a failure, and sends the turn again. The half was paid for,
+// so the cost log has it.
+func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
+	const model = "us.anthropic.claude-fable-5-2"
+	half := string(buildEventStreamFrame(t, `{"type":"message_start","message":{"usage":{"input_tokens":1000000}}}`))
+	costs := filepath.Join(t.TempDir(), "bedrock-cost.jsonl")
+	breaksOff := func(contentType string) http.RoundTripper {
+		return bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}},
+				Body: io.NopCloser(io.MultiReader(strings.NewReader(half), iotest.ErrReader(io.ErrUnexpectedEOF)))}, nil
+		})
+	}
+	bedrock := func(contentType string) *BedrockConfig {
+		return &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: breaksOff(contentType), CostLogPath: costs}
+	}
+	azure := azureCodexFallbackServer(t, mustURL(t, "https://azure.example.com/openai/v1"), mustURL(t, "https://chatgpt.example.com"), 0)
+	azure.Transport = breaksOff("text/event-stream")
+	for _, row := range []struct {
+		route, path, body string
+		server            Server
+		status            int
+	}{
+		{"Azure", "/responses", `{"model":"gpt-5.6-codex","session_id":"x","input":[]}`, azure, http.StatusOK},
+		{"Bedrock, a stream", "/bedrock/model/" + model + "/invoke-with-response-stream", `{}`, Server{Bedrock: bedrock("application/vnd.amazon.eventstream")}, http.StatusOK},
+		{"Bedrock, in one piece", "/bedrock/model/m/invoke", `{}`, Server{Bedrock: bedrock("application/json")}, http.StatusOK},
+		{"the Fable key", "/v1/messages", `{"model":"claude-fable-5-2","stream":true,"messages":[]}`,
+			Server{ClaudeFableAPIKey: "key", Transport: breaksOff("text/event-stream")}, http.StatusOK},
+		{"Fable on Bedrock, in one piece", "/v1/messages", `{"model":"claude-fable-5-2","messages":[]}`,
+			Server{Bedrock: bedrock("application/json")}, http.StatusServiceUnavailable}, // nothing has reached the client yet
+	} {
+		t.Run(row.route, func(t *testing.T) {
+			if row.path == "/v1/messages" {
+				row.server.Accounts = []accounts.Account{{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}
+				row.server.MaxBodyBytes, row.server.Sessions = 1<<20, newSessionStore(t)
+			}
+			daemon := httptest.NewServer(row.server.Handler())
+			defer daemon.Close()
+			response, err := http.Post(daemon.URL+row.path, "application/json", strings.NewReader(row.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			got, err := io.ReadAll(response.Body)
+			if response.StatusCode != row.status || row.status == http.StatusOK && (err == nil || string(got) != half) {
+				t.Errorf("%d %q, %v: want %d, and after half an answer a broken connection", response.StatusCode, got, err, row.status)
+			}
+			if row.route == "Bedrock, a stream" {
+				var record bedrockCostRecord
+				line, _ := os.ReadFile(costs)
+				if _ = json.Unmarshal(line, &record); record.CostUSD == 0 || record.CostUSD != (bedrockUsage{InputTokens: 1_000_000}).costUSD(model) {
+					t.Errorf("the cost log says %q", line)
+				}
+			}
+		})
 	}
 }
