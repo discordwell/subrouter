@@ -659,9 +659,6 @@ func parseInstallSystemd(args []string) (*systemd, *installation, error) {
 func parseInstallOf(service string, args []string) (*systemd, *installation, error) {
 	s := serversService(service)
 	u := s.server
-	if err := refuseOptions("install-systemd", args); err != nil {
-		return nil, nil, err
-	}
 	flags := flag.NewFlagSet("install-systemd", flag.ContinueOnError)
 	flags.StringVar(&s.name, "service", s.name, "name of the service. A second one on this machine needs another, and an --addr of its own; its folder is /var/lib/<name>")
 	flags.StringVar(&s.home, "home", s.home, "folder of the service")

@@ -195,8 +195,8 @@ var onAMac = map[string]string{
 }
 
 func installPersons(s service, args []string) error {
-	if err := refuseOptions("install-daemon", args); err != nil {
-		return err
+	if _, given := flagsIn(args)["addr"]; given {
+		return refusedCommand("`subrouter install-daemon --addr` is gone. Now: sr config set listen <address>")
 	}
 	flags := flag.NewFlagSet("install-daemon", flag.ContinueOnError)
 	program := flags.String("install-path", s.program(), "where the program goes")
@@ -577,26 +577,4 @@ func lookUntil(patience time.Duration, done func() bool) bool {
 		}
 	}
 	return true
-}
-
-// refusedOptions are those of upstream's installers that did what a command of its own does now.
-var refusedOptions = map[string]map[string]string{
-	"install-systemd": {
-		"admin-token":                "subrouter token mint <name> --role admin",
-		"admin-token-stdin":          "subrouter token mint <name> --role admin",
-		"account-import-token":       "subrouter token mint <name> --role import",
-		"account-import-token-stdin": "subrouter token mint <name> --role import",
-	},
-	"install-daemon": {"addr": "sr config set listen <address>"},
-}
-
-// refuseOptions says it by the names alone: the value of one can be a token.
-func refuseOptions(command string, args []string) error {
-	for _, arg := range args {
-		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		if now := refusedOptions[command][name]; now != "" && strings.HasPrefix(arg, "-") {
-			return refusedCommand("`subrouter " + command + " --" + name + "` is gone. Now: " + now)
-		}
-	}
-	return nil
 }
