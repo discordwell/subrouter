@@ -167,3 +167,22 @@ func TestABrokenRecordOfMachinesRefusesNobody(t *testing.T) {
 		}
 	}
 }
+
+// Telemetry and the like is no turn: it gives its chat no account, and takes no machine's place at one.
+func TestARequestBesideTheChatsTakesNoPlace(t *testing.T) {
+	for path, places := range map[string]int{codexAnalyticsPath: 0, "/v1/responses": 1} {
+		const chat = "019a4d2e-0000-7000-8000-000000000009"
+		server, store, provider, _ := coldCodexSideFixture(t, nil)
+		server.MachinePolicy = NewMachinePolicy(t.TempDir(), MachinePolicyObserve, true)
+		r := requestFromHere(http.MethodPost, path, strings.NewReader(`{}`))
+		r.Header = http.Header{"Content-Type": {"application/json"}, "X-Subrouter-Agent": {"codex"}, "X-Codex-Window-Id": {chat + ":0"}}
+		server.Handler().ServeHTTP(httptest.NewRecorder(), r)
+		taken := 0
+		for _, id := range []string{"hot", "cool"} {
+			taken += len(server.MachinePolicy.Bindings(account.ProviderCodex, id))
+		}
+		if _, placed := store.Get("codex", chat); taken != places || placed != (places > 0) || len(provider.served()) != 1 {
+			t.Errorf("%s, served by %v, takes %d places, want %d, and gives its chat an account: %v", path, provider.served(), taken, places, placed)
+		}
+	}
+}
