@@ -151,7 +151,7 @@ type Store struct {
 	timer  *time.Timer
 	// torn is set when the file does not parse, until a save replaces it.
 	torn bool
-	// failing: the last save failed, and the log says so.
+	// failing: a save failed, the log says so, and none has written the file since.
 	failing atomic.Bool
 	// lines is the file as last written, under saving; its of is under mu too.
 	lines savedLines

@@ -121,10 +121,11 @@ func (s *Store) saveWithinLocked(within time.Duration) {
 	s.timer.Reset(within)
 }
 
-// said is what a save came to. The log has a failure once, until a save works
-// again: one turn changes its chat's record several times, and none fails over it.
+// said is what a save came to. The log has a failure once, until the file is
+// written again: one turn changes its chat's record several times, and none fails
+// over it.
 func (s *Store) said(err error) error {
-	if failing := err != nil; s.failing.Swap(failing) != failing && failing {
+	if err != nil && !s.failing.Swap(true) {
 		slog.Warn("sessions not saved; this process goes on and tries again", "path", s.path, "error", err)
 	}
 	return err
@@ -282,6 +283,7 @@ func (s *Store) writeLocked() error {
 	s.onDisk, s.known, s.lines.of = file, file != nil, file
 	if err == nil {
 		s.torn = false
+		s.failing.Store(false)
 		return nil
 	}
 	if !s.behind {
