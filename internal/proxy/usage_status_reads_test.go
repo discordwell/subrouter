@@ -47,7 +47,7 @@ func TestFrequentUsageStatusReadsDoNotMultiplyUpstreamUsageFetches(t *testing.T)
 				if err := ref.store.SaveStored(proxyStoredOAuthAccount("codex@example.com", "live", time.Now().Add(240*time.Hour))); err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := ref.store.AddAPIKeyForProvider("key", "secret", accounts.ProviderOpenRouter); err != nil {
+				if _, _, err := ref.store.AddProviderAPIKey(accounts.ProviderOpenRouter, "key", "secret"); err != nil {
 					t.Fatal(err)
 				}
 				ref.providerUpstreams = providers.Set{"openrouter": mustParseURL(t, "https://openrouter.test/api/v1")}

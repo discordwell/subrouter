@@ -285,7 +285,7 @@ func TestLoadAccountRefAccountsKeepsPartialResultsFromOneSource(t *testing.T) {
 
 func TestKimiManagedAndAPIKeyAccountsUseDisjointIDs(t *testing.T) {
 	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	apiKey, _, err := codexStore.AddAPIKeyForProvider("work", "test-kimi-key", accounts.ProviderKimi)
+	apiKey, _, err := codexStore.AddProviderAPIKey(accounts.ProviderKimi, "work", "test-kimi-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,10 +728,10 @@ func TestUsageStatusesIncludesOAuthUsageSources(t *testing.T) {
 func TestUsageStatusesSharesOneConcurrencyBudgetAcrossKeyedAndOAuthSources(t *testing.T) {
 	store := accounts.CodexStore{Dir: t.TempDir()}
 	for i := 0; i < 3; i++ {
-		if _, _, err := store.AddAPIKeyForProvider(
+		if _, _, err := store.AddProviderAPIKey(
+			accounts.ProviderOpenRouter,
 			"key-"+string(rune('a'+i)),
 			"secret-"+string(rune('a'+i)),
-			accounts.ProviderOpenRouter,
 		); err != nil {
 			t.Fatal(err)
 		}
@@ -800,7 +800,7 @@ func TestUsageStatusesSharesOneConcurrencyBudgetAcrossKeyedAndOAuthSources(t *te
 
 func TestUsageStatusesKeepsKimiAPIKeyHealthWhenQuotaIsForbidden(t *testing.T) {
 	store := accounts.CodexStore{Dir: t.TempDir()}
-	stored, _, err := store.AddAPIKeyForProvider("work", "test-kimi-key", accounts.ProviderKimi)
+	stored, _, err := store.AddProviderAPIKey(accounts.ProviderKimi, "work", "test-kimi-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -850,7 +850,7 @@ func TestUsageStatusesKeepsKimiAPIKeyHealthWhenQuotaIsForbidden(t *testing.T) {
 
 func TestUsageStatusesIncludesOpenRouterKeyQuota(t *testing.T) {
 	store := accounts.CodexStore{Dir: t.TempDir()}
-	stored, _, err := store.AddAPIKeyForProvider("primary", "test-openrouter-key", accounts.ProviderOpenRouter)
+	stored, _, err := store.AddProviderAPIKey(accounts.ProviderOpenRouter, "primary", "test-openrouter-key")
 	if err != nil {
 		t.Fatal(err)
 	}

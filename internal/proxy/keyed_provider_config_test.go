@@ -339,7 +339,7 @@ func TestAProviderWithoutAnAddressIsAskedNothing(t *testing.T) {
 				store := accounts.CodexStore{Dir: filepath.Join(dir, "codex", "accounts")}
 				kimi := agentkimi.Store{Path: filepath.Join(dir, "none.json"), ManagedDir: filepath.Join(dir, "kimi")}
 				grok := agentgrok.Store{Path: filepath.Join(dir, "grok.json")}
-				key, _, err := store.AddAPIKeyForProvider("work", "a-key", p.Name)
+				key, _, err := store.AddProviderAPIKey(p.Name, "work", "a-key")
 				soon := time.Now().Add(5 * time.Second) // so the first act that uses the login renews it
 				switch {
 				case err != nil:
@@ -386,7 +386,7 @@ func TestAReadingSendsNoKeyToADeclaredProvider(t *testing.T) {
 	}
 	dir := t.TempDir()
 	store := accounts.CodexStore{Dir: filepath.Join(dir, "codex", "accounts")}
-	if _, _, err := store.AddAPIKeyForProvider("work", "a-key", "mine"); err != nil {
+	if _, _, err := store.AddProviderAPIKey("mine", "work", "a-key"); err != nil {
 		t.Fatal(err)
 	}
 	ref, err := OpenAccountRef(store, agentclaude.Store{Dir: filepath.Join(dir, "claude")}, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

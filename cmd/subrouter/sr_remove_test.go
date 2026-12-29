@@ -232,7 +232,7 @@ func TestRemoveTakesOnlyAWholeName(t *testing.T) {
 	plantLocalCodex(t, "codex-owner-3333", "owner@example.com")
 	plantLocalCodex(t, "codex-owner-aaaa", "shared@example.com")
 	plantLocalCodex(t, "codex-owner-bbbb", "shared@example.com")
-	if _, _, err := accounts.DefaultCodexStore().AddAPIKeyForProvider("work", "sk-test-work", accounts.ProviderCodex); err != nil {
+	if _, _, err := accounts.DefaultCodexStore().AddProviderAPIKey(accounts.ProviderCodex, "work", "sk-test-work"); err != nil {
 		t.Fatal(err)
 	}
 	all := []string{"alice@example.com", "apikey:work", "codex-owner-3333", "codex-owner-aaaa", "codex-owner-bbbb", "malia@example.com", "worker@example.com"}
