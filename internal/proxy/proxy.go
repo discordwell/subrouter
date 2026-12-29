@@ -1090,6 +1090,7 @@ func (s Server) proxyHandler() http.Handler {
 				requestProvider == accounts.ProviderCodex && azureCodexRequest(r.Method, r.URL.Path)
 			// Region rotation covers every Codex Responses request, with or
 			// without a fixed account.
+			codexTurn := requestProvider == accounts.ProviderCodex && azureCodexRequest(r.Method, r.URL.Path)
 			layers.codexRegional = !noRetry && s.CodexEgress.configured() && requestProvider == accounts.ProviderCodex &&
 				azureCodexRequest(r.Method, r.URL.Path) && s.CredentialBroker == nil
 			if codexEgressReady {
@@ -1101,6 +1102,10 @@ func (s Server) proxyHandler() http.Handler {
 				layers.azureCodex = &azureCodexFallbackTransport{way: paid}
 			}
 			transport = layers.build(transport, attempt)
+			if codexTurn {
+				attempt.tier = session.ExtractServiceTier(proxyRequest, s.MaxBodyBytes)
+				transport = capacityOutcomeTransport{transport, attempt}
+			}
 			// A targeted turn (PATCHES §31) has no usage failover -- it would
 			// substitute an account -- but keeps the same-account overload retry
 			// that the failover carries for every other Claude turn. It wraps the

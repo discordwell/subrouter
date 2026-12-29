@@ -29,6 +29,7 @@ type codexCapacityCounts struct {
 type codexCapacityRecord struct {
 	mu     sync.Mutex
 	counts codexCapacityCounts
+	events historyFile[CodexCapacityEvent]
 }
 
 func (c *codexCapacityRecord) count(what func(*codexCapacityCounts) *uint64) {

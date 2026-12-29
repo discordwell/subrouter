@@ -32,8 +32,9 @@ type upstreamAttempt struct {
 	// path is the client path before any account's auth-mode rewrite, so a
 	// retarget derives the replacement account's own upstream path.
 	path string
-	// poolModel is the quota pool retries are scored against.
-	poolModel string
+	// poolModel is the quota pool retries are scored against, and tier the
+	// service tier that a Codex turn asks for.
+	poolModel, tier string
 	// account is the account the stack was built for: the request's initial
 	// pick, with its credential version.
 	account accounts.Account
@@ -56,6 +57,10 @@ type upstreamAttempt struct {
 	reserved *admissionLease
 	// region is where the request's physical attempts went (codex_regions.go).
 	region codexRegionAttemptState
+	// shed is how many tries of a Codex turn failed for want of room, and
+	// shedLast whether the last one did (codex_capacity_history.go).
+	shed     int
+	shedLast bool
 }
 
 // reserve hands lease to the next physical attempt on its account,

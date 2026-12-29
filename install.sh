@@ -5,6 +5,8 @@ repo="discordwell/subrouter"
 version="${SUBROUTER_VERSION:-latest}"
 install_dir="${SUBROUTER_INSTALL_DIR:-}"
 install_aliases="${SUBROUTER_INSTALL_ALIASES:-1}"
+# A file that gets the installed version, for whoever compares many machines. Without it none is written.
+version_file="${SUBROUTER_VERSION_FILE:-}"
 
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -92,8 +94,10 @@ fi
 
 tmp_dir="$(mktemp -d)"
 staged_binary=""
+staged_version=""
 cleanup() {
   [ -z "$staged_binary" ] || rm -f -- "$staged_binary"
+  [ -z "$staged_version" ] || rm -f -- "$staged_version"
   rm -rf "$tmp_dir"
 }
 trap cleanup EXIT INT TERM
@@ -131,8 +135,22 @@ fi
 mkdir -p "$install_dir"
 staged_binary="$(mktemp "$install_dir/.subrouter.install.XXXXXX")"
 install -m 0755 "$tmp_dir/subrouter" "$staged_binary"
+if [ -n "$version_file" ]; then # staged first too, so a place that cannot be written stops the update
+  if [ -e "$version_file" ] && [ ! -f "$version_file" ]; then
+    echo "version file is not a regular file: $version_file" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$version_file")"
+  staged_version="$(mktemp "$version_file.XXXXXX")"
+  printf 'v%s\n' "$version" >"$staged_version"
+  chmod 0644 "$staged_version"
+fi
 mv -f "$staged_binary" "$binary_path"
 staged_binary=""
+if [ -n "$version_file" ]; then
+  mv -f "$staged_version" "$version_file"
+  staged_version=""
+fi
 
 # A program of the person's own that has the name of an alias stays, as it does with `subrouter install-daemon`.
 is_ours() {

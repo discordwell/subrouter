@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,6 +35,8 @@ type loginRefusal struct {
 	ErrorMessage string    `json:"error_message,omitempty"`
 	RequestID    string    `json:"request_id,omitempty"`
 	Source       string    `json:"source,omitempty"`
+
+	session, path string // the turn that heard it
 
 	at    time.Time // when it was last heard
 	cause error     // in the words of whoever said it
@@ -126,10 +130,77 @@ func loginRefusalOf(said error) (refusal loginRefusal, verdict bool) {
 // loginBook holds the refusals: those that last until a new sign-in in the list that Claude's credit state has always had on
 // disk, where a build from before finds them, and the others in memory.
 type loginBook struct {
-	kept  *claudeCostStore
-	older func(accounts.Account) (string, bool) // the marks that a build from before 2026-12-29 left
-	mu    sync.Mutex
-	heard map[string]loginRefusal
+	kept   *claudeCostStore
+	older  func(accounts.Account) (string, bool) // the marks that a build from before 2026-12-29 left
+	mu     sync.Mutex
+	heard  map[string]loginRefusal
+	probed map[string]time.Time
+	served map[string]time.Time // when each Claude account last had a turn
+	ends   *historyFile[claudeLoginEvent]
+}
+
+// claudeLoginEvent is a line of claude-credential-deaths.jsonl: a Claude login that nothing but a new sign-in brings back, or an
+// account that has turns again after that. LastOKAt is its last turn before, as far as this process knows.
+type claudeLoginEvent struct {
+	At           time.Time `json:"at"`
+	Event        string    `json:"event"` // "dead" or "recovered"
+	Account      string    `json:"account"`
+	Kind         loginKind `json:"kind"`
+	Status       int       `json:"status,omitempty"`
+	ErrorType    string    `json:"error_type,omitempty"`
+	ErrorMessage string    `json:"error_message,omitempty"`
+	RequestID    string    `json:"request_id,omitempty"`
+	Source       string    `json:"source,omitempty"`
+	FirstSeen    time.Time `json:"first_seen"`
+	LastOKAt     time.Time `json:"last_ok_at,omitzero"`
+	Session      string    `json:"session,omitempty"`
+	Path         string    `json:"path,omitempty"`
+}
+
+const (
+	claudeLoginHistory     = "claude-credential-deaths.jsonl"
+	claudeLoginHistoryMost = 1 << 20
+)
+
+// remember writes down that a Claude login has ended for good, or that its account has turns again.
+func (b *loginBook) remember(event string, account accounts.Account, about loginRefusal) {
+	if b.kept == nil || b.kept.path == "" || accountProviderOrCodex(account) != accounts.ProviderClaude || loginKinds[about.Kind].again != never {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ends == nil {
+		b.ends = &historyFile[claudeLoginEvent]{path: filepath.Join(filepath.Dir(b.kept.path), claudeLoginHistory), most: claudeLoginHistoryMost}
+	}
+	b.ends.add(claudeLoginEvent{time.Now().UTC(), event, account.ID, about.Kind, about.Status, about.ErrorType, about.ErrorMessage, about.RequestID, about.Source,
+		about.FirstSeen, b.served[account.ID], about.session, about.path})
+}
+
+// hadTurn takes in a turn that a login which nobody refused had. What is still kept of the account's login before that is over.
+func (b *loginBook) hadTurn(account accounts.Account) {
+	if b == nil || account.ID == "" || accountProviderOrCodex(account) != accounts.ProviderClaude {
+		return
+	}
+	b.mu.Lock()
+	if b.served == nil {
+		b.served = map[string]time.Time{}
+	}
+	b.served[account.ID] = time.Now().UTC()
+	b.mu.Unlock()
+	before, ended := b.kept.refusals()[account.ID]
+	if !ended || before.Login == loginFingerprint(account.CredentialIdentity()) {
+		return
+	}
+	go func() { // the turn does not wait for the disk
+		gone := false
+		if b.kept.mutate(func(file *claudeCostStateFile, _ time.Time) {
+			if gone = file.Revoked[account.ID].Login == before.Login; gone {
+				delete(file.Revoked, account.ID)
+			}
+		}) == nil && gone {
+			b.remember("recovered", account, loginRefusal{Kind: cmp.Or(before.Kind, loginRevoked), FirstSeen: before.FirstSeen, Source: "proxy"})
+		}
+	}()
 }
 
 func loginAccount(account accounts.Account) string {
@@ -223,6 +294,9 @@ func (b *loginBook) refuse(account accounts.Account, refusal loginRefusal) {
 	if !stood || before.Kind != refusal.Kind {
 		slog.Warn("a login does not work", "provider", accountProviderOrCodex(account), "account", account.ID, "kind", refusal.Kind, "status", refusal.Status,
 			"error_type", refusal.ErrorType, "said", refusal.ErrorMessage, "request_id", refusal.RequestID, "source", refusal.Source)
+		if !stood || loginKinds[before.Kind].again != never {
+			b.remember("dead", account, refusal)
+		}
 	}
 }
 
@@ -246,6 +320,7 @@ func (b *loginBook) works(account accounts.Account, asked time.Time, proof login
 			}
 		})
 	}
+	b.remember("recovered", account, loginRefusal{Kind: refusal.Kind, FirstSeen: refusal.FirstSeen, Source: refusal.Source})
 	slog.Info("a login works again", "provider", accountProviderOrCodex(account), "account", account.ID, "kind", refusal.Kind, "since", refusal.FirstSeen.Format(time.RFC3339))
 }
 
@@ -346,8 +421,11 @@ func (s Server) refuseLogin(account accounts.Account, refusal loginRefusal) {
 // turnServed takes in a turn that was answered with 200 for a request sent at asked. A stream can begin so and then refuse the turn,
 // and a pinned turn has nobody who looked: where a refusal stands, the first event says whether the login works.
 func (s Server) turnServed(account accounts.Account, asked time.Time, path string, response *http.Response) {
-	if _, refused := s.logins().of(account); refused && !(claudeMessagesPath(path) && claudeStreamRefusal(response) != "") {
-		s.logins().works(account, asked, byTurn)
+	book := s.logins()
+	if _, refused := book.of(account); !refused {
+		book.hadTurn(account)
+	} else if !(claudeMessagesPath(path) && claudeStreamRefusal(response) != "") {
+		book.works(account, asked, byTurn)
 	}
 }
 

@@ -334,3 +334,5 @@ What you could type, set, call or read in manaflow-ai/subrouter (up to its commi
 |---|---|
 | `failures` on `/_subrouter/traffic`, the last 32 requests that failed | `sr errors`, and `error-events.jsonl` in the state folder. They have more of each, and outlive a restart |
 | `recovery_counters.*.persistent_retries` and the counters for Claude on `/_subrouter/health` | Nothing. The ways of trying again that they counted are gone, and they stood at 0 |
+| `/etc/subrouter-version`, which `install.sh` wrote as root without being asked | `subrouter version`. The file is written where `SUBROUTER_VERSION_FILE` names it |
+| `claude-credential-last-ok.state`, when each Claude login last worked | `last_ok_at` in `claude-credential-deaths.jsonl`, as far as the running daemon knows it. The file made turns wait for the disk |

@@ -49,9 +49,17 @@ func TestTheInstallerLeavesAPersonsOwnProgramAlone(t *testing.T) {
 			command := exec.Command(mustLookPath(t, "sh"), filepath.Join("..", "..", "install.sh"))
 			command.Env = append(os.Environ(), "SUBROUTER_VERSION=0.1.52", "SUBROUTER_INSTALL_DIR="+installDir,
 				"SUBROUTER_INSTALL_ALIASES=1", "SUBROUTER_DOWNLOAD_BASE=file://"+assetDir)
+			// Somebody's own updater reads there which version a machine has. Nothing is written unless it is named.
+			versions := filepath.Join(t.TempDir(), "etc", "subrouter-version")
+			if test.kept {
+				command.Env = append(command.Env, "SUBROUTER_VERSION_FILE="+versions)
+			}
 			output, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("install.sh failed: %v\n%s", err, output)
+			}
+			if got, _ := os.ReadFile(versions); string(got) != map[bool]string{true: "v0.1.52\n"}[test.kept] {
+				t.Errorf("the version file has %q", got)
 			}
 			want := string(body)
 			if test.kept {
