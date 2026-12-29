@@ -777,7 +777,7 @@ if [ "$GOT_SHA" != "$WANT_SHA" ]; then
 fi
 echo "   sha ok: ${GOT_SHA:0:16}"
 if ! sudo test -f "$CONFIG"; then
-  fail "this box has no $CONFIG, and its settings stand in places that no build from here on reads. Run \`sr config import --write\` on it with the build that runs there now (OPERATING.md, \"The settings of a machine\"). Nothing was changed."
+  fail "this box has no $CONFIG. The new build would begin it when it starts, and only its log would say what it could not take over from the service. Run bootstrap on it, which does that first and says so here: push-box.sh bootstrap <build> --host <ssh-target>. Nothing was changed."
   exit 1
 fi
 # Deploying a pre-isolation build over a post-isolation one IS a rollback past

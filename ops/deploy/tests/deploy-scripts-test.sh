@@ -1328,10 +1328,10 @@ if begin box-public-admin-on-but-unmounted-warns; then
   finish
 fi
 
-# No build from here on reads the places where the settings stood before.
+# The new build would begin the file by itself, and only its log would say what of the old settings is lost.
 if begin box-without-config-json-refused; then
   box_setup pre post; rm "$R/var/lib/subrouter/config.json"; run_box
-  expect_rc 1; expect_out "DEPLOY FAILED"; expect_out "sr config import --write"; expect_out "Nothing was changed"
+  expect_rc 1; expect_out "DEPLOY FAILED"; expect_out "push-box.sh bootstrap"; expect_out "Nothing was changed"
   expect_no_log "systemctl (restart|stop|start)"; expect_build "$DEST" old
   finish
 fi

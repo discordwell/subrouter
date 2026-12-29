@@ -21,8 +21,10 @@
 #
 # Idempotent: re-running upgrades the binary and re-renders the unit. Tokens that
 # were minted stay as they are, so a re-run does NOT invalidate configured
-# clients. A box whose settings stand where they stood until December 2026 is
-# refused before anything changes: `sr config import --write` moves them first.
+# clients. On a box whose settings stand where they stood until December 2026,
+# install-systemd begins config.json with them and names what it did not take.
+# One that others reach needs an administrator's token before that, and is
+# refused without one before anything changes.
 # One exception: it refuses to upgrade an installed pre-isolation build to a
 # post-isolation one (see the guard below); use deploy-box.sh ATTEST_FIRST=1.
 #
@@ -135,8 +137,8 @@ if ! LC_ALL=C grep -aq "refusing to bind" "$STAGE"; then
        upstream. Build it from this fork (GOOS=linux go build ./cmd/subrouter)
        and retry. Nothing was installed."
 fi
-# It refuses a box whose settings it would not read, before it takes the place
-# of the build that reads them.
+# It refuses a box whose files it cannot read, before it takes the place of the
+# build that runs there.
 if ! REFUSED="$("$STAGE" install-systemd --dry-run 2>&1 >/dev/null)"; then
   rm -f "$STAGE"
   die "$REFUSED

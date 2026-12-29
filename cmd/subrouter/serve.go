@@ -61,7 +61,7 @@ func serve(args []string) error {
 		return err
 	}
 	if words := w.notKnown(); len(words) > 0 {
-		slog.Warn("this build does not know these words of its command line, and runs without them", "words", strings.Join(words, " "), "do", "take them out of the service, or have sr setup write it anew")
+		slog.Warn("this build does not know these words of its command line, and runs without them", "words", strings.Join(words, " "), "do", "take them out of the service: sr setup writes a person's anew without them, and a server has them in SUBROUTER_EXTRA_ARGS")
 	}
 	// Said first, before anything else can fail: a daemon that exposes admin on
 	// its internet-facing listener says so at the top of every start.
