@@ -137,7 +137,7 @@ func TestAResetThatNoPageListsIsNotAlwaysUsed(t *testing.T) {
 		"it has ended since":                        {false, func(p *claudeClaimProfile) { p.grants = nil }, 2 * time.Hour},
 		"Anthropic cannot read them now":            {false, says("unavailable"), 0},
 		"it shows them to a newer Claude Code only": {false, says("cli_version"), 0},
-		"the account has none any more":             {true, says("no_grant"), 0},
+		"it says that the account has none":         {true, func(p *claudeClaimProfile) { says("no_grant")(p); p.week = 40 }, 0},
 		"it names no resets, and the week is back":  {true, func(p *claudeClaimProfile) { p.silent = true }, 0},
 	} {
 		t.Run(words, func(t *testing.T) {
