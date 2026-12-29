@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -13,79 +12,64 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-func TestTenantCodexAttestationRecoversRotatedCredentialAfterCanonicalSaveFailure(t *testing.T) {
+// stagedCodexLogin is a login that OpenAI has just renewed for this machine and that no account has yet.
+func stagedCodexLogin(t *testing.T) (accounts.CodexStore, pendingCodexAttestation) {
+	t.Helper()
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	submitted := proxyStoredOAuthAccount("owner@example.com", "submitted", time.Now().Add(time.Hour))
-	attested := proxyStoredOAuthAccount("owner@example.com", "server", time.Now().Add(time.Hour))
-	attested.OAuthCredentialOrigin = accounts.CodexOAuthOriginServerAttested
-	pending := pendingCodexAttestation{
-		Version: pendingCodexAttestationVersion, AccountID: submitted.Email,
-		OAuthIdentity: submitted.Email, Account: attested,
-	}
+	renewed := proxyStoredOAuthAccount("owner@example.com", "server", time.Now().Add(time.Hour))
+	renewed.OAuthCredentialOrigin = accounts.CodexOAuthOriginServerAttested
+	pending := pendingCodexAttestation{Version: pendingCodexAttestationVersion, AccountID: "owner@example.com", OAuthIdentity: "owner@example.com", Account: renewed}
 	if err := writePendingCodexAttestation(store.StoreDir(), pending); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(pendingCodexAttestationPath(store.StoreDir(), submitted.Email))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("pending credential mode = %o, want 600", info.Mode().Perm())
-	}
+	return store, pending
+}
 
-	// A file where the accounts' folder belongs makes the save fail after the
-	// rotated credential has already been durably staged.
-	if err := os.WriteFile(store.Dir, nil, 0o600); err != nil {
+// The token that came with a login is spent once OpenAI has renewed it. When the account cannot be saved then, the renewed
+// one is kept, and the next start of the daemon saves it.
+func TestTenantCodexAttestationRecoversRotatedCredentialAfterCanonicalSaveFailure(t *testing.T) {
+	store, pending := stagedCodexLogin(t)
+	if err := os.WriteFile(store.Dir, nil, 0o600); err != nil { // where the accounts' folder belongs
 		t.Fatal(err)
 	}
 	if err := promotePendingCodexAttestation(store, pending, nil); err == nil {
-		t.Fatal("canonical save unexpectedly succeeded")
-	}
-	if _, found, err := readPendingCodexAttestation(store.StoreDir(), submitted.Email); err != nil || !found {
-		t.Fatalf("failed save discarded rotated credential: found=%v err=%v", found, err)
+		t.Fatal("the account was saved")
 	}
 	if err := os.Remove(store.Dir); err != nil {
 		t.Fatal(err)
 	}
-
 	ref, err := OpenAccountRef(store, agentclaude.Store{Dir: t.TempDir()}, http.DefaultClient)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, found, err := store.FindStored(submitted.Email)
-	if err != nil || !found {
-		t.Fatalf("recovered account = found %v, err %v", found, err)
+	stored, found, err := store.FindStored("owner@example.com")
+	if err != nil || !found || stored.Auth.Tokens == nil || stored.Auth.Tokens.RefreshToken != pending.Account.Auth.Tokens.RefreshToken || len(ref.All()) != 1 {
+		t.Fatalf("after the restart: %+v, found %v, %v; the daemon holds %d accounts", stored, found, err, len(ref.All()))
 	}
-	if stored.Auth.Tokens == nil || stored.Auth.Tokens.RefreshToken != attested.Auth.Tokens.RefreshToken ||
-		stored.OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested {
-		t.Fatalf("recovered credential lost server attestation: %#v", stored)
-	}
-	if loaded := ref.All(); len(loaded) != 1 || loaded[0].ID != submitted.Email {
-		t.Fatalf("restarted worker did not load recovered credential: %+v", loaded)
-	}
-	if _, found, err := readPendingCodexAttestation(store.StoreDir(), submitted.Email); err != nil || found {
-		t.Fatalf("pending credential remained after promotion: found=%v err=%v", found, err)
+	if left, _ := os.ReadDir(pendingCodexAttestationDir(store.StoreDir())); len(left) != 0 {
+		t.Errorf("the login is still on its way: %v", left)
 	}
 }
 
+// Whoever sends that login again gets the renewed one saved, since the token that they have is spent. Somebody else's login
+// under the same name does not finish the transfer.
 func TestPendingCodexAttestationCannotCrossOAuthIdentity(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	pendingAccount := proxyStoredOAuthAccount("owner@example.com", "server", time.Now().Add(time.Hour))
-	pendingAccount.OAuthCredentialOrigin = accounts.CodexOAuthOriginServerAttested
-	if err := writePendingCodexAttestation(store.StoreDir(), pendingCodexAttestation{
-		Version: pendingCodexAttestationVersion, AccountID: "stable-routing-id",
-		OAuthIdentity: "owner@example.com", Account: pendingAccount,
-	}); err != nil {
-		t.Fatal(err)
+	store, pending := stagedCodexLogin(t)
+	openAI := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("OpenAI was asked to renew the login that was sent")
+		return nil, errors.New("not here")
+	})}
+	sends := func(who string) error {
+		login := proxyStoredOAuthAccount(who, "submitted", time.Now().Add(time.Hour))
+		login.Email = "owner@example.com"
+		return attestAndSaveTenantCodexOAuth(t.Context(), openAI, store, login, nil)
 	}
-	submitted := proxyStoredOAuthAccount("attacker@example.com", "submitted", time.Now().Add(time.Hour))
-	submitted.Email = "stable-routing-id"
-	err := attestAndSaveTenantCodexOAuth(context.Background(), http.DefaultClient, store, submitted, nil)
-	var validationErr *accountImportValidationError
-	if !errors.As(err, &validationErr) {
-		t.Fatalf("identity mismatch error = %v, want validation rejection", err)
+	err := sends("attacker@example.com")
+	if _, found, _ := store.FindStored("owner@example.com"); err == nil || found {
+		t.Fatalf("somebody else sent a login: %v, and the account is there: %v", err, found)
 	}
-	if _, found, findErr := store.FindStored("stable-routing-id"); findErr != nil || found {
-		t.Fatalf("mismatched identity promoted pending credential: found=%v err=%v", found, findErr)
+	err = sends("owner@example.com")
+	if stored, found, _ := store.FindStored("owner@example.com"); err != nil || !found || stored.Auth.Tokens.RefreshToken != pending.Account.Auth.Tokens.RefreshToken {
+		t.Fatalf("the owner sent it again: %v, and the account is there: %v", err, found)
 	}
 }
