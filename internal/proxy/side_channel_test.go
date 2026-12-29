@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -97,6 +98,16 @@ func newSidePeer(t *testing.T, status int) (*RemotePool, *sidePeer) {
 	}))
 	t.Cleanup(srv.Close)
 	return boxOf(config.Box{Address: srv.URL}), peer
+}
+
+// burnRefusedCodexScore is 76% of the week left with the 5h window burning
+// too fast: usableForNewSession refuses it on the RATE while nothing is spent.
+func burnRefusedCodexScore() selectacct.Score {
+	return selectacct.Score{
+		Headroom: 0.76, ShortHeadroom: 0.20,
+		ShortWindowSeconds: 5 * 60 * 60, ShortResetAfterSeconds: 4 * 60 * 60,
+		WeeklyHeadroom: 0.76, WeeklyRemaining: 0.76, WeeklyResetAt: time.Now().Add(80 * time.Hour),
+	}
 }
 
 // coldCodexSideFixture is hotCodexFixture served through the handler, with
