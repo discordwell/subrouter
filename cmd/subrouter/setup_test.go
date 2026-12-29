@@ -343,3 +343,42 @@ func TestSetupSendsAClientHereAfterItsOwnAnswer(t *testing.T) {
 		})
 	}
 }
+
+// 2026-12-29, found in the review: a cleanup that was cut off while an open Claude Code read its settings left them half done. The next
+// one found nothing to do there, and setup took them for somebody else's.
+func TestACleanupThatWasCutOffIsFinished(t *testing.T) {
+	t.Parallel()
+	const path, theirs = ".claude/settings.json", "{\n    \"model\": \"opus\",  \"env\": {\"FOO\":\"1\"}}\n"
+	s := newStranger(t, "claude")
+	s.signedIn(t, accounts.ProviderClaude, "work")
+	s.put(t, path, theirs)
+	s.daemon(t, "")
+	setup := func() string {
+		t.Helper()
+		if said, err := s.sr("setup", "claude", "--yes"); err != nil || !strings.Contains(s.file(path), s.listen) {
+			t.Fatalf("%v: %s\n%s", err, said, s.file(path))
+		}
+		return s.file(path)
+	}
+	cutOff := func() {
+		t.Helper()
+		cleanup := exec.Command(s.program, "cleanup", "--yes")
+		cleanup.Env, cleanup.Dir = s.env, s.home
+		if err := cleanup.Start(); err != nil {
+			t.Fatal(err)
+		}
+		half := lookUntil(10*time.Second, func() bool { return s.file(path) != "" && !strings.Contains(s.file(path), s.listen) })
+		if _ = cleanup.Process.Kill(); cleanup.Wait() == nil || !half || s.file(path) == theirs {
+			t.Fatalf("it was not cut off in the middle:\n%s", s.file(path))
+		}
+	}
+	before := setup()
+	cutOff()
+	if now := setup(); now != before {
+		t.Errorf("setup writes\n%s\nand wrote\n%s", now, before)
+	}
+	cutOff()
+	if said, err := s.sr("cleanup", "--yes"); err != nil || s.file(path) != theirs {
+		t.Errorf("the next cleanup (%v) says\n%s\nand leaves\n%s", err, said, s.file(path))
+	}
+}

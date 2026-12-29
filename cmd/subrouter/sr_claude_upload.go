@@ -574,6 +574,10 @@ func writeClaudeProxyEnvCanonical(configDir, baseURL, authToken string, profileO
 		env = map[string]any{}
 	}
 	routed := ownClaudeEnv(env)
+	if halfTakenBack(env) {
+		delete(env, "ANTHROPIC_AUTH_TOKEN")
+		routed = true
+	}
 	env["ANTHROPIC_BASE_URL"] = strings.TrimRight(baseURL, "/")
 	customHeaders := claudeAgentHeader
 	if client := srClientName(); client != "" {

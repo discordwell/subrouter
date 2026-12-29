@@ -370,6 +370,9 @@ func claudeRoute(path string) (route, string) {
 	if ownClaudeEnv(env) {
 		return throughUs, ""
 	}
+	if halfTakenBack(env) {
+		return itsOwnWay, ""
+	}
 	for _, key := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
 		if value, _ := env[key].(string); value != "" {
 			return elsewhere, key + " in " + path + " sends it elsewhere"
@@ -391,6 +394,13 @@ func ownClaudeEnv(env map[string]any) bool {
 	headers, _ := env["ANTHROPIC_CUSTOM_HEADERS"].(string)
 	return loopbackEndpoint(base) && (strings.HasPrefix(headers, claudeAgentHeader) || claudeBaseURLAddresses(base, codexProxyRootURL(localBaseURL())))
 }
+
+// halfTakenBack reports what takeClaudeBack writes first. A cleanup that was cut off leaves it, and the next one or setup goes on from there.
+func halfTakenBack(env map[string]any) bool {
+	return env["ANTHROPIC_BASE_URL"] == anthropicItself && env["ANTHROPIC_AUTH_TOKEN"] == "" && env["ANTHROPIC_CUSTOM_HEADERS"] == ""
+}
+
+const anthropicItself = "https://api.anthropic.com"
 
 // codexRoute reads where Codex's settings send it. The keys that setup writes stand before the first table.
 func codexRoute(path string) (route, string) {
@@ -425,7 +435,7 @@ func takeClientsBack(say func(string)) error {
 	var errs []error
 	if dir, err := defaultClaudeConfigDir(); err != nil {
 		errs = append(errs, err)
-	} else if back, err := takeClaudeBack(filepath.Join(dir, "settings.json")); err != nil {
+	} else if back, err := takeClaudeBack(filepath.Join(dir, "settings.json"), say); err != nil {
 		errs = append(errs, fmt.Errorf("Claude Code: %w", err))
 	} else if back {
 		say("Claude Code goes its own way again, one that is open too")
@@ -440,21 +450,22 @@ func takeClientsBack(say func(string)) error {
 	return errors.Join(errs...)
 }
 
-func takeClaudeBack(path string) (bool, error) {
+func takeClaudeBack(path string, say func(string)) (bool, error) {
 	file, err := readClaudeConfigFile(path)
 	if err != nil {
 		return false, err
 	}
 	env, _ := file.value["env"].(map[string]any)
-	if !ownClaudeEnv(env) {
+	if !ownClaudeEnv(env) && !halfTakenBack(env) {
 		return false, nil
 	}
 	// An open Claude Code takes new values from its file, and goes on with those that only vanish. So the file names Anthropic first.
-	env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_CUSTOM_HEADERS"] = "https://api.anthropic.com", "", ""
+	env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_CUSTOM_HEADERS"] = anthropicItself, "", ""
 	file.noCopy = true
 	if err := file.write(); err != nil {
 		return false, err
 	}
+	say(fmt.Sprintf("Waiting %s, in which a Claude Code that is open reads its settings ...", openClaudeReads))
 	time.Sleep(openClaudeReads)
 	if file, err = readClaudeConfigFile(path); err != nil {
 		return false, err
