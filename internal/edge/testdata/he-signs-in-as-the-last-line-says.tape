@@ -36,13 +36,13 @@ he types SUBROUTER_CODEX_SERVER=box sr codex add tin@example.com
 turn s-tin gpt-5.6-codex -> 200 hello from tin (x-subrouter-account codex-owner-HASH; x-subrouter-peer box; x-subrouter-pool remote)
 nothing stands there
 a one-year token takes the place of the login of meadow, and runs out
-  provider messages as meadow (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
-  provider messages as meadow (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
-  provider messages as meadow (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
-  provider messages as meadow (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream) (and on)
+  provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
+  provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
+  provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
+  provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream) (and on)
 there stands "sr claude add meadow && sr claude push meadow box: its login no longer works"
-  provider messages as meadow (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
-  provider messages as meadow (model the newest Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
+  provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
+  provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without input; without instructions; without store; without stream)
 he types sr claude add meadow, sr claude push meadow box
   provider messages as meadow (model claude-opus-5-6)
 turn s-token claude-opus-5-6 -> 200 hello from meadow (x-subrouter-account meadow; x-subrouter-pool local)
