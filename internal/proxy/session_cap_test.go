@@ -95,7 +95,7 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 	control := box.server.AccountRef.sharedAdmission()
 	box.server.admission = control
 	control.setLogger(box.server.Logger)
-	control.setLimits(admissionLimits{Limit: config.InForce().MostChats(), Tune: admissionTune{On: true, Min: 4, Max: config.InForce().MostChats()}})
+	control.setLimits(limitOf(config.InForce().MostChats()))
 	key := admissionKeyFor(accounts.ProviderClaude, "roomy", "claude-opus")
 	var leases []*admissionLease
 	for i := range 40 {
@@ -113,9 +113,9 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 	now := time.Now()
 	spent := http.Header{"Anthropic-Ratelimit-Unified-Status": {"rejected"}}
 	for i := range 4 {
-		leases[i].observe(http.StatusTooManyRequests, spent, now.Add(time.Duration(i-10)*20*time.Second))
+		leases[i].observe(refusal(spent), now.Add(time.Duration(i-10)*20*time.Second))
 	}
-	if got := published(); got <= config.InForce().MostChats() {
+	if got := published(); got != 0 {
 		t.Fatalf("a spent week set a cap of %d", got)
 	}
 	for i := range 5 {
@@ -123,14 +123,14 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 		if !ok {
 			t.Fatal("the gate held a request that names no session")
 		}
-		curl.observe(http.StatusTooManyRequests, http.Header{}, now.Add(time.Duration(i-10)*20*time.Second))
+		curl.observe(refusal(http.Header{}), now.Add(time.Duration(i-10)*20*time.Second))
 		curl.release()
 	}
-	if cap, limit := published(), bucketLimit(control, key); cap <= config.InForce().MostChats() || limit != config.InForce().MostChats() {
+	if cap, limit := published(), bucketLimit(control, key); cap != 0 || limit != config.InForce().MostChats() {
 		t.Fatalf("requests that name no session set a cap of %d and the gate's limit to %d", cap, limit)
 	}
 	for i := range 3 {
-		leases[i].observe(http.StatusTooManyRequests, http.Header{}, now.Add(time.Duration(i-2)*20*time.Second))
+		leases[i].observe(refusal(http.Header{}), now.Add(time.Duration(i-2)*20*time.Second))
 	}
 	if got := published(); got < config.InForce().ChatsPerAccount || got > 30 {
 		t.Errorf("three throttles with 40 sessions running publish a cap of %d, want 30 at the most", got)
@@ -147,7 +147,7 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 }
 
 // Many subagents start one after the other while an account is on its last day, which takes more of them than usual, under a daemon that
-// started a moment ago: its gate lets few turns of one account run side by side. Each subagent goes on where it began. One that
+// started a moment ago. Each subagent goes on where it began. One that
 // is sent to another account for a turn writes its cache again there, and again at home.
 func TestSubagentsStayWhereTheyBeganOnAnAccountsLastDay(t *testing.T) {
 	t.Parallel()
@@ -158,9 +158,6 @@ func TestSubagentsStayWhereTheyBeganOnAnAccountsLastDay(t *testing.T) {
 		"lastday": week(13, 13*time.Hour), "s1": week(20, 100*time.Hour), "s2": week(30, 140*time.Hour), "s3": week(40, 160*time.Hour)})
 	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
 	server.SchedulerRef.NotePoolBurn(0.0075, time.Now())
-	limits := defaultAdmissionLimits()
-	limits.Limit = 12 // as on the boxes
-	server.AccountRef.sharedAdmission().setLimits(limits)
 	e2eMeasure(t, server)
 	upstream.setAnswer(func(string, http.ResponseWriter) bool { time.Sleep(200 * time.Millisecond); return false })
 	front := newProxyTestServer(t, server.Handler())
@@ -222,8 +219,9 @@ func TestAnAccountsLastDayGoesByHowLongItsChatsLast(t *testing.T) {
 		return budgetAccount(row, "", budgetNow).Most("", budgetNow)
 	}
 	short, long, open := takes(10*time.Minute), takes(12*time.Hour), takes(7*24*time.Hour)
-	if short < 40 || short > config.InForce().MostChats() || long > config.InForce().ChatsPerAccount+2 || open != long {
-		t.Errorf("it takes %d sessions that last ten minutes, %d that last twelve hours and %d that have been open for a week, want 40 or more, about %d, and as many",
-			short, long, open, config.InForce().ChatsPerAccount)
+	usual := config.InForce().ChatsPerAccount
+	if short < 2*usual || short > config.InForce().MostChats() || long > usual+2 || open != long {
+		t.Errorf("it takes %d sessions that last ten minutes, %d that last twelve hours and %d that have been open for a week, want twice %d or more, about %d, and as many",
+			short, long, open, usual, usual)
 	}
 }

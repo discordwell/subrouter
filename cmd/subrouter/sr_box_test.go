@@ -123,7 +123,7 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 // `sr box` keeps one record for a box: what a command does not name of it stays, tokens are never said, and a running daemon goes
 // by the change without a restart.
 func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
-	m := configMachine(t, `{"turns":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"`+testPin+`","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
+	m := configMachine(t, `{"turns_per_account":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"`+testPin+`","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
 	peers := proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: m.stateDir, Logger: slog.Default()})
 	read := func() config.Settings {
@@ -155,7 +155,7 @@ func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 		t.Errorf("sr says %q", said)
 	}
 	two := config.Box{Name: "two", Address: "https://203.0.113.6:31416", Pin: testPin, Token: boxTestToken}
-	if got := read(); !reflect.DeepEqual(got.Boxes, []config.Box{one, two}) || got.Turns != 12 {
+	if got := read(); !reflect.DeepEqual(got.Boxes, []config.Box{one, two}) || got.TurnsPerAccount != 12 {
 		t.Fatalf("the file says %+v", got)
 	}
 	turnsGoTo("one two")
@@ -203,7 +203,7 @@ func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 }
 
 func TestSrBoxAddRefusesWhatWouldNotCount(t *testing.T) {
-	m := configMachine(t, `{"turns":12}`)
+	m := configMachine(t, `{"turns_per_account":12}`)
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
 	good := m.file("token", boxTestToken+"\n", 0o600)
 	where := []string{"--address", "https://203.0.113.5:31416"}
@@ -230,7 +230,7 @@ func TestSrBoxAddRefusesWhatWouldNotCount(t *testing.T) {
 			t.Errorf("%s: %v, want a refusal that says %q", name, err, c.want)
 		}
 	}
-	if text, _ := os.ReadFile(config.PathIn(m.stateDir)); string(text) != `{"turns":12}` {
+	if text, _ := os.ReadFile(config.PathIn(m.stateDir)); string(text) != `{"turns_per_account":12}` {
 		t.Errorf("refused, and the file is now %s", text)
 	}
 

@@ -44,13 +44,13 @@ func configMachine(t *testing.T, file string) *boxMachine {
 func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	m := configMachine(t, "")
 	before := config.Default()
-	before.PublicListen, before.Turns, before.Token = "0.0.0.0:31416", 12, "s3cret"
+	before.PublicListen, before.TurnsPerAccount, before.Token = "0.0.0.0:31416", 12, "s3cret"
 	before.Accounts = map[string]config.Account{"me@example.com": {Keep: 0.05, Turns: 30}}
 	before.Boxes = []config.Box{{Name: "one", Address: "https://203.0.113.5:31416", Near: "100.64.0.7", Token: "s3cret", SharesClients: true}}
 	daemonSays(t, proxy.SettingsReport{Settings: before.Masked()}, true, nil)
 	said := m.mustRun("", "config")
 	for _, want := range []string{
-		"listen 127.0.0.1:31415 default", "public_listen 0.0.0.0:31416 config.json", "turns 12 ", "token [secret] config.json", "identity - default",
+		"listen 127.0.0.1:31415 default", "public_listen 0.0.0.0:31416 config.json", "turns_per_account 12 ", "token [secret] config.json", "identity - default",
 		"accounts.me@example.com keep 0.05, turns 30 config.json",
 		"boxes.one https://203.0.113.5:31416, near 100.64.0.7, no pin, shares clients config.json",
 	} {
@@ -60,10 +60,10 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	}
 
 	in := config.Default()
-	in.Turns = 7
+	in.TurnsPerAccount = 7
 	daemonSays(t, proxy.SettingsReport{Settings: in, Problems: []string{"colour is no setting"}, Waiting: []string{"identity"}}, true, nil)
 	said = m.mustRun("", "config")
-	for _, want := range []string{"turns 7 ", "listen 127.0.0.1:31415 default", "colour is no setting", "Changed since the daemon started: identity."} {
+	for _, want := range []string{"turns_per_account 7 ", "listen 127.0.0.1:31415 default", "colour is no setting", "Changed since the daemon started: identity."} {
 		if !strings.Contains(strings.Join(strings.Fields(said), " "), want) {
 			t.Errorf("sr config lacks %q:\n%s", want, said)
 		}
@@ -122,13 +122,13 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 	// A first file would switch off what stands elsewhere, so a machine with settings from before gets none this way.
 	for name, text := range map[string]string{"peers.json": `{"peers":[]}`, "admission.json": `{"limit":12}`, "codex/servers.json": `{}`} {
 		putFile(t, filepath.Join(m.stateDir, name), text)
-		refused(name, "config", "set", "turns", "12")
+		refused(name, "config", "set", "turns_per_account", "12")
 		if err := os.Remove(filepath.Join(m.stateDir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
-	if said := m.mustRun("", "config", "set", "turns", "12"); !strings.Contains(said, "within two seconds") {
+	if said := m.mustRun("", "config", "set", "turns_per_account", "12"); !strings.Contains(said, "within two seconds") {
 		t.Errorf("turns count at once, and sr says %q", said)
 	}
 	m.mustRun("", "config", "set", "accounts.me@example.com.keep", "0.1")
@@ -148,7 +148,7 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 		t.Errorf("the token from before is good until the next worker, and sr says %q", said)
 	}
 	want := config.Default()
-	want.Turns, want.Identity, want.Token, want.Accounts = 12, "me", "the-token", map[string]config.Account{"me@example.com": {Keep: 0.1}}
+	want.TurnsPerAccount, want.Identity, want.Token, want.Accounts = 12, "me", "the-token", map[string]config.Account{"me@example.com": {Keep: 0.1}}
 	if got := read(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the file says %+v, want %+v", got, want)
 	}
@@ -157,10 +157,10 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 		t.Errorf("identity is still %q", got.Identity)
 	}
 	refused("command line", "config", "set", "token", "typed")
-	refused("turns", "config", "set", "turns", "none")
+	refused("turns", "config", "set", "turns_per_account", "none")
 	refused("no setting", "config", "set", "colour", "blue")
 	refused("sr box add", "config", "set", "boxes", "[]")
-	refused("usage:", "config", "set", "turns")
+	refused("usage:", "config", "set", "turns_per_account")
 
 	// An address that others reach needs somebody who may come in: without an administrator's token everybody there would be one.
 	refused("--role admin", "config", "set", "listen", "100.64.0.1:31415")
@@ -178,8 +178,8 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 
 	// A file that cannot be used is corrected by hand, and never written over. Nor is one of which a part cannot be used: that part
 	// would be gone, a box with its tokens for one.
-	putFile(t, config.PathIn(m.stateDir), `{"turns":`)
-	refused("by hand", "config", "set", "turns", "13")
+	putFile(t, config.PathIn(m.stateDir), `{"turns_per_account":`)
+	refused("by hand", "config", "set", "turns_per_account", "13")
 	putFile(t, config.PathIn(m.stateDir), `{"boxes":[{"name":"two","address":"https://203.0.113.6:31416","pin":"abc","token":"srk_two"}]}`)
 	refused("boxes.two.pin", "config", "set", "log_level", "warn")
 	refused("boxes.two.pin", "box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", m.file("token", boxTestToken+"\n", 0o600))
@@ -222,11 +222,11 @@ func TestSrWaitsForTheLookAtTheBoxes(t *testing.T) {
 		if r.URL.Query().Get("ways") != "" {
 			time.Sleep(lastFiguresBudget + 300*time.Millisecond)
 		}
-		_, _ = io.WriteString(w, `{"file":true,"settings":{"turns":7}}`)
+		_, _ = io.WriteString(w, `{"file":true,"settings":{"turns_per_account":7}}`)
 	}))
 	defer daemon.Close()
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL)
-	if report, available, err := (srRunner{}).daemonSettings(t.Context(), true); err != nil || !available || report.Settings.Turns != 7 {
-		t.Errorf("sr has %d turns, %t, %v", report.Settings.Turns, available, err)
+	if report, available, err := (srRunner{}).daemonSettings(t.Context(), true); err != nil || !available || report.Settings.TurnsPerAccount != 7 {
+		t.Errorf("sr has %d turns, %t, %v", report.Settings.TurnsPerAccount, available, err)
 	}
 }

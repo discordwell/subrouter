@@ -28,8 +28,8 @@ var Numbers = []Number{
 	// And on 2026-12-29, for the most chats and the turns to stay at 64: "In a scenario where we have 100% and a couple hours it's nice to
 	// have the extra capacity; I see it as less of a 'this is the total cap'."
 	{"chats_per_account", 16, 1, 1000, "chats that live on an account of the largest plan as a rule; a smaller plan takes its share of them"},
-	{"most_chats_per_account", 64, 1, 1000, "chats that live on it at most, when its week ends soon and much is left"},
-	{"turns", 6, 1, 1000, "answers that one account gives at once with one model, before the daemon tunes it"},
+	{"most_chats_per_account", 64, 1, 1000, "chats that live on it at most, when its week ends soon and much is left; on Claude never more than turns_per_account"},
+	{"turns_per_account", 64, 1, 1000, "answers that one account gives at once with one model, whatever chats they are for; the rest wait"},
 	{"last_day", Span{24 * time.Hour}, Span{time.Hour}, Span{7 * 24 * time.Hour}, "the end of a week, when an account goes first, keeps nothing back and uses no saved reset for a limit"},
 	{"chat_stays_warm", Span{time.Hour}, Span{5 * time.Minute}, Span{24 * time.Hour}, "how long after its last answer a chat stays on its account and waits for its box"},
 	{"wait_for_boxes", Span{time.Minute}, Span{time.Second}, Span{10 * time.Minute}, "how long a chat without a place waits for boxes that do not answer"},
@@ -37,7 +37,7 @@ var Numbers = []Number{
 	{"claim_before_expiry", Span{time.Hour}, Span{30 * time.Minute}, Span{24 * time.Hour}, "how long before its end a saved reset is used, whatever is left"},
 	{"memory", Size(0), Size(64 << 20), Size(1 << 40), "the daemon's memory; without it 60% of a Linux machine's, and no limit on a Mac"},
 	{"accounts.<name>.keep", 0.0, 0.001, 0.99, "the share of its week that an account keeps for you, until the last day"},
-	{"accounts.<name>.turns", 0, 1, 1000, "turns, for this account alone"},
+	{"accounts.<name>.turns", 0, 1, 1000, "turns_per_account for this account alone"},
 }
 
 // Rules are what rules in other packages go by, wherever they need it (InForce).
@@ -48,7 +48,7 @@ type Rules struct {
 	// The numbers.
 	ChatsPerAccount     int     `json:"chats_per_account,omitempty"`
 	MostChatsPerAccount int     `json:"most_chats_per_account,omitempty"`
-	Turns               int     `json:"turns,omitempty"`
+	TurnsPerAccount     int     `json:"turns_per_account,omitempty"`
 	LastDay             Span    `json:"last_day,omitzero"`
 	ChatStaysWarm       Span    `json:"chat_stays_warm,omitzero"`
 	WaitForBoxes        Span    `json:"wait_for_boxes,omitzero"`

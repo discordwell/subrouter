@@ -39,7 +39,7 @@ func TestClaudeTransientAdmissionCooldown(t *testing.T) {
 			header.Set("Retry-After", tc.retryAfter)
 			// A healthy quota window's reset is not a throttle deadline.
 			header.Set("Anthropic-Ratelimit-Unified-Reset", fmt.Sprint(now.Add(7*24*time.Hour).Unix()))
-			control.observe(key, http.StatusTooManyRequests, header, now)
+			control.observe(key, refusal(header), now)
 			until := control.buckets[key].pausedTil
 			if !until.Equal(now.Add(tc.want)) {
 				t.Fatalf("cooldown = %v, want %v", until.Sub(now), tc.want)
@@ -150,7 +150,7 @@ func TestClaudeRetryCandidateSkipsTransientPauseWithoutQuotaExhaustion(t *testin
 	s := transientThrottleServer(2)
 	s.admission = testAdmissionControl(1, 2)
 	key := admissionKeyFor(accounts.ProviderClaude, "account-1", "claude-opus")
-	s.admission.observe(key, http.StatusTooManyRequests, http.Header{}, time.Now())
+	s.admission.observe(key, refusal(http.Header{}), time.Now())
 	if _, err := s.oauthRetryCandidate(context.Background(), accounts.ProviderClaude, "claude", "s", "", "claude-opus", map[string]struct{}{"account-0": {}}, true, false); err == nil {
 		t.Fatal("retry selected a throttled account")
 	}

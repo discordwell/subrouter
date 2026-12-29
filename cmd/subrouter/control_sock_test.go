@@ -310,10 +310,10 @@ func TestSrFindsItsOwnDaemonOverControlSock(t *testing.T) {
 	t.Setenv("SUBROUTER_STATE_DIR", "")
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
 	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), out: io.Discard, errOut: io.Discard}
-	if err := runner.config(t.Context(), []string{"set", "turns", "9"}); err != nil {
+	if err := runner.config(t.Context(), []string{"set", "turns_per_account", "9"}); err != nil {
 		t.Fatal(err)
 	}
-	if settings, _, err := config.Read(service); err != nil || settings.Turns != 9 || config.Exists(own) {
+	if settings, _, err := config.Read(service); err != nil || settings.TurnsPerAccount != 9 || config.Exists(own) {
 		t.Errorf("the service's settings are %+v (%v); a file of root's own: %v", settings, err, config.Exists(own))
 	}
 	stopService()

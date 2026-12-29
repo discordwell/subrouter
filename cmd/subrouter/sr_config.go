@@ -319,7 +319,7 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 	report, _, _ := fetchSettings(r, ctx, false)
 	when := nextWorker(report, r.programOrSubrouter())
 	switch {
-	case key == "turns" || strings.HasSuffix(key, ".turns"):
+	case key == "turns_per_account" || strings.HasSuffix(key, ".turns"):
 		when = "The running daemon takes it within two seconds."
 	case key == "listen" && localBaseURL() != agentsGoTo:
 		when += " Until then no new agent starts here, since sr goes to the address of the file."

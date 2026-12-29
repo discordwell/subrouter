@@ -219,7 +219,7 @@ func TestServeOnConfigJSONUnderASupervisorFromBeforeIt(t *testing.T) {
 		at[name] = reserveSupervisorAddress(t)
 	}
 	settings := func(turns int) string {
-		return fmt.Sprintf(`{"listen":%q,"public_listen":%q,"token":"s3cret-own","turns":%d}`, at["new private"], at["new public"], turns)
+		return fmt.Sprintf(`{"listen":%q,"public_listen":%q,"token":"s3cret-own","turns_per_account":%d}`, at["new private"], at["new public"], turns)
 	}
 	putFile(t, config.PathIn(state), settings(12))
 	start := func() supervisedChild {
@@ -311,19 +311,19 @@ func TestServeOnConfigJSONUnderASupervisorFromBeforeIt(t *testing.T) {
 		t.Errorf("the page of the settings holds a token: %s", body)
 	}
 	// The public address that the supervisor opens beside the file's is all that there is to say.
-	if got := report(); got.Settings.Turns != 12 || got.Settings.Token == "" || len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "--public-addr") || len(got.Waiting) > 0 || got.Broken != "" {
+	if got := report(); got.Settings.TurnsPerAccount != 12 || got.Settings.Token == "" || len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "--public-addr") || len(got.Waiting) > 0 || got.Broken != "" {
 		t.Fatalf("the daemon says %+v", got)
 	}
 
 	putFile(t, config.PathIn(state), settings(17))
-	if got := report(); got.Settings.Turns != 17 || len(got.Waiting) > 0 {
+	if got := report(); got.Settings.TurnsPerAccount != 17 || len(got.Waiting) > 0 {
 		t.Errorf("turns were changed, and the daemon says %+v", got)
 	}
 	limited := time.Now().Add(20 * time.Second)
-	for !strings.Contains(child.output.String(), `limit\":17`) && time.Now().Before(limited) {
+	for !strings.Contains(child.output.String(), `new="17 map[]"`) && time.Now().Before(limited) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !strings.Contains(child.output.String(), `limit\":17`) {
+	if !strings.Contains(child.output.String(), `new="17 map[]"`) {
 		t.Errorf("the running daemon does not take 17 turns:\n%s", child.output.String())
 	}
 

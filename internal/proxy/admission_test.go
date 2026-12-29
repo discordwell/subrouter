@@ -35,7 +35,7 @@ func TestAdmissionPauseHonorsProviderRetryAfterAndCancellation(t *testing.T) {
 		t.Fatalf("initial acquire: %v", err)
 	}
 	lease.release()
-	control.observe(key, http.StatusTooManyRequests, http.Header{"Retry-After": []string{"1"}}, time.Now())
+	control.observe(key, refusal(http.Header{"Retry-After": []string{"1"}}), time.Now())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
@@ -71,7 +71,7 @@ func TestAdmissionPauseUsesClaudeQuotaResetUpToTheCap(t *testing.T) {
 			header := http.Header{}
 			header.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
 			header.Set("Anthropic-Ratelimit-Unified-7d-Reset", formatInt64(now.Add(tc.reset).Unix()))
-			control.observe(key, http.StatusTooManyRequests, header, now)
+			control.observe(key, refusal(header), now)
 			got := control.buckets[key].pausedTil
 			if !got.Equal(now.Add(tc.want)) {
 				t.Fatalf("paused for %v, want %v", got.Sub(now), tc.want)

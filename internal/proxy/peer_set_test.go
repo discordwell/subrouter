@@ -280,7 +280,7 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 	box := func(name string) string {
 		return fmt.Sprintf(`{"name":%q,"address":"https://%s.example.com:31416","token":"t","pin":%q}`, name, name, strings.Repeat("ab", 32))
 	}
-	f.writeRaw(`{"turns":12,"boxes":[` + box("one") + `,` + box("two") + `]}`)
+	f.writeRaw(`{"turns_per_account":12,"boxes":[` + box("one") + `,` + box("two") + `]}`)
 	if err := config.KeepGood(f.dir); err != nil { // serve's start
 		t.Fatal(err)
 	}
@@ -302,17 +302,17 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 	}
 	runs("at the start", 12, "one", "two")
 	two := f.peer("two")
-	f.writeRaw(`{"turns":9,"boxes":[` + box("two") + `]}`)
+	f.writeRaw(`{"turns_per_account":9,"boxes":[` + box("two") + `]}`)
 	runs("without one", 9, "two")
-	f.writeRaw(`{"turns":9,"boxes":[`)
+	f.writeRaw(`{"turns_per_account":9,"boxes":[`)
 	runs("torn", 9, "two")
-	f.writeRaw(`{"turns":9,"boxes":[` + strings.Replace(box("two"), "abab", "ab-b", 1) + `]}`)
+	f.writeRaw(`{"turns_per_account":9,"boxes":[` + strings.Replace(box("two"), "abab", "ab-b", 1) + `]}`)
 	runs("with a slip in the pin", 9, "two")
 	if f.peer("two") != two {
 		t.Error("the box is another one than before: its holds and its connections are gone")
 	}
 	f.writeRaw(`{"boxes":[]}`)
-	runs("with no box", config.Default().Turns)
+	runs("with no box", config.Default().TurnsPerAccount)
 
 	// A mode is no other file: neither its size nor its time changes.
 	f.writeRaw(`{"boxes":[` + box("one") + `]}`)
@@ -322,11 +322,11 @@ func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
 		}
 	}
 	mode(0o644)
-	runs("open to others", config.Default().Turns)
-	runs("and again", config.Default().Turns)
+	runs("open to others", config.Default().TurnsPerAccount)
+	runs("and again", config.Default().TurnsPerAccount)
 	if n := strings.Count(f.logs.String(), "is mode 0644"); n != 1 {
 		t.Errorf("the log says %d times that the file is open to others:\n%s", n, f.logs)
 	}
 	mode(0o600)
-	runs("private again", config.Default().Turns, "one")
+	runs("private again", config.Default().TurnsPerAccount, "one")
 }

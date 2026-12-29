@@ -15,7 +15,7 @@ func TestAdmissionRecoveryConcurrentReservationsAndIsolation(t *testing.T) {
 	control := testAdmissionControl(6, 64)
 	key := admissionKeyFor(accounts.ProviderClaude, "recovering", "claude-opus")
 	now := time.Now()
-	control.observe(key, http.StatusTooManyRequests, http.Header{}, now.Add(-2*time.Second))
+	control.observe(key, refusal(http.Header{}), now.Add(-2*time.Second))
 	// The one-second pause ended one second ago: only two spill slots may
 	// be reserved, even if every caller saw the account as available.
 	var wg sync.WaitGroup
@@ -107,8 +107,8 @@ func TestAdmissionRecoveryReThrottlesAndKeepsQuotaPolicy(t *testing.T) {
 	control := testAdmissionControl(6, 64)
 	key := admissionKeyFor(accounts.ProviderClaude, "account", "claude-opus")
 	now := time.Now()
-	control.observe(key, http.StatusTooManyRequests, http.Header{}, now.Add(-2*time.Second))
-	control.observe(key, http.StatusTooManyRequests, http.Header{"Retry-After": {"3"}}, now)
+	control.observe(key, refusal(http.Header{}), now.Add(-2*time.Second))
+	control.observe(key, refusal(http.Header{"Retry-After": {"3"}}), now)
 	control.mu.Lock()
 	bucket := control.buckets[key]
 	limit, next := control.admissionLimitLocked(bucket, now)
@@ -117,7 +117,7 @@ func TestAdmissionRecoveryReThrottlesAndKeepsQuotaPolicy(t *testing.T) {
 		t.Fatalf("new throttle did not restart pause: limit=%d next=%v", limit, next)
 	}
 	// A later, shorter hint cannot shorten the cooldown or its recovery ramp.
-	control.observe(key, http.StatusTooManyRequests, http.Header{}, now)
+	control.observe(key, refusal(http.Header{}), now)
 	control.mu.Lock()
 	limit, next = control.admissionLimitLocked(bucket, now.Add(3*time.Second))
 	control.mu.Unlock()
@@ -126,21 +126,22 @@ func TestAdmissionRecoveryReThrottlesAndKeepsQuotaPolicy(t *testing.T) {
 	}
 	header := http.Header{}
 	header.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-	control.observe(key, http.StatusTooManyRequests, header, now)
+	control.observe(key, refusal(header), now)
 	control.mu.Lock()
-	limit, next = control.admissionLimitLocked(bucket, bucket.pausedTil)
+	limit, _ = control.admissionLimitLocked(bucket, bucket.pausedTil)
 	control.mu.Unlock()
-	if limit != control.limits.Limit || !next.IsZero() {
-		t.Fatalf("quota rejection inherited transient recovery: limit=%d next=%v", limit, next)
+	takes, _ := bucket.takes(bucket.pausedTil)
+	if limit != takes {
+		t.Fatalf("quota rejection inherited transient recovery: limit=%d of %d", limit, takes)
 	}
 	// Concurrent in-flight requests can return a transient hint after a
 	// quota rejection. The longer authoritative pause must retain its policy.
-	control.observe(key, http.StatusTooManyRequests, http.Header{}, now)
+	control.observe(key, refusal(http.Header{}), now)
 	control.mu.Lock()
-	limit, next = control.admissionLimitLocked(bucket, bucket.pausedTil)
+	limit, _ = control.admissionLimitLocked(bucket, bucket.pausedTil)
 	control.mu.Unlock()
-	if limit != control.limits.Limit || !next.IsZero() {
-		t.Fatalf("late transient hint changed quota recovery: limit=%d next=%v", limit, next)
+	if limit != takes {
+		t.Fatalf("late transient hint changed quota recovery: limit=%d of %d", limit, takes)
 	}
 }
 
@@ -174,7 +175,7 @@ func TestAdmissionRecoveryCountsStreamsStartedBeforeThrottle(t *testing.T) {
 		streams = append(streams, lease)
 		defer lease.release()
 	}
-	control.observe(key, http.StatusTooManyRequests, http.Header{}, time.Now().Add(-time.Second))
+	control.observe(key, refusal(http.Header{}), time.Now().Add(-time.Second))
 	for _, stream := range streams {
 		if lease, ok := control.tryAcquire(key, admissionSessionKey{}); ok {
 			lease.release()

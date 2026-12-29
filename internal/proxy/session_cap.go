@@ -26,7 +26,7 @@ const (
 	capRefusals = 3
 	capWindow   = 5 * time.Minute
 	// capBurst is how close together refusals count as one, as the admission
-	// gate has it (admissionTuneHold).
+	// gate has it (takesHold).
 	capBurst = 10 * time.Second
 	// capQuiet is how long after the last refusal the cap rises by capStep, and
 	// capEvery how often after that. From the lowest it is at 16 after 15
@@ -166,24 +166,22 @@ func (a *admissionControl) runningOn(claudeAccount string) int {
 }
 
 // mostSessions is the most sessions that each Claude account takes now, by ID, however
-// much its budget has room for: what the provider was found to serve, and the usual number
-// or, where the gate lets more turns run at once, that many. One more has it go on
-// climbing (admission_tune.go). This is known before the first of a burst has come to the gate.
+// much its budget has room for, and 0 for no such limit: what the provider was found to
+// serve, and where a person lets fewer turns run at once than an account takes chats
+// (turns_per_account), that many or the usual number.
 func (a *admissionControl) mostSessions(now time.Time) func(account string) int {
 	if a == nil {
 		return func(string) int { return 0 }
 	}
-	found := a.caps.at(now)
+	found, rules := a.caps.at(now), config.InForce()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	limits, atOnce := a.limits, map[string]int{}
-	for key, bucket := range a.buckets {
-		if key.provider == accounts.ProviderClaude {
-			atOnce[key.account] = max(atOnce[key.account], bucket.limit)
-		}
-	}
+	limits := a.limits
 	return func(account string) int {
-		most := max(config.InForce().ChatsPerAccount, 1+cmp.Or(atOnce[account], limits.limitFor(admissionKey{account: account})))
+		most := max(rules.ChatsPerAccount, limits.limitFor(admissionKey{account: account}))
+		if most >= rules.MostChats() {
+			return found[account]
+		}
 		return min(most, cmp.Or(found[account], most))
 	}
 }
