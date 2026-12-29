@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -110,9 +111,13 @@ func nameOf(ctx context.Context, path string) string {
 
 // isNamed is whether the build at path has that name, on a machine that has these two.
 func isNamed(ctx context.Context, name, path, other string) bool {
-	its := nameOf(ctx, path)
+	return isCalled(name, nameOf(ctx, path), nameOf(ctx, other))
+}
+
+// isCalled is whether a build with the name its is the one of that name, on a machine that has other beside it.
+func isCalled(name, its, other string) bool {
 	version, _, _ := strings.Cut(name, "@")
-	return its == name || its != "" && strings.HasPrefix(its, version+"@") && nameOf(ctx, other) != name
+	return its == name || strings.HasPrefix(its, version+"@") && other != name
 }
 
 func (r srRunner) asRoot(err error, args []string) error {
@@ -140,17 +145,25 @@ func (r srRunner) updatable(ctx context.Context) (before proxy.SettingsReport, e
 	return before, nil
 }
 
+// updateOf is an update of this machine, with what its daemon and its supervisor say, before anything is changed.
+func (r srRunner) updateOf(ctx context.Context) (u update, now supervisorStatus, err error) {
+	if u.before, err = r.updatable(ctx); err != nil {
+		return u, now, err
+	}
+	u.r = r
+	if now, err = u.supervisorSays(ctx); err != nil {
+		return u, now, fmt.Errorf("the supervisor does not say what it runs: %w", err)
+	}
+	u.program = cmp.Or(now.Starts, u.before.Program)
+	return u, now, nil
+}
+
 func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
-	before, err := r.updatable(ctx)
+	u, now, err := r.updateOf(ctx)
 	if err != nil {
 		return err
 	}
-	u := update{r: r, before: before}
-	now, err := u.supervisorSays(ctx)
-	if err != nil {
-		return fmt.Errorf("the supervisor does not say what it runs: %w", err)
-	}
-	u.program = cmp.Or(now.Starts, before.Program)
+	before := u.before
 	if wanted.name == askName {
 		name := nameOf(ctx, u.previous())
 		if name == "" {
@@ -179,8 +192,8 @@ func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
 	return u.run(ctx, file)
 }
 
-// update is one run of sr update. Beside the program are .previous, a build to go back to, and for the seconds of a change .new, the
-// one that comes, and .back, the one that goes.
+// update is one run of sr update. Beside the program are .previous, the build to go back to, .proven where that one was not through its
+// trial (provenOf), and for the seconds of a change .new, the one that comes, and .back, the one that goes.
 type update struct {
 	r       srRunner
 	program string               // the file that the supervisor starts
@@ -197,7 +210,8 @@ var (
 
 func (u update) staged() string   { return u.program + ".new" }
 func (u update) back() string     { return u.program + ".back" }
-func (u update) previous() string { return u.program + ".previous" }
+func (u update) previous() string { return previousOf(u.program) }
+func (u update) proven() string   { return provenOf(u.program) }
 
 func (u update) run(ctx context.Context, from string) error {
 	lock, err := u.lock(ctx)
@@ -236,14 +250,14 @@ func (u update) run(ctx context.Context, from string) error {
 	}
 	// From here on it ends by itself, whatever becomes of the shell or the connection that it was started from.
 	signal.Ignore(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE)
-	ran := u.running == identityOfFile(u.program)
+	ran, why := u.running == identityOfFile(u.program), u.failed(u.program)
 	said, err := u.replace(ctx, version, build, from == "previous")
 	if err != nil {
 		return err
 	}
 	back := fmt.Sprintf("Back to %s: %s update previous", versionOf(ctx, u.previous()), u.r.programOrSubrouter())
 	if ran && identityOfFile(u.previous()) != u.running {
-		back += fmt.Sprintf(" (%s ran until now, and is not kept for that, since it was not through its trial)", u.before.Version)
+		back += fmt.Sprintf(" (%s ran until now, and is not kept for that: %s)", u.before.Version, why)
 	}
 	if then := u.whatThen(said); then != "" {
 		fmt.Fprintf(u.r.out, "%s\n%s\n", back, then)
@@ -329,16 +343,20 @@ func (u update) stage(ctx context.Context, from string) error {
 		}
 		return linkOver(u.previous(), u.staged())
 	}
+	return putProgram(ctx, from, u.staged())
+}
+
+func putProgram(ctx context.Context, from, to string) error {
 	source, err := os.Open(from)
 	if err != nil {
 		return err
 	}
 	defer source.Close()
-	if err := writeProgram(u.staged(), source); err != nil || runtime.GOOS != "darwin" {
+	if err := writeProgram(to, source); err != nil || runtime.GOOS != "darwin" {
 		return err
 	}
 	// The Keychain and launchd know the program by this name, and macOS starts nothing whose signature is stale.
-	if said, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-f", "-s", "-", "-i", "subrouter", u.staged()).CombinedOutput(); err != nil {
+	if said, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-f", "-s", "-", "-i", "subrouter", to).CombinedOutput(); err != nil {
 		return fmt.Errorf("sign the build: %w: %s", err, bytes.TrimSpace(said))
 	}
 	return nil
@@ -352,17 +370,49 @@ func (u update) unstage(ctx context.Context) {
 	}
 }
 
-// name gives the staged build, which serves, the program's name. .previous is the build before it. Only one that was still on trial
-// is not kept where there is another: it may be what this update is to mend. Until 2026-12-29 a build had to serve for an hour, so
-// after two updates in that time previous went back by two.
+// failed is how the build at path was seen to fail, "" for one that nothing is known against, as under a supervisor from before that
+// says nothing of it.
+func (u update) failed(path string) string {
+	return u.now.Failed[fileID(path)]
+}
+
+// name gives the staged build, which serves, the program's name. .previous is the build that ran before it, unless there is another and
+// this one was seen to fail. On 2026-12-29 previous would have gone back by two builds, twice: a build had to have served for an hour
+// first, and then the supervisor had to have said that its trial was over.
 func (u update) name(back bool) error {
-	program, previous := fileID(u.program), fileID(u.previous())
-	if u.now.Worker.File != previous && (back || previous == "" || u.now.Proven == program || u.now.Held == program) {
-		if err := linkOver(u.program, u.previous()); err != nil {
+	kept := ""
+	switch u.now.Worker.File {
+	case fileID(u.previous()):
+	case fileID(u.proven()):
+		kept = u.proven()
+	case fileID(u.program):
+		if back || fileID(u.previous()) == "" || u.failed(u.program) == "" {
+			kept = u.program
+		}
+	default: // somebody put the program there, or an update was killed, and nobody knows whether it ever ran
+		if back || fileID(u.previous()) == "" {
+			kept = u.program
+		}
+	}
+	if kept != "" {
+		if err := errors.Join(u.keepProven(kept), linkOver(kept, u.previous())); err != nil {
 			return fmt.Errorf("the new build serves, but the one before could not be kept: %w", err)
 		}
 	}
 	return moveOver(u.staged(), u.program)
+}
+
+// keepProven has a build here that was through its trial (provenOf), when next is about to be the one before.
+func (u update) keepProven(next string) error {
+	file := fileID(next)
+	unproven := slices.Contains(u.now.Unproven, file) || u.now.Unproven == nil && u.now.Trial != nil && !u.now.Trial.Good
+	switch had := fileID(u.previous()); {
+	case !unproven && next != u.proven():
+		_ = os.Remove(u.proven())
+	case unproven && had != "" && had != fileID(u.staged()) && fileID(u.proven()) == "":
+		return linkOver(u.previous(), u.proven())
+	}
+	return nil
 }
 
 // replace has the staged build serve, looks at it, and only then gives out the names. So one that is no good never has the program's.
@@ -375,8 +425,8 @@ func (u update) replace(ctx context.Context, version, build string, back bool) (
 		return said, u.name(back || build == identityOfFile(u.previous()))
 	}
 	old := identityOfFile(u.program)
-	if u.now.Worker.File == fileID(u.previous()) {
-		old = u.running // the program was refused, and the build before it runs
+	if runs := u.now.Worker.File; runs == fileID(u.previous()) || runs == fileID(u.proven()) {
+		old = u.running // the program was refused, and one before it runs
 	}
 	return "", u.goBack(ctx, why, old)
 }
@@ -518,19 +568,18 @@ func (u update) start(ctx context.Context, file, build string) error {
 type supervisorStatus struct {
 	Worker struct {
 		PID  int    `json:"pid"`
-		File string `json:"file"` // fileID, as Held is
+		File string `json:"file"` // fileID
 	} `json:"active_worker"`
-	// Those of one that can start any file: the program, the build that served for an hour, the last one that was through its trial
-	// (one from before 2026-12-30 does not say it), and what a person should know.
-	Starts  string         `json:"starts"`
-	Held    string         `json:"held"`
-	Proven  string         `json:"proven"`
-	Says    []string       `json:"says"`
-	Trial   *trialReport   `json:"trial"`   // of the build that came last, where the supervisor judges it
-	Refused []refusedBuild `json:"refused"` // those that it took back
-	PID     int            `json:"pid"`     // its own
-	Version string         `json:"version"` // its own build
-	build   string         // the program of that worker (identityOfFile)
+	// Those of one that can start any file: the program, and what a person should know.
+	Starts   string            `json:"starts"`
+	Says     []string          `json:"says"`
+	Trial    *trialReport      `json:"trial"`    // of the build that came last, where the supervisor judges it
+	Refused  []refusedBuild    `json:"refused"`  // those that it took back
+	Failed   map[string]string `json:"failed"`   // builds.Failed
+	Unproven []string          `json:"unproven"` // whose trial is not over; one from before 2026-12-30 says neither
+	PID      int               `json:"pid"`      // its own
+	Version  string            `json:"version"`  // its own build
+	build    string            // the program of that worker (identityOfFile)
 }
 
 // startedAnew: this is another supervisor than at the start. One from before does not say which process it is.
@@ -707,8 +756,15 @@ func versionOf(ctx context.Context, path string) string {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute) // macOS looks at a new program for seconds before it starts it
 	defer cancel()
 	said, err := exec.CommandContext(ctx, path, "version").Output()
+	if err != nil {
+		return ""
+	}
+	return versionIn(said)
+}
+
+func versionIn(said []byte) string {
 	words := versionLine.FindSubmatch(said)
-	if err != nil || words == nil {
+	if words == nil {
 		return ""
 	}
 	if version, commit := string(words[1]), string(words[2]); version != "devel" || commit == "unknown" {

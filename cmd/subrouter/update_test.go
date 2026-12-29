@@ -382,6 +382,7 @@ type machineOf struct {
 	fault              string // of the build v9.9.1 that it runs
 	ready              string // how long its supervisor waits for a worker; 30s
 	supervisor         string // the name of the file beside the program that its supervisor is started from; the program
+	real, holds        string // a real program that it runs in place of a made-up one, and one that is its supervisor
 	env, args          []string
 }
 
@@ -400,7 +401,10 @@ func updatable(t *testing.T, of machineOf) *updatedMachine {
 	}
 	m := &updatedMachine{folder: folder, home: home, address: private, claude: claude, releases: of.releases}
 	m.program = buildOf(t, filepath.Join(folder, "bin", "subrouter"), "v9.9.1", of.fault, of.releases)
-	supervisor := m.program
+	if of.real != "" {
+		runCommand(t, "cp", of.real, m.program)
+	}
+	supervisor := cmp.Or(of.holds, m.program)
 	if of.supervisor != "" {
 		supervisor = buildOf(t, filepath.Join(folder, "bin", of.supervisor), "v9.9.1", of.fault, of.releases)
 	}
@@ -510,12 +514,6 @@ func (m *updatedMachine) until(t *testing.T, what string, so func(supervisorCont
 }
 
 // statusSays waits until sr status prints a line. A worker that was just started takes commands a moment later.
-// proven waits until the program is through its trial. Somebody has to ask it for something meanwhile.
-func (m *updatedMachine) proven(t *testing.T) {
-	t.Helper()
-	m.until(t, "through its trial", func(now supervisorControlStatus) bool { return now.Proven == fileID(m.program) })
-}
-
 func (m *updatedMachine) statusSays(t *testing.T, pattern string) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
@@ -697,8 +695,6 @@ func TestUpdate(t *testing.T) {
 	m.good(t, "v9.9.2 serves now, .*", "previous")
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 
-	m.proven(t)
-
 	// The line broke, and the same is typed again while the first still runs.
 	slow := m.command("update", m.build(t, "v9.9.3", "slow"))
 	m.begin(t, slow)
@@ -751,9 +747,6 @@ func TestABuildThatFailsItsClientsIsTakenBack(t *testing.T) {
 			m.good(t, `v9.9.3 serves now, .*\nIn its first \d+ seconds it answered \d+ turns and failed none itself\. Back to v9.9.1: sr update previous`, m.build(t, "v9.9.3", ""))
 			if now := getSupervisorStatus(t, m.control); len(now.Says) > 0 {
 				t.Errorf("after a good update it still says %q", now.Says)
-			}
-			if env == nil {
-				m.proven(t)
 			}
 			rest() // a worker that dies cuts what it is answering
 			if env == nil {
@@ -1151,8 +1144,8 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 			t.Fatal("the build of the killed update never served")
 		}
 	}
-	m.good(t, "v9.9.3 serves now, .*", "previous")
-	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.4")
+	m.good(t, "v9.9.1 serves now, .*", "previous") // whether v9.9.3 ever served, nobody knows once v9.9.4 does
+	m.has(t, "subrouter v9.9.1, subrouter.previous v9.9.4")
 
 	// Somebody copied a build over the program and told nobody. It stays there, and the worker that runs goes on.
 	m.put(t, m.build(t, "v9.9.5", ""), m.program)
@@ -1182,29 +1175,22 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 	m.has(t, "subrouter v9.9.8, subrouter.previous v9.9.2")
 }
 
-// 2026-12-29: a build had served two boxes for 44 minutes when the next one came, and `sr update previous` would have gone back by
-// two, since only one that had served for an hour was kept. Whoever types it means the build that ran a minute ago.
+// The owner, 2026-12-29, about the way back: it has to work, "I don't think we agreed that we shouldn't need it". On that day `sr update
+// previous` would have gone back by two builds on two boxes, twice. Whoever types it means the build that ran a minute ago, also where
+// nobody had asked that one for anything yet.
 func TestPreviousIsTheBuildThatRanBefore(t *testing.T) {
 	t.Parallel()
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
-	proven := func() {
-		t.Helper()
-		m.serves(t, "while it is on trial")
-		m.proven(t)
+	before := "v9.9.1"
+	for _, next := range []string{"v9.9.2", "v9.9.3", "v9.9.4"} {
+		m.good(t, next+` serves now, .*\nBack to `+before+`: sr update previous\n.*`, m.build(t, next, ""))
+		m.good(t, before+" serves now, .*", "previous")
+		m.good(t, next+" serves now, .*", "previous")
+		if got := versionOf(t.Context(), m.program+".previous"); got != before {
+			t.Fatalf("after %s the build before is %s, want %s", next, got, before)
+		}
+		before = next
 	}
-	m.good(t, `v9.9.2 serves now, .*\nBack to v9.9.1: sr update previous\n.*`, m.build(t, "v9.9.2", ""))
-	proven()
-	m.good(t, `v9.9.3 serves now, .*\nBack to v9.9.2: sr update previous\n.*`, m.build(t, "v9.9.3", ""))
-	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2")
-	proven()
-	m.good(t, "v9.9.2 serves now, .*", "previous")
-	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.3")
-	proven()
-
-	// Nobody has asked v9.9.4 for anything when v9.9.5 comes, perhaps to mend it, so the way back stays the build before.
-	m.good(t, `v9.9.4 serves now, .*\nBack to v9.9.2: sr update previous\n.*`, m.build(t, "v9.9.4", ""))
-	m.good(t, `v9.9.5 serves now, .*\nBack to v9.9.2: sr update previous \(devel ran until now, and is not kept for that, since it was not through its trial\)\n.*`, m.build(t, "v9.9.5", ""))
-	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.2")
 }
 
 // A build that served for an hour is started again however often it dies. A program that keeps dying before its hour is
@@ -1231,8 +1217,8 @@ func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
 	}
 	anHourLater()
 	m.good(t, "v9.9.2 serves now, .*\nBack to v9.9.1: .*", m.build(t, "v9.9.2", ""))
-	m.good(t, "v9.9.3 serves now, .*\nBack to v9.9.1: .*", m.build(t, "v9.9.3", ""))
-	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.1")
+	m.good(t, "v9.9.3 serves now, .*\nBack to v9.9.2: .*", m.build(t, "v9.9.3", ""))
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2, subrouter.proven v9.9.1")
 	anHourLater()
 	for range 4 { // it served for its hour, so it is started again each time
 		if now := m.kill(t); now.Worker.File != fileID(m.program) || len(now.Says) > 0 {
@@ -1360,16 +1346,18 @@ func TestABuildThatNobodyHasJudgedStaysOnTrial(t *testing.T) {
 		t.Errorf("sr doctor does not say that nobody has come yet:\n%s", said)
 	}
 	m.good(t, `v9.9.2 serves already\. Nothing changed`+unknown, m.build(t, "v9.9.2", "refuses"))
-	m.good(t, `v9.9.3 serves now, [^\n]*\nBack to v9.9.1: sr update previous \(devel ran [^\n]*\)`+unknown, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
+	m.good(t, `v9.9.3 serves now, [^\n]*\nBack to v9.9.2: sr update previous`+unknown, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
 	_ = m.cmd.Process.Signal(syscall.SIGTERM)
 	<-m.exited
 	if m.start() {
 		t.Fatalf("the service does not start again:\n%s", m.output.String())
 	}
+	// The one before it is as bad, and nobody had asked that either. So the last one that was through its trial serves.
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2, subrouter.proven v9.9.1")
 	rest := m.turns(t)
-	m.until(t, "back at the build before", func(now supervisorControlStatus) bool { return now.Worker.File == fileID(m.program+".previous") })
+	m.until(t, "back at a good build", func(now supervisorControlStatus) bool { return now.Worker.File == fileID(m.program+".proven") })
 	rest()
-	m.statusSays(t, `v9\.9\.3 was refused at \d\d:\d\d \(`+bad+`\), so the build before serves\. .*`)
+	m.statusSays(t, `v9\.9\.2 was refused at \d\d:\d\d \(`+bad+`\), so the build before serves\. .*`)
 
 	// The worker that serves now has served hardly anybody, and the same build comes again.
 	rest = m.turns(t)
@@ -1569,7 +1557,7 @@ func TestUpdateToARelease(t *testing.T) {
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 
 	m.good(t, "v9.9.5 serves now, .*", "9.9.5")
-	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.1")
+	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.2, subrouter.proven v9.9.1")
 
 	// A commit of main, by any part of its name. The newest has just landed, and GitHub is still testing and building it.
 	m.good(t, "v9.9.9 serves now, .*", "0123456789")
@@ -1581,7 +1569,7 @@ func TestUpdateToARelease(t *testing.T) {
 	heads.Store([3]string{broken, broken, newest})
 	m.good(t, "The tests of badbadbadbad, the newest commit, are red. So this takes fedcba987654, the newest whose tests are green\nv9.9.10 serves already. Nothing changed\n[^\n]* it was asked for nothing. So nothing shows yet that it serves. Its supervisor goes on looking, .*", "main")
 	m.refused(t, "GitHub has no build of abcdef0. .*", "abcdef0")
-	m.has(t, "subrouter v9.9.10, subrouter.previous v9.9.1")
+	m.has(t, "subrouter v9.9.10, subrouter.previous v9.9.9, subrouter.proven v9.9.1")
 }
 
 // otherMachines puts an ssh in the PATH that runs what it is given here, each machine in a folder of its own, and the commands that
@@ -1704,30 +1692,10 @@ func TestUpdateEverywhere(t *testing.T) {
 	}
 }
 
-// previous is one build on every machine, and stays that one when it is asked for again: by the same command after a line broke, and by
-// the person after it was cut off. On 2026-12-29 the first box went forward again to the build that it was leaving, and the command
-// said that all was well.
-func TestPreviousNeverGoesForward(t *testing.T) {
-	if testing.Short() {
-		t.Skip("not with -short: a dozen real updates on three machines")
-	}
-	t.Parallel()
-	bin, machines, provider := t.TempDir(), map[string]*updatedMachine{}, friendlyProvider(t).URL
-	var starting sync.WaitGroup
-	var mu sync.Mutex
-	for _, name := range []string{"one", "two", "here"} {
-		starting.Go(func() {
-			m := updatable(t, machineOf{provider: provider})
-			m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", ""))
-			mu.Lock()
-			machines[name] = m
-			mu.Unlock()
-		})
-	}
-	starting.Wait()
-	if t.Failed() || len(machines) < 3 {
-		t.FailNow()
-	}
+// asFleet makes boxes of the machines one and two, which the one called here reaches by an ssh of its own, and gives what `sr update
+// --everywhere previous` says there. bin is the folder of that ssh, where a file ONE.breaks or ONE.silent has a line break.
+func asFleet(t *testing.T, bin string, machines map[string]*updatedMachine) (previous func(good bool) string) {
+	t.Helper()
 	for name, m := range machines {
 		var environment strings.Builder
 		for _, one := range m.command().Env {
@@ -1769,7 +1737,7 @@ exec sh -c "$3"
 	settings["boxes"] = boxes
 	raw, _ = json.Marshal(settings)
 	putFile(t, file, string(raw))
-	previous := func(good bool) string {
+	return func(good bool) string {
 		t.Helper()
 		command := here.command("update", "--everywhere", "previous")
 		command.Env = append(command.Env, "PATH="+bin+":"+os.Getenv("PATH"))
@@ -1779,6 +1747,48 @@ exec sh -c "$3"
 		}
 		return string(said)
 	}
+}
+
+// previous is one build on every machine, and stays that one when it is asked for again: by the same command after a line broke, and by
+// the person after it was cut off. On 2026-12-29 the first box went forward again to the build that it was leaving, and the command
+// said that all was well.
+func TestPreviousNeverGoesForward(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: a dozen real updates on three machines")
+	}
+	t.Parallel()
+	bin, machines, provider := t.TempDir(), map[string]*updatedMachine{}, friendlyProvider(t).URL
+	var keeps atomic.Bool // GitHub has v9.9.2
+	kept := filepath.Join(bin, "kept")
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := os.ReadFile(kept)
+		switch name := fmt.Sprintf("subrouter_9.9.2_%s_%s", runtime.GOOS, runtime.GOARCH); {
+		case err != nil || !keeps.Load():
+			http.NotFound(w, r)
+		case r.URL.Path == "/download/v9.9.2/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(body), name)
+		case r.URL.Path == "/download/v9.9.2/"+name:
+			_, _ = w.Write(body)
+		}
+	}))
+	t.Cleanup(hub.Close)
+	buildOf(t, kept, "v9.9.2", "", hub.URL+"/")
+	var starting sync.WaitGroup
+	var mu sync.Mutex
+	for _, name := range []string{"one", "two", "here"} {
+		starting.Go(func() {
+			m := updatable(t, machineOf{provider: provider, releases: hub.URL + "/"})
+			m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", ""))
+			mu.Lock()
+			machines[name] = m
+			mu.Unlock()
+		})
+	}
+	starting.Wait()
+	if t.Failed() || len(machines) < 3 {
+		t.FailNow()
+	}
+	previous := asFleet(t, bin, machines)
 	all := func(builds string, names ...string) {
 		t.Helper()
 		for _, name := range names {
@@ -1803,14 +1813,12 @@ exec sh -c "$3"
 	all(back, "one", "two", "here")
 	unjudged(said, "one", "two", "this machine")
 
-	// Now all are to go to v9.9.2 again, and the second box is not there at first.
+	// Now all are to go to v9.9.2 again, and the second box is not there at first. So nobody goes.
 	putFile(t, filepath.Join(bin, "two.silent"), "")
-	said = previous(false)
-	if !strings.Contains(said, "This goes on: ") {
-		t.Errorf("it does not say how to go on: %s", said)
+	if said = previous(false); !strings.Contains(said, "no machine went back") || !strings.Contains(said, "two: ") {
+		t.Errorf("it does not say whom it could not ask: %s", said)
 	}
-	all(forth, "one", "here") // which has its turn beside the second box
-	all(back, "two")
+	all(back, "one", "two", "here")
 	if err := os.Remove(filepath.Join(bin, "two.silent")); err != nil {
 		t.Fatal(err)
 	}
@@ -1821,6 +1829,19 @@ exec sh -c "$3"
 	all(back, "one", "two", "here")
 	rest()
 	unjudged(said, "one", "this machine")
+
+	// The second box has another build beside its program than the one that all are to go to, as two boxes had that day.
+	other := buildOf(t, filepath.Join(machines["two"].folder, "other"), "v9.9.0", "", hub.URL+"/")
+	machines["two"].put(t, other, machines["two"].program+".previous")
+	keeps.Store(false)
+	if said = previous(false); !strings.Contains(said, "two: it has no v9.9.2, and could not fetch it") {
+		t.Errorf("it does not say who lacks the build: %s", said)
+	}
+	all(back, "one", "here")
+	all("subrouter v9.9.1, subrouter.previous v9.9.0", "two")
+	keeps.Store(true)
+	previous(true)
+	all(forth, "one", "two", "here")
 }
 
 // Where it cannot be done, the person reads why and what to do instead.
