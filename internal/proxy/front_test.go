@@ -167,7 +167,8 @@ func TestABoxHasNoFrontWaitForAnotherBox(t *testing.T) {
 const shortCacheBody = `{"model":"claude-opus-5-6","stream":true,"system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"x"}]}`
 
 // A front numbers its turns, and asks a box whether it has one whose answer did not come. The box tells that only to who may
-// send it turns.
+// send it turns. Once it has said "no" the front sends the turn again, so if it comes after all it does not run: the front is
+// told so, and the box does not even read it.
 func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	body := claudeBody(10)
@@ -184,6 +185,10 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 		if got := answer.Header().Get(relay.HasHeader); got != row[2] {
 			t.Errorf("asked by %s for %q the box says %q, want %q", row[0], row[1], got, row[2])
 		}
+	}
+	late, asked := &countedReader{Reader: strings.NewReader(body)}, len(p.provider.requests())
+	if got := p.comesToB(int64(len(body)), late, relay.NumberHeader, "NEVER-CAME"); got.Code < 500 || got.Header().Get(relay.AgainHeader) == "" || late.read > 0 || len(p.provider.requests()) > asked {
+		t.Errorf("it comes after all: status %d %v after %d bytes, and the provider got %d turns", got.Code, got.Header(), late.read, len(p.provider.requests())-asked)
 	}
 }
 
