@@ -20,8 +20,9 @@ import (
 
 // A turn goes down through layers that each may send it again or to another account: for a spent limit, for a dead connection, for a
 // provider at capacity, by another region. While each kept its own idea of the account, one was charged for another's refusal. So
-// whatever the layers do: the answer names the account that gave it, and the chat stays there, each account is charged for what it
-// answered itself, a turn is counted on the account that has it and on no other, and all layers together send it a few times at most.
+// whatever the layers do: the answer names the account that gave it, its tokens are booked there, and the chat stays there. Each account
+// is charged for what it answered itself, a turn is counted on the account that has it and on no other, and all layers together send it
+// a few times at most.
 func TestTheLayersOfATurnAgreeOnItsAccount(t *testing.T) {
 	const spent, burst, busy, unlabelled, expired, late, sealed, served = "spent", "a burst", "busy", "busy, says a stream without a type", "expired", "late", "sealed", "served"
 	const nobody, somebody = -1, -2
@@ -85,7 +86,7 @@ func TestTheLayersOfATurnAgreeOnItsAccount(t *testing.T) {
 			}
 			server := codexEgressServer(t, mustParseURL(t, pool.URL), regions, 3)
 			ref = selectacct.NewSchedulerRef(server.Scheduler)
-			server.SchedulerRef = ref
+			server.SchedulerRef, server.TokenUsage = ref, NewTokenUsageRecorder("", nil)
 			noGap := func() time.Duration { return 0 }
 			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true, sameAccountGap: noGap, switchGap: noGap}
 			server.codexEgressSessions = newAzureCodexSticky()
@@ -129,6 +130,10 @@ func TestTheLayersOfATurnAgreeOnItsAccount(t *testing.T) {
 				}
 			}
 			waitUntil(t, "the turn to be counted no more", func() bool { return len(ref.InflightCounts()) == 0 })
+			awaitTokenUsageRequests(t, server.TokenUsage, 1)
+			if used := singleTokenUsageRow(t, server.TokenUsage, nil); used.AccountID != by {
+				t.Errorf("its tokens are booked on %s, and %s answered", used.AccountID, by)
+			}
 			if c.region {
 				// The region was for the account that is spent.
 				if turn(); !strings.HasPrefix(seen[0], "0fra") || strings.Contains(seen[len(seen)-1], "fra") {
