@@ -397,7 +397,7 @@ var seldom = []Scenario{
 		mac.hold(liked("m1"), &Account{Name: "x1", Codex: true, Week: 40})
 		mac.chat("s1", opus).turn()
 		mac.chat("s2", gpt).turn()
-		for _, name := range []string{"health", "usage-status", "traffic"} {
+		for _, name := range []string{"health", "usage-status", "traffic", "device-usage"} {
 			_, body := mac.call("GET", "/_subrouter/"+name, nil)
 			s.lacks(name, body)
 		}

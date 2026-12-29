@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -149,8 +150,11 @@ func addTokenUsageBuckets(dst, src []int64) []int64 {
 // Fields after reasoning_output_tokens are omitted when zero, so rows from
 // before they existed and rows that never saw them read the same.
 type TokenUsageRow struct {
-	// Hour is empty in a row that adds up several (?by=client).
+	// Hour is empty in a row that adds up several (?by=client), from
+	// FirstHour to LastHour.
 	Hour                 string `json:"hour,omitempty"`
+	FirstHour            string `json:"first_hour,omitempty"`
+	LastHour             string `json:"last_hour,omitempty"`
 	Provider             string `json:"provider"`
 	AccountID            string `json:"account_id"`
 	Model                string `json:"model"`
@@ -1015,6 +1019,9 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 	})
 }
 
+// deviceUsagePath is upstream's name for token-usage?by=client.
+const deviceUsagePath = "/_subrouter/device-usage"
+
 // handleTokenUsage serves GET /_subrouter/token-usage?since=24h|RFC3339, one row for each hour, or
 // with ?by=client one for each client on each account and model.
 func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
@@ -1029,6 +1036,9 @@ func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	since, err := parseTokenUsageSince(r.URL.Query().Get("since"), now)
 	by := r.URL.Query().Get("by")
+	if r.URL.Path == deviceUsagePath {
+		by = "client"
+	}
 	if err == nil && by != "" && by != "client" {
 		err = errors.New("by can only be client")
 	}
@@ -1048,6 +1058,7 @@ func (s Server) handleTokenUsage(w http.ResponseWriter, r *http.Request) {
 			key.Hour = 0
 			sum := summed[key]
 			sum.add(row)
+			sum.FirstHour, sum.LastHour = cmp.Or(sum.FirstHour, row.Hour), row.Hour // the oldest comes first
 			summed[key] = sum
 		}
 		rows = sortedTokenUsageRows(summed, 0)

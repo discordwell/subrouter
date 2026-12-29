@@ -165,6 +165,7 @@ POST /_subrouter/account-status
 GET /_subrouter/account-import
 POST /_subrouter/account-import
 GET /_subrouter/usage-status
+GET /_subrouter/device-usage
 GET /_subrouter/sessions
 GET /_subrouter/dashboard
 GET /_subrouter/transcripts
@@ -1269,7 +1270,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 `since` takes a duration (`24h`, the default) or an RFC3339 time, and reaches back at most 30 days. The reply is `{"since", "generated_at", "rows": [...]}`, one row per hour, provider, `account_id`, model, and client, with `requests`, `requests_without_usage`, `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, and `reasoning_output_tokens`. The endpoint needs admin access.
 
-For a team, `by=client` adds the hours up: one row for each client, provider, serving account, and model since then, without `hour`. The `sr` launchers send the machine's short host name as the client, or `SUBROUTER_CLIENT_NAME` when a team wants a stable label. The rows hold counters only, and no prompts, completions, credentials, or raw IP addresses.
+For a team, `by=client` adds the hours up: one row for each client, provider, serving account, and model since then, with `first_hour` and `last_hour` in place of `hour`. `/_subrouter/device-usage` is another name for that page. The `sr` launchers send the machine's short host name as the client, or `SUBROUTER_CLIENT_NAME` when a team wants a stable label. The rows hold counters only, and no prompts, completions, credentials, or raw IP addresses.
 
 Rows also carry these fields, each left out when zero, so older logs and older readers still work:
 

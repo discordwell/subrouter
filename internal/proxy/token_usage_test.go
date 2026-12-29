@@ -170,7 +170,7 @@ func TestTokenUsageClientPrecedence(t *testing.T) {
 }
 
 // README tells teams how to ask: how far back, and with by=client one row for each client over
-// all hours. What is neither is refused.
+// all hours. Upstream has another name for that. What is neither is refused.
 func TestTokenUsageEndpointReadsItsQuestion(t *testing.T) {
 	recorder, clock := newTestTokenUsageRecorder("")
 	recorder.Record("codex", "acct-1", "gpt-5", "a", tokencount.Usage{InputTokens: 10}, true)
@@ -182,13 +182,17 @@ func TestTokenUsageEndpointReadsItsQuestion(t *testing.T) {
 	for question, want := range map[string]struct {
 		status int
 		input  []int64
-	}{"": {200, nil}, "since=48h": {200, []int64{10, 7, 99}}, "since=48h&by=client": {200, []int64{17, 99}}, "since=nope": {400, nil}, "by=hour": {400, nil}} {
-		rec := roleRequest(handler, http.MethodGet, "/_subrouter/token-usage?"+question, tailnetRemote, bearer("admin-secret"))
+	}{"token-usage": {200, nil}, "token-usage?since=48h": {200, []int64{10, 7, 99}}, "token-usage?since=48h&by=client": {200, []int64{17, 99}},
+		"device-usage?since=48h": {200, []int64{17, 99}}, "token-usage?since=nope": {400, nil}, "token-usage?by=hour": {400, nil}} {
+		rec := roleRequest(handler, http.MethodGet, "/_subrouter/"+question, tailnetRemote, bearer("admin-secret"))
 		var answer struct{ Rows []TokenUsageRow }
 		_ = json.Unmarshal(rec.Body.Bytes(), &answer)
 		var input []int64
 		for _, row := range answer.Rows {
 			input = append(input, row.InputTokens)
+			if from, to := row.FirstHour, row.LastHour; row.InputTokens == 17 && (from >= to || row.Hour != "") {
+				t.Errorf("%q: a client's row for two hours is from %q to %q, of the hour %q", question, from, to, row.Hour)
+			}
 		}
 		if rec.Code != want.status || !slices.Equal(input, want.input) {
 			t.Errorf("%q answers %d with rows of %v tokens, want %+v", question, rec.Code, input, want)
