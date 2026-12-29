@@ -300,7 +300,8 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 					candidates = append(candidates, account) // no chat leaves its account over a silent store
 				}
 				placement, pickErr = s.placeForSession(scheduler, candidates, options.crossPool, options.placement, state)
-				if now == chatIsCold && (pickErr != nil || placement.Peer == nil && (placement.Account.ID == account.ID || refused(placement.Account))) {
+				if now == chatIsCold && (pickErr != nil || placement.Peer == nil &&
+					(placement.Account.ID == account.ID || refused(placement.Account) || credentialStoreNotAnswering(placement.Account))) {
 					now, ranked = chatStays, pickErr == nil // nothing is better
 				}
 			}

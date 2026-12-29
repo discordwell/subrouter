@@ -183,6 +183,15 @@ func TestAnIdleReRankNeverMovesIntoASilentStore(t *testing.T) {
 	quiet.pin(t, "s2", "b")
 	markIdle(quiet.active, "s2", warmSessionIdleTTL+time.Minute)
 	quiet.wantServed(t, quiet.turn(t, "s2"), "s2", "b")
+	// Every store is silent, and c's has recovered since. Nobody but the chat reads it again.
+	all := newPlacementRig(t, []string{"a", "b", "c"},
+		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
+	all.silence(t, "a", false)
+	all.silence(t, "b", false)
+	all.silence(t, "c", true)
+	all.pin(t, "s3", "c")
+	markIdle(all.active, "s3", warmSessionIdleTTL+time.Minute)
+	all.wantServed(t, all.turn(t, "s3"), "s3", "c")
 	// Control: with a answering, the same idle session re-ranks onto it.
 	control := newPlacementRig(t, []string{"a", "b", "c"},
 		claudeScore("a", 0.95, 0.95), claudeScore("b", 0.9, 0.9), claudeScore("c", 0.1, 0.9))
