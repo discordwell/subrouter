@@ -186,6 +186,17 @@ func TestAnEndedClaudeLoginLeavesAtItsFirstAnswer(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the history has\n%q, want\n%q", got, want)
 	}
+
+	// The next login ends too. A turn that went out with the one before it, and is answered only now, says nothing of it.
+	has, daemon := server.Accounts[0], server.normalized()
+	daemon.refuseLogin(has, loginRefusal{Kind: loginRevoked, Status: http.StatusUnauthorized, Source: "proxy"})
+	older := has
+	older.Token = "tok-before"
+	daemon.turnServed(older, time.Now(), "/v1/messages", &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody})
+	time.Sleep(200 * time.Millisecond) // it would be written beside the turn
+	if _, refused := daemon.logins().of(has); !refused {
+		t.Error("a late answer to an older login brings back one that has ended")
+	}
 }
 
 type lockedWriter struct {
