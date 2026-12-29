@@ -69,7 +69,7 @@ jobs:
           # old is the build that the machines run now: the stories of updates go from it to this one, and back. This is the
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "b3b0e45479578c2e22d41a5007a5014d4e61d3e0" }
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "4f199f0f8e2e72ee60db4efcf8bcca9b44afb2e5" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
@@ -89,6 +89,12 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Play
         run: go test ./internal/edge -v -timeout 45m -worlds 25 ${{ matrix.part.test }}
+      # SUPERVISOR holds the sockets on the owner's Mac until the next login there. Take it out after that.
+      - name: Go back by one build, and forward again, with the programs that the machines run
+        if: ${{ !cancelled() && matrix.part.old }}
+        env:
+          SUPERVISOR: 24c12612c8934b48e711e65c8fe38f21b00c99bd
+        run: ops/deploy/tests/way-back.sh $(echo "${{ matrix.part.old }}" | tr , ' ')
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && matrix.part.leaves && github.ref == 'refs/heads/main' }}
         with:

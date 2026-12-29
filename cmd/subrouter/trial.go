@@ -108,3 +108,9 @@ func (t *trial) few() string {
 	}
 	return fmt.Sprintf(". It fails %d callers who had been served, too few to take it back by itself", t.saw.Fails)
 }
+
+func previousOf(program string) string { return program + ".previous" }
+
+// provenOf is the last build that was through its trial, where the one before is none. sr update previous goes back by one build all the
+// same, and this is for the supervisor, when the two after it are no good.
+func provenOf(program string) string { return program + ".proven" }

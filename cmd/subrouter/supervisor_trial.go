@@ -131,7 +131,8 @@ func (s *supervisor) judge(t *onTrial, page proxy.SettingsReport, silence error)
 		since = t.shown
 	}
 	if t.passed && now.Sub(since) > trialWatch() {
-		t.ended, s.known.Unproven, s.known.Proven = true, nil, t.file
+		t.ended, s.known.Unproven = true, nil
+		s.known.serves(t.file)
 		s.known.write()
 	}
 }
@@ -159,7 +160,7 @@ func (s *supervisor) refuse(why error) (program string) {
 	}
 	t.ended, s.known.Exits, s.known.Starts = true, nil, nil
 	s.known.Unproven = slices.DeleteFunc(s.known.Unproven, func(file string) bool { return file == t.file })
-	s.known.disprove(t.file)
+	s.known.fails(t.file, why.Error())
 	s.known.write()
 	if program = s.wanted(); fileID(program) == t.file {
 		slog.Error("the new build is no good, and no other is kept here", "do", "sr update <a build that serves>", "version", is.Version, "why", is.Why)

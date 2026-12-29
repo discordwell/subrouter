@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,9 +31,9 @@ type builds struct {
 	Exits []time.Time `json:"exits"`
 	// Held is the file that was worker and supervisor for heldFor without a break.
 	Held string `json:"held"`
-	// Proven is the last file whose trial ended well, or that was held: the build before for sr update. One that was refused since, or
-	// that does not take the sockets over, is none.
-	Proven string `json:"proven"`
+	// Failed is each file that was seen to fail, and how. sr update keeps none as the build before, and none serves in the place of a
+	// refused one while there is another.
+	Failed map[string]string `json:"failed"`
 	// Refused is the program that is not started again by itself.
 	Refused refusedBuild `json:"refused"`
 	// TakenBack is a build that failed its trial before it had the program's name. The next update that comes to serve empties it.
@@ -43,10 +44,17 @@ type builds struct {
 	Unproven []string        `json:"unproven"`
 }
 
-func (b *builds) disprove(file string) {
-	if b.Proven == file {
-		b.Proven = ""
+func (b *builds) fails(file, why string) {
+	failed := map[string]string{file: why} // a copy, since told has the other
+	if len(b.Failed) < 20 {
+		maps.Copy(failed, b.Failed)
 	}
+	b.Failed = failed
+}
+
+func (b *builds) serves(file string) {
+	b.Failed = maps.Clone(b.Failed)
+	delete(b.Failed, file)
 }
 
 func (b *builds) refused(file string) bool {
@@ -94,12 +102,18 @@ func fileID(path string) string {
 	return fmt.Sprintf("%d-%d-%d", info.Sys().(*syscall.Stat_t).Ino, info.Size(), info.ModTime().UnixNano())
 }
 
-func previousOf(program string) string { return program + ".previous" }
-
 // wanted is the one rule for what runs: the program, or the build before where the program was refused. The next worker, the next
 // start of the service and the change of build all ask it.
 func (b *builds) wanted(program string) string {
-	if file := fileID(program); file != "" && file == b.Refused.File && fileID(previousOf(program)) != "" {
+	if file := fileID(program); file == "" || file != b.Refused.File {
+		return program
+	}
+	for _, path := range []string{previousOf(program), provenOf(program)} {
+		if file := fileID(path); file != "" && b.Failed[file] == "" {
+			return path
+		}
+	}
+	if fileID(previousOf(program)) != "" {
 		return previousOf(program)
 	}
 	return program
@@ -114,7 +128,7 @@ func (b *builds) failing(program string, times []time.Time, why string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b.Refused = refusedBuild{File: file, Version: versionOf(ctx, program), Why: why, At: time.Now()}
-	b.disprove(file)
+	b.fails(file, why)
 	b.Exits, b.Starts = nil, nil // those of the other one count from here
 	b.write()
 	slog.Error("the program is refused, and the build before runs", "do", "when it is mended: sr update", "refused", b.Refused.Version, "why", why)
@@ -174,7 +188,8 @@ func (s *supervisor) hold() {
 	defer s.unlock()
 	worker := s.activeWorker()
 	if s.accepting() && !workerAlreadyExited(worker) && worker.file == s.startedFrom && worker.file != s.known.Held && s.now().Sub(s.since) >= heldFor() {
-		s.known.Held, s.known.Proven = worker.file, worker.file
+		s.known.Held = worker.file
+		s.known.serves(worker.file)
 		s.known.write()
 	}
 }

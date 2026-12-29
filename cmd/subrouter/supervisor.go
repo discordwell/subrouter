@@ -998,7 +998,7 @@ func (s *supervisor) others(first string) (paths []string) {
 		own = "" // the service manager has just started it from one of the others
 	}
 	seen, refused := []string{"", fileID(first)}, []string(nil)
-	for _, path := range []string{program, previousOf(program), own, program + ".new", program + ".back"} {
+	for _, path := range []string{program, previousOf(program), provenOf(program), own, program + ".new", program + ".back"} {
 		file := fileID(path)
 		switch {
 		case slices.Contains(seen, file):
@@ -1108,7 +1108,8 @@ func (s *supervisor) controlHandler() http.Handler {
 			"accepting":     s.accepting(),
 			"starts":        s.config.WorkerBin, // whichever build runs; a supervisor that does not say it can start no other file
 			"held":          s.told.Load().known.Held,
-			"proven":        s.told.Load().known.Proven,
+			"failed":        s.told.Load().known.Failed,
+			"unproven":      s.told.Load().known.Unproven,
 			"says":          s.told.Load().says(s.config.WorkerBin),
 			"active_worker": s.activeWorkerProcessStatus(),
 			"workers":       s.countWorkers(),
