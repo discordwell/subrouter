@@ -45,14 +45,19 @@ func besideACodex(t *testing.T, store CodexStore, origin CodexOAuthCredentialOri
 var daemonStore = CodexStore{DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
 
 // The daemon serves a login that it knows to be the pool's alone, and never one that the person's own Codex holds too: whoever
-// renews one of two copies ends the other. `sr status` gives the reason, and the gate before each renewal goes by the same.
+// renews one of two copies ends the other. `sr status` gives the reason, and the gate before each renewal goes by the same: when
+// a login is over, when OpenAI has refused it before that, and when somebody asks for a new one.
 func TestWhichCodexLoginsTheDaemonServes(t *testing.T) {
 	reached := errors.New("reached the renewal")
+	openAI := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) { return nil, reached })}
 	gate := func(store CodexStore, record StoredCodexAccount) (refused bool) {
-		_, _, err := store.RefreshStoredIfExpiredBeforeRefresh(context.Background(), nil, record, func() error { return reached })
+		_, _, over := store.RefreshStoredIfExpired(context.Background(), openAI, record)
+		_, _, rejected := store.RefreshStoredIfRejected(context.Background(), openAI, record, record.Auth.Tokens.AccessToken)
+		_, _, asked := store.RefreshStored(context.Background(), openAI, record)
 		var unisolated *CodexUnisolatedCredentialError
-		if refused = errors.As(err, &unisolated); !refused && err != nil && !errors.Is(err, reached) {
-			t.Fatal(err)
+		refused = errors.As(over, &unisolated)
+		if errors.As(rejected, &unisolated) != refused || errors.As(asked, &unisolated) != refused || !refused && !errors.Is(asked, reached) {
+			t.Errorf("origin %q: over %v, rejected %v, asked for %v", record.OAuthCredentialOrigin, over, rejected, asked)
 		}
 		return refused
 	}
@@ -78,9 +83,11 @@ func TestWhichCodexLoginsTheDaemonServes(t *testing.T) {
 			}
 		}
 	}
-	// `sr` by itself leaves the login of ~/.codex to Codex as well (PATCHES §162.2).
-	if store, record := besideACodex(t, CodexStore{}, CodexOAuthOriginInteractiveImport, noLogin, -time.Hour); !gate(store, record) {
-		t.Error("sr renews what came from ~/.codex")
+	// `sr` by itself leaves the login of ~/.codex to Codex as well, whether it came from there or went there (PATCHES §162.2).
+	for origin, personal := range map[CodexOAuthCredentialOrigin]personalLogin{CodexOAuthOriginInteractiveImport: noLogin, CodexOAuthOriginServerAttested: sameLogin} {
+		if store, record := besideACodex(t, CodexStore{}, origin, personal, -time.Hour); !gate(store, record) {
+			t.Errorf("sr renews a login of origin %q with %s", origin, personal)
+		}
 	}
 	kimi := storedOAuthAccount("carol@example.com", "kimi", time.Now().Add(time.Hour))
 	kimi.Provider = ProviderKimi
