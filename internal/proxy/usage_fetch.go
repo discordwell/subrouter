@@ -50,7 +50,9 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 			if !ok {
 				return nil, nil, true, fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
 			}
+			started := time.Now()
 			_, windows, err := usageSource.FetchUsage(ctx, client, account)
+			r.hearLogin(account, err, started)
 			return windows, nil, true, err
 		}
 	}

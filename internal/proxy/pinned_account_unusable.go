@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -101,6 +103,35 @@ func CodexRepair(program, email, box string) string {
 	return command
 }
 
+// loginRepairs are the commands that give an account a login or a key that works, by its provider.
+var loginRepairs = map[accounts.Provider]struct {
+	mode    accounts.AuthMode
+	command func(a heldAccount) string
+}{
+	accounts.ProviderClaude: {accounts.AuthModeOAuth, func(a heldAccount) string {
+		_, command := ClaudeRepair(a.ID, a.box, errors.New(cmp.Or(a.Error, a.LoginUnusable)))
+		return command
+	}},
+	accounts.ProviderCodex: {accounts.AuthModeOAuth, func(a heldAccount) string { return CodexRepair("sr", a.address(), a.box) }},
+	accounts.ProviderKimi: {accounts.AuthModeOAuth, func(a heldAccount) string {
+		command := "sr add kimi " + strings.TrimPrefix(a.ID, "kimi-subscription:")
+		if a.box != "" {
+			command = "SUBROUTER_SERVER=" + a.box + " " + command
+		}
+		return command
+	}},
+	accounts.ProviderGrok:      {accounts.AuthModeOAuth, func(a heldAccount) string { return whereItIs(a.box, "sr add grok") }},
+	accounts.ProviderQwenToken: {accounts.AuthModeAPIKey, func(a heldAccount) string { return whereItIs(a.box, "sr add-key --provider qwen-token") }},
+}
+
+// whereItIs is a command that acts on the machine where it is typed alone.
+func whereItIs(box, command string) string {
+	if box != "" {
+		return "on " + box + ", " + command
+	}
+	return command
+}
+
 // CodexLoginEmail is the first of names that is an address `sr codex add` can pin, or
 // "". A name may carry a workspace after it ("alice@example.com (workspace 1a2b3c4d)",
 // or in square brackets), and a stored key one behind a "#". Neither is part of the
@@ -147,9 +178,12 @@ func pinnedAccountHints(provider accounts.Provider, accountID string, cause erro
 		return fmt.Sprintf("%s it with '%s'", verb, command), repin
 	case accounts.ProviderCodex:
 		return "re-add it with 'sr add codex'", "Set SUBROUTER_CODEX_ACCOUNT_ID to another account, or unset it to launch pooled."
-	default:
-		return "re-add it", "Pin another account or launch pooled."
 	}
+	readd = "re-add it"
+	if repair, known := loginRepairs[schedulerAccountProvider(provider)]; known {
+		readd += " with '" + repair.command(heldAccount{AccountUsageStatus: AccountUsageStatus{AccountStatus: AccountStatus{ID: accountID}}}) + "'"
+	}
+	return readd, "Pin another account or launch pooled."
 }
 
 // writePinnedAccountUnusable answers a pinned request whose account cannot

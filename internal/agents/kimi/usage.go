@@ -67,7 +67,7 @@ func (s Store) FetchUsage(ctx context.Context, client *http.Client, acct account
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		_, _ = io.CopyN(io.Discard, res.Body, 4096)
-		return "subscription", nil, fmt.Errorf("Kimi usage returned HTTP %d", res.StatusCode)
+		return "subscription", nil, fmt.Errorf("Kimi: %w", &accounts.UsageStatusError{StatusCode: res.StatusCode, Status: res.Status})
 	}
 	var payload usagePayload
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&payload); err != nil {

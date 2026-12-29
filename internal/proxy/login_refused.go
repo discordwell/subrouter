@@ -66,15 +66,11 @@ type refusedLogin struct {
 	cause     error // what was heard about it, nil for the provider's refusal of a turn
 }
 
-// refusedLogin reports an account whose login does not work.
+// refusedLogin reports an account whose login does not work, of the kind that its provider's command renews (loginRepairs).
 func (s Server) refusedLogin(account accounts.Account) (refusedLogin, bool) {
-	login := refusedLogin{accountID: account.ID}
-	if account.AuthMode != accounts.AuthModeOAuth {
-		return login, false
-	}
 	refusal, refused := s.logins().of(account)
-	login.cause = refusal.cause
-	return login, refused
+	named := loginRepairs[schedulerAccountProvider(accountProviderOrCodex(account))].mode == account.AuthMode // else no command brings it back
+	return refusedLogin{accountID: account.ID, cause: refusal.cause}, refused && named
 }
 
 // unloadedClaudeLogins are this machine's Claude logins where not one could be
@@ -104,7 +100,7 @@ func refusedByProvider(cause error) bool {
 	var renewal *accounts.CodexAuthRefreshError
 	var earlier *accounts.CodexStoredRefreshFailureError
 	var probe *agentclaude.ProbeError
-	var usage *accounts.CodexUsageStatusError
+	var usage *accounts.UsageStatusError
 	if cause == nil || errors.As(cause, &renewal) || errors.As(cause, &earlier) || errors.As(cause, &probe) || errors.As(cause, &usage) {
 		return true
 	}

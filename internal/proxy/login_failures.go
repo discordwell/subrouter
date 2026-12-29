@@ -92,7 +92,7 @@ func (l loginRefusal) rests(now time.Time) bool { return l.until().IsZero() || l
 // it. Each provider's own words for a login that ended are read where its answers are.
 func loginRefusalOf(said error) (refusal loginRefusal, verdict bool) {
 	var probe *agentclaude.ProbeError
-	var usage *accounts.CodexUsageStatusError
+	var usage *accounts.UsageStatusError
 	var earlier *accounts.CodexStoredRefreshFailureError
 	refusal.cause = said
 	switch {

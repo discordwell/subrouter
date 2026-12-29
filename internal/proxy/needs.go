@@ -3,7 +3,6 @@ package proxy
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -77,7 +76,8 @@ func (a heldAccount) shut() bool {
 
 // loginEnded: only a new sign-in brings the login back, as the table says too.
 func (a heldAccount) loginEnded() bool {
-	return a.ID != "" && a.AuthMode == accounts.AuthModeOAuth && (a.Provider == accounts.ProviderClaude || a.Provider == accounts.ProviderCodex) &&
+	repair, known := loginRepairs[a.Provider]
+	return a.ID != "" && known && a.AuthMode == repair.mode &&
 		!a.shut() && (!a.RevokedSince.IsZero() || SignInHelps(a.Error) || SignInHelps(a.LoginUnusable))
 }
 
@@ -295,11 +295,7 @@ func loginNeed(held []heldAccount, now time.Time) Need {
 	if !a.loginEnded() {
 		words = "its " + agentclaude.LoginEndWords(a.LoginEndsAt)
 	}
-	_, command := ClaudeRepair(a.ID, a.box, errors.New(a.Error))
-	if a.Provider == accounts.ProviderCodex {
-		command = CodexRepair("sr", a.address(), a.box)
-	}
-	return Need{"login", a.ID, command, words + andMore(len(due)-1)}
+	return Need{"login", a.ID, loginRepairs[a.Provider].command(a.heldAccount), words + andMore(len(due)-1)}
 }
 
 func andMore(n int) string {
