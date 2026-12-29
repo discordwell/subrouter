@@ -58,8 +58,9 @@ type grammarBox struct {
 	// upload's connection with no answer, after the import or, with
 	// failImport, before it. unchecked is a sweep that has not reached the
 	// logins. down answers the import's preflight with a 503, noList the list of
-	// accounts with a 500, and revoked everything with a 401.
-	noDates, cutImport, unchecked, down, noList, revoked bool
+	// accounts with a 500, and revoked everything with a 401. omits is a
+	// usage-status without the accounts that the list has.
+	noDates, cutImport, unchecked, down, noList, revoked, omits bool
 	// failing has, for an account that the box cannot use, what its
 	// usage-status says about it.
 	failing map[string]string
@@ -139,6 +140,9 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		statuses := []proxy.AccountUsageStatus{}
 		for name, credential := range b.held {
+			if b.omits {
+				break
+			}
 			statuses = append(statuses, proxy.AccountUsageStatus{
 				AccountStatus: proxy.AccountStatus{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: !b.unchecked, AuthValid: !b.unusable && !b.unchecked && b.failing[name] == "", Error: b.failing[name]},
 				LoginEndsAt:   credential.LoginEndsAt(),
