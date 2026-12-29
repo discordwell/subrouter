@@ -2,14 +2,17 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +20,9 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/stackauth"
+	"github.com/discordwell/subrouter/internal/tailnet"
+	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -174,6 +180,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 			got.WriteByte('\n')
 		}
 	}
+	got.WriteString(everyDoor(t))
 	const file = "testdata/callers.txt"
 	if *updateCallers {
 		if err := os.WriteFile(file, []byte(got.String()), 0o644); err != nil {
@@ -199,6 +206,270 @@ func TestWhoMayDoWhat(t *testing.T) {
 		}
 		if w != g {
 			t.Errorf("%s\n want %s\n  got %s", section, w, g)
+		}
+	}
+}
+
+// doorAsks is what the second half of testdata/callers.txt asks for: at least one route behind each gate.
+var doorAsks = []struct{ letter, method, path, body string }{
+	{"T", "POST", "/v1/responses", `{"model":"gpt-5.4"}`},                  // a turn, in small when the answer hides which account served it
+	{"A", "GET", "/_subrouter/sessions", ""},                               // a page of an administrator, which a public address may have
+	{"L", "GET", "/_subrouter/traffic", ""},                                // one of the private address alone
+	{"U", "GET", "/_subrouter/usage-status", ""},                           // what a box ranks this pool on
+	{"R", "GET", "/_subrouter/accounts", ""},                               // the accounts
+	{"I", "POST", "/_subrouter/account-import", "{}"},                      // a login for this pool
+	{"X", "DELETE", "/_subrouter/accounts", ""},                            // taking one out
+	{"C", "POST", ClaudeResetPath, ""},                                     // the claim of a reset
+	{"D", "POST", "/_subrouter/drain", ""},                                 // no more work here
+	{"H", "GET", PeersUsageStatusPath, ""},                                 // a page for this machine alone
+	{"W", "POST", "/_subrouter/pool/unpin", "{}"},                          // a write of the board
+	{"Y", "POST", "/_subrouter/reload-accounts", ""},                       // the accounts read anew
+	{"S", "POST", "/internal/v1/session-leases", "{}"},                     // a lease for a sandbox
+	{"O", "POST", offerPath, "x"},                                          // what a box asks this one for a chat
+	{"K", "GET", clientTokensPath, ""},                                     // the hashes of the clients' tokens
+	{"B", "POST", "/bedrock/model/x/invoke", "{}"},                         // a turn through the gateway for Bedrock, and an ordinary one at the public address
+	{"N", "GET", "/_subrouter/tenants", ""},                                // the tenants
+	{"E", "POST", "/_subrouter/auth/stack", `{"teamId":"t"}`},              // the key of a tenant for a login at Stack
+	{"F", "DELETE", "/_subrouter/auth/stack/tenant", `{"teamId":"other"}`}, // the end of a tenant
+}
+
+// testCaller comes to a daemon with some headers, and with a tenant's key in the path when under is one.
+type testCaller struct {
+	name   string
+	header map[string]string
+	under  string
+}
+
+// askDoors is what handler grants of asks, as letters, and then what it refuses, by the status that it refuses with.
+func askDoors(handler http.Handler, asks, under, from, to, host string, headers ...map[string]string) string {
+	granted, refused := "", map[int]string{}
+	for _, ask := range doorAsks {
+		if !strings.Contains(asks, ask.letter) {
+			continue
+		}
+		r := httptest.NewRequest(ask.method, "http://"+host+under+ask.path, strings.NewReader(ask.body))
+		r.RemoteAddr = from
+		if local, err := net.ResolveTCPAddr("tcp", to); err == nil {
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
+		}
+		r.Header.Set("Content-Type", "application/json")
+		for _, header := range headers {
+			for name, value := range header {
+				r.Header.Set(name, value)
+			}
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		switch letter := ask.letter; {
+		case w.Code == http.StatusUnauthorized, w.Code == http.StatusForbidden, w.Code == http.StatusNotFound:
+			refused[w.Code] += letter
+		case letter == "T" && w.Header().Get(subrouterAccountHeader) == "":
+			granted += "t"
+		default:
+			granted += letter
+		}
+	}
+	for _, code := range slices.Sorted(maps.Keys(refused)) {
+		granted += fmt.Sprintf(" %d:%s", code, refused[code])
+	}
+	return strings.TrimSpace(granted)
+}
+
+// everyDoor is the second half of testdata/callers.txt: daemons with every setting that opens a door, every place, and callers with
+// two credentials in one request. Callers who get the same stand in one line.
+func everyDoor(t *testing.T) string {
+	var out strings.Builder
+	upstream := okUpstream(t)
+	in := func(name, value string) map[string]string { return map[string]string{name: value} }
+	pool := func(tokens *accesstoken.Checker) Server {
+		return Server{Upstream: upstream, Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024, AccessTokens: tokens,
+			Accounts: []accounts.Account{{ID: "pooled@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "t", AccountID: "a"}},
+			Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}}, nil
+			})}}
+	}
+	tokens, checker := newNamedTokenFixture(t)
+	gone, _, err := tokens.store.Mint("gone", accesstoken.RoleAdmin, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokens.store.Revoke("gone"); err != nil {
+		t.Fatal(err)
+	}
+	callers := []testCaller{
+		{name: "nothing"},
+		{name: "a wrong token", header: bearer(accesstoken.Prefix + strings.Repeat("0", 64))},
+		{name: "an administrator", header: bearer(tokens.admin)},
+		{name: "an administrator, in the header for it", header: in(adminTokenHeader, tokens.admin)},
+		{name: "a box", header: bearer(tokens.peer)},
+		{name: "a client", header: bearer(tokens.membership)},
+		{name: "a revoked administrator", header: bearer(gone)},
+		{name: "a client who shows an administrator's token too", header: map[string]string{"Authorization": "Bearer " + tokens.membership, adminTokenHeader: tokens.admin}},
+		{name: "a box that shows an administrator's token too", header: map[string]string{"Authorization": "Bearer " + tokens.peer, adminTokenHeader: tokens.admin}},
+		{name: "an administrator who shows a wrong token in the header for it", header: map[string]string{"Authorization": "Bearer " + tokens.admin, adminTokenHeader: "x"}},
+		{name: "the shared proxy token", header: bearer("the-shared-proxy-token")},
+		{name: "the shared administrator's token", header: bearer("the-shared-admin-token")},
+		{name: "the import token", header: in("X-Subrouter-Account-Import-Token", "the-import-token")},
+		{name: "the token of config.json", header: bearer("the-machines-token")},
+		{name: "the token of the Bedrock gateway", header: bearer("the-gateway-token")},
+	}
+	places := []struct {
+		name, handler, from, to, host string
+		marks                         map[string]string
+	}{
+		{"here", "private", "127.0.0.1:50000", "127.0.0.1:31415", "127.0.0.1:31415", nil},
+		{"here, on a Unix socket", "private", "@", "", "localhost", nil},
+		{"here, a page of another site", "private", "127.0.0.1:50000", "127.0.0.1:31415", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}},
+		{"here, a page that took our address for its own name", "private", "127.0.0.1:50000", "127.0.0.1:31415", "evil.example:31415", nil},
+		{"tailnet, private", "private", "100.64.0.9:50000", "100.64.0.1:31415", "100.64.0.1:31415", nil},
+		{"tailnet, private, a machine that tailscale_access does not name", "private", "100.64.0.8:50000", "100.64.0.1:31415", "100.64.0.1:31415", nil},
+		{"tailnet, private, a page of another site", "private", "100.64.0.9:50000", "100.64.0.1:31415", "100.64.0.1:31415", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}},
+		{"tailnet, public", "public", "100.64.0.9:50000", "100.64.0.1:31416", "100.64.0.1:31416", nil},
+		{"internet, public", "public", "198.51.100.7:50000", "203.0.113.5:31416", "203.0.113.5:31416", nil},
+		{"this machine, public", "public", "127.0.0.1:50000", "127.0.0.1:31416", "127.0.0.1:31416", nil},
+		{"control.sock", "control", "control.sock uid=0 pid=7", "", "localhost", nil},
+		{"control.sock, a page of another site", "control", "control.sock uid=0 pid=7", "", "localhost", map[string]string{"Origin": "https://evil.example"}},
+		{"drain.sock", "drain", "@", "", "localhost", nil},
+	}
+	const plainBox = "a box"
+	plain := map[string]string{}
+	table := func(name string, doors map[string]http.Handler, asks string, stands int, callers []testCaller, life *Lifecycle) {
+		fmt.Fprintf(&out, "\n== %s\n", name)
+		for _, place := range places[:stands] {
+			who, order := map[string][]string{}, []string{}
+			for _, caller := range callers {
+				got := askDoors(doors[place.handler], asks, caller.under, place.from, place.to, place.host, place.marks, caller.header)
+				_ = life.Resume()
+				if who[got] == nil {
+					order = append(order, got)
+				}
+				who[got] = append(who[got], caller.name)
+			}
+			lines := ""
+			for _, got := range order {
+				names := strings.Join(who[got], "; ")
+				if len(order) == 1 {
+					names = "everybody"
+				}
+				lines += fmt.Sprintf("    %-40s %s\n", got, names)
+			}
+			if name == plainBox {
+				plain[place.name] = lines
+			} else if lines == plain[place.name] {
+				lines = "    as at a box\n"
+			}
+			out.WriteString(place.name + "\n" + lines)
+		}
+	}
+	daemon := func(name string, s Server) {
+		s.Lifecycle = NewLifecycle()
+		s = s.normalized()
+		doors := map[string]http.Handler{"private": s.Handler(), "public": s.PublicHandler(), "control": s.ControlHandler(), "drain": s.DrainSocketHandler(nil)}
+		var more []testCaller
+		if s.AccessTokens != nil {
+			r := newSessionLeaseRequest(t, "codex", "openai/gpt-5.4")
+			r.RemoteAddr = "100.64.0.9:50000"
+			r.Header.Set("Authorization", "Bearer "+tokens.admin)
+			w, lease := httptest.NewRecorder(), sessionLeaseResponse{}
+			if doors["private"].ServeHTTP(w, r); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &lease) != nil {
+				t.Fatalf("%s: a lease is answered with %d %s", name, w.Code, w.Body)
+			}
+			more = append(more, testCaller{name: "a lease", header: bearer(lease.Environment["CLOUDMUX_SUBROUTER_LEASE_TOKEN"])})
+		}
+		table(name, doors, "TALURIXCDHWYSOKB", len(places), slices.Concat(callers, more), s.Lifecycle)
+	}
+	box := func() Server {
+		s := pool(checker)
+		s.SharedClients = &SharedClients{Store: tokens.store, Boxes: []string{"other"}}
+		return s
+	}
+	out.WriteString("\nEvery door, each set of tokens and settings, and callers with two credentials. First what is granted, then what is refused and how.\n")
+	for _, ask := range doorAsks {
+		fmt.Fprintf(&out, "%s %s %s\n", ask.letter, ask.method, ask.path)
+	}
+	daemon("no token at all", pool(nil))
+	asked := pool(nil)
+	asked.MachineTokens = func() (bool, []string) { return true, []string{"the-machines-token"} }
+	asked.Bedrock.GatewayToken = "the-gateway-token"
+	daemon("a token in config.json, and one for Bedrock", asked)
+	daemon(plainBox, box())
+	open := box()
+	open.PublicAdmin = true
+	daemon("a box with public_admin", open)
+	all := box()
+	all.AllowUnauthenticatedProxy = true
+	daemon("a box with --allow-unauthenticated-proxy", all)
+	byName := box()
+	byName.TailnetAuth = tailnetOf{address: "100.64.0.9:50000"}
+	daemon("a box with tailscale_access", byName)
+	leasing := box()
+	leasing.RequireSessionLease = true
+	daemon("a box that takes turns with a lease alone", leasing)
+
+	// A server of tenants: its shared tokens, the keys of its tenants, and the logins at Stack.
+	base := pool(nil)
+	base.LocalProxyToken, base.AdminToken, base.AccountImportToken = "the-shared-proxy-token", "the-shared-admin-token", "the-import-token"
+	base.Lifecycle = NewLifecycle()
+	base = base.normalized()
+	registry := tenant.NewRegistry(t.TempDir())
+	_, key, err := registry.Create("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mayUse, err := tenant.DeriveKey([]byte(strings.Repeat("k", 32)), "of a tenant", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ofNobody = tenant.KeyPrefix + "00000000000000000000000000000000"
+	if _, err := registry.EnsureExternalRestricted("two", "two", mayUse, []tenant.Capability{tenant.CapabilityUse}); err != nil {
+		t.Fatal(err)
+	}
+	multi := &MultiTenant{Base: base, Registry: registry, StackTenantKeySecret: []byte(strings.Repeat("k", 32)), StackTenantDeleteToken: []byte(testStackTenantDeleteToken),
+		StackVerifier: fakeStackVerifier{claims: stackauth.Claims{ProjectID: "project", SelectedTeamID: "t", Email: "user@example.com"}}}
+	doors := map[string]http.Handler{"private": multi.Handler(base.Handler()), "public": base.PublicHandler()}
+	table("a server of tenants", doors, "TALURIXCDHWYSOKBNEF", 10, slices.Concat(callers[:1], callers[10:13], []testCaller{
+		{name: "a tenant's key", header: bearer(key)},
+		{name: "a tenant's key as a key", header: in("X-Api-Key", key)},
+		{name: "a key that may use alone", header: bearer(mayUse)},
+		{name: "a key of no tenant", header: bearer(ofNobody)},
+		{name: "a login at Stack", header: bearer("stack-access")},
+		{name: "a login at Stack with the operator's tokens", header: map[string]string{"Authorization": "Bearer stack-access",
+			"X-Subrouter-Tenant-Delete-Token": testStackTenantDeleteToken, "X-Subrouter-Stack-Control-Token": testStackTenantDeleteToken}},
+		{name: "a tenant's key in the path", under: "/t/" + key},
+		{name: "in the path, a key that may use alone", under: "/t/" + mayUse},
+		{name: "in the path, a key of no tenant", under: "/t/" + ofNobody},
+	}), base.Lifecycle)
+	return strings.TrimRight(out.String(), "\n") + "\n"
+}
+
+// tailnetOf is a tailscaled that knows one machine, and how often it was asked.
+type tailnetOf struct {
+	address string
+	asked   *int
+}
+
+func (one tailnetOf) Authorize(_ context.Context, remoteAddr string) (tailnet.Identity, bool) {
+	if one.asked != nil {
+		*one.asked++
+	}
+	return tailnet.Identity{}, remoteAddr == one.address
+}
+
+// Who a caller is on the tailnet costs a question to tailscaled. A turn never needs the answer, and a command only when nothing
+// else lets it in.
+func TestATurnAsksTailscaleNothing(t *testing.T) {
+	server, tokens := membershipPoolServer(t, okUpstream(t))
+	asked := 0
+	server.TailnetAuth = tailnetOf{"100.64.0.9:50000", &asked}
+	handler := server.Handler()
+	for _, c := range []struct {
+		asks, granted string
+		token         string
+		want          int
+	}{{"T", "t", tokens.membership, 0}, {"T", "T", tokens.admin, 0}, {"T", "401:T", "", 0}, {"A", "A", "", 1}} {
+		asked = 0
+		if got := askDoors(handler, c.asks, "", "100.64.0.9:50000", "100.64.0.1:31415", "100.64.0.1:31415", bearer(c.token)); got != c.granted || asked != c.want {
+			t.Errorf("%s with %q: %s and %d questions, want %s and %d", c.asks, c.token, got, asked, c.granted, c.want)
 		}
 	}
 }
