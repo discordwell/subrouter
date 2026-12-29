@@ -85,6 +85,12 @@ func boxAnswers(wait time.Duration, takes bool) madeUpTurn {
 	}
 }
 
+// sendsOn tells the front of another machine which box answers the turn. Counted as a wrong request, a burst of these would have taken
+// a good build back (2026-12-29: 68 of the first 198 turns after an update).
+func sendsOn(w http.ResponseWriter, r *http.Request) {
+	writeResponse(w, goTo(r, "pin", relay.ReasonPlaced, ""))
+}
+
 // noBoxHasRoom is what a machine says that has no account of its own, once its boxes have said no.
 func noBoxHasRoom(w http.ResponseWriter, r *http.Request) {
 	(Server{}).NewFront(r.Context()).Held(r)
@@ -215,6 +221,7 @@ func TestWhatABuildIsJudgedBy(t *testing.T) {
 		"a person takes the account of a chat":  {gone: true, now: []worker{{callers: []string{"a"}, turn: refuses(503, relay.ReasonNotHeld)}}, want: nobody},
 		"one of two is failed as before":        {before: []worker{{callers: []string{"a", "b"}, alone: map[string]madeUpTurn{"a": refuses(503, "")}}}, now: []worker{{callers: []string{"a"}, turn: refuses(503, "")}}, want: nobody},
 		"a path that was always answered 404":   {before: []worker{{callers: served}, {path: "/hello", callers: served, turn: refuses(404, "")}}, now: []worker{{callers: served}, {path: "/hello", callers: served, turn: refuses(404, "")}}},
+		"another box answers each chat":         {now: []worker{{callers: served, turn: sendsOn}}, want: nobody + `answered 0 turns and failed none itself; besides, \d+ went on to another box$`},
 		"nobody comes":                          {now: nil, want: nobody + `was asked for nothing$`},
 		"the first of its kind, and strangers":  {unsaid: true, now: []worker{{login: "guessed", callers: []string{"s", "t", "u", "v", "w"}, turn: refuses(401, "")}}, want: nobody},
 		"the first of its kind, on a slow box":  {unsaid: true, now: []worker{{callers: served, turn: boxAnswers(12*time.Second, true)}}},

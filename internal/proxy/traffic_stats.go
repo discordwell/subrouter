@@ -39,6 +39,7 @@ type TrafficStats struct {
 	responses2x atomic.Uint64
 	responses4x atomic.Uint64
 	responses5x atomic.Uint64
+	sentOn      atomic.Uint64
 	responseOth atomic.Uint64
 	proxy5xx    atomic.Uint64
 	upstream5xx atomic.Uint64
@@ -78,6 +79,8 @@ type TrafficByClass struct {
 	Class4xx uint64 `json:"4xx"`
 	Class5xx uint64 `json:"5xx"`
 	Other    uint64 `json:"other"`
+	// SentOn is turns whose front was told which box answers them (sentOn).
+	SentOn uint64 `json:"sent_on"`
 }
 
 // StreamDropSummary repeats the stream drop counts that matter for a bake.
@@ -106,6 +109,7 @@ func (t *TrafficStats) Snapshot(drops *StreamDropStats, now time.Time) TrafficSn
 		Class4xx: t.responses4x.Load(),
 		Class5xx: t.responses5x.Load(),
 		Other:    t.responseOth.Load(),
+		SentOn:   t.sentOn.Load(),
 	}
 	snapshot.Proxy5xx = t.proxy5xx.Load()
 	snapshot.Upstream5xx = t.upstream5xx.Load()
@@ -113,8 +117,10 @@ func (t *TrafficStats) Snapshot(drops *StreamDropStats, now time.Time) TrafficSn
 	return snapshot
 }
 
-func (t *TrafficStats) observe(status int, upstream bool) {
+func (t *TrafficStats) observe(status int, header http.Header, upstream bool) {
 	switch {
+	case sentOn(status, header):
+		t.sentOn.Add(1)
 	case status >= 200 && status < 300:
 		t.responses2x.Add(1)
 	case status >= 400 && status < 500:
@@ -226,7 +232,7 @@ func (t *TrafficStats) trafficCounted(next http.Handler) http.Handler {
 				t.clientAborts.Add(1)
 			default:
 				t.turns.begins(record, status, writer.Header())
-				t.observe(status, writer.upstream)
+				t.observe(status, writer.Header(), writer.upstream)
 				t.turns.ends(record, record.ending(recovered != nil, r.Context().Err() != nil))
 			}
 			if recovered != nil {
