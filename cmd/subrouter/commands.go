@@ -122,7 +122,7 @@ sr <email> is the same as sr status <email>.`,
 
 Claude's status line shows the account that serves the chat and its limits. SUBROUTER_CLAUDE_STATUSLINE=0 turns that off.`,
 			run: srRunner.claude},
-		{words: "claude proxy", args: "[<claude's own words>...]", about: "Start Claude Code on the account that the pool chooses, and ask nothing", marks: launch,
+		{words: "claude proxy", args: "[<claude's own words>...]", about: "Start Claude Code on the pool, in a folder of its own and no login's", marks: launch,
 			more: `--account [ACCOUNT]       only this account, with no other when it is spent. Without a name it asks which
 --resume ID               go on with a chat, on the account that served it last while its cache is warm
 --sr-expect-scope SCOPE   only when the pool is still the one that sr claude proxy-scope printed. It must come last, before --

@@ -44,10 +44,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$self")/../.." && pwd -P)
 
 # ---------------------------------------------------------------- what to run
 
-# These put the real /usr/bin on PATH, and the sandbox refuses them the `security` that they find there. Linux runs them.
-refused='TestClaudeAddDefaultsToSetupTokenAndRecordsExpiry|TestClaudeAddTokenFlagNeedsNoClaudeCLI'
-refused="$refused|TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization|TestClaudeReAddDoesNotCompareAgainstItsOwnProfile"
-args=(-count=1 -timeout 40m -skip "^($refused)\$")
+args=(-count=1 -timeout 40m)
 named=0
 for a in "$@"; do
   case $a in
