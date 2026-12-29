@@ -16,7 +16,7 @@ func spendCapWindows(usedPercent float64, resetAfterSeconds int64) []LimitWindow
 
 // A spend cap is long, but it is billed: what is left of it at reset_at is
 // money not spent, not budget forfeited at a roll. So it gates the seat on its
-// real headroom -- the floor and exhaustion still apply -- and is no week. The
+// real headroom and is no week. The
 // budget model ranks such a seat after every plan (budget.Billed).
 func TestSpendCapGatesAndIsNoWeek(t *testing.T) {
 	now := time.Now()
@@ -31,17 +31,10 @@ func TestSpendCapGatesAndIsNoWeek(t *testing.T) {
 	if !billed.WeeklyResetAt.IsZero() {
 		t.Fatalf("a spend cap reads as a week that rolls at %v", billed.WeeklyResetAt)
 	}
-	if !billed.usableForNewSession() {
-		t.Fatal("a half-spent cap must still take new sessions")
-	}
 	if verdict := NewScheduler([]Score{billed}).NewSessionVerdict("", "billed", now); !verdict.Eligible {
 		t.Fatalf("published verdict = %+v, want eligible (a peer reads this)", verdict)
 	}
 
-	// Gated on real headroom: the floor and exhaustion still hold.
-	if nearly := ScoreFromLimitWindowsAt("nearly", 0, spendCapWindows(99, 12*60*60), now); nearly.usableForNewSession() {
-		t.Fatalf("a cap at 99%% is usable for a new session: %+v", nearly)
-	}
 	if spent := ScoreFromLimitWindowsAt("spent", 0, spendCapWindows(100, 12*60*60), now); !spent.exhausted() {
 		t.Fatalf("a cap at 100%% is not exhausted: %+v", spent)
 	}

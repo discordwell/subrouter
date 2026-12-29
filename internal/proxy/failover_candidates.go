@@ -414,7 +414,7 @@ func (s Server) oauthRecoveryProbeCandidate(ctx context.Context, provider accoun
 	if s.SchedulerRef == nil {
 		return accounts.Account{}, false
 	}
-	scheduler := s.scheduler().ForModel(poolModel).WithReserves(s.AccountReserves)
+	scheduler := s.selectionScheduler(poolModel, "")
 	for _, account := range filterAccountsForProvider(s.accountListContext(ctx), provider) {
 		if _, ok := tried[account.ID]; ok || account.AuthMode != accounts.AuthModeOAuth {
 			continue

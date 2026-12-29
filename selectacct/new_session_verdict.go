@@ -66,6 +66,9 @@ type NewSessionVerdict struct {
 	FableHeld bool `json:"fable_held"`
 }
 
+// Takes is whether the account takes one more session, if only because no other has room.
+func (v NewSessionVerdict) Takes() bool { return v.Eligible || v.Reason == VerdictAtCap }
+
 // NewSessionVerdict is the account's offer behind the gates, on this scheduler's
 // working view of it (live debits, live session counts and reserves, as attached),
 // with the SAME predicates Pick ranks by (PATCHES §146.3).

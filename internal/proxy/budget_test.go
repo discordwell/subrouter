@@ -79,7 +79,7 @@ func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
 	for id, want := range map[string]string{
 		"claude-22": "loses 3% of a week in 15h, when its week rolls",
 		"claude-19": "loses 90% of a week in 79h, when its saved reset expires",
-		"claude-09": "empty, rolls in 9h, and its saved reset is kept for the week after",
+		"claude-09": "empty, rolls in 9h, and holds a saved reset, which this daemon does not claim by itself (claim_resets)",
 	} {
 		if i := slices.IndexFunc(all, func(e BudgetedEntry) bool { return e.ID == id }); all[i].Why != want {
 			t.Errorf("%s: %q, want %q", id, all[i].Why, want)

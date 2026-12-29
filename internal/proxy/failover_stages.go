@@ -167,13 +167,7 @@ func (t usageLimitRetryTransport) admissionSpill(ctx context.Context, accountID 
 			break
 		}
 	}
-	// WithReserves: a spill target must see the owner's holdout like every
-	// other pick does (PATCHES §20, the "holdout leaks"). Without it Reserve
-	// read 0, the holdout was inert, and the held-out account -- idle, since
-	// selection starts nothing on it, so the least loaded -- was the first
-	// target a fanned-out session's overflow found.
-	scheduler := s.withCapacityMarks(s.scheduler().ForModel(t.poolModel).WithReserves(s.AccountReserves).
-		WithClosedAccounts(s.admissionGate().closedAccounts()), t.provider, t.poolModel, codexServiceTierFromContext(ctx))
+	scheduler := s.withCapacityMarks(s.selectionScheduler(t.poolModel, ""), t.provider, t.poolModel, codexServiceTierFromContext(ctx))
 	now := time.Now()
 	skip := map[string]struct{}{}
 	for {

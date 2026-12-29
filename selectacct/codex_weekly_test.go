@@ -1,6 +1,9 @@
 package selectacct
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // The real production Codex window shape, as published by every account on
 // both daemons on 2026-08-11. OpenAI removed the 5-hour bucket around
@@ -35,37 +38,14 @@ func TestCodexPublishesNoShortWindow(t *testing.T) {
 	}
 }
 
-// The forfeit bug. A Codex weekly window is a tumbling window: it starts on
-// first use and then counts down to zero at 1s/s whether or not anyone spends
-// (measured on seat-e8@example.com: used=0 throughout, reset 577390 ->
-// 574981 over 37 minutes). So budget left on an OPENED account does not keep
-// -- it expires. Refusing new sessions at 60% used forfeits the last 40% of
-// every opened week, which is exactly the stranding usableForNewSession's own
-// doc comment claims to have removed.
-func TestCodexWeeklyGateIsAThinExhaustionFloor(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		used       float64
-		wantUsable bool
-	}{
-		{"untouched week", 0, true},
-		{"half spent", 50, true},
-		// The old 0.40 cliff sat here. Both sides must now be usable: this
-		// budget expires when the window rolls, so refusing it is a forfeit.
-		{"just above the old floor", 60, true},
-		{"just below the old floor", 61, true},
-		{"deep into the week", 90, true},
-		// The thin floor: a sliver left cannot sustain a new session.
-		{"at the exhaustion floor", 96, false},
-		{"fully spent", 100, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			score := ScoreFromLimitWindows("codex", 0, codexWindows(tc.used, 300000))
-			if got := score.usableForNewSession(); got != tc.wantUsable {
-				t.Fatalf("usableForNewSession(%.0f%% used) = %v, want %v (headroom %.2f)",
-					tc.used, got, tc.wantUsable, score.ShortHeadroom)
-			}
-		})
+// What is left of a week that runs is lost when it rolls. So an account is spent to the last percent of its week (the owner,
+// 2026-11-03), and the floor of five percent is about a five-hour window alone.
+func TestAWeekIsSpentToItsLastPercent(t *testing.T) {
+	for used, want := range map[float64]bool{0: true, 61: true, 99: true, 100: false} {
+		scheduler := onBudget(ScoreFromLimitWindows("codex", 0, codexWindows(used, 300000)))
+		if verdict := scheduler.NewSessionVerdict("", "codex", time.Now()); verdict.Eligible != want {
+			t.Errorf("with %.0f%% of its week used: %+v, want eligible %v", used, verdict, want)
+		}
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 )
 
 // The owner's holdout is a hard limit: nothing may START a session inside it.
-// usableForNewSession already refused it, but when no account is routable Pick
+// the gate already refused it, but when no account is routable Pick
 // falls back to "any non-exhausted account" -- and a holdout account is not
 // exhausted.
 func TestPickFallbackNeverLandsInTheHoldout(t *testing.T) {
@@ -19,13 +19,12 @@ func TestPickFallbackNeverLandsInTheHoldout(t *testing.T) {
 			WeeklyHeadroom: weekly, WeeklyRemaining: weekly, WeeklyResetAt: time.Now().Add(rollIn),
 		}
 	}
-	scheduler := NewScheduler([]Score{
-		// In its holdout and refreshing first.
-		codex("held", 0.04, 30*time.Hour),
-		// Under the 5% exhaustion floor, so not routable either -- which is
-		// what sends Pick to its fallback tier -- but not in any holdout.
-		codex("other", 0.03, 100*time.Hour),
-	}).WithReserves(map[string]float64{"held": 0.05})
+	// Its five-hour window is all but spent, so it takes no new session either --
+	// which is what sends Pick to its fallback tier -- but it is in no holdout.
+	other := codex("other", 0.6, 100*time.Hour)
+	other.WeeklyOnly, other.ShortHeadroom = false, 0.03
+	// In its holdout and refreshing first.
+	scheduler := NewScheduler([]Score{codex("held", 0.04, 30*time.Hour), other}).WithReserves(map[string]float64{"held": 0.05})
 	candidates := []account.Account{
 		{ID: "held", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
 		{ID: "other", Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
@@ -56,7 +55,7 @@ func TestEvictedCoversSpentWindowsAndOnlyThose(t *testing.T) {
 		{AccountID: "spent5h", Provider: account.ProviderClaude, Fresh: true, Headroom: 0.5, ShortHeadroom: 0, WeeklyHeadroom: 0.5},
 		{AccountID: "spentweek", Provider: account.ProviderClaude, Fresh: true, Headroom: 0, ShortHeadroom: 0.9, WeeklyHeadroom: 0},
 		{AccountID: "healthy", Provider: account.ProviderClaude, Fresh: true, Headroom: 0.5, ShortHeadroom: 0.9, WeeklyHeadroom: 0.5, WeeklyRemaining: 0.5},
-		// Reserve with no measured week fails OPEN, as belowWeeklyReserve does.
+		// Reserve with no measured week fails OPEN.
 		{AccountID: "unmeasured", Provider: account.ProviderClaude, Fresh: true, Headroom: 0.5, ShortHeadroom: 0.9},
 	}).WithReserves(map[string]float64{"healthy": 0.05, "unmeasured": 0.05})
 	want := map[string]bool{"spent5h": true, "spentweek": true, "healthy": false, "unmeasured": false}
@@ -64,33 +63,6 @@ func TestEvictedCoversSpentWindowsAndOnlyThose(t *testing.T) {
 		if got := scheduler.Evicted(account.ProviderClaude, id); got != evicted {
 			t.Errorf("Evicted(%s) = %v, want %v", id, got, evicted)
 		}
-	}
-}
-
-// The holdout evicts warm sessions, so it is judged on the MEASURED weekly
-// remainder. WeeklyHeadroom is the wrong input: score() lowers it by
-// a live debit per routed request between usage refreshes, which evicted
-// sessions from accounts well above their holdout.
-func TestHoldoutIgnoresLiveDebits(t *testing.T) {
-	scheduler := NewScheduler([]Score{{
-		AccountID: "a", Provider: account.ProviderClaude, Fresh: true,
-		Headroom: 0.5, ShortHeadroom: 0.9, WeeklyHeadroom: 0.20, WeeklyRemaining: 0.20,
-		WeeklyResetAt: time.Now().Add(100 * time.Hour),
-	}}).WithReserves(map[string]float64{"a": 0.10}).
-		WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, "a"): 5})
-
-	// Calibration: the debits DO reach the soft new-session gate (which reads
-	// the debited WeeklyHeadroom) -- without them this account is usable.
-	undebited := NewScheduler([]Score{{
-		AccountID: "a", Provider: account.ProviderClaude, Fresh: true,
-		Headroom: 0.5, ShortHeadroom: 0.9, WeeklyHeadroom: 0.20, WeeklyRemaining: 0.20,
-		WeeklyResetAt: time.Now().Add(100 * time.Hour),
-	}}).WithReserves(map[string]float64{"a": 0.10})
-	if !undebited.UsableForNewSession(account.ProviderClaude, "a") || scheduler.UsableForNewSession(account.ProviderClaude, "a") {
-		t.Fatal("calibration: five live debits did not reach the holdout on the debited figure")
-	}
-	if scheduler.Evicted(account.ProviderClaude, "a") || scheduler.InHoldout(account.ProviderClaude, "a") {
-		t.Fatal("an estimate of five routed requests evicted an account measured at twice its holdout")
 	}
 }
 

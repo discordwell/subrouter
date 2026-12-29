@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 // PATCHES §93.3: the views of automatic resets, and the manual claims beside
@@ -68,5 +70,26 @@ func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 	off.turn("conversation", opusModel, "")
 	if held := autoResetRows(t, off.server)["held"]; held == nil || held.Mode != "off" || held.NearEmpty || held.Last != nil {
 		t.Fatalf("with automatic resets off held's row has %+v, want no decision", held)
+	}
+}
+
+// A new installation claims nothing by itself (claim_resets). Until 2026-12-28 its status promised a claim all the same.
+func TestNobodyIsPromisedAClaimWhereClaimsAreOff(t *testing.T) {
+	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetReal} {
+		t.Run(mode.String(), func(t *testing.T) {
+			setAutoResetForTest(t, mode, true)
+			f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
+				"held": {week: 100, fable: 20, grants: []bool{false}, ends: time.Now().Add(48 * time.Hour), roll: 72 * time.Hour},
+			})
+			page := httptest.NewRecorder()
+			f.daemon(t, "").server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, BudgetPath, nil))
+			var report BudgetReport
+			if err := json.Unmarshal(page.Body.Bytes(), &report); err != nil || len(report.Accounts) != 1 {
+				t.Fatalf("%v %.300s", err, page.Body)
+			}
+			if why := report.Accounts[0].Why; strings.Contains(why, "is claimed") != (mode == AutoResetReal) {
+				t.Errorf("claims are %s, and the page says %q", mode, why)
+			}
+		})
 	}
 }

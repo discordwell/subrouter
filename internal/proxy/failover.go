@@ -495,9 +495,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			tried[accountID] = struct{}{}
 			queueFull := errors.Is(err, errAdmissionQueueFull) && !errors.Is(err, errAdmissionPaused)
 			keepsPin := queueFull && (spilledFrom != "" || (!quotaFailedOver && !t.commitFirstSuccess))
-			// With the holdout (WithReserves), or a paused account inside the
-			// owner's reserve read as a transient leave.
-			evicted := evictionCause(t.server.scheduler().ForModel(t.poolModel).WithReserves(t.server.AccountReserves), addressed)
+			evicted := evictionCause(t.server.selectionScheduler(t.poolModel, ""), addressed)
 			var next accounts.Account
 			var pickErr error
 			switch {

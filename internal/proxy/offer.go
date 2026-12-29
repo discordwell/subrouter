@@ -188,7 +188,7 @@ func (s Server) offerOf(scheduler selectacct.Scheduler, account accounts.Account
 	if account.AuthMode == accounts.AuthModeAPIKey {
 		offer.Standing = budget.Billed
 	}
-	if verdict := scheduler.NewSessionVerdict(at.Provider, at.ID, now); !verdict.Eligible && verdict.Reason != selectacct.VerdictAtCap {
+	if verdict := scheduler.NewSessionVerdict(at.Provider, at.ID, now); !verdict.Takes() {
 		offer.Refused = verdict.Reason
 	}
 	if _, dead := s.refusedLogin(account); dead {

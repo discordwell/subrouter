@@ -723,8 +723,9 @@ func (a *Account) Full(model string, now time.Time) string {
 	return fmt.Sprintf("%s expected to use the %s it has left", chats, weeks(left))
 }
 
-// Status is the account in one line for a person who asks what becomes of it.
-func (a *Account) Status(now time.Time) string {
+// Status is the account in one line for a person who asks what becomes of it, on a daemon that
+// claims resets by itself or on one that leaves that to a person.
+func (a *Account) Status(claims bool, now time.Time) string {
 	w := a.week()
 	rolls := hours(w.Refills.Sub(now))
 	switch {
@@ -736,6 +737,8 @@ func (a *Account) Status(now time.Time) string {
 		return a.Loss("", now).Words(now)
 	case len(a.Resets) == 0:
 		return "empty, rolls in " + rolls
+	case !claims:
+		return "empty, rolls in " + rolls + ", and holds a saved reset, which this daemon does not claim by itself (claim_resets)"
 	case a.claimable(now) && a.Resets[0].Expires.Before(w.Refills):
 		return "empty, and its saved reset is claimed next"
 	case a.claimable(now):

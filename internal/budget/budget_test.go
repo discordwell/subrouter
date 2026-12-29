@@ -446,7 +446,7 @@ func TestWhatAPersonReads(t *testing.T) {
 		"a full week that starts with its first session":                                        {Meters: []Meter{{Size: 1, Left: 1}}},
 	} {
 		Choose([]*Account{a}, 1, now)
-		if got := a.Status(now); got != want {
+		if got := a.Status(true, now); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
 	}
