@@ -19,6 +19,13 @@ func (s Scheduler) WithBudgets(budgets map[string]*budget.Account) Scheduler {
 	return s
 }
 
+// WithWish has the account come first for the one chat that is placed, for as long as it
+// takes chats: the launch of that chat names it.
+func (s Scheduler) WithWish(provider account.Provider, accountID string) Scheduler {
+	s.wished = ScoreKey(provider, accountID)
+	return s
+}
+
 // Offer is the account as a place for one more session of the scheduler's
 // model, as the agent sees it that asks.
 func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
@@ -27,6 +34,7 @@ func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
 
 func (s Scheduler) offer(score Score, now time.Time) budget.Offer {
 	offer, _ := score.offer(now)
+	offer.Wished = s.wished == ScoreKey(score.Provider, score.AccountID) && score.gate() == "" && offer.Standing != budget.Crowded && offer.Standing != budget.Spent
 	return offer
 }
 

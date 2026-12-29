@@ -51,6 +51,8 @@ type remotePoolTurn struct {
 	// released: the same, for the question to the boxes. One that served the chat on
 	// this model within the hour has its cache, and says so.
 	released bool
+	// wished is the account that the launch of the chat names, "" once the chat is elsewhere.
+	wished string
 	// placement is the turn's placement in flight (PATCHES §117): every
 	// ranking of the turn records where it placed the session. Nil for a turn
 	// that places nothing.
@@ -643,6 +645,7 @@ func (s Server) forcedSwitchAcrossPools(r *http.Request, ranking *crossPoolRanki
 		return nil, false
 	}
 	ranking.turn.placement.leaves(leftBecause(reason))
+	ranking.turn.wished = ""
 	placement, err := ranking.forcedRerank(scheduler, next)
 	answer, _ := s.handAcrossPools(r, leavingChat{ranking: ranking, local: crossPoolLocal{Account: next.ID}, agent: agentType, session: sessionID, path: clientPath, query: rawQuery, quiet: true}, placement, err)
 	return answer, answer != nil
