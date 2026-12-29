@@ -302,7 +302,7 @@ var loop = []Scenario{
 		// the pause out, and the chat stays with its cache.
 		m := s.lab.machine("mac")
 		m.up()
-		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 60, WeekRolls: hours(140)})
+		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 50, WeekRolls: hours(100)}, &Account{Name: "c", Codex: true, Week: 60, WeekRolls: hours(140)})
 		c := m.chat("x1", gpt)
 		c.SocketTurn()
 		s.set("a", func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 10 * time.Second}} })
@@ -314,6 +314,11 @@ var loop = []Scenario{
 			time.Sleep(2 * time.Minute)
 			c.SocketTurn()
 		}
+		s.say("a and b take nothing for eight minutes, and c is free")
+		for _, name := range []string{"a", "b"} {
+			s.set(name, func(a *Account) { a.Pauses = time.Now().Add(8 * time.Minute) })
+		}
+		c.SocketTurn()
 	}},
 	{"a-codex-account-that-has-just-refused", virtual, func(s *Stage) {
 		// The owner asked for it on 2026-09-28 (PATCHES §35): after a 429 the next pick does not land on the same account. This one

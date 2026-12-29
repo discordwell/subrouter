@@ -147,7 +147,7 @@ HTTP, 429, wait for eight minutes. Once: 200 hello from b, at once. Asked: a 1, 
 socket, 429, wait for eight minutes. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
   provider renews a-socket-all9
   provider renews b-socket-all9
-    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., at once. Asked: a 1, b 1. Then b b
+    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., at once. Asked: a 1, b 1. Then a a
   provider renews a-HTTP-one10
   provider renews b-HTTP-one10
 HTTP, 429, its week is used up. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b

@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -57,9 +58,12 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socket
 		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
 		return
 	}
-	if up.tried != nil && s.pausesLong(up.account, up.poolModel) {
-		if next, err := s.nextForSocket(r, up, true); err == nil {
-			s.opensOn(r, &up, next, "")
+	if up.tried != nil {
+		ends := s.admissionGate().pauses(schedulerAccountProvider(up.account.Provider), up.poolModel, time.Now())[up.account.ID]
+		if time.Until(ends) > socketWaits {
+			if next, err := s.freeForSocket(r, up); err == nil {
+				s.opensOn(r, &up, next, "")
+			}
 		}
 	}
 	for {
@@ -77,16 +81,27 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socket
 	}
 }
 
-// pausesLong is whether the account pauses for longer than a turn on a socket would wait.
-func (s Server) pausesLong(account accounts.Account, poolModel string) bool {
-	_, long := s.admissionGate().pauses(schedulerAccountProvider(account.Provider), poolModel, time.Now().Add(socketWaits))[account.ID]
-	return long
+// nextForSocket is another account that may open the socket.
+func (s Server) nextForSocket(r *http.Request, up socketUpgrade) (accounts.Account, error) {
+	up.tried[up.account.ID] = struct{}{}
+	return s.oauthRetryCandidate(r.Context(), up.account.Provider, up.agent, up.session, up.user, up.poolModel, up.tried, codexOAuthRequiredPath(r.URL.Path), false)
 }
 
-// nextForSocket is another account that may open the socket. passing: its own one only pauses.
-func (s Server) nextForSocket(r *http.Request, up socketUpgrade, passing bool) (accounts.Account, error) {
+// freeForSocket is another account that may open the socket while its own one pauses for long. It is one that
+// does not pause, or one that at least pauses for less.
+func (s Server) freeForSocket(r *http.Request, up socketUpgrade) (next accounts.Account, err error) {
 	up.tried[up.account.ID] = struct{}{}
-	return s.oauthRetryCandidate(r.Context(), up.account.Provider, up.agent, up.session, up.user, up.poolModel, up.tried, codexOAuthRequiredPath(r.URL.Path), passing)
+	for _, wait := range []time.Duration{0, socketWaits} {
+		tried := maps.Clone(up.tried)
+		for id := range s.admissionGate().pauses(schedulerAccountProvider(up.account.Provider), up.poolModel, time.Now().Add(wait)) {
+			tried[id] = struct{}{}
+		}
+		next, err = s.oauthRetryCandidate(r.Context(), up.account.Provider, up.agent, up.session, up.user, up.poolModel, tried, true, true)
+		if err == nil {
+			break
+		}
+	}
+	return next, err
 }
 
 // opensOn has the socket open on another account. why is the reason for which the chat leaves its own, and ""
@@ -176,7 +191,7 @@ func (s Server) openSocket(w http.ResponseWriter, r *http.Request, up *socketUpg
 	} else if refused, reason := s.markRefusedSocket(account, up.poolModel, response); refused {
 		other, pickErr := accounts.Account{}, errors.New("no other account may open this socket")
 		if up.tried != nil {
-			other, pickErr = s.nextForSocket(r, *up, false)
+			other, pickErr = s.nextForSocket(r, *up)
 		}
 		if pickErr == nil {
 			if reason != "" && handsBack(w, r, string(reason)) {
