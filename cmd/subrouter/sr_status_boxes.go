@@ -108,18 +108,19 @@ type boxReads struct {
 }
 
 func (r srRunner) startBoxReads(ctx context.Context) *boxReads {
-	reads := &boxReads{done: make(chan struct{})}
+	// fetch is taken now: a command that fails does not wait for this read, and a test then puts the variable back beside it.
+	reads, fetch := &boxReads{done: make(chan struct{})}, fetchLocalPeerView
 	go func() {
 		defer close(reads.done)
-		reads.boxes, reads.err = r.readBoxes(ctx)
+		reads.boxes, reads.err = r.readBoxes(ctx, fetch)
 	}()
 	return reads
 }
 
-func (r srRunner) readBoxes(ctx context.Context) ([]boxRead, error) {
+func (r srRunner) readBoxes(ctx context.Context, fetch func(srRunner, context.Context) ([]proxy.PeerUsageView, bool, error)) ([]boxRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, boxesPageBudget)
 	defer cancel()
-	peers, _, err := fetchLocalPeerView(r, ctx)
+	peers, _, err := fetch(r, ctx)
 	boxes := make([]boxRead, len(peers))
 	for i, peer := range peers {
 		boxes[i] = boxReadOf(peer)

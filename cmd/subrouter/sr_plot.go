@@ -89,7 +89,7 @@ func (r srRunner) readPlotSnapshot(ctx context.Context) (burnpace.Snapshot, erro
 	wg.Go(func() {
 		defer note.done(1)
 		var boxes []boxRead
-		if boxes, boxesErr = r.readBoxes(ctx); boxesErr != nil {
+		if boxes, boxesErr = r.readBoxes(ctx, fetchLocalPeerView); boxesErr != nil {
 			snapshot.BoxesUnread = plotReason(boxesErr, boxesPageBudget)
 		}
 		for _, box := range boxes {

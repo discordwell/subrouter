@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,23 +24,11 @@ func answered(t *testing.T, args ...string) (out, errOut string, exit int) {
 	return stdout.String(), stderr.String(), exit
 }
 
-// toldBudget is what the daemon says of its accounts in a test. A command that fails does not wait for the page of them, so a read may
-// still be under way as the next test begins: what reads stays the same function.
-var toldBudget atomic.Pointer[proxy.BudgetReport]
-
-func init() {
-	otherwise := fetchBudget
-	fetchBudget = func(r srRunner, ctx context.Context) (proxy.BudgetReport, bool, error) {
-		if told := toldBudget.Load(); told != nil {
-			return *told, true, nil
-		}
-		return otherwise(r, ctx)
-	}
-}
-
+// budgetOf has the daemon say this of its accounts.
 func budgetOf(t *testing.T, report proxy.BudgetReport) {
-	toldBudget.Store(&report)
-	t.Cleanup(func() { toldBudget.Store(nil) })
+	was := fetchBudget
+	t.Cleanup(func() { fetchBudget = was })
+	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) { return report, true, nil }
 }
 
 // askStatus is `sr status` with args, on a machine with one account and a box with
