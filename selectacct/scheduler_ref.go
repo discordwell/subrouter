@@ -1321,10 +1321,9 @@ func (r *SchedulerRef) Stale(ttl time.Duration) bool {
 //
 // It is not "updatedAt is set". An account-generation advance zeroes updatedAt
 // on every account reload -- after any `sr` command that changes the account
-// files, and the startup coordinator's reload -- so the next request starts a
-// sweep; the scores it keeps are still the best reading of every account that
-// remains, and one the reload added reads optimistic until that sweep lands,
-// as every account does at daemon start (fallbackScores).
+// files -- so the next request starts a sweep; the scores it keeps are still the
+// best reading of every account that remains, and one the reload added reads
+// optimistic until that sweep lands (fallbackScores).
 func (r *SchedulerRef) Scored() bool {
 	if r == nil {
 		return false
