@@ -1,12 +1,14 @@
 package kimi_test
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +99,33 @@ func TestThePersonsOwnKimiLoginIsLeftAlone(t *testing.T) {
 	}
 	if got, err := tokens(t, all); got != "home" || err == nil || !strings.Contains(err.Error(), "kimi-subscription:torn") || !strings.Contains(err.Error(), "CLI") {
 		t.Errorf("beside two torn logins there is %q (%v), want home, and which two are torn", got, err)
+	}
+}
+
+// A login that is torn, that is a link, or that is another account's by its name alone serves no turn and is there still: an import
+// counts it, or it writes over one or takes one too many. sr can remove it. What a link leads to is not ours, and stays.
+func TestAKimiLoginThatServesNothingIsStillThere(t *testing.T) {
+	dir, theirs := t.TempDir(), filepath.Join(t.TempDir(), "theirs.json")
+	store := kimi.Store{ManagedDir: dir}.ForServing()
+	file := func(name string) string {
+		return filepath.Join(dir, base64.RawURLEncoding.EncodeToString([]byte(name))+".json")
+	}
+	if err := errors.Join(os.WriteFile(theirs, []byte("theirs"), 0o600), os.WriteFile(file("torn"), []byte("{"), 0o600), os.WriteFile(file("WORK"), []byte("{}"), 0o600),
+		os.Symlink(theirs, file("linked")), os.Symlink(theirs+".gone", file("dead"))); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := store.AccountInventoryIDs(t.Context())
+	if slices.Sort(ids); err != nil || strings.Join(ids, " ") != "kimi-subscription:dead kimi-subscription:linked kimi-subscription:torn kimi-subscription:work" {
+		t.Errorf("an import finds %q there (%v), want the four", ids, err)
+	}
+	for _, name := range []string{"torn", "linked", "dead"} {
+		_, removed, err := store.RemoveManagedAccount(name)
+		if _, left := os.Lstat(file(name)); !removed || err != nil || !os.IsNotExist(left) {
+			t.Errorf("%s: removed %t (%v), and its file: %v", name, removed, err, left)
+		}
+	}
+	if text, err := os.ReadFile(theirs); string(text) != "theirs" {
+		t.Errorf("the file that a link led to holds %q (%v)", text, err)
 	}
 }
 
