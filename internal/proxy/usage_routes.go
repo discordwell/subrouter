@@ -258,6 +258,12 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		if !ok || !until.After(now) {
 			continue
 		}
+		cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(status.Provider), status.ID)
+		if !refused && slices.ContainsFunc(status.Windows, func(window accounts.UsageWindow) bool {
+			return window.Feature == "" && window.UsedPercent >= 100 && window.ResetTime(status.UsageFetchedAt).After(until)
+		}) {
+			continue // its own reading says that it is spent, and for longer
+		}
 		resetAfter := int64(until.Sub(now).Seconds())
 		if resetAfter < 0 {
 			resetAfter = 0
@@ -284,7 +290,7 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		// (and raced concurrent readers of the same array).
 		status.MeasuredWindows = append([]accounts.UsageWindow{}, status.Windows...)
 		status.Windows = slices.Clone(status.MeasuredWindows)
-		if cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(status.Provider), status.ID); refused {
+		if refused {
 			status.LoginUnusable = "the provider answered 401 Unauthorized to a turn"
 			if cause != nil {
 				status.LoginUnusable = cause.Error()

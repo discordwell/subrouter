@@ -89,6 +89,33 @@ func TestAModelOutsideTheFamiliesIsServedOnASpentWeek(t *testing.T) {
 	}
 }
 
+// The same, where there is a choice. Until 2026-12-28 the budget read a spent week as nothing left for Haiku too, so Haiku went
+// by the names of the accounts, a paid key came first, and a daemon called a box that would have served it full.
+func TestHaikuOnSpentWeeksGoesWhereItsFiveHoursHaveRoom(t *testing.T) {
+	const haiku = `{"model":"claude-haiku-5","messages":[{"role":"user","content":"hi"}]}`
+	now := time.Now()
+	spent := func(five, week float64) string { return e2eUsage(now, five, 3*time.Hour, week, 60*time.Hour) }
+	box := newE2EBox(t, map[string]string{"theirs": spent(5, 100)})
+	for name, c := range map[string]struct {
+		own  map[string]string
+		want string
+	}{
+		"another of its own": {map[string]string{"a-full": spent(97, 100), "b": spent(5, 100)}, "b"},
+		"a box":              {map[string]string{"a-full": spent(97, 100)}, "theirs"},
+		"one with a week":    {map[string]string{"a": spent(5, 100), "b": spent(5, 60)}, "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			laptop := newE2ELaptop(t, c.own, box.newPool().WithName("box"))
+			laptop.server.Accounts = append(laptop.server.Accounts, accounts.Account{ID: "a-key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "tok-a-key"})
+			e2ePrime(t, laptop.server.RemotePool)
+			got, err := e2eDoBody(t.Context(), newProxyTestServer(t, laptop.server.Handler()).URL, "for "+c.want, haiku, nil)
+			if err != nil || got.ServedBy != c.want {
+				t.Errorf("it was served by %+v %v, want %s", got, err, c.want)
+			}
+		})
+	}
+}
+
 // A family's rejection marks the account as a whole until its reset. That mark
 // holds every family but not the other pool, which Anthropic still admits; a
 // rejection of an other-pool turn holds it.
