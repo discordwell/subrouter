@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -44,6 +45,7 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 		t.Run(test.args, func(t *testing.T) {
 			runner, out := statusMachine(t)
 			runner.in = nil
+			var lock sync.Mutex // an answer that gets lost leaves its handler behind
 			var asked []string
 			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if req.URL.Path == usageStatusRoute {
@@ -54,7 +56,9 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 					return
 				}
 				query := req.URL.Query()
+				lock.Lock()
 				asked = append(asked, query.Encode())
+				lock.Unlock()
 				dry := query.Has("dry_run")
 				answer := resetAnswer{DryRun: dry, Results: []proxy.RateLimitResetResult{{Email: aliceID, Name: "alice@example.com", Eligible: true, DryRun: dry, Reset: !dry}}}
 				switch {
@@ -75,6 +79,8 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 			if (err == nil) != (test.says == "") || err != nil && !strings.Contains(err.Error(), test.says) {
 				t.Errorf("sr %s: %v, want %q\n%s", test.args, err, test.says, out)
 			}
+			lock.Lock()
+			defer lock.Unlock()
 			if !slices.Equal(asked, test.want) {
 				t.Errorf("sr %s asked the daemon %q, want %q", test.args, asked, test.want)
 			}

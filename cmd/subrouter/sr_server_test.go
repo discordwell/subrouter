@@ -211,7 +211,10 @@ func TestACodexLoginIsMadeApartFromYourOwn(t *testing.T) {
 			ofTenants := tenants.Handler(tenants.Base.Handler())
 			var landed []accounts.StoredCodexAccount
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				var forBox serverAccountImportRequest
+				var forBox struct { // by the names that the box reads (internal/proxy)
+					Provider string                       `json:"provider"`
+					Codex    *accounts.StoredCodexAccount `json:"codex"`
+				}
 				var forTeam struct {
 					AccountID, OAuthCredentialOrigin string
 					Tokens                           struct{ AccessToken, RefreshToken, IDToken string }
@@ -224,7 +227,7 @@ func TestACodexLoginIsMadeApartFromYourOwn(t *testing.T) {
 						Auth: accounts.CodexAuthFile{Tokens: &accounts.CodexTokens{AccessToken: forTeam.Tokens.AccessToken, RefreshToken: forTeam.Tokens.RefreshToken, IDToken: forTeam.Tokens.IDToken}}})
 					_, _ = io.WriteString(w, `{"account":{"id":"one","kind":"codex","label":"one"}}`)
 				case req.URL.Path == serverAccountImportPath:
-					if w.WriteHeader(test.answer); post && json.NewDecoder(req.Body).Decode(&forBox) == nil && req.Header.Get("Authorization") == "Bearer import-secret" {
+					if w.WriteHeader(test.answer); post && json.NewDecoder(req.Body).Decode(&forBox) == nil && forBox.Provider == "codex" && forBox.Codex != nil && req.Header.Get("Authorization") == "Bearer import-secret" {
 						landed = append(landed, *forBox.Codex)
 					}
 					_, _ = io.WriteString(w, `{"ok":true}`)
