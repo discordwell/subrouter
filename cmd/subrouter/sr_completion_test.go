@@ -249,12 +249,12 @@ func mainChild(t *testing.T, argv ...string) (string, string, int) {
 	return stdout.String(), stderr.String(), code
 }
 
-// loggingStubs puts security, launchctl, open, claude and codex first on PATH,
+// loggingStubs puts launchctl, open, claude and codex first on PATH,
 // each recording that it ran, and returns the record.
 func loggingStubs(t *testing.T) string {
 	t.Helper()
 	bin, record := t.TempDir(), filepath.Join(t.TempDir(), "ran.log")
-	for _, name := range []string{"security", "launchctl", "open", "claude", "codex"} {
+	for _, name := range []string{"launchctl", "open", "claude", "codex"} {
 		script := "#!/bin/sh\nprintf '%s %s\\n' " + name + " \"$*\" >> '" + record + "'\nexit 1\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -266,8 +266,7 @@ func loggingStubs(t *testing.T) string {
 
 // __complete through main() itself: candidates on stdout and nothing else,
 // exit 0, no file written (main opens a log file for every other command), no
-// Keychain read, no daemon started, only the daemon's read-only account list
-// asked.
+// daemon started, only the daemon's read-only account list asked.
 func TestCompleteIsBoring(t *testing.T) {
 	m := completionMachine(t, false)
 	record := loggingStubs(t)

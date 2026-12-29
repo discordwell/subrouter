@@ -139,7 +139,6 @@ func TestALoginThatCannotBeStoredIsKept(t *testing.T) {
 // A sign-in repairs a login that cannot be read, and one under a name in another
 // case is that account's (PATCHES §36).
 func TestASignInRepairsALoginThatCannotBeRead(t *testing.T) {
-	claude.KeychainWithNoItemsForTest(t)
 	root := t.TempDir()
 	store := claude.Store{Dir: root}
 	installSuccessfulClaudeLoginCLI(t, root, "work@example.com")
@@ -2034,7 +2033,6 @@ func installStoreRuleFakeClaudeCLI(t *testing.T, home, redirect string) {
 // pooled session. `sr claude addr` run there saved the login in that store
 // and the profile had none (PATCHES §73).
 func TestClaudeAddLandsInTheProfileStoreDespiteAnInheritedSecureStorageDir(t *testing.T) {
-	claude.KeychainWithNoItemsForTest(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	elsewhere := filepath.Join(home, "elsewhere")
@@ -2064,7 +2062,6 @@ func TestClaudeAddLandsInTheProfileStoreDespiteAnInheritedSecureStorageDir(t *te
 func TestClaudeAddFailsWhenTheLoginLandsInAnotherStore(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("existing=%v", existing), func(t *testing.T) {
-			claude.KeychainWithNoItemsForTest(t)
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			installStoreRuleFakeClaudeCLI(t, home, filepath.Join(home, "elsewhere"))
@@ -2134,7 +2131,6 @@ func writeProfileCredentialFile(t *testing.T, store claude.Store, name, accessTo
 // once the login lands. On a re-auth the profile already held a credential, so
 // sr closed Claude at its first check, before the user could log in.
 func TestClaudeReauthThroughTheTUIWaitsForTheNewLogin(t *testing.T) {
-	claude.KeychainWithNoItemsForTest(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	installScriptedClaudeCLI(t, home, "  exit 1",

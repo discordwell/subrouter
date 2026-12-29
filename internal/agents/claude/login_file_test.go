@@ -40,7 +40,6 @@ func newLoginWorld(t *testing.T) *loginWorld {
 }
 
 func newLoginWorldIn(t *testing.T, home string) *loginWorld {
-	noSecurityOnPath(t)
 	freshCredentialSilence(t)
 	w := &loginWorld{fakeKeychain: newFakeKeychain(), t: t, live: map[string]bool{}, ends: time.Now().Add(28 * 24 * time.Hour)}
 	w.store = Store{Dir: filepath.Join(home, "codex")}

@@ -14,7 +14,6 @@ import (
 // and uploaded. A replaced pair keeps the profile and says so with its own
 // error; a metadata-only rewrite is the same chain and does not stop it.
 func TestRemoveProfileIfCredentialRemovesOnlyTheCredentialItWasShown(t *testing.T) {
-	KeychainWithNoItemsForTest(t)
 	store := Store{Dir: t.TempDir()}
 	const name = "moved@example.com"
 	uploaded := CredentialInfo{
@@ -58,7 +57,6 @@ func TestRemoveProfileIfCredentialRemovesOnlyTheCredentialItWasShown(t *testing.
 // the error is not ErrProfileCredentialReplaced, which a move answers by
 // deleting the server's copy.
 func TestRemoveProfileIfCredentialKeepsAProfileItCannotConfirm(t *testing.T) {
-	KeychainWithNoItemsForTest(t)
 	store := Store{Dir: t.TempDir()}
 	const name = "vanished@example.com"
 	uploaded := CredentialInfo{AccessToken: "a", RefreshToken: "r", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}

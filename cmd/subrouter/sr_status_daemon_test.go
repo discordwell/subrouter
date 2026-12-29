@@ -201,7 +201,7 @@ func useRealDaemonReads(t *testing.T) {
 func statusMachine(t *testing.T) (srRunner, *bytes.Buffer) {
 	t.Helper()
 	sandboxHostConfig(t)
-	t.Setenv("PATH", t.TempDir()) // no `security`, no `claude`
+	t.Setenv("PATH", t.TempDir()) // no `claude`
 	t.Setenv("COLUMNS", "200")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
