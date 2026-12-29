@@ -396,7 +396,7 @@ func TestTheBoardMovesAChatOnlyWhereItStays(t *testing.T) {
 	first := d.servedBy("chat")
 	other := map[string]string{"spare": "third", "third": "spare"}[first]
 	for _, row := range boardShows(t, d.server).Rows {
-		if row.ID != "kept" && row.Pinnable != (row.ID != pinOnlyID) {
+		if row.Pinnable != (row.ID != pinOnlyID && row.ID != "kept") {
 			t.Errorf("%s is offered as a target: %v (%s)", row.ID, row.Pinnable, row.PinRefusal)
 		}
 	}
