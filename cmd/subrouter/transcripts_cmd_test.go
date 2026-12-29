@@ -14,9 +14,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/internal/transcript"
 )
 
@@ -140,5 +143,30 @@ func TestTranscriptsMoveFromAFolderToAContainer(t *testing.T) {
 	var call transcript.CallBodies
 	if err := json.Unmarshal(raw, &call); err != nil || !call.Verified || call.Row.InputTokens != 5 || !strings.Contains(string(raw), "how?") {
 		t.Errorf("the chat comes back as %s (%v)", raw, err)
+	}
+}
+
+// A daemon that is told to stop writes down the calls that it still holds, those of its tenants as well as its own.
+func TestAStopLosesNoSavedCall(t *testing.T) {
+	home, saved := claudeSocketTestDir(t), t.TempDir()
+	state := filepath.Join(home, "state")
+	alpha, key, err := tenant.NewRegistry(state).Create("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Change(state, "", func(settings *config.Settings) error { settings.Token = "the-proxy-token"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	child := startServeChild(t, serveChildSandbox(home), "--sessions", filepath.Join(state, "sessions.json"), "--transcripts", saved, "--multi-tenant")
+	for _, whose := range []string{"", "/t/" + key} { // nobody has an account here, and that answer is one too
+		if status, text, _ := child.turn(t, whose+claudeTurns, "chat"); status != http.StatusServiceUnavailable {
+			t.Fatalf("calibration: %d %s", status, text)
+		}
+	}
+	child.stop(t, syscall.SIGTERM, 30*time.Second)
+	for whose, folder := range map[string]string{"its own": saved, "its tenant's": filepath.Join(saved, "tenants", alpha.ID)} {
+		if call, err := os.ReadFile(transcript.NewRecorder(folder).PathForSession("claude", "chat")); !strings.Contains(string(call), `"direction":"upstream_to_client"`) {
+			t.Errorf("of %s last call the stopped daemon has saved %q (%v), without the answer", whose, call, err)
+		}
 	}
 }
