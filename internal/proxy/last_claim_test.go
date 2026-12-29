@@ -36,11 +36,6 @@ func (d *claudeClaimDaemon) byHand(seen ...*SeenReset) ClaudeResetResponse {
 	return response
 }
 
-// saw is a row with used percent of the week spent and left resets.
-func saw(used float64, left int) *SeenReset {
-	return &SeenReset{Windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: used, LimitWindowSeconds: 604800}}, Left: &left}
-}
-
 // hourOn runs a pass a minute from from to the end of the hour.
 func (d *claudeClaimDaemon) hourOn(from time.Duration) {
 	for in := from; in < 59*time.Minute; in += time.Minute {
@@ -122,7 +117,7 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 
 // A page without the reset of such a claim does not always say that it was used. It may have ended
 // since, or Anthropic keeps quiet about resets for another reason: a reset that counted as used then
-// would run out unused. One of October named none for an hour after a claim, and the week was back.
+// would run out unused. On 2026-11-23 it named none for an hour after a claim, and the week was back.
 func TestAResetThatNoPageListsIsNotAlwaysUsed(t *testing.T) {
 	says := func(why string) func(*claudeClaimProfile) {
 		return func(p *claudeClaimProfile) {
