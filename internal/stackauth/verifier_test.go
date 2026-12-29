@@ -102,8 +102,7 @@ func TestWhoGetsIntoAHostedServer(t *testing.T) {
 		}
 	}
 
-	// Stack changes its keys, and nobody is locked out over it. Tokens that somebody makes up do not have
-	// it asked for its keys each time.
+	// Tokens that somebody makes up do not have Stack asked for its keys each time.
 	claims := fields{"sub": "user", "project_id": "ours", "selected_team_id": "team", "role": "authenticated",
 		"iss": "https://stack.example/projects/ours", "aud": "ours", "exp": now.Add(24 * time.Hour).Unix()}
 	service.asked = 0
@@ -118,9 +117,16 @@ func TestWhoGetsIntoAHostedServer(t *testing.T) {
 	if service.asked != 1 {
 		t.Errorf("Stack was asked for its keys %d times over 30 tokens that somebody made up, want once", service.asked)
 	}
-	now = now.Add(time.Minute)
-	service.keys = map[string]*ecdsa.PrivateKey{"key-2": newKey(t)}
-	if _, err := verifier.Verify(t.Context(), signed(t, service.keys["key-2"], fields{"alg": "ES256", "kid": "key-2"}, claims)); err != nil {
-		t.Errorf("after a change of keys: %v", err)
+
+	// Stack changes its keys, and nobody is locked out over it: right after the start, and under the old name.
+	verifier = &Verifier{APIURL: verifier.APIURL, ProjectID: verifier.ProjectID, HTTPClient: verifier.HTTPClient, Now: verifier.Now}
+	for _, id := range []string{"key-1", "key-2", "key-2"} {
+		service.keys = map[string]*ecdsa.PrivateKey{id: newKey(t)}
+		if _, err := verifier.Verify(t.Context(), signed(t, service.keys[id], fields{"alg": "ES256", "kid": id}, claims)); err != nil {
+			t.Errorf("a new key %s: %v", id, err)
+		}
+		if id == "key-2" {
+			now = now.Add(time.Minute)
+		}
 	}
 }

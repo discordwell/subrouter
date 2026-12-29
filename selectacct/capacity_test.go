@@ -30,7 +30,8 @@ func whatAFailureForCapacitySays(t *testing.T) {
 		}
 	}
 	fails(codex, "gpt-6", "priority")
-	time.Sleep(2 * time.Minute)                // and that one has passed
+	time.Sleep(2 * time.Minute)
+	check("once it has passed", map[[2]string]int{{"gpt-6", "priority"}: 0})
 	fails(account.ProviderClaude, "gpt-6", "") // one address may be an account of both
 	for i, model := range []string{"gpt-6", "GPT-6"} {
 		n := fails(codex, model, "priority")
