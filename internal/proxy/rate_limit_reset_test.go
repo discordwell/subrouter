@@ -114,8 +114,8 @@ func newTestSessionStore(t *testing.T) *session.Store {
 }
 
 // Somebody asks for a Codex reset twice, or the daemon and somebody do, while OpenAI's
-// page still shows the spent week. One reset is used for it, and `sr reset`, which picks
-// the account itself, goes on to the next one.
+// page still shows the spent week. One reset is used for it, where two were (2026-12-28), and
+// `sr reset`, which picks the account itself, goes on to the next one.
 func TestAskingTwiceUsesOneResetForOneWeek(t *testing.T) {
 	for query, accountsReset := range map[string]int{"email=" + heldCodex: 1, "email=" + heldCodex + "&anytime=true": 1, "best=true": 2, "all=true": 2} {
 		t.Run(query, func(t *testing.T) {
