@@ -38,6 +38,9 @@ const (
 	// AgainOnlyHereHeader beside it: a provider may be running the turn. The box tries it
 	// again on the same account, and no other box may have it.
 	AgainOnlyHereHeader = "X-Subrouter-Again-Only-Here"
+	// PutOffHeader on a turn: for how long its account has put it off by now (ReasonPaused),
+	// a Go duration. After a minute its box lets the chat go where there is room.
+	PutOffHeader = "X-Subrouter-Put-Off"
 	// NotAsNamed is one: the body was not the one that its list names.
 	NotAsNamed = "not_as_named"
 	// AsHeader is the model as which the daemon that placed a chat has it served, since the

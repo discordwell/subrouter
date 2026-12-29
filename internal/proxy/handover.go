@@ -79,6 +79,8 @@ type relayTurn struct {
 	number string
 	// came is when the turn came to its front here, or to this box.
 	came time.Time
+	// putOff is since when its account puts it off, zero if it does not (relay.PutOffHeader).
+	putOff time.Time
 	// heard is what the boxes have said about it, for heardModel (crossPoolRanking.hear).
 	heard      []heardBox
 	heardModel string
@@ -97,15 +99,20 @@ func withRelayTurn(r *http.Request) *http.Request {
 	r.Header.Del(relay.PackedHeader)
 	r.Header.Del(relay.PiecesHeader)
 	left, number, as := r.Header.Get(relay.LeftHeader), r.Header.Get(relay.NumberHeader), r.Header.Get(relay.AsHeader)
+	putOff, putOffErr := time.ParseDuration(r.Header.Get(relay.PutOffHeader))
 	r.Header.Del(relay.FrontHeader)
 	r.Header.Del(relay.LeftHeader)
 	r.Header.Del(relay.AsHeader)
 	r.Header.Del(relay.NumberHeader)
+	r.Header.Del(relay.PutOffHeader)
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
 	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "", left: left, as: as, number: number, came: time.Now(),
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
+	if putOffErr == nil {
+		turn.putOff = turn.came.Add(-putOff)
+	}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
 		turn.body.packed = true

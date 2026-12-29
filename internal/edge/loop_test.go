@@ -78,7 +78,7 @@ func (s *Stage) comesOf(n int, how string, codex, socket, anew bool, a said, tim
 				took = "after more than " + strings.TrimSuffix(d.String(), "0s")
 			}
 		}
-		if times > 1 && asked["a"] > 3 && asked["b"] > 3 { // both were asked until they were well again, and chance decides who was first
+		if times > 1 && got.By != "" && asked["a"] > 3 && asked["b"] > 3 { // both were asked until they were well again, and chance decides who was first
 			if then == strings.Repeat(" "+got.By[:min(1, len(got.By))], 2) {
 				then = " it stays there"
 			}
@@ -560,6 +560,44 @@ var loop = []Scenario{
 				c.turn()
 				time.Sleep(3 * time.Minute)
 			}
+		}
+	}},
+	{"an-account-puts-a-chat-off-without-a-word-of-when", virtual, func(s *Stage) {
+		// The chat waits for its account, and goes where there is room once that has lasted for a minute.
+		for n, p := range []struct {
+			lives string // where the chat does. "nowhere": it begins then
+			lasts time.Duration
+			room  bool // on the other machine
+		}{{"on the laptop", 20 * time.Second, true}, {"on the laptop", 10 * time.Minute, true}, {"on the box", 20 * time.Second, true}, {"on the box", 10 * time.Minute, true}, {"on the laptop", 20 * time.Second, false}, {"nowhere", 20 * time.Second, true}} {
+			own, other := liked(fmt.Sprintf("own%d", n)), disliked(fmt.Sprintf("other%d", n))
+			mac, box := s.lab.machine(fmt.Sprintf("mac%d", n)), s.lab.machine(fmt.Sprintf("box%d", n)).box()
+			mac.up()
+			box.up()
+			if p.lives == "on the box" {
+				mac, box = box, mac // for a moment
+			}
+			mac.hold(own)
+			if p.room {
+				box.hold(other)
+			}
+			if p.lives == "on the box" {
+				mac, box = box, mac
+			}
+			mac.knows(box)
+			var a, then Answered
+			s.quietly(func() {
+				c := mac.chat(fmt.Sprintf("s%d", n), opus)
+				if p.lives != "nowhere" {
+					c.turn()
+				}
+				time.Sleep(time.Minute)
+				s.set(own.Name, func(a *Account) { a.Next = slices.Repeat([]Answer{{Shed: true}}, 1000) })
+				time.AfterFunc(p.lasts, func() { s.set(own.Name, func(a *Account) { a.Next = nil }) })
+				a = c.turn()
+				time.Sleep(15 * time.Minute)
+				then = c.turn()
+			})
+			s.say("it lives %s, that lasts for %v, and there is room elsewhere, %v: %d from %s, within ten seconds: %v, a minute: %v, two: %v. The next turn is served by %s", p.lives, p.lasts, p.room, a.Code, a.By, a.Took < 10*time.Second, a.Took < time.Minute, a.Took < 2*time.Minute, then.By)
 		}
 	}},
 	{"a-codex-agent-leaves-in-the-middle", virtual, func(s *Stage) {

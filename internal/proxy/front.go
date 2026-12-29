@@ -253,6 +253,11 @@ func broughtByAFront(r *http.Request) bool {
 	return turn != nil && turn.front
 }
 
+// waitsForItsAccount: the turn's account has not put it off for as long as a turn waits for one.
+func (t *relayTurn) waitsForItsAccount() bool {
+	return t == nil || t.putOff.IsZero() || time.Since(t.putOff) < DefaultClientRetryAfterMax
+}
+
 // broughtFromAfar: another machine's front brings it.
 func broughtFromAfar(r *http.Request) bool {
 	return broughtByAFront(r) && !countedByItsFront(r)
@@ -263,7 +268,7 @@ func broughtFromAfar(r *http.Request) bool {
 func (s Server) answersFronts(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if carried := relay.CarriedFrom(r.Context()); carried != nil {
-			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left, others: carried.Others, came: carried.Came}
+			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left, others: carried.Others, came: carried.Came, putOff: carried.PutOff}
 			for _, pin := range carried.Reaches {
 				turn.reaches[pin] = true
 			}

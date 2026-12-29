@@ -91,6 +91,8 @@ type turn struct {
 	only  *Box     // a provider may be running it for this box, so no other one may have it
 	freed string   // why its box had it placed anew by the daemon here (GoBehind)
 
+	putOff time.Time // since when its account puts it off (PutOffHeader)
+
 	seated bool      // it has a place among those that wait
 	waits  time.Time // since when
 	pause  time.Duration
@@ -338,8 +340,9 @@ type Carried struct {
 	// Others: the chat's box is away and its cache gone, so it goes on at another box if
 	// one has room for a new chat (ReasonNoOtherBox).
 	Others bool
-	// Came is when the turn came to the front.
-	Came time.Time
+	// Came is when the turn came to the front, and PutOff since when its account puts it
+	// off, zero if it does not.
+	Came, PutOff time.Time
 }
 
 type carriedKey struct{}
@@ -470,6 +473,9 @@ func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
 		}
 		if header.Get(AgainOnlyHereHeader) != "" {
 			t.only = t.box
+		}
+		if again == ReasonPaused && t.putOff.IsZero() {
+			t.putOff = now
 		}
 		t.whole = t.whole || again == NotAsNamed
 		return later, errors.New(again)
@@ -613,7 +619,7 @@ func (t *turn) request(in *http.Request) *http.Request {
 	left := t.left()
 	t.parcel = nil
 	if t.box.Here != nil {
-		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left, Others: t.mayName, Came: t.began}))
+		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left, Others: t.mayName, Came: t.began, PutOff: t.putOff}))
 		t.body.Attach(out)
 		return out
 	}
@@ -641,6 +647,9 @@ func (t *turn) request(in *http.Request) *http.Request {
 	}
 	if as := t.asHere(); as != "" {
 		header.Set(AsHeader, as)
+	}
+	if !t.putOff.IsZero() {
+		header.Set(PutOffHeader, time.Since(t.putOff).String())
 	}
 	out.Body, out.ContentLength = http.NoBody, 0
 	if t.body.Size() == 0 {

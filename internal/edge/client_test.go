@@ -576,9 +576,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			able = append(able, name)
 		}
 	}
-	var asked time.Time // when the account that answered got the turn
+	var asked, putOff time.Time // when the account that answered got the turn, and when one that it may wait for first put it off
 	w.mu.Lock()
-	model, leftFor, failed, leftBy, busy, putOff, left := "", "", 0, false, false, false, 3 // after so many failures of the provider a chat may leave
+	model, leftFor, failed, leftBy, busy, left := "", "", 0, false, false, 3 // after so many failures of the provider a chat may leave
 	if strings.HasPrefix(c.model, "gpt") {
 		left = 2
 	}
@@ -605,7 +605,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		if s.Kind == "shed" { // it was asked, and has put this very turn off
 			able = slices.DeleteFunc(able, func(name string) bool { return name == s.Account })
 			c.putOffBy = s.Account
-			putOff = putOff || s.Account == c.was
+			if putOff.IsZero() && (s.Account == c.was || len(able) == 0) {
+				putOff = s.At
+			}
 		}
 		busy = busy || s.Kind == "busy"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
@@ -697,9 +699,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	mayRun := a.By != "" && a.Code != 200 && away && by(w, a.By) != nil && c.from != nil && by(w, a.By).machine != c.from.id
 	lives := c.was != "" && c.name != "" && c.pin == ""
 	waitsForItsBox := mayRun || lives && boxSilent > 0 && now.Sub(c.last) < c.cache()+leaves
-	// Its own account puts a warm chat off for a moment, and Claude Code tries again by itself. Codex would end the turn.
-	comesAgain := warm && putOff && a.Code == 429 && !strings.HasPrefix(c.model, "gpt")
-	if a.Code != 200 && len(able) > 0 && c.pin == "" && !waitsForItsBox && !comesAgain && !busy && !(cut && a.By != "") {
+	if a.Code != 200 && len(able) > 0 && c.pin == "" && !waitsForItsBox && !busy && !(cut && a.By != "") {
 		switch {
 		case boxSilent > 0:
 			switch there, silent := w.elsewhere(c, now, 0), w.elsewhere(c, now, patience+leaves); {
@@ -729,7 +729,11 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if c.sockets && c.from != nil {
 		lasted += c.from.lab.stalled(c.from.id, began, now) // a socket can't be sent again, and nobody can ask for its turn
 	}
-	lasted += w.paused(c, a.By, began, now)
+	waited := w.paused(c, a.By, began, now)
+	if !putOff.IsZero() { // for a minute, and for the front's last pause
+		waited = max(waited, min(cmp.Or(asked, now).Sub(putOff), 90*time.Second))
+	}
+	lasted += waited
 	most := 20 * time.Second
 	if c.inLine {
 		most = inLine

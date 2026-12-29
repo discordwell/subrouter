@@ -17,7 +17,7 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
    | names another box (421) | goes there, three times at most |
    | says that the chat has to leave its account, whose limit is reached (421) | has the daemon on this machine place it, which also sees this machine's accounts |
    | has no account for the turn | asks the next box |
-   | says "later": it restarts, reaches no provider, has no memory free for one more turn, meets too many requests from this machine at once, or its account rests for up to a minute | waits if the chat's cache is there, and else asks the next one |
+   | says "later": it restarts, reaches no provider, has no memory free for one more turn, meets too many requests from this machine at once, or its account rests for up to a minute or puts the turn off without a word of when | waits if the chat's cache is there, and else asks the next one |
    | says "later, and only here": a provider may be running the turn | waits, and asks no other box |
    | does not know this machine's token (401) | treats that as "later" for a minute, and then as "no account" |
    | is silent | waits if the chat's cache is there, and else asks the next one |
@@ -25,6 +25,8 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
 
 3. If nobody took the turn and one of them still may, the turn waits. A wait ends when a box that it waits for is back, or after the time that a box named, or else after a pause that grows from 1 to 30 seconds. Then the front forgets what the boxes said, takes in addresses that changed meanwhile, and starts again at step 2.
 4. After 8 minutes, or when everybody has refused, the client gets the last refusal, or that of the daemon on this machine if there was one. If no box said anything, it gets a 502 or 503 that its agent tries again. Before that, the front asks the boxes that are gone once more.
+
+The front tells a box for how long the account has put the turn off by now. For a minute the box says "later". Then it lets the chat go where there is room, and if nobody has any, the client gets the provider's refusal.
 
 Only the front waits. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
 

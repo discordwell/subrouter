@@ -215,10 +215,10 @@ func TestARefusalThatPassesMovesNoChat(t *testing.T) {
 		want        int
 	}{
 		{"a short burst", opus, one, http.StatusTooManyRequests, burst, 1, http.StatusOK},
-		{"a longer one", opus, one, http.StatusTooManyRequests, burst, 3, http.StatusTooManyRequests},
+		{"a longer one", opus, one, http.StatusTooManyRequests, burst, 3, http.StatusOK},
 		{"a longer one, and the other account is spent", opus, map[string]string{"ann": usageRolling(0, 40*time.Hour), "abe": boxUsage(100)},
-			http.StatusTooManyRequests, burst, 3, http.StatusTooManyRequests},
-		{"a longer one under a Fable chat", "claude-fable-5-2", one, http.StatusTooManyRequests, burst, 3, http.StatusTooManyRequests},
+			http.StatusTooManyRequests, burst, 3, http.StatusOK},
+		{"a longer one under a Fable chat", "claude-fable-5-2", one, http.StatusTooManyRequests, burst, 3, http.StatusOK},
 		{"one request that is not allowed", opus, one, http.StatusForbidden, refused, 9, http.StatusForbidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -259,6 +259,28 @@ func TestARefusalThatPassesMovesNoChat(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A burst says nothing of the Fable that is left. A chat that began in one went on as
+// Opus, though its account had all of its Fable (found by a check, 2026-12-29).
+func TestABurstMakesNoFableChatOpus(t *testing.T) {
+	l := newLaptopAndBox(t, map[string]string{"ann": usageRolling(0, 40*time.Hour)}, map[string]string{"bee": boxUsage(100)}, nil, nil)
+	var refusals atomic.Int32
+	l.provider.setAnswer(func(r providerRequest, w http.ResponseWriter) bool {
+		if !strings.Contains(r.Body, "claude-fable-5-2") || refusals.Add(1) > 4 {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
+		return true
+	})
+	header := claudeCodeHeaders()
+	header.Set("X-Claude-Code-Session-Id", "f1")
+	got := l.post(t, l.home, "/v1/messages?beta=true", strings.Replace(claudeBody(100), "claude-opus-5-6", "claude-fable-5-2", 1), header)
+	if last := l.provider.last(t); got.status != http.StatusOK || !strings.Contains(last.Body, "claude-fable-5-2") {
+		t.Errorf("a new Fable chat in a burst: %d, and the last request was %.60s", got.status, last.Body)
 	}
 }
 
