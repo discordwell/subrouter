@@ -8,8 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -168,42 +166,14 @@ func claudeSocketHealthy(ctx context.Context, socket string) bool {
 	return payload.OK
 }
 
-// launchSocketClaude is launchProxyClaude for socket mode.
+// launchSocketClaude is launchProxyClaude for socket mode, whose route has to
+// stand in the child's environment too.
 func (r srRunner) launchSocketClaude(ctx context.Context, args []string, socket, configDir string) error {
 	settingsBody, err := claudeSocketLaunchSettings(socket, configDir)
 	if err != nil {
 		return err
 	}
-	// managedClaudeLaunchArgs drops the caller's --settings; their hooks,
-	// permissions and env ride in the private file instead, as on every
-	// other pooled launcher (upstream #502). The routing keys, the socket's
-	// included, are stripped from them (claudeRoutingEnvKeys), so the route
-	// stays sr's. Without this a healthy socket dropped them, and the TCP
-	// fallback for the same command kept them.
-	settingsBody, err = withClaudeCLISettings(settingsBody, args)
-	if err != nil {
-		return err
-	}
-	claudePath, ok := claude.DetectCLI()
-	if !ok {
-		return fmt.Errorf("Claude CLI not found. Install from https://claude.ai/download")
-	}
-	cmd := exec.CommandContext(ctx, claudePath)
-	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, keepClaudeTranscripts(settingsBody, configDir))
-	if err != nil {
-		return err
-	}
-	defer cleanupSettings()
-	launchArgs, err := managedClaudeLaunchArgs(args, settingsArg)
-	if err != nil {
-		return err
-	}
-	cmd.Args = append([]string{claudePath}, launchArgs...)
-	cmd.Stdin = r.in
-	cmd.Stdout = r.out
-	cmd.Stderr = r.errOut
-	cmd.Env = claudeSocketChildEnvironment(os.Environ(), socket, configDir)
-	return cmd.Run()
+	return r.launchPooledClaude(ctx, args, configDir, claudeFirstPartyBaseURL, settingsBody, claudeSocketRouting(socket))
 }
 
 // claudeSocketRouting is the whole socket-mode route. ANTHROPIC_AUTH_TOKEN and
@@ -221,16 +191,4 @@ func claudeSocketLaunchSettings(socket, configDir string) ([]byte, error) {
 	env := claudeSocketRouting(socket)
 	env["ANTHROPIC_CUSTOM_HEADERS"] = "X-Subrouter-Agent: claude"
 	return claudeLaunchSettingsJSON(configDir, env)
-}
-
-// claudeSocketChildEnvironment is proxyClaudeEnvironment with the route added.
-// claudeSettingsChildEnvironment first strips every inherited routing key
-// (including a shell's own ANTHROPIC_AUTH_TOKEN and ANTHROPIC_UNIX_SOCKET) and,
-// because the base URL is plain http, the ambient HTTP(S)_PROXY variables.
-func claudeSocketChildEnvironment(environ []string, socket, configDir string) []string {
-	env := proxyClaudeEnvironment(environ, claudeFirstPartyBaseURL, configDir)
-	for key, value := range claudeSocketRouting(socket) {
-		env = upsertEnv(env, key, value)
-	}
-	return env
 }

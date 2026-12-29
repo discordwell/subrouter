@@ -1,10 +1,14 @@
+//go:build !windows
+
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +16,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // `sr claude`, `sr claude proxy` and `sr claude run` launch Claude Code with
@@ -98,34 +101,37 @@ func assertUserSettingsCarried(t *testing.T, doc, env map[string]any) {
 	}
 }
 
-func TestClaudeProxyLaunchCarriesTheUsersSettings(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	home := sandboxHostConfig(t)
-	writeUserClaudeSettings(t, home)
-	recordDir := writeRecordingClaudeCLI(t)
-	// The runner's store is the real default store under the sandboxed HOME:
-	// the user's settings are read only for it, never for a hermetic store.
-	runner := srRunner{
-		program: "sr",
-		store:   accounts.CodexStore{Dir: filepath.Join(storepath.CodexDir(), "accounts")},
-		in:      strings.NewReader(""), out: io.Discard, errOut: io.Discard,
+// Over the daemon's address and over its socket: a launch over the socket left
+// the hooks out, so a guard hook did not run and nobody was told (found
+// 2026-12-29). A choice made inside the profile goes before the person's own.
+func TestClaudeLaunchesCarryTheUsersSettings(t *testing.T) {
+	socket := servedClaudeSocket(t)
+	for name, words := range map[string][]string{"address": nil, "socket": {"--unix-socket=" + socket}} {
+		t.Run(name, func(t *testing.T) {
+			clearClaudeCacheTTLEnv(t)
+			writeUserClaudeSettings(t, sandboxHostConfig(t))
+			recordDir := writeRecordingClaudeCLI(t)
+			launchTargetEnv(t, healthServer(t, http.StatusOK).URL)
+			store := claude.DefaultStore()
+			if _, err := store.CreateProfile("work"); err != nil {
+				t.Fatal(err)
+			}
+			profile := store.ClaudeConfigDir("work")
+			if err := errors.Join(store.SetActiveProfile("work"),
+				os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"forceLoginMethod":"claudeai","theme":"light"}`), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+			if err := runner.claude(t.Context(), words); err != nil {
+				t.Fatal(err)
+			}
+			doc, env := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
+			assertUserSettingsCarried(t, doc, env)
+			if env["CLAUDE_CONFIG_DIR"] != profile || doc["theme"] != nil {
+				t.Fatalf("folder %v, theme %v; want the profile's folder and its own theme", env["CLAUDE_CONFIG_DIR"], doc["theme"])
+			}
+		})
 	}
-	if filepath.Clean(runner.store.StoreDir()) != filepath.Clean(claude.DefaultStore().Dir) {
-		t.Fatalf("calibration: runner store %s is not the default store %s", runner.store.StoreDir(), claude.DefaultStore().Dir)
-	}
-	profile := t.TempDir()
-	if err := os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"forceLoginMethod":"claudeai"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", profile, ""); err != nil {
-		t.Fatal(err)
-	}
-	doc, env := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
-	if env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:31415" || env["ANTHROPIC_AUTH_TOKEN"] != "tok" ||
-		env["CLAUDE_CONFIG_DIR"] != profile || env["CLAUDE_CODE_USE_BEDROCK"] != "" {
-		t.Fatalf("routing env is not sr's: %v", env)
-	}
-	assertUserSettingsCarried(t, doc, env)
 }
 
 func newUserSettingsClaudeRunner(t *testing.T, home string) claudeRunner {

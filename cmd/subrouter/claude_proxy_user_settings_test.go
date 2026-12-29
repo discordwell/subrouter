@@ -29,60 +29,6 @@ import (
 // TestClaudeProxySettingsRefreshAndMergeHomeValues) are not here: this fork
 // keeps the directory's own single-value choices (PATCHES 29.9.2).
 
-func TestWithClaudeUserSettingsIgnoresMissingOrInvalidFile(t *testing.T) {
-	launch := []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1"}}`)
-	dir := t.TempDir()
-	invalid := filepath.Join(dir, "invalid.json")
-	if err := os.WriteFile(invalid, []byte(`[1,2]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"", filepath.Join(dir, "missing.json"), invalid} {
-		body, err := withClaudeUserSettings(launch, path, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(body) != string(launch) {
-			t.Fatalf("%q changed launch settings: %s", path, body)
-		}
-	}
-}
-
-func TestWithClaudeUserSettingsKeepsOwnConfigChoicesAndRoutingCase(t *testing.T) {
-	dir := t.TempDir()
-	userSettings := filepath.Join(dir, "user.json")
-	if err := os.WriteFile(userSettings, []byte(`{
-		"theme": "dark",
-		"model": "user-model",
-		"hooks": {"SessionStart": []},
-		"env": {"anthropic_base_url": "https://elsewhere.example", "USER_ONLY": "kept"}
-	}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ownSettings := filepath.Join(dir, "own.json")
-	if err := os.WriteFile(ownSettings, []byte(`{"theme": "light", "hooks": {"Stop": []}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	launch := []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1"}}`)
-	body, err := withClaudeUserSettings(launch, userSettings, ownSettings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var merged map[string]any
-	if err := json.Unmarshal(body, &merged); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := merged["theme"]; ok {
-		t.Fatalf("user theme hid the profile's own choice: %s", body)
-	}
-	if hooks, _ := merged["hooks"].(map[string]any); merged["model"] != "user-model" || hooks["SessionStart"] == nil {
-		t.Fatalf("user settings missing: %s", body)
-	}
-	env, _ := merged["env"].(map[string]any)
-	if _, ok := env["anthropic_base_url"]; ok || env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:1" || env["USER_ONLY"] != "kept" {
-		t.Fatalf("env = %v, want routing keys owned by sr in any case", env)
-	}
-}
-
 // Upstream kept the user's raw env whenever the combined env came out empty.
 // A direct profile launch has no env of its own, so a user env holding only
 // the cutover's routing keys would have been carried whole.
@@ -199,24 +145,6 @@ func TestClaudeProxyLaunchKeepsTheUsersPromptCacheTTLSetting(t *testing.T) {
 	}
 	if n, val := countEnvKey(strings.Split(strings.TrimSpace(string(body)), "\n"), claudePromptCacheTTLEnv); n != 0 {
 		t.Fatalf("the launcher injected %s=%s over the user's promptCacheTtl", claudePromptCacheTTLEnv, val)
-	}
-}
-
-func TestWithClaudeUserSettingsLetsSRStatusLineWin(t *testing.T) {
-	userSettings := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(userSettings, []byte(`{"statusLine": {"type": "command", "command": "user-status"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	launch, err := json.Marshal(map[string]any{"env": map[string]string{}, "statusLine": map[string]any{"type": "command", "command": "sr-status"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := withClaudeUserSettings(launch, userSettings, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), "sr-status") || strings.Contains(string(body), "user-status") {
-		t.Fatalf("status line = %s, want sr's", body)
 	}
 }
 

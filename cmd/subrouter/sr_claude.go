@@ -840,9 +840,16 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 	if err != nil {
 		return err
 	}
+	return r.launchPooledClaude(ctx, args, configDir, baseURL, settingsBody, nil)
+}
+
+// launchPooledClaude starts Claude Code on the route that settingsBody and
+// environ name, over the daemon's address or its socket, with the caller's own
+// --settings and the person's hooks, permissions and status line.
+func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configDir, baseURL string, settingsBody []byte, environ map[string]string) error {
 	// managedClaudeLaunchArgs drops the caller's --settings; their content
 	// rides in the private file instead (upstream #502).
-	settingsBody, err = withClaudeCLISettings(settingsBody, args)
+	settingsBody, err := withClaudeCLISettings(settingsBody, args)
 	if err != nil {
 		return err
 	}
@@ -899,7 +906,10 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 	// The authoritative private settings file carries every routing value. Keep the
 	// child environment credential-free so tenant URLs and keys cannot be read
 	// through process inspection or inherited by subprocesses.
-	cmd.Env = proxyClaudeEnvironmentForLaunch(os.Environ(), baseURL, configDir, settingsBody)
+	cmd.Env = proxyClaudeEnvironment(os.Environ(), baseURL, configDir, settingsBody)
+	for key, value := range environ {
+		cmd.Env = upsertEnv(cmd.Env, key, value)
+	}
 	if memoryRoot != "" {
 		// Claude resolves auto-memory before it applies settings.env, so the
 		// shared root goes in the child environment too and the per-project
@@ -955,28 +965,20 @@ func withClaudeSessionStatusLine(settingsBody []byte, launchID, storeDir string,
 	return body, nil
 }
 
-// proxyClaudeEnvironment is the child environment launchProxyClaude starts
-// Claude Code with: credential-free (claudeSettingsChildEnvironment; the
-// routing values travel in the private --settings file), and asking for the
-// 1-hour prompt cache unless the environment or the user settings.json that
-// child will read already records a TTL decision (PATCHES §21).
+// proxyClaudeEnvironment is the child environment that a pooled Claude Code
+// starts with: credential-free (claudeSettingsChildEnvironment; the routing
+// values travel in the private --settings file), and asking for the 1-hour
+// prompt cache unless the environment, the user settings.json that the child
+// will read, or launchSettings, the private --settings file, records a decision
+// of the user's.
 //
 // The key goes in the environment, not in the private --settings file. Claude
 // Code applies every settings file's env over its environment, so a TTL the
 // user put in any settings file still wins; the --settings file outranks the
-// user's settings.json, so a value there would override their decision.
-func proxyClaudeEnvironment(environ []string, baseURL, configDir string) []string {
-	return proxyClaudeEnvironmentForLaunch(environ, baseURL, configDir, nil)
-}
-
-// proxyClaudeEnvironmentForLaunch is proxyClaudeEnvironment that also reads
-// the private --settings document the child is launched with. Since that file
-// carries the user's ~/.claude/settings.json (withClaudeUserSettings), a TTL
-// decision recorded there is the user's too: an env key there already beats
-// the injected one, but a top-level promptCacheTtl does not (Claude Code's env
-// beats the setting), so an injection would override it. A document that is
-// not a JSON object records nothing.
-func proxyClaudeEnvironmentForLaunch(environ []string, baseURL, configDir string, launchSettings []byte) []string {
+// user's settings.json, so a value there would override their decision. The
+// private file carries the user's settings.json (withClaudeUserSettings), and a
+// top-level promptCacheTtl in it loses to the environment, so it is read here.
+func proxyClaudeEnvironment(environ []string, baseURL, configDir string, launchSettings []byte) []string {
 	env := claudeSettingsChildEnvironment(environ, baseURL, configDir)
 	var overlay map[string]any
 	if len(launchSettings) > 0 && json.Unmarshal(launchSettings, &overlay) == nil {
