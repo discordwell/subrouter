@@ -40,36 +40,36 @@ func runnerFromEnv() Runner {
 
 const patience = 30 * time.Second
 
-// fakeCLIs is a runner whose claude and codex are testdata/cli.sh, replaying
-// stream: a file in testdata, or a whole path. Call it again to change the
-// stream.
-func fakeCLIs(t *testing.T, stream string) Runner {
+// replay has the CLIs answer with a stream: a file in testdata, or a whole path.
+func replay(t *testing.T, stream string) {
 	t.Helper()
 	if !filepath.IsAbs(stream) {
-		wd, err := os.Getwd()
+		here, err := os.Getwd()
 		if err != nil {
 			t.Fatal(err)
 		}
-		stream = filepath.Join(wd, "testdata", stream)
+		stream = filepath.Join(here, "testdata", stream)
 	}
 	t.Setenv("FAKE_STREAM", stream)
-	if os.Getenv("FAKE_RUNS") != "" {
-		return runnerFromEnv()
-	}
+}
+
+// fakeCLIs is a runner whose claude and codex are testdata/cli.sh.
+func fakeCLIs(t *testing.T, stream string) Runner {
+	t.Helper()
+	replay(t, stream)
 	root := t.TempDir()
 	for _, name := range []string{"RUNS", "SHIMS", "CALLS"} {
-		folder := filepath.Join(root, strings.ToLower(name))
-		if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Setenv("FAKE_"+name, filepath.Join(root, name))
+		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("FAKE_"+name, folder)
 	}
 	script, err := os.ReadFile("testdata/cli.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for cli := range vendors {
-		if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_SHIMS"), string(cli)), script, 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "SHIMS", string(cli)), script, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,15 +122,6 @@ func call(t *testing.T, n int, file string) string {
 	return ""
 }
 
-func alive(t *testing.T, pid string) bool {
-	t.Helper()
-	n, err := strconv.Atoi(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return syscall.Kill(n, 0) == nil
-}
-
 func TestARunAnswersAndGoesOnWithTheSameSettings(t *testing.T) {
 	for _, test := range []struct {
 		cli                 CLI
@@ -167,7 +158,7 @@ func TestARunAnswersAndGoesOnWithTheSameSettings(t *testing.T) {
 				t.Errorf("first turn:\n got %+v\nwant %+v", got, want)
 			}
 
-			r = fakeCLIs(t, string(test.cli)+"-resumed.jsonl")
+			replay(t, string(test.cli)+"-resumed.jsonl")
 			if err := r.Resume(id, []byte("Say it again."), 0); err != nil {
 				t.Fatal(err)
 			}
@@ -227,42 +218,39 @@ func TestHowATurnEnds(t *testing.T) {
 	}
 }
 
-func TestATimeLimitStopsTheCLIAndWhatItStarted(t *testing.T) {
-	r := fakeCLIs(t, "codex-first.jsonl")
-	t.Setenv("FAKE_HANG", "1")
-	id := start(t, r, spec(Codex, t.TempDir()), 3*time.Second)
-	child := call(t, 1, "child")
-	if got := wait(t, r, id, 0); got.Status != Running || got.ExitCode() != ExitRunning || got.Next != "sr agent wait "+id {
-		t.Errorf("before the limit: %+v", got)
-	}
-	got := wait(t, r, id, patience)
-	if got.Status != OutOfTime || got.ExitCode() != ExitFailed || got.Answer != "marmot" || got.Next != "sr agent resume "+id {
-		t.Errorf("after the limit: %+v", got)
-	}
-	if alive(t, child) {
-		t.Errorf("process %s, which the CLI started, still runs", child)
-	}
-}
-
-func TestStoppingARunStopsTheRunItStarted(t *testing.T) {
-	r := fakeCLIs(t, "codex-first.jsonl")
-	t.Setenv("FAKE_HANG", "1")
-	dir := t.TempDir()
-	outer := start(t, r, spec(Codex, dir), 0)
-	call(t, 1, "child") // two fake CLIs that start at once would take one number
-	t.Setenv(parentEnv, outer)
-	inner := start(t, r, spec(Claude, dir), 0)
-	call(t, 2, "child")
-	if err := r.Stop(outer); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{outer, inner} {
-		if got := wait(t, r, id, patience); got.Status != Stopped {
-			t.Errorf("%s is %s", id, got.Status)
-		}
-	}
-	if err := r.Stop(outer); err != nil {
-		t.Errorf("stopping it again: %v", err)
+// At its limit, or stopped by hand, a turn ends with all that it started: the processes, and the runs of its agent.
+func TestWhatEndsATurnEndsWhatItStarted(t *testing.T) {
+	for how, limit := range map[Status]time.Duration{OutOfTime: 3 * time.Second, Stopped: 0} {
+		t.Run(string(how), func(t *testing.T) {
+			r := fakeCLIs(t, "codex-first.jsonl")
+			t.Setenv("FAKE_HANG", "1")
+			dir := t.TempDir()
+			outer := start(t, r, spec(Codex, dir), limit)
+			child := call(t, 1, "child") // two fake CLIs that start at once would take one number
+			t.Setenv(parentEnv, outer)
+			inner := start(t, r, spec(Claude, dir), 0)
+			call(t, 2, "child")
+			if got := wait(t, r, outer, 0); got.Status != Running || got.ExitCode() != ExitRunning || got.Next != "sr agent wait "+outer {
+				t.Errorf("while it runs: %+v", got)
+			}
+			if how == Stopped {
+				if err := r.Stop(outer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := wait(t, r, outer, patience); got.Status != how || got.ExitCode() != ExitFailed || got.Answer != "marmot" || got.Next != "sr agent resume "+outer {
+				t.Errorf("after its end: %+v", got)
+			}
+			if got := wait(t, r, inner, patience); got.Status != Stopped {
+				t.Errorf("the run that it started is %s", got.Status)
+			}
+			if pid, err := strconv.Atoi(child); err != nil || syscall.Kill(pid, 0) == nil {
+				t.Errorf("process %s, which the CLI started, still runs (%v)", child, err)
+			}
+			if err := r.Stop(outer); err != nil {
+				t.Errorf("stopping it again: %v", err)
+			}
+		})
 	}
 }
 
@@ -285,13 +273,16 @@ func TestOnlyOneTurnRunsAtATime(t *testing.T) {
 	}
 }
 
-// Claude Code stops a tool call by walking the process tree from it, so no
-// ancestor of the supervisor may be a process of the caller.
-func TestTheSupervisorIsNotTheCallersChild(t *testing.T) {
-	r := fakeCLIs(t, "codex-first.jsonl")
+// Claude Code stops a tool call by walking the process tree from it, so no ancestor of the supervisor may be a process of the
+// caller. When somebody kills the supervisor all the same, the run can still be read.
+func TestTheSupervisorIsOutOfTheCallersReach(t *testing.T) {
+	r := fakeCLIs(t, "/dev/null")
 	t.Setenv("FAKE_HANG", "1")
-	start(t, r, spec(Codex, t.TempDir()), 0)
-	for pid := call(t, 1, "supervisor"); pid != "0" && pid != "1"; {
+	id := start(t, r, spec(Codex, t.TempDir()), 0)
+	child, _ := strconv.Atoi(call(t, 1, "child"))
+	defer syscall.Kill(child, syscall.SIGKILL)
+	supervisor := call(t, 1, "supervisor")
+	for pid := supervisor; pid != "0" && pid != "1"; {
 		out, err := exec.Command("ps", "-o", "ppid=", "-p", pid).Output()
 		if err != nil {
 			t.Skipf("no ps here: %v", err)
@@ -300,25 +291,13 @@ func TestTheSupervisorIsNotTheCallersChild(t *testing.T) {
 			t.Fatal("the supervisor is a descendant of the process that started the run")
 		}
 	}
-}
-
-func TestARunWhoseSupervisorWasKilledCanBeRead(t *testing.T) {
-	r := fakeCLIs(t, "/dev/null")
-	t.Setenv("FAKE_HANG", "1")
-	id := start(t, r, spec(Codex, t.TempDir()), 0)
-	child, _ := strconv.Atoi(call(t, 1, "child"))
-	supervisor, _ := strconv.Atoi(call(t, 1, "supervisor"))
-	defer syscall.Kill(child, syscall.SIGKILL)
-	if err := syscall.Kill(supervisor, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+	if pid, err := strconv.Atoi(supervisor); err != nil || syscall.Kill(pid, syscall.SIGKILL) != nil {
+		t.Fatalf("no supervisor to kill: %s", supervisor)
 	}
 	if got := wait(t, r, id, patience); got.Status != Failed || !strings.Contains(got.Error, "supervisor died") {
 		t.Errorf("with its supervisor killed: %+v", got)
 	}
-	stream, err := os.ReadFile("testdata/codex-first.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
+	stream, _ := os.ReadFile("testdata/codex-first.jsonl")
 	if err := os.WriteFile(r.path(id, "1", "events.jsonl"), stream, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +335,7 @@ func TestTheAgentGetsNothingOfItsParent(t *testing.T) {
 	}
 }
 
+// Nothing starts that could fall back to the owner's own login, or that could do more than the agent that starts it.
 func TestARunThatMayNotStart(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -363,6 +343,8 @@ func TestARunThatMayNotStart(t *testing.T) {
 		change func(s *Spec)
 		code   int
 		why    string
+
+		resumes bool
 	}{
 		{name: "in Codex's sandbox", code: ExitOwner, why: "sandbox",
 			before: func(t *testing.T, _ Runner) { t.Setenv("CODEX_SANDBOX", "seatbelt") }},
@@ -382,6 +364,7 @@ func TestARunThatMayNotStart(t *testing.T) {
 			before: inside(1), change: func(s *Spec) { s.Access, s.Dir = Write, filepath.Dir(s.Dir) }},
 		{name: "with words its parent may not say", code: ExitUsage, why: "you run with --access write",
 			before: inside(1), change: func(s *Spec) { s.Extra = []string{"--yolo"} }},
+		{name: "resuming a run that may do more", code: ExitUsage, why: "you run with --access write", before: inside(1), resumes: true},
 		{name: "two runs deep", code: ExitUsage, why: "2 runs deep", before: inside(2)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -391,8 +374,17 @@ func TestARunThatMayNotStart(t *testing.T) {
 			if test.change != nil {
 				test.change(&s)
 			}
+			wider := Spec{ID: "codex-wider", CLI: Codex, Access: Full, Dir: parentDir}
+			if err := errors.Join(os.Mkdir(r.path(wider.ID), 0o700), writeJSON(r.path(wider.ID, "run.json"), wider)); err != nil {
+				t.Fatal(err)
+			}
 			runs := len(r.List())
-			_, err := r.Start(s, []byte("hi"), 0)
+			var err error
+			if test.resumes {
+				err = r.Resume(wider.ID, []byte("hi"), 0)
+			} else {
+				_, err = r.Start(s, []byte("hi"), 0)
+			}
 			var refusal *Refusal
 			if !errors.As(err, &refusal) || refusal.Code != test.code || !strings.Contains(refusal.Why, test.why) {
 				t.Errorf("got %+v, want code %d and %q", err, test.code, test.why)
@@ -407,28 +399,13 @@ func TestARunThatMayNotStart(t *testing.T) {
 	}
 }
 
-func TestARunMayNotResumeOneThatCanDoMore(t *testing.T) {
-	r := fakeCLIs(t, "codex-first.jsonl")
-	s := spec(Codex, t.TempDir())
-	s.Access = Full
-	id := start(t, r, s, 0)
-	wait(t, r, id, patience)
-	inside(1)(t, r)
-	var refusal *Refusal
-	if err := r.Resume(id, []byte("rm -r ~"), 0); !errors.As(err, &refusal) || refusal.Code != ExitUsage {
-		t.Errorf("a run with write access resumed one with full: %v", err)
-	}
-}
-
 const parentDir = "/work/tree"
 
 // inside makes the caller a run at depth, which may write in parentDir.
 func inside(depth int) func(*testing.T, Runner) {
 	return func(t *testing.T, r Runner) {
-		if err := os.Mkdir(r.path("codex-parent"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeJSON(r.path("codex-parent", "run.json"), Spec{ID: "codex-parent", CLI: Codex, Access: Write, Dir: parentDir, Depth: depth}); err != nil {
+		parent := Spec{ID: "codex-parent", CLI: Codex, Access: Write, Dir: parentDir, Depth: depth}
+		if err := errors.Join(os.Mkdir(r.path(parent.ID), 0o700), writeJSON(r.path(parent.ID, "run.json"), parent)); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(parentEnv, "codex-parent")
@@ -459,44 +436,25 @@ func TestCodexMayCommitInAWorktree(t *testing.T) {
 	}
 }
 
-// The cleanup deletes a run's folder, so it must never go by a folder that the
-// run's own file names.
-func TestCleanupDeletesNothingOutsideTheRunsFolder(t *testing.T) {
-	r := fakeCLIs(t, "codex-first.jsonl")
-	kept := filepath.Join(filepath.Dir(r.Dir), "kept")
-	planted := r.path("codex-000000")
-	for _, folder := range []string{kept, planted} {
-		if err := os.Mkdir(folder, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(folder, time.Time{}, time.Now().Add(-2*keepFor)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writeJSON(filepath.Join(planted, "run.json"), Spec{ID: "../kept", CLI: Codex}); err != nil {
-		t.Fatal(err)
-	}
-	start(t, r, spec(Codex, t.TempDir()), 0)
-	if _, err := os.Stat(kept); err != nil {
-		t.Errorf("a run file that names ../kept had it deleted: %v", err)
-	}
-}
-
-func TestStartingARunDeletesTheOldOnes(t *testing.T) {
+// A run is deleted when it was last asked something long ago, and that goes by its folder and never by a name in its file.
+func TestAStartDeletesOldRunsAndNothingElse(t *testing.T) {
 	r := fakeCLIs(t, "codex-first.jsonl")
 	old, recent := start(t, r, spec(Codex, t.TempDir()), 0), start(t, r, spec(Codex, t.TempDir()), 0)
-	for id, age := range map[string]time.Duration{old: keepFor + time.Hour, recent: keepFor - time.Hour} {
-		wait(t, r, id, patience)
-		if err := os.Chtimes(r.path(id), time.Time{}, time.Now().Add(-age)); err != nil {
+	wait(t, r, old, patience)
+	wait(t, r, recent, patience)
+	kept, planted := filepath.Join(filepath.Dir(r.Dir), "kept"), r.path("codex-000000")
+	if err := errors.Join(os.Mkdir(kept, 0o700), os.Mkdir(planted, 0o700), writeJSON(filepath.Join(planted, "run.json"), Spec{ID: "../kept", CLI: Codex})); err != nil {
+		t.Fatal(err)
+	}
+	for folder, age := range map[string]time.Duration{r.path(old): keepFor + time.Hour, r.path(recent): keepFor - time.Hour, kept: 2 * keepFor, planted: 2 * keepFor} {
+		if err := os.Chtimes(folder, time.Time{}, time.Now().Add(-age)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	start(t, r, spec(Codex, t.TempDir()), 0)
-	var ids []string
-	for _, run := range r.List() {
-		ids = append(ids, run.ID)
-	}
-	if slices.Contains(ids, old) || !slices.Contains(ids, recent) || len(ids) != 2 {
-		t.Errorf("left %v: want %s gone and %s kept", ids, old, recent)
+	for folder, there := range map[string]bool{r.path(old): false, r.path(recent): true, kept: true} {
+		if _, err := os.Stat(folder); (err == nil) != there {
+			t.Errorf("%s is there: %v, want %v", folder, err == nil, there)
+		}
 	}
 }
