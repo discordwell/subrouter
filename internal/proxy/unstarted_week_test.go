@@ -253,6 +253,9 @@ func TestHowOftenTheDaemonAsksForAWeekThatDoesNotBegin(t *testing.T) {
 			if len(gaps) < 6 || gaps[0] != 10*time.Minute || gaps[1] <= gaps[0] || !slices.IsSorted(gaps) || gaps[len(gaps)-1] != 6*time.Hour || sent != c.models*(1+len(gaps)) {
 				t.Errorf("%d requests, with waits of %v", sent, gaps)
 			}
+			if well := len(jsonLogLines(d.logs, selfStartSentMessage)); (well > 0) != (c.answer == nil) {
+				t.Errorf("the log has %d of these requests as sent", well)
+			}
 			d.says(t, 1, 604000, begins.Add(49*time.Hour))
 			d.asksItself(starts, begins.Add(49*time.Hour))
 			d.says(t, 0, 604800, begins.Add(50*time.Hour))
