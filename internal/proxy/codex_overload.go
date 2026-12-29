@@ -485,6 +485,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 			t.server.codexCapacity.count(triedThereAgain)
 		} else {
 			t.server.codexCapacity.count(triedElsewhere)
+			t.server.Traffic.count(countFailed, accounts.ProviderCodex, previous, accountMoveOverload)
 		}
 		if t.server.Logger != nil {
 			t.server.Logger.Warn("retrying codex request after capacity failure",
@@ -632,6 +633,7 @@ func (s *Server) markAccountOverloadedReason(accountID, model, tier, reason stri
 	if s == nil || s.SchedulerRef == nil || accountID == "" {
 		return 0
 	}
+	s.Traffic.count(countLacksRoom, accounts.ProviderCodex, accountID, "")
 	failures := s.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, accountID, model, tier, reason, time.Now().Add(ttl))
 	s.codexCapacity.count(marked)
 	if s.Logger != nil {

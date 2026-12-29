@@ -30,7 +30,10 @@ const (
 // prompt cache and whether persistence is deferred until the replacement
 // response succeeds. scheduler is nil when the caller forced the account.
 func (s Server) logAccountMove(agentType, sessionID, model, fromAccountID, toAccountID string, provider accounts.Provider, reason accountMoveReason, scheduler *selectacct.Scheduler, deferred bool) {
-	if s.Logger == nil || fromAccountID == "" || fromAccountID == toAccountID {
+	if fromAccountID == "" || fromAccountID == toAccountID {
+		return
+	}
+	if s.Traffic.count(countEvicted, provider, fromAccountID, reason); s.Logger == nil {
 		return
 	}
 	fields := []any{

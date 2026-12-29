@@ -1,0 +1,46 @@
+{
+ "generated_at": "2026-12-29T22:21:29Z",
+ "retry_window": "5m0s",
+ "persistent_rule": "streak >= 3 consecutive capacity failures and (>= 2 sessions or streak age >= 1m0s); mark doubles per episode up to 15m0s; any success resets",
+ "taint_rule": ">= 4 episodes in 15m0s with rate >= 0.5 removes the account from the whole pool for 10m0s",
+ "accounts": [
+  {
+   "id": "codex-owner-027283fab934cb4b010332277569a66ff28d47044aaea38326c8d09ef9166376",
+   "label": "bob@example.com",
+   "email": "bob@example.com",
+   "last_15m": {
+    "failures": 0,
+    "episodes": 0,
+    "sessions": 0,
+    "successes": 1,
+    "rate": 0
+   },
+   "last_1h": {
+    "failures": 0,
+    "episodes": 0,
+    "sessions": 0,
+    "successes": 1,
+    "rate": 0
+   },
+   "last_24h": {
+    "failures": 0,
+    "episodes": 0,
+    "sessions": 0,
+    "successes": 1,
+    "rate": 0
+   },
+   "streak": 0,
+   "streak_episodes": 0,
+   "persistent": false,
+   "last_success": "2026-12-29T22:21:28Z",
+   "total_failures": 0,
+   "total_episodes": 0,
+   "total_successes": 1
+  }
+ ],
+ "events": {
+  "path": "/tmp/h/.subrouter/codex-capacity-events.jsonl",
+  "counts": [],
+  "recent_client_visible": []
+ }
+}

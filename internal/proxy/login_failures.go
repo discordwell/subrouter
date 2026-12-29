@@ -161,17 +161,61 @@ const (
 	claudeLoginHistoryMost = 1 << 20
 )
 
+// ClaudeCredentialDeathsPath is that file as a page, the newest line first, with the logins that are over now: of ?account, and ?limit
+// lines at most.
+const ClaudeCredentialDeathsPath = "/_subrouter/claude-credential-deaths"
+
+func (s Server) handleClaudeCredentialDeaths(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	only, most := strings.TrimSpace(r.URL.Query().Get("account")), 1000
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		asked, err := strconv.Atoi(raw)
+		if err != nil || asked < 1 || asked > most {
+			http.Error(w, "limit must be 1..1000", http.StatusBadRequest)
+			return
+		}
+		most = asked
+	}
+	page := struct {
+		Dead   []claudeLoginEvent `json:"dead"`
+		Events []claudeLoginEvent `json:"events"`
+	}{[]claudeLoginEvent{}, []claudeLoginEvent{}}
+	book := s.logins()
+	for _, account := range filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderClaude) {
+		refusal, over := book.of(account)
+		if !over || loginKinds[refusal.Kind].again != never || only != "" && only != account.ID {
+			continue
+		}
+		page.Dead = append(page.Dead, claudeLoginEvent{refusal.FirstSeen, "dead", account.ID, refusal.Kind, refusal.Status, refusal.ErrorType, refusal.ErrorMessage,
+			refusal.RequestID, refusal.Source, refusal.FirstSeen, book.lastTurn(account.ID), "", ""})
+	}
+	if book != nil && book.kept != nil && book.kept.path != "" {
+		page.Events = readHistory[claudeLoginEvent](filepath.Join(filepath.Dir(book.kept.path), claudeLoginHistory))
+		page.Events = slices.DeleteFunc(page.Events, func(e claudeLoginEvent) bool { return only != "" && only != e.Account })
+		slices.Reverse(page.Events)
+		page.Events = append([]claudeLoginEvent{}, page.Events[:min(most, len(page.Events))]...)
+	}
+	writeJSON(w, page)
+}
+
+// lastTurn is when the account was served last, as far as this process knows.
+func (b *loginBook) lastTurn(account string) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.served[account]
+}
+
 // remember writes down that a Claude login has ended for good, or that its account has turns again: at once, as the record itself is
 // written, or the line could bring back the folder of a team that is deleted meanwhile.
 func (b *loginBook) remember(event string, account accounts.Account, about loginRefusal) {
 	if b.kept == nil || b.kept.path == "" || accountProviderOrCodex(account) != accounts.ProviderClaude || loginKinds[about.Kind].again != never {
 		return
 	}
-	b.mu.Lock()
-	served := b.served[account.ID]
-	b.mu.Unlock()
 	addToHistory(filepath.Join(filepath.Dir(b.kept.path), claudeLoginHistory), claudeLoginHistoryMost, claudeLoginEvent{time.Now().UTC(), event, account.ID,
-		about.Kind, about.Status, about.ErrorType, about.ErrorMessage, about.RequestID, about.Source, about.FirstSeen, served, about.session, about.path})
+		about.Kind, about.Status, about.ErrorType, about.ErrorMessage, about.RequestID, about.Source, about.FirstSeen, b.lastTurn(account.ID), about.session, about.path})
 }
 
 // hadTurn takes in a turn that a login which nobody refused had. What is still kept of the account's login before that is over, unless
@@ -422,6 +466,7 @@ func (s Server) refuseLogin(account accounts.Account, refusal loginRefusal) {
 // turnServed takes in a turn that was answered with 200 for a request sent at asked. A stream can begin so and then refuse the turn,
 // and a pinned turn has nobody who looked: where a refusal stands, the first event says whether the login works.
 func (s Server) turnServed(account accounts.Account, asked time.Time, path string, response *http.Response) {
+	s.Traffic.count(countServed, accountProviderOrCodex(account), account.ID, "")
 	book := s.logins()
 	if _, refused := book.of(account); !refused {
 		book.hadTurn(account, s.loaded)

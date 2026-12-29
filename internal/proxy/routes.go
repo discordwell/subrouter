@@ -199,6 +199,10 @@ func (s Server) routeTable() []serverRoute {
 		fn("/_subrouter/token-usage", s.requireAdmin(s.handleTokenUsage), false),
 		fn(deviceUsagePath, s.requireAdmin(s.handleTokenUsage), false),
 		fn(ErrorEventsPath, s.requireAdmin(s.handleErrorEvents), false),
+		fn(MetricsPath, s.requireAdmin(s.handleMetrics), false),
+		fn(AccountStatePath, s.requireAdmin(s.handleAccountState), false),
+		fn(ClaudeCredentialDeathsPath, s.requireAdmin(s.handleClaudeCredentialDeaths), false),
+		fn(CodexCapacityPath, s.requireAdmin(s.handleCodexCapacity), false),
 		// The pool's burn (PATCHES §92.2) and its budgets (§146.2): private
 		// and admin-gated, as pool.json is, since they relay every peer's
 		// accounts.
