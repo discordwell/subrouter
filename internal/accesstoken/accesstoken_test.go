@@ -135,7 +135,7 @@ func TestARowThatNobodyKnowsShutsOneToken(t *testing.T) {
 		t.Error(err)
 	}
 	mint(t, store, "carol", RoleMembership, time.Hour)
-	if all, err := store.List(); err != nil || len(all) != 3 || all[0].Role != "auditor" || !all[0].Revoked {
+	if all, err := store.List(); err != nil || len(all) != 3 || all[0].Role != "auditor" || !all[0].Revoked || all[0].RevokedAt == nil {
 		t.Errorf("the list is %+v (%v), want alice's row as it was, and revoked", all, err)
 	}
 	replace(t, store, `"name": "bob"`, `"name": "Bob"`)
