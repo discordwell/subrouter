@@ -26,7 +26,7 @@ func TestUsageViewsShowThisMachine(t *testing.T) {
 			sandboxHostConfig(t)
 			t.Setenv("SUBROUTER_SERVER", "")
 			t.Setenv("SUBROUTER_CODEX_SERVER", test.server)
-			boxesHere(t, config.Box{Name: "box", Address: "https://203.0.113.7:31415", AdminToken: "t"})
+			boxesHere(t, config.Box{Name: "box", Address: "https://127.0.0.1:1", AdminToken: "t"})
 			if err := broker.SaveConfig(os.Getenv("SUBROUTER_CLOUD_CONFIG"), broker.Config{BaseURL: "http://127.0.0.1:1", AccessToken: "a", RefreshToken: "b",
 				TeamID: "team", CredentialSource: test.storage}); err != nil {
 				t.Fatal(err)
