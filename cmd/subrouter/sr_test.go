@@ -74,14 +74,23 @@ func generationOf(store accounts.CodexStore) string {
 	return string(body)
 }
 
-// The running daemon hears of each account that comes, gets another key or goes, for every provider that there is. No secret is printed, a removal takes
-// that account alone, with the second secret that one of Qwen has, and the key of one provider never brings your own Codex login into
-// the pool.
+// The running daemon hears of each account that comes, gets another key or goes, for every provider that there is. No secret is printed,
+// a removal takes that account alone, with the second secret that one of Qwen has, and the key of one provider never brings your own
+// Codex login into the pool.
 func TestTheDaemonHearsOfEachAccountThatComesOrGoes(t *testing.T) {
 	grok := &fakeGrokStore{credential: agentgrok.CredentialInfo{AccessToken: "secret-access", RefreshToken: "secret-refresh", Email: "shown@example.com"}}
-	keep := func(t *testing.T) error {
-		_, err := agentkimi.DefaultStore().SaveManagedCredential("work", agentkimi.CredentialInfo{AccessToken: "secret-access", RefreshToken: "secret-refresh", ExpiresAt: time.Now().Add(time.Hour)})
-		return err
+	kimi := func(t *testing.T, r srRunner) error {
+		r.client = &http.Client{Transport: srRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			return srJSONResponse(request, http.StatusOK, `{"device_code":"d","user_code":"u","verification_uri":"https://kimi.example","expires_in":3600,"interval":1,
+				"access_token":"secret-access","refresh_token":"secret-refresh","token_type":"Bearer"}`), nil
+		})}
+		return r.run(t.Context(), []string{"add", "kimi", "work"})
+	}
+	stored := func(t *testing.T, r srRunner) error { // the same without the second that a sign-in waits
+		return proxy.PublishAccountDiskMutation(t.Context(), r.store.StoreDir(), func() (bool, error) {
+			_, err := agentkimi.DefaultStore().SaveManagedCredential("work", agentkimi.CredentialInfo{AccessToken: "secret-access", RefreshToken: "secret-refresh", ExpiresAt: time.Now().Add(time.Hour)})
+			return true, err
+		})
 	}
 	type way struct {
 		id  string
@@ -92,8 +101,8 @@ func TestTheDaemonHearsOfEachAccountThatComesOrGoes(t *testing.T) {
 	ways := []way{
 		{"grok-subscription", func(t *testing.T, r srRunner) error { return r.grokSignIn(t.Context()) }, "remove grok-subscription"},
 		{"grok-subscription", func(t *testing.T, r srRunner) error { return r.grokSignIn(t.Context()) }, "remove shown@example.com"},
-		{"kimi-subscription:work", func(t *testing.T, _ srRunner) error { return keep(t) }, "kimi remove work"},
-		{"kimi-subscription:work", func(t *testing.T, _ srRunner) error { return keep(t) }, "remove kimi-subscription:work"},
+		{"kimi-subscription:work", kimi, "kimi remove work"},
+		{"kimi-subscription:work", stored, "remove kimi-subscription:work"},
 	}
 	var help bytes.Buffer
 	if err := (srRunner{program: "sr", out: &help, errOut: &help}).run(t.Context(), []string{"add-key", "--help"}); err != nil {
@@ -136,11 +145,11 @@ func TestTheDaemonHearsOfEachAccountThatComesOrGoes(t *testing.T) {
 				t.Fatal(err)
 			}
 			added := generationOf(store)
-			if added == before && !strings.HasPrefix(way.id, "kimi-") {
+			if added == before {
 				t.Error("the daemon does not hear that it came")
 			}
 			r.in = strings.NewReader(typed) // the same again, since the vendor refuses the old key
-			if err := way.add(t, r); err != nil || generationOf(store) == added && !strings.HasPrefix(way.id, "kimi-") {
+			if err := way.add(t, r); err != nil || generationOf(store) == added {
 				t.Errorf("the daemon does not hear of its new key or login (%v)", err)
 			}
 			added = generationOf(store)
@@ -584,10 +593,11 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 		"by number to one with its week out":             {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
 		"by number to one with its 5h out":               {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 100, 20)), alice, alice, "temporarily cooked", ""},
 		"a number that is not in the list, but in names": {"", "12\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
-		"nought":     {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", lacks},
-		"a key":      {"switch paid", "", nil, alice, key, "Switched to", ""},
-		"from a key": {"switch " + bob, "", page(codexRow(bob, false, 0, 1)), key, bob, "Switched to", ""},
-		"one more":   {"", "3\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
+		"nought":                {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", lacks},
+		"a key":                 {"switch paid", "", nil, alice, key, "Switched to", ""},
+		"by a part of its name": {"switch user1", "", page(codexRow(bob, false, 0, 1)), alice, bob, "Switched to", ""},
+		"from a key":            {"switch " + bob, "", page(codexRow(bob, false, 0, 1)), key, bob, "Switched to", ""},
+		"one more":              {"", "3\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := sandboxHostConfig(t)
