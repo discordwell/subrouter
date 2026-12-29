@@ -88,13 +88,10 @@ else
 fi
 
 echo
-echo "=== 3. THE BOXES -- a machine that knows none names none (§17) ==="
+echo "=== 3. THE BOXES ==="
 STORE="${SUBROUTER_STATE_DIR:-$HOME/.subrouter}/codex"
 printf 'store dir:   %s %s\n' "$STORE" "$([ -d "$STORE" ] && echo exists || echo MISSING)"
 printf 'config.json:  '; [ -f "${STORE%/codex}/config.json" ] && echo "present ($(python3 -c "import json;print(len(json.load(open('${STORE%/codex}/config.json')).get('boxes') or []))" 2>/dev/null) boxes)" || echo "absent (the settings stand in the places from before: sr config)"
-printf 'help shows remote verbs? '
-if [ -z "$SR" ]; then echo "not checked (no sr found)"
-else grep -qE "^  sr (box|tenant) " "$TMP/help" && echo YES || echo "NO  => config.json names no box"; fi
 
 echo
 echo "=== 4. accounts this machine actually holds ==="

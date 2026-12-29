@@ -6156,8 +6156,6 @@ if begin triage-never-installed-is-missing; then
   # Calibration: nothing installed still reads as MISSING.
   triage_setup; run_triage
   expect_rc 0; expect_out "which:     NOT ON PATH"; expect_out "binary:    MISSING"
-  # No sr, so no help was read: that is not a locked build.
-  expect_out "help shows remote verbs? not checked (no sr found)"; expect_no_out "names no box"
   finish
 fi
 
