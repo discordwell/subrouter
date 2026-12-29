@@ -165,9 +165,8 @@ func (s Server) servedOn(agent, id, model string) whoseAnswer {
 }
 
 // offers is these accounts of this daemon as places for a turn of the session with that key,
-// the best first. The chats that run count as they stand, and the session itself does not.
+// the best first, and a key after every login. The chats that run count as they stand, and the session itself does not.
 func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Account, key string) (out []accountOffer) {
-	candidates = oauthAccounts(candidates)
 	if len(candidates) == 0 {
 		return nil
 	}
