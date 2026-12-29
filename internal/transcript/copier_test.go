@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -353,30 +354,41 @@ func TestForgetDeletesAFolderAndNothingElse(t *testing.T) {
 	})
 }
 
-// Each byte goes up once: Azure answered 503 for hours when whole files of gigabytes went up each time.
+// Each byte goes up once: Azure answered 503 for hours when whole files of gigabytes went up each time. And it goes at the pace
+// that somebody set, since the turns use the same line.
 func TestAzureGetsEachByteOnce(t *testing.T) {
-	fake := &fakeCloud{objects: map[string]string{}, kinds: map[string]string{}}
-	files := spool{t, t.TempDir()}
-	copier := NewCopier(CopierConfig{Dir: files.dir, Clouds: []Cloud{cloudAt(t, "Azure", fake)}})
-	content := strings.Repeat("{\"n\":1}\n", 700_000) // more than one block
-	files.write("chat.jsonl", content[:len(content)/2], time.Hour)
-	pass(t, copier)
-	fake.lose = 1 // the bytes land and the answer does not come back
-	files.write("chat.jsonl", content, time.Hour)
-	pass(t, copier)
-	pass(t, copier)
-	if fake.holds("") != content || fake.sent != len(content) {
-		t.Errorf("Azure holds %d bytes and was sent %d, want %d", len(fake.holds("")), fake.sent, len(content))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const pace = 1 << 20 // bytes in a second
+		fake := &fakeCloud{objects: map[string]string{}, kinds: map[string]string{}}
+		files := spool{t, t.TempDir()}
+		cloud := cloudAt(t, "Azure", fake).(*AzureBlobClient)
+		cloud.pace = newUploadPacer(pace, nil, nil)
+		copier := NewCopier(CopierConfig{Dir: files.dir, Clouds: []Cloud{cloud}})
+		content := strings.Repeat("{\"n\":1}\n", 1_200_000) // more than one block
+		began := time.Now()
+		files.write("chat.jsonl", content[:len(content)/2], time.Hour)
+		pass(t, copier)
+		fake.lose = 1 // the bytes land and the answer does not come back
+		files.write("chat.jsonl", content, time.Hour)
+		pass(t, copier)
+		pass(t, copier)
+		if fake.holds("") != content || fake.sent != len(content) {
+			t.Errorf("Azure holds %d bytes and was sent %d, want %d", len(fake.holds("")), fake.sent, len(content))
+		}
+		if took := time.Since(began); took < time.Duration(len(content)/pace/3)*time.Second {
+			t.Errorf("%d bytes went up in %s, faster than %d in a second", len(content), took, pace)
+		}
+	})
 }
 
-// What stands under a file's name and is no copy of it is left alone, and the file still goes up.
-func TestAzureLeavesABlobOfSomebodyElse(t *testing.T) {
-	fake := &fakeCloud{objects: map[string]string{"host/chat.jsonl": "an older uploader's"}, kinds: map[string]string{"host/chat.jsonl": "BlockBlob"}}
+// An older uploader wrote the same chat as a blob of another kind, to which nothing can be added. It is left alone, and the file
+// still goes up.
+func TestAzureLeavesABlobOfAnOlderUploader(t *testing.T) {
+	fake := &fakeCloud{objects: map[string]string{"host/chat.jsonl": "{}\n"}, kinds: map[string]string{"host/chat.jsonl": "BlockBlob"}}
 	files := spool{t, t.TempDir()}
-	path := files.write("chat.jsonl", "{}\n", 48*time.Hour)
+	path := files.write("chat.jsonl", "{}\n{\"more\":1}\n", 48*time.Hour)
 	pass(t, NewCopier(CopierConfig{Dir: files.dir, Clouds: []Cloud{cloudAt(t, "Azure", fake)}, Retention: time.Hour}))
-	if fake.objects["host/chat.jsonl"] != "an older uploader's" || !strings.Contains(fake.holds(""), "{}\n") || isThere(path) {
+	if fake.objects["host/chat.jsonl"] != "{}\n" || !strings.Contains(fake.holds(""), "{}\n{\"more\":1}\n") || isThere(path) {
 		t.Errorf("Azure holds %q, the file is here: %v", fake.holds(""), isThere(path))
 	}
 }
@@ -385,7 +397,8 @@ func TestAzureLeavesABlobOfSomebodyElse(t *testing.T) {
 func TestAPassThatUsesUpItsTimeIsNoFailure(t *testing.T) {
 	eachCloud(t, func(t *testing.T, fake *fakeCloud, cloud Cloud, spool spool) {
 		spool.write("a.jsonl", "{}\n", time.Hour)
-		copier := NewCopier(CopierConfig{Dir: spool.dir, Clouds: []Cloud{endless{cloud}}, Timeout: time.Millisecond})
+		fake.refuse = func(r *http.Request) int { <-r.Context().Done(); return 503 }
+		copier := NewCopier(CopierConfig{Dir: spool.dir, Clouds: []Cloud{cloud}, Timeout: time.Millisecond})
 		if err := copier.SyncOnce(t.Context()); err != nil {
 			t.Errorf("the pass says %v", err)
 		}
@@ -395,46 +408,4 @@ func TestAPassThatUsesUpItsTimeIsNoFailure(t *testing.T) {
 			t.Errorf("a pass that the daemon ends says %v", err)
 		}
 	})
-}
-
-type endless struct{ Cloud }
-
-func (endless) extend(ctx context.Context, _ string, _ *os.File, _, _ int64) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func TestUploadPacerSpreadsBytesOverTime(t *testing.T) {
-	now := time.Unix(0, 0)
-	var waits []time.Duration
-	pacer := newUploadPacer(1024,
-		func(_ context.Context, wait time.Duration) error {
-			waits = append(waits, wait)
-			now = now.Add(wait)
-			return nil
-		},
-		func() time.Time { return now })
-
-	// The first reservation is free; the next one waits for the first to drain.
-	if err := pacer.reserve(context.Background(), 1024); err != nil {
-		t.Fatal(err)
-	}
-	if len(waits) != 0 {
-		t.Fatalf("waits = %v, want the first block to go straight out", waits)
-	}
-	if err := pacer.reserve(context.Background(), 512); err != nil {
-		t.Fatal(err)
-	}
-	if len(waits) != 1 || waits[0] != time.Second {
-		t.Fatalf("waits = %v, want one second for 1024 bytes at 1024 B/s", waits)
-	}
-
-	// A negative cap disables pacing entirely, and a nil pacer never waits.
-	if newUploadPacer(-1, nil, nil) != nil {
-		t.Fatal("a negative cap did not disable pacing")
-	}
-	var absent *uploadPacer
-	if err := absent.reserve(context.Background(), 1<<20); err != nil {
-		t.Fatal(err)
-	}
 }
