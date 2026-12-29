@@ -266,7 +266,7 @@ func (c *crossPoolRanking) offered(heard []heardBox) (places []crossPoolCandidat
 			if !offer.takes() || c.turn.excluded(h.peer.name(), offer.ID) {
 				continue
 			}
-			placed := c.turn.placedSince(h.peer.name(), string(c.provider), offer.ID, h.at)
+			placed := c.turn.placedSince(h.peer.name(), string(c.provider), offer.ID, h.at, h.Arrivals)
 			offer.Offer = offer.With(placed)
 			places = append(places, crossPoolCandidate{Peer: h.peer, Account: offer.ID, Offer: offer.seenFrom(here, false), Placed: placed})
 		}

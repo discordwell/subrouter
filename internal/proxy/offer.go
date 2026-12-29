@@ -41,6 +41,9 @@ type offerQuestion struct {
 type offerAnswer struct {
 	whoseAnswer
 	Offers []accountOffer `json:"offers"`
+	// Arrivals is the chats counted in them that have only just been given their place
+	// (ActiveSessions.arrivals). A build from before 2026-12-28 names none.
+	Arrivals []string `json:"arrivals,omitempty"`
 }
 
 // accountOffer is one account as a place for one more chat, now.
@@ -85,6 +88,7 @@ func (s Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 			return
 		}
+		answer.Arrivals = s.ActiveSessions.arrivals() // before the offers: one that comes in between counts twice and not never
 		answer.Offers, err = s.offersFor(turn)
 		if s.AccountRef != nil && slices.ContainsFunc(answer.Offers, func(o accountOffer) bool { return o.Standing == budget.Unread }) {
 			// Nobody has used this box for a while. Its accounts are read first, if that is
