@@ -32,6 +32,7 @@ func TestWhereAzureTakesTheTurnsOfCodex(t *testing.T) {
 		"nothing":                          {nil, ""},
 		"an address without a key":         {set{endpoint: azure}, refused},
 		"a key without an address":         {set{key: "k"}, refused},
+		"a key in a file":                  {set{endpoint: azure, key + "_FILE": keyFile}, v1 + " sk-from-file"},
 		"the address of the portal":        {at(azure), v1 + " k"},
 		"with a slash":                     {at(azure + "/"), v1 + " k"},
 		"with half of the path":            {at(azure + "/openai"), v1 + " k"},
