@@ -466,11 +466,21 @@ func TestATurnAsksTailscaleNothing(t *testing.T) {
 		asks, granted string
 		token         string
 		want          int
-	}{{"T", "t", tokens.membership, 0}, {"T", "T", tokens.admin, 0}, {"T", "401:T", "", 0}, {"A", "A", "", 1}} {
+	}{{"T", "t", tokens.membership, 0}, {"T", "T", tokens.admin, 0}, {"T", "401:T", "", 0}, {"A", "A", tokens.admin, 0}, {"A", "A", "", 1}} {
 		asked = 0
 		if got := askDoors(handler, c.asks, "", "100.64.0.9:50000", "100.64.0.1:31415", "100.64.0.1:31415", bearer(c.token)); got != c.granted || asked != c.want {
 			t.Errorf("%s with %q: %s and %d questions, want %s and %d", c.asks, c.token, got, asked, c.granted, c.want)
 		}
+	}
+}
+
+// Whoever runs a server of tenants may have set the same secret for its three shared tokens. Then it does what each of them does.
+func TestOneSecretForAllSharedTokensDoesWhatEachDoes(t *testing.T) {
+	server, _ := membershipPoolServer(t, okUpstream(t))
+	server.LocalProxyToken, server.AdminToken, server.AccountImportToken = "one-secret", "one-secret", "one-secret"
+	const from, to = "100.64.0.9:50000", "100.64.0.1:31415"
+	if got := askDoors(server.Handler(), "TAIX", "", from, to, to, bearer("one-secret")); got != "TAIX" {
+		t.Errorf("it is granted %s, want a turn, the pages, and logins in and out", got)
 	}
 }
 
@@ -584,7 +594,7 @@ func TestTheMachinesOwnTokenCountsOnThisMachineAlone(t *testing.T) {
 		if got := c.server.localProxyAuthorized(r); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
-		if c.server.matchesConfiguredAdminToken(r) {
+		if c.server.pageCaller(r).admin {
 			t.Errorf("%s: administration takes it", c.name)
 		}
 	}

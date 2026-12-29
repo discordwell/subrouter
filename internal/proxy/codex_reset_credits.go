@@ -227,10 +227,8 @@ func (s Server) logAnytimeRedeem(r *http.Request, results []RateLimitResetResult
 		return
 	}
 	caller := "loopback"
-	if token, ok := s.namedAdminToken(r); ok {
-		caller = token.Name
-	} else if matchesConfiguredBearerToken(r, s.AdminToken, adminTokenHeader) {
-		caller = callerStaticAdmin
+	if c := s.pageCaller(r); c.admin {
+		caller = c.label
 	}
 	listener := "private"
 	if s.publicSurface {

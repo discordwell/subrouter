@@ -9,58 +9,18 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 )
 
-// Named access tokens (PATCHES §43).
-//
-// The static SUBROUTER_PROXY_TOKEN is one secret shared by every caller: no
-// identity, no expiry, and the only way to cut one holder off is to rotate it
-// for everyone. On the public listener it also reads /_subrouter/accounts and
-// /_subrouter/usage-status -- every pooled account's email and spend. Named
-// tokens give each caller its own secret, a role fixed at mint, an expiry and
-// a revoked flag, and put the caller's NAME on every request it makes.
-//
-// They are strictly additive. Every existing grant is untouched: the static
-// proxy and admin tokens work exactly as before, loopback is still admin on
-// the private listener, and a daemon enforcing no proxy token still enforces
-// none. A named token only adds a way in, and a revoked or expired one opens
-// nothing it did not already open without it.
-//
-//	credential          private proxy   private admin   public proxy   public roster
-//	static proxy        yes             no              yes            yes
-//	static admin        yes             yes             no             no
-//	named membership    yes             no              yes            no (403)
-//	named peer          yes             no              yes            usage-status only
-//	named admin         yes             yes             no             no (yes with public_admin)
-//
-// A named admin token is the static admin token with a name: admin on the
-// private listener and no credential at all on the public one, where the more
-// powerful secret must never travel (publicSurfaceServer, the box deploy) --
-// unless serve runs with public_admin, where it is the ONLY admin credential
-// the public listener takes, and still never a spend credential there. The
-// peer role (§43.1) is what the laptop's peer link needs: spend, and read the
-// usage-status it ranks the box on (§31) on the public listener. Both are in
-// public_admin.go.
+// Named access tokens (PATCHES §43): each caller has a secret of his own, with
+// a role fixed at mint, an expiry and a revoked flag, and his name is on every
+// request that he makes. What each role opens where stands in
+// testdata/callers.txt. An administrator's never pays for a turn at the public
+// address, where the more powerful secret must not travel. A peer's is what a
+// box needs of another (§43.1): it spends, and reads the usage-status that the
+// box is ranked on (§31).
 //
 // A membership caller also never learns a pooled account's name on the proxy
 // path: the selectors it could pin or probe an account with are dropped from
 // its request (dropAccountSelectors), and the headers naming the account or
 // peer that served it are dropped from its response (hideServingAccount).
-
-// requestCaller names the credential that let a request through the proxy
-// gate. The label is the token's name for a named token, and otherwise one of
-// the fixed labels below, which a token name can never equal
-// (accesstoken.ValidateName reserves them).
-type requestCaller struct {
-	label string
-	// role is set only for a named token.
-	role accesstoken.Role
-}
-
-const (
-	callerStaticProxy = "static:proxy"
-	callerStaticAdmin = "static:admin"
-	callerThisMachine = "static:machine"
-	callerOpen        = "open"
-)
 
 type requestCallerKey struct{}
 
@@ -112,20 +72,6 @@ func (s Server) namedToken(presented string) accesstoken.Result {
 	return s.AccessTokens.Check(presented)
 }
 
-// namedAdminToken is an active admin-role named token, where one is taken
-// (takesNamedAdmin): on the private listener, and on the public one over the
-// tailnet, or from the internet only with public_admin (PATCHES §43.1).
-func (s Server) namedAdminToken(r *http.Request) (accesstoken.Token, bool) {
-	if s.AccessTokens == nil || !s.takesNamedAdmin(r) {
-		return accesstoken.Token{}, false
-	}
-	result := s.namedToken(presentedCredential(r, adminTokenHeader))
-	if result.Verdict != accesstoken.VerdictValid || result.Token.Role != accesstoken.RoleAdmin {
-		return accesstoken.Token{}, false
-	}
-	return result.Token, true
-}
-
 // logNamedTokenRefusal names the holder of a real named token that a gate has
 // just REFUSED: revoked, expired, or an admin token on the public listener.
 // Gates call it only on their refusal path, so a request some other grant let
@@ -167,8 +113,9 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 	if s.Logger == nil {
 		return
 	}
-	if token, ok := s.namedAdminToken(r); ok {
-		attrs := []any{"caller", token.Name, "method", r.Method, "path", r.URL.Path, "remote_addr", clientRemoteIP(r)}
+	c := s.pageCaller(r)
+	if c.admin && c.role != "" {
+		attrs := []any{"caller", c.label, "method", r.Method, "path", r.URL.Path, "remote_addr", clientRemoteIP(r)}
 		if s.publicSurface {
 			// Only public_admin gets a named admin token this far on the
 			// public listener (PATCHES §43.1). Every such call is logged, and
@@ -178,7 +125,7 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 		s.Logger.Info("admin request by access token", attrs...)
 		return
 	}
-	if matchesConfiguredBearerToken(r, s.AdminToken, adminTokenHeader) &&
+	if c.by&adminToken != 0 &&
 		s.AccessTokens.ShouldLog("admin-use:"+callerStaticAdmin, staticCredentialUseInterval) {
 		s.Logger.Info("admin request by static token", "caller", callerStaticAdmin,
 			"method", r.Method, "path", r.URL.Path, "remote_addr", clientRemoteIP(r),
@@ -189,63 +136,31 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 // proxyCaller is the proxy gate: whether r may spend the pool, and on whose
 // credential. localProxyAuthorized is its boolean.
 //
-// The static tokens come first. A named token is identified before the place
-// is asked, so that the log names it: where no token is needed (needsNoToken),
-// a bad one changes nothing.
+// An administrator may do what a client may. A named token is identified before
+// the place is asked, so that the log names it: where no token is needed
+// (needsNoToken), a bad one changes nothing.
 func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
-	named := accesstoken.Result{Verdict: accesstoken.VerdictUnknown}
-	if got := bearerToken(r.Header.Get("Authorization")); got != "" {
-		if bearerMatches(got, strings.TrimSpace(s.LocalProxyToken)) {
-			return requestCaller{label: callerStaticProxy}, true
-		}
-		if s.showsMachineToken(r, got) {
-			return requestCaller{label: callerThisMachine}, true
-		}
-		// The admin token also opens the proxy, because admin is strictly the
-		// greater privilege: a credential that can drain the pool and
-		// enumerate its accounts can obviously spend it, and refusing it here
-		// buys nothing.
-		//
-		// Without this the two tokens cannot differ in practice. A peer daemon
-		// sends ONE bearer for both surfaces -- it reads peer capacity from
-		// /_subrouter/usage-status, which is requireAdmin, and forwards
-		// traffic through the proxy gate -- so splitting them makes the peer
-		// fail one or the other: either forwarding 401s, or the scheduler goes
-		// blind to the peer and silently stops spilling.
-		//
-		// Making admin a superset is what allows a PROXY-ONLY token to exist,
-		// which is the point: someone who should spend the pool but never
-		// enumerate or drain it gets a credential that does exactly that.
-		if bearerMatches(got, strings.TrimSpace(s.AdminToken)) {
-			return requestCaller{label: callerStaticAdmin}, true
-		}
-		named = s.namedToken(got)
-		if named.Verdict == accesstoken.VerdictUnknown {
-			named = s.clientOfAnotherBox(r.Context(), got)
-		}
-		// An admin-role token is refused on the public listener as the static
-		// admin token is (publicSurfaceServer blanks that one): the secret
-		// that is admin privately never becomes usable across the public wire.
-		// public_admin does not change that here (PATCHES §43.1): it opens
-		// the ADMIN routes to a named admin token, through publicAdminGranted
-		// with its browser checks and its per-call log. This gate also admits
-		// the public roster handlers, and spend is what a peer or membership
-		// token is for, so an admin token in a client's config still 401s on
-		// the proxy rather than working quietly with the admin-capable secret.
-		if named.Verdict == accesstoken.VerdictValid &&
-			!(s.publicSurface && named.Token.Role == accesstoken.RoleAdmin) {
-			return requestCaller{label: named.Token.Name, role: named.Token.Role}, true
-		}
+	shown := bearerToken(r.Header.Get("Authorization"))
+	c := s.who(r, shown)
+	if c.named.Verdict == accesstoken.VerdictUnknown {
+		c = s.withName(r, c, s.clientOfAnotherBox(r.Context(), shown))
 	}
-	if s.needsNoToken(r) {
-		return requestCaller{label: callerOpen}, true
+	switch {
+	case c.by&(proxyToken|adminToken|machineToken) != 0:
+		return c, true
+	// An administrator's token is refused at the public address, with
+	// public_admin too: that opens the admin routes to it (pageCaller), and one
+	// in a client's config must not work there quietly.
+	case c.role != "" && !(c.place == atPublic && c.role == accesstoken.RoleAdmin):
+		return c, true
+	case s.needsNoToken(r):
+		return requestCaller{label: callerOpen, place: c.place}, true
 	}
 	// Every caller of this gate refuses the request (refuseTurn).
-	if named.Verdict == accesstoken.VerdictValid && s.publicSurface && s.PublicAdmin &&
-		named.Token.Role == accesstoken.RoleAdmin {
-		s.logTokenRefused(named.Token, "admin_token_spends_privately_only")
+	if c.role == accesstoken.RoleAdmin && s.PublicAdmin {
+		s.logTokenRefused(c.named.Token, "admin_token_spends_privately_only")
 	} else {
-		s.logNamedTokenRefusal(named)
+		s.logNamedTokenRefusal(c.named)
 	}
 	return requestCaller{}, false
 }

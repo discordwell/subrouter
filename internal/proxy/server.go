@@ -307,7 +307,7 @@ type Server struct {
 	// the blanking that protects the secret would, on its own, open the admin
 	// gate to the internet. The admin routes are also not mounted there unless
 	// serve runs with public_admin (PATCHES §43.1), and then only for named
-	// admin-role tokens (publicAdminGranted); this makes "no admin on the
+	// admin-role tokens (pageCaller); this makes "no admin on the
 	// public listener" a property of the gate as well, so a route later
 	// promoted to public cannot inherit an open door.
 	publicSurface bool

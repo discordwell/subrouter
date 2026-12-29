@@ -319,7 +319,7 @@ func (s Server) publicSurfaceServer() Server {
 	// works only where it is not exposed.
 	//
 	// A named admin token (PATCHES §43) is held to the same rule by
-	// proxyCaller and namedAdminToken, which refuse it on publicSurface.
+	// proxyCaller, which refuses it on publicSurface.
 	//
 	// bearerMatches treats an empty expectation as NO MATCH rather than a
 	// wildcard, so the proxy gate cannot become an open door. authorizeAdmin's

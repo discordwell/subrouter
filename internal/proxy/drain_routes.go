@@ -41,11 +41,10 @@ func (s Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 // tokenless fallback admits every caller on a daemon with no admin token, and
 // that stays loopback-only here. Publicly the route is mounted only with
 // public_admin (PATCHES §43.1), and there only a named admin-role token
-// reaches this: requireAdmin's grant is publicAdminGranted, loopbackPeer is
-// false on that listener, and its server copy has no static admin token or
-// tailnet authorizer to match.
+// reaches this: loopbackPeer is false on that listener, and its server copy has
+// no static admin token or tailnet authorizer to match.
 func (s Server) drainControlAuthorized(r *http.Request) bool {
-	if s.loopbackPeer(r) || s.matchesConfiguredAdminToken(r) {
+	if s.loopbackPeer(r) || s.pageCaller(r).admin {
 		return true
 	}
 	_, ok := s.authorizeTailnet(r)
