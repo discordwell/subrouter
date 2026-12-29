@@ -137,6 +137,7 @@ func (w *webSocketSide) read(reader io.Reader, m *webSocketMessage) (begun []byt
 func (w *webSocketSide) pass(m *webSocketMessage, begun []byte, rest io.Reader, hear func(*webSocketMessage) error, to func(write func(*websocket.Conn) error) error) error {
 	m.head = begun[:min(len(begun), webSocketEventHeadBytes)]
 	if err := hear(m); err != nil {
+		_, _ = io.Copy(io.Discard, rest) // one end that still sends hears a broken connection, and not why its socket closes
 		return err
 	}
 	return to(func(dst *websocket.Conn) error {
