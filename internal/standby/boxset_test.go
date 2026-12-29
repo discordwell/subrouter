@@ -115,6 +115,9 @@ func TestABrokenConfigCostsNoBox(t *testing.T) {
 			t.Errorf("%s: the box gets no turn: %+v", c.name, got)
 		}
 	}
+	if said, _ := os.ReadFile(m.log); strings.Count(string(said), "WARN") < 4 { // once for each
+		t.Errorf("nobody is told why:\n%s", said)
+	}
 }
 
 // A box whose own account was barred passes Anthropic's 401 on, for the limits of Claude Code, and serves
@@ -168,6 +171,7 @@ func TestABoxThatIsBackGetsItsChatsAgain(t *testing.T) {
 
 	still := newMac(t, a, b).start(t, 0) // it hears of a box from its turns alone
 	a.Close()
+	eventually(t, "the test of a's token finds it down", func() bool { return m.state("a") == standby.StateUnreachable })
 	for _, on := range []*mac{still, m} {
 		if got := on.turn(t, onA); got.body != "b" {
 			t.Errorf("while a is down: %+v, want b's answer", got)
@@ -183,7 +187,8 @@ func TestABoxThatIsBackGetsItsChatsAgain(t *testing.T) {
 func TestAChatGoesOnAtTheBoxWhereTheFrontHadIt(t *testing.T) {
 	a, b := startBox(t, "a", nil), startBox(t, "b", nil)
 	m := newMac(t, a, b).start(t, 0)
-	chats := map[string]string{m.chatOn(t, "a"): "b", m.chatOn(t, "b"): "a"} // each on the box that it would not go to
+	onA := m.chatOn(t, "a")
+	chats := map[string]string{onA: "b", m.chatOn(t, "b"): "a"} // each on the box that it would not go to
 	was := map[string]any{}
 	for chat, box := range chats {
 		was["claude:"+chat] = map[string]any{"Peer": box, "Until": time.Now().Add(time.Hour), "AnsweredAt": time.Now()}
@@ -210,6 +215,14 @@ func TestAChatGoesOnAtTheBoxWhereTheFrontHadIt(t *testing.T) {
 		if got := m.turn(t, chat); got.body != box {
 			t.Errorf("the chat whose time on %s is over: %+v", box, got)
 		}
+	}
+
+	// Somebody puts b first while the daemon is down, and the file of the first box is still a's.
+	m.file(t, "peer-holds.json", strings.ReplaceAll(string(raw), `"Peer":"b"`, `"Peer":"a"`), 0o600)
+	m.config(t, b.record(), a.record())
+	m.start(t, 0)
+	if got := m.turn(t, onA); got.body != "a" {
+		t.Errorf("a chat that lived on a goes to the box that is first now: %+v", got)
 	}
 }
 
