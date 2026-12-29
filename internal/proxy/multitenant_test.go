@@ -1045,8 +1045,8 @@ func TestATenantGoesOnceNothingIsInTheWay(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("nobody tries it again")
 			}
-			if _, err := os.Stat(registry.Dir("ann")); err != nil {
-				t.Fatalf("the logins went before the rest could: %v", err)
+			if _, err := os.Stat(registry.Dir("ann")); (err == nil) == strings.HasPrefix(row.way, "transcripts") {
+				t.Fatalf("the logins go before the transcripts, and not before the keys: %v", err)
 			}
 			clear()
 			for until := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -1124,9 +1124,49 @@ func TestADeletedTeamsKeyEndsWhileAnotherDeletionWaits(t *testing.T) {
 	}
 	deletions.Go(func() { remove("bob") })
 	eventually(t, "bob's key opens nothing", func() bool { return whoami("bob") == http.StatusUnauthorized })
+	eventually(t, "bob's logins are gone", func() bool { _, err := os.Stat(registry.Dir("bob")); return errors.Is(err, os.ErrNotExist) })
 	if _, there, err := registry.Find("ann"); !there || err != nil {
 		t.Errorf("ann's deletion did not wait for the cloud: %v", err)
 	}
+}
+
+// Until 2026-12-29 the copies in the clouds went first. A cloud that was gone, or a credential that may not list there, kept the
+// logins of a deleted team on the disk for good.
+func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
+	var allowed atomic.Bool
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !allowed.Load() {
+			http.Error(w, "AuthorizationPermissionMismatch", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, "<EnumerationResults></EnumerationResults>")
+	}))
+	defer cloud.Close()
+	container, err := transcript.NewAzureBlobClient(transcript.AzureBlobClientConfig{Destination: cloud.URL + "/box", SASToken: "sp=racw&sig=secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, named := t.TempDir(), make(chan struct{}, 1)
+	registry, whoami, remove := teamsToDelete(t, Server{
+		Transcripts: transcript.NewRecorder(folder),
+		Logger:      slog.New(slog.NewTextHandler(signalLogWriter{match: cloud.URL + "/box", seen: named}, nil)),
+	}, transcript.NewCopier(transcript.CopierConfig{Dir: folder, Clouds: []transcript.Cloud{container}}).Forget)
+	if answer := remove("ann"); answer.Code != http.StatusAccepted {
+		t.Errorf("the deletion is answered with %d %s, want a 202, for what the cloud still has", answer.Code, answer.Body.String())
+	}
+	if _, err := os.Stat(registry.Dir("ann")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the logins are still there: %v", err)
+	}
+	if code := whoami("ann"); code != http.StatusUnauthorized {
+		t.Errorf("the key is answered with %d", code)
+	}
+	select {
+	case <-named:
+	case <-time.After(10 * time.Second):
+		t.Error("the log does not name the cloud that refuses")
+	}
+	allowed.Store(true)
+	eventually(t, "the team is gone once the cloud allows it", func() bool { return remove("ann").Code == http.StatusOK })
 }
 
 func TestStackUseCredentialCannotManageTenantAccounts(t *testing.T) {
@@ -1387,10 +1427,7 @@ func TestStackTenantDeletionRevokesNewRequestsThenDrainsInFlightTraffic(t *testi
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	finalDelete := deleteTenant()
-	if finalDelete.Code != http.StatusOK {
-		t.Fatalf("final deletion status = %d, body = %s", finalDelete.Code, finalDelete.Body.String())
-	}
+	eventually(t, "the deletion is answered as done", func() bool { return deleteTenant().Code == http.StatusOK })
 	if _, err := os.Stat(registry.Dir("user-1")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("tenant state remains after deletion: %v", err)
 	}
