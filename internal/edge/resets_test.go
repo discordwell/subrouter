@@ -334,7 +334,7 @@ var resets = []Scenario{
 		// Three rules that a push has to see. The tables below take too long for one.
 		empty := &Account{Name: "a", Week: 100, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 72)}}
 		s.fates([]fate{
-			{words: "it is used up 20 hours before it rolls", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(one(22, reset("week_reset", 500))), pace: 15, lasts: 1.2},
+			{words: "it is used up 20 hours before it rolls", uses: "0", why: "a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)", hold: only(one(22, reset("week_reset", 500))), pace: 15, lasts: 1.2},
 			{words: "Codex, and of its two credits the one that is named last ends first", uses: "0 1", hold: only(codexOne(100, reset("lasts", 600), reset("ends", 48))), model: gpt, pace: 15, lasts: 1.2},
 			{words: "nobody works on the empty account that holds it, and the other one runs out", uses: "1", hold: only(empty, &Account{Name: "b", Week: 70, WeekRolls: hours(130)}), pace: 25, lasts: 2},
 		})
