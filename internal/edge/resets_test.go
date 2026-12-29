@@ -451,6 +451,7 @@ var resets = []Scenario{
 			comes,
 			ends,
 		})
+		s.waited(s.lab.machines...)
 	}},
 	{"a-usage-page-takes-long-or-never-comes", virtual, func(s *Stage) {
 		// Four chats meet the limit of an account with a reset, and somebody asks for the newest figures every ten seconds.
@@ -493,6 +494,7 @@ var resets = []Scenario{
 				s.judge.broke(nothingSpentUnasked, "the usage page of %s never comes, and it is asked for %d times in half an hour", whose, a.asked)
 			}
 			s.say("the usage page of %s %s, and the reset is used %s times", whose, words, a.used())
+			s.waited(m)
 			m.leaves()
 		}
 	}},

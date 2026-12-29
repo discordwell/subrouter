@@ -607,6 +607,8 @@ type autoResets struct {
 	// (§93.2, auto_reset_claim.go).
 	running map[string]*autoResetClaim
 	latches map[string]autoResetLatch
+	// waits are the accounts of which a claim waits for a page (claimWaits).
+	waits map[string]*claimWait
 }
 
 type autoResetCreditList struct {
@@ -619,7 +621,7 @@ type autoResetCreditList struct {
 func newAutoResets() *autoResets {
 	return &autoResets{now: time.Now, last: map[string]AutoResetDecision{}, lines: map[string]time.Time{},
 		readings: map[string]time.Time{}, looked: map[string]time.Time{}, credits: map[string]autoResetCreditList{},
-		running: map[string]*autoResetClaim{}, latches: map[string]autoResetLatch{}}
+		running: map[string]*autoResetClaim{}, latches: map[string]autoResetLatch{}, waits: map[string]*claimWait{}}
 }
 
 func (r *AccountRef) sharedAutoResets() *autoResets {
@@ -1353,7 +1355,13 @@ func (s Server) autoResetCodexCredit(ctx context.Context, memory *autoResets, ac
 	cached, ok := memory.credits[key]
 	memory.mu.Unlock()
 	if !ok || now.Sub(cached.at) >= autoResetCreditListEvery {
+		mode, _ := AutoReset()
+		over := s.claimWaits(mode != AutoResetReal, account, "")
 		credits, _, err := s.AccountRef.readCodexCredits(ctx, account)
+		if err != nil {
+			over(err.Error())
+		}
+		over("")
 		cached = autoResetCreditList{at: now, err: err}
 		if cached.credit, cached.found = accounts.FirstAvailableRateLimitResetCredit(credits); err == nil || ranOut(err) && ctx.Err() == nil {
 			memory.mu.Lock()
