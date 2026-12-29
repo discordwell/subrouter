@@ -76,6 +76,7 @@ var goneSince = map[string]string{
 	"--local-data-socket": "commands go over control.sock in the state folder",
 	"--release-state":     itsTrial, "SUBROUTER_RELEASE_STATE": itsTrial,
 	"--upgrade-inhibit-file":            "no update comes by itself, so no file holds one back",
+	"SUBROUTER_SHADOW_HEALTH_KEY_FILE":  itsTrial,
 	"SUBROUTER_HOST_ID":                 "a login lies on one machine alone, and no name claims it",
 	"SUBROUTER_CODEX_OVERLOAD_FAILOVER": theirWait, "SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT": theirWait, "SUBROUTER_CODEX_OVERLOAD_MARK_TTL": theirWait, "SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS": theirWait,
 	"SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT": theirWait, "SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL": theirWait,
