@@ -29,15 +29,42 @@ The repository is public. Never commit a real account name or email, tailnet or 
 
 ## Development
 
-- While you change something, run `go test ./internal/edge`. It takes two to three minutes, needs no Docker, and is the one Go suite that may run on a Mac as it is: the system keeps it from your home, your Keychain, your daemon and the network, and one of its tests proves that. It fails when a user would notice your change. If they should, write the tapes anew with `-update` and show the difference. On a Mac it plays four worlds side by side at a low priority. Run larger rounds on GitHub, where each push plays 25 worlds of each kind, and an update from the builds that the machines run now, forth and back.
-- Before handing off changes, run the tests in Docker: `make docker-test` for the Go suite, and `ops/bin/sr-local-ci --docker deploy` for the deploy-script tests in `ops/`. Never run `go test` in `ops/` on a Mac outside a sandbox: those tests drive the laptop's launchd scripts, and a stopped plain run once unloaded the developer's live service (`ops/PATCHES.md` §76). On a Mac, `ops/bin/sr-local-ci` runs them sandboxed, and their Go test refuses to run there without a sandbox.
+- While you change something, run `go test -short ./internal/edge`. It takes about two minutes, needs no Docker, and is the one Go suite that may run on a Mac as it is: the system keeps it from your home, your Keychain, your daemon and the network, and one of its tests proves that. It fails when a user would notice your change. If they should, write the tapes anew with `-update` and show the difference. On a Mac it plays four worlds side by side at a low priority.
+- Run other Go tests on GitHub (push your branch) or in Docker (`./deploy/docker/test.sh -short ./cmd/subrouter -run TestFoo`), and never with a plain `go test` on a Mac: `internal/proxy`, `cmd/subrouter` and `internal/agents/claude` reach the real Keychain, and the tests in `ops/` drive the laptop's launchd scripts. A stopped plain run of those once unloaded the developer's live service (`ops/PATCHES.md` §76). `ops/bin/sr-local-ci` runs both in a sandbox, and `ops/bin/sr-local-ci --docker deploy` the deploy scripts' cases on Linux.
 - Keep credential handling read-only unless a command explicitly delegates to the upstream account manager, such as `cx`.
 - Do not log access tokens, refresh tokens, API keys, request bodies, or complete Authorization headers.
 - The level of a log line says who it is for. Error: a person has to do something, and `do` says what. Most older ones have none yet, and whoever touches one gives it. Warn: something is worse than it should be, and the router copes. Info: a decision, and each one is written. Debug: the rest. A client that left is none of these.
 - Write a warning or an error each time and remember nothing: `internal/daemonlog` makes one that goes on into one line an hour with a count. It joins lines with the same words and attributes, whatever their figures and lengths of time, and warnings whose errors differ in numbers and long names alone. So put the account into an attribute, and nothing that a caller can choose.
 - Prefer standard-library networking primitives unless a dependency removes meaningful complexity.
 
-Write a test only for a real bug (a person reported it, or it was a significant one), a ruling of the owner or a promise. Name that with its date above the test, and look first whether a story in `internal/edge` or another test already shows it. Go in where a user, an agent or another machine does (a request, a command, a file on disk) and check what comes out there, never which helper ran, how often, or what a private field holds. Write no figure of a rule that we tune, such as chats, minutes or shares: ask for more, fewer or the same, or read the program's own constant. Do not repeat a sentence, a list of names or a table of the program in a test, unless a script, a client or another build reads it. Plant the fault and see the test go red before you commit it, with the program and not the test's stand-in doing the work, in as few cases as show it, and without waiting in real time.
+## Tests
+
+A test is there because of surprise (the owner, 2026-12-28): somebody reads all the code for one thing, changes it rightly, and breaks something far away that they could not have known from reading it. Or it holds a promise to a user (`docs/design/promises.md`). A bug that a person reported, or a significant one, gets one such test. Nothing else does: no constant, no wording, no private field, no helper, and nothing that another test or a story in `internal/edge` already shows.
+
+- Say above the test what it guards: the far code, the promise, or the bug with its date.
+- Go in where a user, an agent or another machine does (a request, a command, a file on disk) and check what comes out there, never which helper ran or how often.
+- Write no figure of a rule that we tune, such as chats, minutes or shares: ask for more, fewer or the same, or read the program's own constant. Repeat no sentence, list of names or table of the program, unless a script, a client or another build reads it.
+- Plant the fault and see the test go red before you commit it, with the program and not the test's stand-in doing the work, in as few cases as show it.
+
+There are two tiers, and Go's own `-short` tells them apart:
+
+| | Quick | Big |
+|---|---|---|
+| What | Whatever takes three seconds or less, the net's stories up to ten seconds, one world of each kind | Everything: the slow tests, 25 worlds of each kind, updates from the build that the machines run now, the deploy scripts, `-race`, all builds of a release, real agents |
+| When | Each push, in about four minutes (`ci.yml`). "Build, vet, test" stands for all of it | Each night on `main`, before each release, and by hand (`big.yml`), in about twenty minutes. A red night opens an issue |
+| How | `go test -short ./...`, and the same in `ops/`. On a Mac: `./deploy/docker/test.sh -short ./...` | `gh workflow run big.yml --ref <branch>` |
+
+Start the big one yourself for a change to updates, the supervisor, what lies on the disk, a deploy script or saved resets.
+
+A slow test belongs to the big tier only when it has to be slow. First try a shorter limit, a clock of its own (`testing/synctest`), or `t.Parallel()` for one that only waits. If none will do, it begins with
+
+```go
+if testing.Short() {
+	t.Skip("not with -short: it waits for a silent worker in real time")
+}
+```
+
+and a story of the net says `long` where others say `virtual`. No list names the tests of a tier, so none can be forgotten.
 
 ## Never run this project's own commands against your host
 
@@ -132,9 +159,10 @@ The same change reached `main` because it was merged while its CI run was still
 going, and the next PR was merged on top of a run that had already failed. A
 local pass is not a merge signal, and a queued run is not a passing run.
 
-`main` has no merge queue, so `gh pr merge` lands the pull request on `main`
-at once. Wait for the pull request's whole run to complete and pass, then merge
-exactly the head that passed, and check that it merged:
+`main` has no merge queue and no protection, so `gh pr merge` lands the pull
+request at once, whatever its checks say. A branch of this repository is tested
+at its push, and the pull request shows that run. Wait until it is complete and
+green, then merge exactly the head that passed, and check that it merged:
 
 ```
 gh pr checks <PR> --repo discordwell/subrouter --watch --fail-fast
@@ -158,29 +186,13 @@ Update the branch only for a real conflict or for a failure that comes from
 git fetch origin && git merge origin/main && git push
 ```
 
-Do not use `gh pr update-branch` or the "Update branch" button. The merge
-commit they create is committed by `GitHub <noreply@github.com>`, and the CLA
-check treats that committer as a contributor who has not signed, so
-`CLA Assistant v3` fails.
-
 If CI is red on `main`, fixing it comes before any other work, including work
 that was already in progress.
 
-## Every commit author and committer must be a signed human
+## Commits
 
-The CLA check treats every author, co-author, and committer on a pull
-request's commits as a contributor who must sign. A bot address can never
-sign, so any of these makes `CLA Assistant v3` fail and blocks the merge:
-
-- a `Co-Authored-By:` trailer, for example
-  `Co-Authored-By: Claude <noreply@anthropic.com>`. Do not add them in this
-  repo; attribution in the pull request body is fine.
-- a commit GitHub makes on the branch's behalf (`gh pr update-branch`, the
-  "Update branch" button, a suggestion applied in the web UI), which is
-  committed by `GitHub <noreply@github.com>`.
-
-If one is already pushed, rewrite it locally (amend the message, or redo the
-merge with `git merge origin/main`) and force-push the branch.
+No `Co-Authored-By:` and no other trailer, and no real name or address. What
+made the change may stand in the pull request's text.
 
 ## When to stop, and what stopping means
 

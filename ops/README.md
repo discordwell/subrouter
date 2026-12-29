@@ -57,7 +57,7 @@ node --test internal/proxy/pool_ui_page_test.mjs   # the pool board page; go tes
 ops/bin/sr-local-ci --selftest
 ```
 
-`ops/` is its own Go module, so `go test ./...` at the repo root does not run the deploy tests. CI runs them in a separate step.
+`ops/` is its own Go module, so `go test ./...` at the repo root does not run the deploy tests. They belong to the big tier (`.github/workflows/big.yml`): with `-short` they are skipped.
 
 To run the whole Go suite on this Mac, isolated from the live pool, logins, and keychain, run `ops/bin/sr-local-ci` from the checkout. It also runs the deploy tests. Name packages to run only those, as in `ops/bin/sr-local-ci ./internal/proxy`. Use `--docker` for the same run on Linux, and `--help` for every option.
 
