@@ -127,6 +127,27 @@ func TestTheClaudeSocketComesBackInANewFolder(t *testing.T) {
 	requireClaudeSocketLockFree(t, filepath.Join(moved, "claude.sock"), "in the old folder")
 }
 
+// Somebody copies an old build over the program and reloads. It cannot take the sockets, so the worker that serves goes on, and none is
+// told to leave before the next one has them. The refused one gets its time to end: killed while it renews a login, it loses that login.
+func TestAWorkerThatCannotTakeTheSocketsCostsNothing(t *testing.T) {
+	config := testSupervisorConfig(t, claudeSocketTestDir(t))
+	config.WorkerStopGrace = time.Minute
+	ts := startTestSupervisor(t, config)
+	serves, renewed := ts.activeWorker().command.Process.Pid, filepath.Join(t.TempDir(), "renewed")
+	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_REFUSES", "1")
+	t.Setenv("SUBROUTER_TEST_FAKE_WORKER_RENEWS", renewed)
+	if err := ts.upgradeWith(nil); err == nil {
+		t.Fatal("a build that cannot take the sockets was taken")
+	}
+	waitForWorkers(t, config, 1) // the refused one is gone
+	if _, err := os.Stat(renewed); err != nil {
+		t.Errorf("the refused worker was killed while it renewed a login: %v", err)
+	}
+	if pid, err := answeringWorkerPID(config.Addr); err != nil || pid != serves {
+		t.Errorf("%d answers, %v; want %d, which served all the while", pid, err, serves)
+	}
+}
+
 // A stop has an end also while a build is asked whether it could be the supervisor and never says it, and while a worker is tried
 // that never answers.
 func TestAStopDoesNotWaitForAWorkerThatIsTried(t *testing.T) {

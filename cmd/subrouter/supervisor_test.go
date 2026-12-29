@@ -246,7 +246,11 @@ func runFakeWorker() {
 	mux.HandleFunc("GET "+servePath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"accounts":%s}`, cmp.Or(os.Getenv("SUBROUTER_TEST_FAKE_WORKER_ACCOUNTS"), "1"))
 	})
-	mux.HandleFunc("POST "+servePath, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST "+servePath, func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("SUBROUTER_TEST_FAKE_WORKER_REFUSES") != "" { // a build from before handed sockets
+			http.NotFound(w, r)
+			return
+		}
 		close(self.chosen)
 		for name, listener := range handed {
 			if name == handedClaude {
