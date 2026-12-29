@@ -319,13 +319,7 @@ func TestMultiTenantReloadHookSkipsRejectedLoopbackCaller(t *testing.T) {
 	if warm.Code != http.StatusOK {
 		t.Fatalf("tenant warm-up status = %d; body = %s", warm.Code, warm.Body.String())
 	}
-	multi.mu.Lock()
-	tenantServer := multi.servers[created.ID]
-	multi.mu.Unlock()
-	if tenantServer == nil || tenantServer.AccountRef == nil {
-		t.Fatal("tenant server was not instantiated")
-	}
-	lockPath := filepath.Join(tenantServer.AccountRef.store.StoreDir(), ".account-import.lock")
+	lockPath := filepath.Join(registry.Dir(created.ID), "codex", ".account-import.lock")
 	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}

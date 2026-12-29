@@ -136,13 +136,6 @@ func (s Server) sessionViews() []SessionView {
 	// empty -- no local account is involved -- and updated_at is the hold's
 	// last set or touch. created_at is the zero time: the daemon keeps no start
 	// time for a held session.
-	//
-	// Not on a tenant server: it copies the base daemon's peers, and holds are
-	// keyed by session alone, so the list would name other tenants' and the
-	// operator's sessions (PATCHES §49.3).
-	if s.tenantControlAuthorized {
-		return out
-	}
 	keys := make([]string, 0, len(holds))
 	for key := range holds {
 		if !assigned[key] {

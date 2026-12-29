@@ -1160,7 +1160,7 @@ server is serving.
 
 One Subrouter can serve many people, each with their own account pool under `<state-dir>/tenants/<id>/` (same layout as the state dir itself). `sr tenant create <name>`, run on the server, registers a tenant and prints an `srt_<32 hex>` key once; only its SHA-256 hash is stored in `tenants.json`. No flag is needed.
 
-Clients authenticate by base URL prefix, because agent CLIs can only override base URLs: point Codex at `https://host/t/<key>/v1` and Claude Code at `ANTHROPIC_BASE_URL=https://host/t/<key>`. The key is also accepted as a Bearer token or `x-api-key` header (Claude Code's `ANTHROPIC_AUTH_TOKEN` lands there). Account selection, sticky sessions, usage scoring, and transcripts are all scoped to the tenant's pool; an unknown or revoked key gets a 401.
+Clients authenticate by base URL prefix, because agent CLIs can only override base URLs: point Codex at `https://host/t/<key>/v1` and Claude Code at `ANTHROPIC_BASE_URL=https://host/t/<key>`. The key is also accepted as a Bearer token or `x-api-key` header (Claude Code's `ANTHROPIC_AUTH_TOKEN` lands there). Account selection, sticky sessions, usage scoring, and transcripts are all scoped to the tenant's pool; an unknown or revoked key gets a 401. Nothing of the server's own serves a tenant: not its accounts, its API keys, its Bedrock or Azure fallback, nor its other machines. Automatic resets never use a tenant's saved reset.
 
 The `https://` comes from a web server in front, which hands on to the private address. With Caddy that is the whole of it:
 

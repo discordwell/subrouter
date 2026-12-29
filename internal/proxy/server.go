@@ -259,12 +259,9 @@ type Server struct {
 	// MultiTenant router has validated its tenant key. Global remote imports
 	// require a configured admin token instead.
 	tenantAccountImportAuthorized bool
-	// tenantControlAuthorized is likewise set only on a tenant-scoped server:
-	// the MultiTenant router routes only tenantControlPaths here, and reaching
-	// any of them already proved possession of the tenant key, so the scoped
-	// admin reads need no further token. This is authentication DELEGATED
-	// upstream — distinct from authorizeAdmin's tokenless fallback, which is a
-	// deployment with no authentication at all.
+	// tenantControlAuthorized is likewise set only on a tenant's server, which
+	// the MultiTenant router reaches with a tenant's key alone. What it opens
+	// there is in tenantRoutes.
 	tenantControlAuthorized bool
 	// publicSurface is set only on the copy PublicHandler builds for the
 	// internet-facing listener, and authorizeAdmin refuses every request on it.
