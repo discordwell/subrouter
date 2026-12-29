@@ -156,7 +156,7 @@ func (o oldPlaces) take(settings *config.Settings, name, key, value string) erro
 			if _, port, split := net.SplitHostPort(value); key == "listen" && split == nil {
 				settings.Listen = net.JoinHostPort("127.0.0.1", port)
 			}
-			return fmt.Errorf("only this machine is served, and not %s. %w. Then: sr config set %s %[2]s", value, err, key)
+			return fmt.Errorf("only this machine is served, and not %s. %w. Then: sr config set %s %[1]s", value, err, key)
 		}
 	}
 	*settings = next
