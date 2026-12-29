@@ -917,6 +917,7 @@ type atLimit struct {
 	asked func() int                    // how many claims came to the provider
 	later func(time.Duration)           // sets the daemon's clock
 	works func() (by string)            // the week is back, and by serves a chat of the account
+	said  func() AutoResetDecision      // what the account's row says of it
 }
 
 // rested is the moment after which an account that refused a turn gets the next one.
@@ -943,6 +944,7 @@ func claudeAtLimit(t *testing.T, change func(*claudeClaimFake)) atLimit {
 	}
 	return atLimit{
 		asked: func() int { claims, _ := f.counts(); return claims },
+		said:  func() AutoResetDecision { return d.decision("held") },
 		later: func(in time.Duration) { setAutoResetClock(d.server, later(in)) },
 		works: func() string {
 			read(10)
@@ -968,6 +970,7 @@ func codexAtLimit(t *testing.T, change func(*codexClaimFake)) atLimit {
 	}
 	return atLimit{
 		asked: func() int { consumes, _ := f.counts(); return consumes },
+		said:  func() AutoResetDecision { return f.decision(heldCodex) },
 		later: func(in time.Duration) { setAutoResetClock(f.server, later(in)) },
 		works: func() string {
 			read(0)
@@ -1018,6 +1021,9 @@ func TestAClaimThatFailsCostsNoTurnAndNoOtherReset(t *testing.T) {
 			for _, chat := range []string{"first", "second"} {
 				if by := d.meets(chat); by != "spare" || d.asked() != c.asked {
 					t.Errorf("the %s chat goes to %s after %d claims, want the spare account and %d", chat, by, d.asked(), c.asked)
+				}
+				if said := d.said(); chat == "first" && said.Verdict == AutoResetNoClaim {
+					t.Errorf("the row says %s, want what became of the claim", said.Reason)
 				}
 			}
 			if by := d.works(); by != "held" {

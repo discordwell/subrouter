@@ -394,7 +394,7 @@ func TestThePagesSayWhichWeekHasNotBegun(t *testing.T) {
 	}{{0, 604800, true, poolFusePristine}, {1, 604000, false, poolFuseRunning}} {
 		d.reads(freshAccount, week.used, week.left)
 		row, usage := poolRowsOf(t, d.server)[freshAccount], d.usageStatus(t)
-		if got := usage[freshAccount]["weekly_unstarted"] == true; got != week.unbegun || row.WeeklyUnstarted != got || (row.State == poolStatePristine) != got || row.Fuse == nil || row.Fuse.State != week.fuse {
+		if got := usage[freshAccount]["weekly_unstarted"] == true; got != week.unbegun || row.WeeklyUnstarted != got || (row.State == poolStatePristine) != got || got && row.Rank != 1 || row.Fuse == nil || row.Fuse.State != week.fuse {
 			t.Errorf("a week of which %v%% is used: the usage page says %v, the pool page %+v", week.used, usage[freshAccount], row)
 		}
 		if _, says := usage[midweekAccount]["weekly_unstarted"]; says {
