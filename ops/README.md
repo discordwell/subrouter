@@ -17,6 +17,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `skills/revive-workflow-agents/` | A Claude Code skill and `wf_revive.py`: continues workflow agents that died in an outage from their saved transcripts, and starts their runs again without redoing finished stages. The skill also holds the standard prefix for workflow scripts. |
 | `hooks/` | Privacy hooks. `pre-commit`, `commit-msg` and `pre-push` refuse a value they find on your machine (account names, tailnet addresses, your email). Install with `git config core.hooksPath ops/hooks`; `hooks/README.md` has the details. |
 | `docscheck/` | Fails when a page here, the front page or `AGENTS.md` names a path, link, setting or route that the tree does not have. |
+| `plant/` | Says by machine which test is needed: it plants thousands of small mistakes in a copy of the program and looks who notices each. Linux only. |
 | `publiccheck/` | Fails CI on a tailnet address outside the placeholder blocks. It holds no private values. |
 | `deploy/macos/activate-laptop-supervisor.sh` | Moves the laptop job under `subrouter supervise` once, and `--rollback` moves it back. |
 | `deploy/macos/deploy-laptop.sh` | Deploys a build to this Mac, checks its routes, and rolls back on failure. Under the supervisor it upgrades the worker without a restart. |
