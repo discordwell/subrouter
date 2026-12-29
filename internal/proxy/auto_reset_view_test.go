@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"cmp"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,9 +58,17 @@ func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 		if held == nil || spare == nil || held.Mode != mode.String() || !held.NearEmpty || !held.Worth || held.Claiming || spare.Mode != mode.String() || spare.Last != nil || (held.Last == nil) != (mode == AutoResetOff) {
 			t.Fatalf("resets are %s, and the rows say %+v and %+v", mode, held, spare)
 		}
-		if last := held.Last; last != nil && (last.Verdict != AutoResetClaimed || last.Kind != "week" || last.Reset != "week_reset_0" || last.At.IsZero() ||
-			last.Rule == nil || last.Rule.DecidedBy != AutoResetByValue || last.Rule.Need != ResetNeedYes || !last.Rule.Pressure.atLeast(1.4)) {
-			t.Errorf("after a claim the row says %+v by the rule %+v", last, last.Rule)
+		if held.Last == nil {
+			continue
+		}
+		last, rule := *held.Last, cmp.Or(held.Last.Rule, &AutoResetRule{})
+		said, _ := json.Marshal(last)
+		if last.Verdict != AutoResetClaimed || last.Kind != "week" || last.Reset != "week_reset_0" || last.At.IsZero() {
+			t.Errorf("after a claim the row says %s", said)
+		}
+		if rule.DecidedBy != AutoResetByValue || rule.Need != ResetNeedYes || !rule.Pressure.atLeast(1.4) ||
+			rule.Value == nil || *rule.Value < resetValueFloor || rule.HoursToRoll == nil || math.Abs(*rule.HoursToRoll-72) > 1 {
+			t.Errorf("after a claim with three days to go the row says %s, want what decided it", said)
 		}
 	}
 }
