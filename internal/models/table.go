@@ -90,7 +90,7 @@ var table = []Model{
 }
 
 // What the program asks for by itself. Of a family it takes the model in use, and the one before that when a provider has
-// retired it (Versions).
+// retired it (Versions), but for Claude's (Asked).
 const (
 	// ForLimits is asked what is left of an account. Every plan has it. Haiku's answers say 0.99 of a week that is spent.
 	ForLimits = Sonnet
@@ -106,6 +106,14 @@ const (
 	ForKimi, KimiContext = "kimi-for-coding", "262144"
 	ForQwen              = "qwen3.7-plus"
 )
+
+// asked is the model of a family that the daemon's own question goes to. The question says that it is Claude Code 2.1.199, and to that
+// version Anthropic refuses the newer models with a 400: Fable 5.1 wants 2.1.257 and Fable 5.2 wants 2.1.321 (2026-12-29). The version
+// stays: nobody names a higher one to get past a check of Anthropic's.
+var asked = map[string]string{Fable: "claude-fable-5", Sonnet: "claude-sonnet-5"}
+
+// Asked is empty for a family that nobody asks.
+func Asked(family string) string { return asked[family] }
 
 // Family is what the versions of a Claude model have in common. Codex counts its limits by the whole name of a model.
 type Family struct {

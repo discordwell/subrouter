@@ -2701,7 +2701,7 @@ func hasUnifiedQuotaHeaders(header http.Header) bool {
 // and reports its status, its quota headers, and the provider's error envelope on
 // failure.
 func Ask(ctx context.Context, client *http.Client, accessToken, family string) (Answer, error) {
-	if accessToken == "" || len(models.Versions(family)) == 0 {
+	if accessToken == "" || models.Asked(family) == "" {
 		return Answer{}, nil
 	}
 	if client == nil {
