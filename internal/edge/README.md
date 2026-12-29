@@ -63,4 +63,4 @@ A world draws accounts, chats and mishaps from its number, and the same number g
 
 The path is a whole one. The first line of the run names the fault: no such line, no fault. `plant.sh <folder>` plants every patch of a folder in turn and says which the net sees.
 
-`EDGE_OLD=<commit>` lets the stories of `updates_test.go` go from that build to this one and back, and `EDGE_UPSTREAM=<commit>` those of `upstream_test.go` from the program that this one was forked from. `big.yml` names both. `EDGE_PROFILE=1` with `-seed` keeps a processor profile beside the folder of the play.
+`EDGE_OLD=<commit>` lets the stories of `updates_test.go` go from that build to this one and back, and `EDGE_UPSTREAM=<commit>` and `EDGE_RELEASE=<commit>` those of `upstream_test.go` from the program that this one was forked from and from the last release. `big.yml` names all three. `EDGE_PROFILE=1` with `-seed` keeps a processor profile beside the folder of the play.
