@@ -32,8 +32,11 @@ A daemon that asks chooses as one daemon with all the accounts would. `TestWhoAs
 | The turn | waits for the other boxes |
 |---|---|
 | has a place with room, here or on a box that answered | 2 seconds in all, however often it has to choose. A turn of Fable that becomes Opus asks something new, and has 2 seconds for that |
+| has none, but an account that nobody has read lately, here or on a box that answered | 2 seconds for a box that is silent, and as below for one that is only slow |
 | has none | until each box has answered, or is known to be down, for a minute at most |
 
+- The turn goes by this machine's accounts as they stand at the moment: a reading that comes while it waits counts. When a lid opens, every reading is old, and the new ones come within seconds.
+- An account that nobody has read may have a full week. If it turns out to be spent, the turn goes on as after any refusal and waits for the rest of its minute. One that is known to be full or to run low is no place yet: the turn waits for a silent box as if it had none.
 - The front says whether a box is there (`docs/design/front.md`). A box that a look does not find is silent. Most silences last seconds, so a turn without a place waits for a silent box as well, until the front has known it as down for two minutes.
 - The minute is the front's own: after a minute without a sign of life it gives a connection up. It is the same for every kind of turn. The owner agreed on 2026-12-27 that a Codex socket waits up to a minute.
 - The box that was chosen gets 4 seconds to take the chat if another place has room, and otherwise the rest of the minute.

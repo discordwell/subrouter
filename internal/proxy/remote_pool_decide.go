@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -287,8 +288,8 @@ func (c *crossPoolRanking) invalidate() {
 // records it as this turn's placement: the ranking and the placement it records are one
 // choice (PATCHES §117), made once the boxes have been heard.
 func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts.Account, state string) (crossPoolPlacement, error) {
-	c.hear(func() bool {
-		return slices.ContainsFunc(c.server.offers(scheduler, local, c.turn.turnPlacement().session()), accountOffer.room)
+	c.hear(func() budget.Standing {
+		return bestStanding(c.server.offers(scheduler, local, c.turn.turnPlacement().session()))
 	})
 	var placement crossPoolPlacement
 	var places int
