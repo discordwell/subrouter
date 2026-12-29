@@ -64,12 +64,13 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 		{"openrouter 404", Yours, `{"error":{"message":"no model quota exceeded-7b"}}`, ""},
 		{"openrouter 401", LoginEnded, `not JSON`, ""},
 		{"qwen 429", Spent, `{"error":{"code":"insufficient_quota","message":"week allocated quota exceeded"}}`, "7200"},
+		{"qwen 429", Spent, `{"error":{"code":"insufficient_quota","message":"week allocated quota exceeded"}}`, "Wed, 21 Oct 2099 07:28:00 GMT"}, // no account rests for years
 		{"qwen 429", Burst, `{"error":{"message":"usage limit reached for this minute"}}`, "20"},
 	} {
 		name, status, _ := strings.Cut(c.of, " ")
 		p, _, _ := Find(name)
 		a := Answer{Status: map[string]int{"400": 400, "401": 401, "402": 402, "403": 403, "404": 404, "429": 429}[status], Header: http.Header{"Retry-After": {c.after}}, Body: []byte(c.body), Now: now}
-		if got := p.What(a); got.Says != c.says || (c.after != "") != got.Until.After(now) {
+		if got := p.What(a); got.Says != c.says || (c.after != "") != got.Until.After(now) || got.Until.After(now.Add(9*24*time.Hour)) {
 			t.Errorf("%s %s: got %v until %v, want %v", c.of, c.body, got.Says, got.Until, c.says)
 		}
 	}

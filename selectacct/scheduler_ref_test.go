@@ -278,6 +278,16 @@ func TestAnAccountThatComesOrGoes(t *testing.T) {
 			t.Errorf("the refusal of the one that %s stands: %v", id, !want)
 		}
 	}
+	// An owner keeps a share by the name that he sees: an account's id says nothing to him. The next page does not forget it.
+	shown := oauth(account.ProviderClaude, "stays")
+	shown.Email, shown.Label = "me@example.com", "Work [max]"
+	ref.AdvanceAccountGenerationWithAccounts(2, []account.Account{shown})
+	ref.Set(NewScheduler([]Score{claudeSeat("stays", limit{}, limit{50, 100 * time.Hour}, limit{50, 100 * time.Hour}, time.Now())}))
+	for _, name := range []string{"stays", "Me@example.com", "work [max]", "Work"} {
+		if verdict := ref.Get().WithReserves(map[string]float64{name: 0.9}).NewSessionVerdict(account.ProviderClaude, "stays", time.Now()); verdict.Reason != VerdictHoldout {
+			t.Errorf("a share that is kept of %q: %+v, want it held", name, verdict)
+		}
+	}
 	if ref.SetUpdatedAt(time.Time{}); ref.Scored() || (&SchedulerRef{}).Scored() {
 		t.Error("turns go by readings that somebody has thrown away, or that nobody ever made")
 	}
