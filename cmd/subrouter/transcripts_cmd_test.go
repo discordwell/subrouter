@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/transcript"
 )
@@ -61,6 +63,35 @@ func container(t *testing.T) string {
 	}))
 	t.Cleanup(server.Close)
 	return server.URL + "/calls"
+}
+
+// A transcript is deleted here only once every cloud that is set has it (docs/production.md). A cloud whose address is mistyped has
+// nothing, so everything stays, though the other one has it all.
+func TestAMistypedCloudKeepsTheTranscriptsHere(t *testing.T) {
+	const chat = `{"type":"x"}` + "\n"
+	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("x-ms-blob-type", "AppendBlob")
+		_, _ = io.WriteString(w, chat)
+	}))
+	defer azure.Close()
+	t.Setenv("SUBROUTER_TRANSCRIPT_AZURE_SAS", "sv=test")
+	for google, stays := range map[string]bool{"": false, "gs:/bucket": true} {
+		dir := t.TempDir()
+		file, old := filepath.Join(dir, "chat.jsonl"), time.Now().Add(-48*time.Hour)
+		w := &worker{}
+		if err := errors.Join(os.WriteFile(file, []byte(chat), 0o600), os.Chtimes(file, old, old),
+			w.readFlags([]string{"--transcripts", dir, "--transcript-azure-url", azure.URL + "/calls", "--transcript-gcs-uri", google, "--transcript-local-retention", "1h", "--transcript-gcs-sync-interval", "0"}),
+			w.readTranscriptSettings()); err != nil {
+			t.Fatal(err)
+		}
+		w.startTranscriptSync()
+		if err := w.transcriptCopier.SyncOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(file); (err == nil) != stays {
+			t.Errorf("Google is at %q: the file is here %v, want %v", google, err == nil, stays)
+		}
+	}
 }
 
 // `transcripts recompress --delete` deletes the only copy of a chat, so what it stored has to come back whole, and a file of which

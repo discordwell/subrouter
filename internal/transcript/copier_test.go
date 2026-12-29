@@ -226,7 +226,7 @@ func pass(t *testing.T, copier *Copier) {
 // that went on after that was lost in Azure, and Google's copy was not looked at before the file went.
 func TestAChatsLifeIsWholeInTheCloud(t *testing.T) {
 	eachCloud(t, func(t *testing.T, fake *fakeCloud, cloud Cloud, spool spool) {
-		const name = "by-agent/claude/by-session/chat.jsonl"
+		name := SessionPath("", "claude", "chat") // where the recorder has it
 		copier := NewCopier(CopierConfig{Dir: spool.dir, Clouds: []Cloud{cloud}, Retention: 24 * time.Hour})
 		first := "{\"at\":1}\n{\"at\":2}\n"
 		spool.write(name, "{\"at\":1}\n", time.Hour)
