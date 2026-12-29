@@ -116,11 +116,11 @@ func (s Server) who(r *http.Request, shown string) requestCaller {
 }
 
 // withName is c by what the store says of the token. The public address takes an administrator's over the tailnet, as the private
-// one does, and from the internet with public_admin (PATCHES §43.1).
+// one does, and from the internet with public_admin (PATCHES §43.1). A secret that several have was never taken there.
 func (s Server) withName(r *http.Request, c requestCaller, named accesstoken.Result) requestCaller {
 	if c.named = named; named.Verdict == accesstoken.VerdictValid {
 		c.label, c.role = named.Token.Name, named.Token.Role
-		c.admin = c.role == accesstoken.RoleAdmin && (c.place != atPublic || s.PublicAdmin || overTailnet(r))
+		c.admin = c.role == accesstoken.RoleAdmin && (c.place != atPublic || !named.Token.IsShared() && (s.PublicAdmin || overTailnet(r)))
 	}
 	return c
 }

@@ -173,7 +173,8 @@ func (s Server) turnCaller(r *http.Request) (requestCaller, bool) {
 	// An administrator's token is refused at the public address, with
 	// public_admin too: that opens the admin routes to it (pageCaller), and one
 	// in a client's config must not work there quietly.
-	case c.role != "" && !(c.place == atPublic && c.role == accesstoken.RoleAdmin):
+	// One for imports pays for no turn anywhere.
+	case c.role != "" && c.role != accesstoken.RoleImport && !(c.place == atPublic && c.role == accesstoken.RoleAdmin):
 		return c, true
 	case s.needsNoToken(r):
 		return requestCaller{label: callerOpen, place: c.place}, true

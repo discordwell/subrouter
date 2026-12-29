@@ -7,7 +7,7 @@ Use this checklist before putting a shared Subrouter on a tailnet or a public-fa
 - Bind public/shared servers to the tailnet address or a private network. Avoid raw internet exposure.
 - Keep `/_subrouter/health` unauthenticated for liveness checks.
 - Use `/_subrouter/ready` for readiness checks. It returns 503 while the process is draining.
-- Give each caller a token of its own (`subrouter token mint`): `membership` for turns, `peer` for the daemon of another machine, `admin` for commands and for adding accounts. Each has an expiry, and is revoked alone.
+- Give each caller a token of its own (`subrouter token mint`): `membership` for turns, `peer` for the daemon of another machine, `import` for adding and removing accounts and nothing else, `admin` for commands. Each has an expiry, and is revoked alone.
 - Credential transfer uses authenticated HTTP `GET` and `POST`, never SSH, SCP, or gcloud.
 
 ## Linux install

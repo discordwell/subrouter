@@ -107,6 +107,20 @@ func callerPools(t *testing.T) (names []string, pools map[string]Server, secrets
 	add("shared tokens and rows, public_admin on", public)
 	public.LocalProxyToken, public.AdminToken, public.AccountImportToken = "", "", ""
 	add("rows alone, public_admin on", public)
+	keeps := func(rows ...accesstoken.Token) *accesstoken.Checker {
+		file := accesstoken.Store{Path: accesstoken.PathIn(t.TempDir())}
+		if err := file.Keep(rows); err != nil {
+			t.Fatal(err)
+		}
+		return accesstoken.NewChecker(file.Path, nil)
+	}
+	later := time.Now().Add(time.Hour)
+	importer := accesstoken.Store{}.Shared("import", accesstoken.RoleImport, secrets["import"], later)
+	taken := base(keeps(importer, accesstoken.Store{}.Shared("proxy", accesstoken.RoleMembership, secrets["shared proxy"], later),
+		accesstoken.Store{}.Shared("admin", accesstoken.RoleAdmin, secrets["shared admin"], later)))
+	taken.PublicAdmin = true
+	add("shared tokens taken over as rows, public_admin on", taken)
+	add("an import token taken over as a row, alone", base(keeps(importer)))
 	return names, pools, secrets
 }
 

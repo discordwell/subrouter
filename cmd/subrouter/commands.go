@@ -441,7 +441,7 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: "drain-status", about: "Say whether the daemon takes new chats, and what still runs", marks: quiet, run: drains("drain-status")},
 		{words: "token", about: "Tokens for the clients and boxes that this daemon lets in"},
 		{words: "token mint", args: "<name>", about: "Make a token. It is shown once",
-			more: `--role ROLE       membership (turns only), peer (turns, and what each account has left) or admin (commands)
+			more: `--role ROLE       membership (turns only), peer (turns, and what each account has left), import (accounts in and out) or admin (commands)
 --expires WHEN    90d, 36h or a date (90d)
 --sessions PATH   the service's session file, whose folder holds the tokens`, run: tokens("mint")},
 		{words: "token list", also: "ls", about: "List the tokens", more: `--sessions PATH   as for sr token mint`, run: tokens("list")},

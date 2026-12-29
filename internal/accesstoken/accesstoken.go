@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ import (
 // MultiTenant router claims every srt_-shaped bearer and fails CLOSED on one
 // it does not know, so a named token in that shape would never reach the base
 // pool. The static tokens are bare hex, so the prefix also lets the gate skip
-// the file entirely for them.
+// the file entirely for them, but where it has rows of secrets from before (Shared).
 const Prefix = "srk_"
 
 // FileName is the store's name inside the server state dir -- the directory
@@ -75,15 +76,17 @@ const (
 	// (config.json, PATCHES §43.1), where it is the ONLY admin
 	// credential.
 	RoleAdmin Role = "admin"
+	// RoleImport brings accounts in and takes them out, on the private listener, and does nothing else: no turn, no list, no command.
+	RoleImport Role = "import"
 )
 
 // roleChoices is how a refusal names the roles, in the order they widen.
-var roleChoices = fmt.Sprintf("role must be %q, %q or %q", RoleMembership, RolePeer, RoleAdmin)
+var roleChoices = fmt.Sprintf("role must be %q, %q, %q or %q", RoleImport, RoleMembership, RolePeer, RoleAdmin)
 
 // ParseRole accepts a role name as typed on the command line.
 func ParseRole(value string) (Role, error) {
 	switch role := Role(strings.ToLower(strings.TrimSpace(value))); role {
-	case RoleMembership, RolePeer, RoleAdmin:
+	case RoleImport, RoleMembership, RolePeer, RoleAdmin:
 		return role, nil
 	}
 	return "", errors.New(roleChoices)
@@ -93,7 +96,9 @@ func ParseRole(value string) (Role, error) {
 // reads a row carrying it as unusable, which refuses that one token and
 // nothing else (Token.Problem, decode): a rollback past §43.1 401s the peer
 // tokens and leaves every membership and admin token working.
-func (r Role) valid() bool { return r == RoleMembership || r == RolePeer || r == RoleAdmin }
+func (r Role) valid() bool {
+	return r == RoleMembership || r == RolePeer || r == RoleAdmin || r == RoleImport
+}
 
 // Token is one stored entry. It never holds the plaintext.
 type Token struct {
@@ -321,6 +326,29 @@ func (s Store) Mint(name string, role Role, expiresAt time.Time) (string, Token,
 		return "", Token{}, err
 	}
 	return plaintext, minted, nil
+}
+
+// sharedPrefix stands where a minted token shows how it begins: of a secret that somebody made up nothing is shown.
+const sharedPrefix = "(shared)"
+
+// Shared is the row of a secret that several callers had before each of them had a token of their own.
+func (s Store) Shared(name string, role Role, secret string, expiresAt time.Time) Token {
+	return Token{Name: name, Role: role, Hash: HashSecret(secret), Prefix: sharedPrefix, CreatedAt: s.now(), ExpiresAt: expiresAt.UTC()}
+}
+
+// IsShared reports such a row.
+func (t Token) IsShared() bool { return t.Prefix == sharedPrefix }
+
+// Keep adds rows that somebody made elsewhere. One whose secret is here already stays as it is, a revoked one too.
+func (s Store) Keep(rows []Token) error {
+	return s.mutate(func(tokens []Token) ([]Token, error) {
+		for _, row := range rows {
+			if !slices.ContainsFunc(tokens, func(t Token) bool { return t.Hash == row.Hash }) {
+				tokens = append(tokens, row)
+			}
+		}
+		return tokens, nil
+	})
 }
 
 // Revoke marks every unrevoked token with that name revoked. The entries stay
