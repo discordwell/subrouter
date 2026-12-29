@@ -100,6 +100,21 @@ func TestAQuestionGivenUpClosesNoConnection(t *testing.T) {
 	})
 }
 
+// The answer to a question names the process that gave it, as a turn's does. The next turn may go out on that connection
+// just as it dies, and is sent again only once that process has said that it never came.
+func TestATurnThatIsLostBehindAQuestionIsSentAgain(t *testing.T) {
+	inWorld(t, "a", func(w *world) {
+		w.livesOn("s", "a")
+		a := w.box("a")
+		a.transport.CloseIdleConnections() // the box has said nothing else on the next one
+		if _, err := w.f.Ask(w.Context(), a.Box, "/a-question", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.cut(nil)
+		w.wants("the turn", w.ask("s"), "a", askAfter, askAfter)
+	})
+}
+
 // The daemon reads pages of a box over the connections that turns go on. A page crosses
 // packed, however long it is. One that somebody no longer waits for costs no turn its
 // connection: a gateway may refuse new ones just then (2026-11-19).
