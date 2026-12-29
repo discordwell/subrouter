@@ -209,13 +209,17 @@ func ExtractModel(r *http.Request, maxBodyBytes int64) string {
 	return inspectRequestBody(r, maxBodyBytes, bodyModel).model
 }
 
-// NamedInBody is the session id and the model that body, a request with this
-// header, names. It reads the body where it is and keeps no copy.
-func NamedInBody(header http.Header, body []byte) (id, model string) {
-	if len(body) == 0 || !strings.Contains(header.Get("Content-Type"), "json") {
+// Named is the model that b, the body of a request with this header, names, and if withID
+// its session id too. The model stands at the start of most, and an id can stand anywhere.
+func (b *Body) Named(header http.Header, withID bool) (id, model string) {
+	if b.Size() == 0 || !strings.Contains(header.Get("Content-Type"), "json") {
 		return "", ""
 	}
-	named := NewBody(body).inspect(strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))), bodyID|bodyModel)
+	want := bodyModel
+	if withID {
+		want |= bodyID
+	}
+	named := b.inspect(strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))), want)
 	return named.id, named.model
 }
 
