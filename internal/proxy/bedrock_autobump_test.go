@@ -59,7 +59,7 @@ func TestBumperDoublesAndDedupes(t *testing.T) {
 func TestBumperCapsAtMax(t *testing.T) {
 	mock := &mockServiceQuotas{current: 15_000_000}
 	b := newTestBumper(mock)
-	b.onThrottle("us-east-1", "opus")
+	b.onThrottle("us-east-1", "us.anthropic.claude-opus-4-8")
 	if len(mock.requests) != 1 || mock.requests[0] != 20_000_000 {
 		t.Fatalf("expected capped request 20000000, got %v", mock.requests)
 	}

@@ -120,6 +120,17 @@ func Bedrock(model string) (id, suffix string) {
 	return "us.anthropic." + id, suffix
 }
 
+// BedrockQuota is the code of a model's tokens per minute at Bedrock, "" where the table does not have it.
+func BedrockQuota(model string) string {
+	id, _, _ := read(model)
+	for _, row := range table {
+		if row.ID == id && row.Quota != "" {
+			return row.Quota
+		}
+	}
+	return ""
+}
+
 // Of is the family of a Claude model, and whether the table has it. A model of another provider has none.
 func Of(model string) (family Family, known bool) {
 	id, _, _ := read(model)
