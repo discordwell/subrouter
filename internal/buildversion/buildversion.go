@@ -94,8 +94,10 @@ func Get() Info {
 
 // Version returns a compact version string such as "v1.2.3" or
 // "devel+abc123def456-dirty", suitable for health and status payloads.
-func Version() string {
-	info := Get()
+func Version() string { return Get().Name() }
+
+// Name is Version of a build that said this of itself.
+func (info Info) Name() string {
 	if info.Version != "devel" || info.Commit == "unknown" {
 		return info.Version
 	}

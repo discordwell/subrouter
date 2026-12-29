@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// releases is where this repository's releases are, and never upstream's (PATCHES section 107). A variable for tests.
+// releases is where this repository's builds are, and never upstream's (PATCHES section 107). A variable for tests.
 var releases = "https://github.com/discordwell/subrouter/releases/"
 
 // quietDownload ends a download of which no byte came for that long. A variable for tests.
@@ -44,20 +44,136 @@ func newer(release, than string) bool {
 	return slices.CompareFunc(a[1:], b[1:], func(x, y string) int { return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y)) }) > 0
 }
 
-// download brings a release's file for this machine into dir, by the checksums that stand beside it.
-func download(ctx context.Context, release, dir string) (string, error) {
-	number := strings.TrimPrefix(release, "v")
-	name := fmt.Sprintf("subrouter_%s_%s_%s", number, runtime.GOOS, runtime.GOARCH)
-	sums, err := get(ctx, http.MethodGet, releases+"download/v"+number+"/SHA256SUMS")
-	if err != nil {
-		return "", err
+// keptBuild is a build that GitHub keeps: a release, or one of a commit on main (.github/workflows/builds.yml).
+type keptBuild struct {
+	name  string // v0.4.0, or the commit's first twelve digits
+	at    string // the folder of its files
+	files string // how they begin, up to the system's name
+	sums  map[string]string
+}
+
+var (
+	commitName = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	sumsLine   = regexp.MustCompile(`(?m)^([0-9a-f]{64})  subrouter_[^_\s]+_(\w+)$`)
+)
+
+// branchIn is the commit of a branch, by the page with which git asks for them, or "". Beside main there are main-tested, the newest
+// commit whose "Build, vet, test" is green, and main-red, the last one where it is not (.github/workflows/ci.yml).
+func branchIn(refs, branch string) string {
+	line := regexp.MustCompile(`([0-9a-f]{40}) refs/heads/` + branch + `\n`).FindStringSubmatch(refs)
+	if line == nil {
+		return ""
 	}
-	defer sums.Body.Close()
-	list, err := io.ReadAll(io.LimitReader(sums.Body, 1<<20))
-	if err != nil {
-		return "", err
+	return line[1]
+}
+
+// isKept is whether a word names such a build, and no file.
+func isKept(name string) bool {
+	return name == "main" || releaseName.MatchString(name) || commitName.MatchString(name)
+}
+
+// How long the build of a commit that has just landed is waited for, and how often GitHub is asked. Variables for tests.
+var buildTakes, buildAsked = 10 * time.Minute, 5 * time.Second
+
+// findBuild reads the checksums of a build. The machine where the command is typed does that once, and names them to all others, so
+// every machine runs the same bytes.
+func findBuild(ctx context.Context, name string, out io.Writer) (*keptBuild, error) {
+	build := &keptBuild{sums: map[string]string{}}
+	patience := time.Duration(0)
+	if number := strings.TrimPrefix(name, "v"); releaseName.MatchString(name) {
+		build.name, build.at, build.files = "v"+number, releases+"download/v"+number+"/", "subrouter_"+number+"_"
+	} else {
+		refs, err := branches(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if name == "main" {
+			if name, refs, err = tested(ctx, refs, out); err != nil {
+				return nil, err
+			}
+			patience = buildTakes
+		} else if head := branchIn(refs, "main"); strings.HasPrefix(head, name) { // it may have landed a moment ago
+			name, patience = head, buildTakes
+		}
+		if red := branchIn(refs, "main-red"); strings.HasPrefix(red, name) && branchIn(refs, "main-tested") != red {
+			fmt.Fprintf(out, "The tests of %s are red. It is taken all the same, since it was named\n", red[:12])
+		}
+		commit := regexp.MustCompile(` refs/tags/build-(` + name[:min(len(name), 12)] + `[0-9a-f]*)\n`).FindStringSubmatch(refs)
+		switch {
+		case commit != nil:
+			build.name = commit[1]
+		case patience > 0:
+			build.name = name[:12]
+		default:
+			return nil, fmt.Errorf("GitHub has no build of %s. It keeps those of the last commits of main, and the releases", name)
+		}
+		build.at, build.files = releases+"download/build-"+build.name+"/", "subrouter_devel_"
 	}
-	build, err := get(ctx, http.MethodGet, releases+"download/v"+number+"/"+name)
+	list, err := read(ctx, build.at+"SHA256SUMS")
+	if err != nil && patience > 0 {
+		fmt.Fprintf(out, "The build of %s is not there yet (%v). This waits for it\n", build.name, err)
+	}
+	for began := time.Now(); err != nil && ctx.Err() == nil && time.Since(began) < patience; {
+		time.Sleep(buildAsked)
+		list, err = read(ctx, build.at+"SHA256SUMS")
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range sumsLine.FindAllStringSubmatch(list, -1) {
+		build.sums[line[2]] = line[1]
+	}
+	return build, nil
+}
+
+func branches(ctx context.Context) (string, error) {
+	refs, err := read(ctx, strings.TrimSuffix(releases, "releases/")+"info/refs?service=git-upload-pack")
+	if err == nil && branchIn(refs, "main") == "" {
+		err = errors.New("GitHub names no main")
+	}
+	return refs, err
+}
+
+// tested is the newest commit of main whose tests are green, since nobody watches what is put on every machine. Those of a commit that
+// has just landed are waited for.
+func tested(ctx context.Context, refs string, out io.Writer) (commit, now string, err error) {
+	began, told := time.Now(), false
+	for {
+		head, green, red := branchIn(refs, "main"), branchIn(refs, "main-tested"), branchIn(refs, "main-red")
+		waits := head != green && head != red && time.Since(began) < buildTakes && ctx.Err() == nil
+		switch {
+		case waits && !told:
+			told = true
+			fmt.Fprintf(out, "The tests of %s, the newest commit, have not ended yet. This waits for them\n", head[:12])
+		case waits:
+		case green == "":
+			return "", refs, fmt.Errorf("GitHub names no commit of main whose tests are green. To take the newest all the same, name it: %s", head[:12])
+		case head != green:
+			why := map[bool]string{true: "are red", false: "have still not ended"}[head == red]
+			fmt.Fprintf(out, "The tests of %s, the newest commit, %s. So this takes %s, the newest whose tests are green\n", head[:12], why, green[:12])
+			return green, refs, nil
+		default:
+			return green, refs, nil
+		}
+		time.Sleep(3 * buildAsked)
+		if again, err := branches(ctx); err == nil {
+			refs = again
+		}
+	}
+}
+
+// is says whether a daemon that calls itself version runs this build.
+func (b *keptBuild) is(version string) bool {
+	return "v"+strings.TrimPrefix(version, "v") == b.name || !strings.HasPrefix(b.name, "v") && strings.HasSuffix(version, b.name)
+}
+
+// download brings the file for this machine into dir.
+func (b *keptBuild) download(ctx context.Context, dir string) (string, error) {
+	system := runtime.GOOS + "_" + runtime.GOARCH
+	if b.sums[system] == "" {
+		return "", fmt.Errorf("%s has no build for %s", b.name, system)
+	}
+	build, err := get(ctx, http.MethodGet, b.at+b.files+system)
 	if err != nil {
 		return "", err
 	}
@@ -66,10 +182,35 @@ func download(ctx context.Context, release, dir string) (string, error) {
 	if err := writeProgram(file, io.TeeReader(io.LimitReader(build.Body, 1<<30), sum)); err != nil {
 		return "", err
 	}
-	if !strings.Contains("\n"+string(list), "\n"+hex.EncodeToString(sum.Sum(nil))+"  "+name+"\n") {
-		return "", fmt.Errorf("%s is not the file that the release's SHA256SUMS names", name)
+	if hex.EncodeToString(sum.Sum(nil)) != b.sums[system] {
+		return "", fmt.Errorf("%s is not the file that its SHA256SUMS names", b.files+system)
 	}
 	return file, nil
+}
+
+// fetched is the part of a shell script that brings the build to another machine as $d/subrouter, without a byte through this one.
+func (b *keptBuild) fetched() string {
+	var known strings.Builder
+	for _, system := range []struct{ said, name string }{{"Linux x86_64", "linux_amd64"}, {"Linux aarch64", "linux_arm64"}, {"Darwin arm64", "darwin_arm64"}, {"Darwin x86_64", "darwin_amd64"}} {
+		if sum := b.sums[system.name]; sum != "" {
+			fmt.Fprintf(&known, "'%s') s=%s h=%s;; ", system.said, system.name, sum)
+		}
+	}
+	return fmt.Sprintf(`case "$(uname -s) $(uname -m)" in %s*) echo "%s has no build for $(uname -s) $(uname -m)" >&2; exit 1;; esac
+curl -fsSL --retry 5 --connect-timeout 20 --speed-limit 1000 --speed-time 60 -o "$d/subrouter" "%s$s"
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$d/subrouter"); else sum=$(shasum -a 256 "$d/subrouter"); fi
+[ "${sum%%%% *}" = "$h" ] || { echo "what came is not the build of %[2]s" >&2; exit 1; }`, known.String(), b.name, b.at+b.files)
+}
+
+// read is a small page of GitHub's.
+func read(ctx context.Context, url string) (string, error) {
+	page, err := get(ctx, http.MethodGet, url)
+	if err != nil {
+		return "", err
+	}
+	defer page.Body.Close()
+	text, err := io.ReadAll(io.LimitReader(page.Body, 4<<20))
+	return string(text), err
 }
 
 func get(ctx context.Context, method, url string) (*http.Response, error) {

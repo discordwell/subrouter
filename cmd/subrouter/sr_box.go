@@ -101,6 +101,7 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 	near := flags.String("near", "", "")
 	token := flags.String("token-file", "", "")
 	admin := flags.String("admin-token-file", "", "")
+	ssh := flags.String("ssh", "", "")
 	shares := flags.Bool("shares-clients", false, "")
 	keep := flags.Bool("keep-tokens", false, "")
 	name, err := parseFlagsOneName(flags, args, usage)
@@ -137,7 +138,8 @@ func (r srRunner) addBox(ctx context.Context, args []string) error {
 		box := &settings.Boxes[i]
 		was := *box
 		for field, value := range map[*string]struct{ flag, text string }{
-			&box.Address: {"address", strings.TrimRight(strings.TrimSpace(*address), "/")}, &box.Pin: {"pin", strings.ToLower(strings.TrimSpace(*pin))}, &box.Near: {"near", strings.TrimSpace(*near)}} {
+			&box.Address: {"address", strings.TrimRight(strings.TrimSpace(*address), "/")}, &box.Pin: {"pin", strings.ToLower(strings.TrimSpace(*pin))}, &box.Near: {"near", strings.TrimSpace(*near)},
+			&box.SSH: {"ssh", strings.TrimSpace(*ssh)}} {
 			if given[value.flag] {
 				*field = value.text
 			}

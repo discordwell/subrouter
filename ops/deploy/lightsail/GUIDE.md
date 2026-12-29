@@ -296,7 +296,7 @@ With two boxes, a client machine that has no accounts of its own can go straight
 
 ## Update it
 
-A box takes a new build while it serves. It starts the new one beside the old, which ends its answers. A build that does not come up, or that has lost an account, is taken back. For the newest release:
+A box takes a new build while it serves. It starts the new one beside the old, which ends its answers. A build that does not come up, that has lost an account, or that does not serve its clients is taken back. For the newest release:
 
 ```sh
 ssh box-public 'sudo sr update'
@@ -308,7 +308,7 @@ For a build of your own, made as in step 4:
 sr update --on box-public /tmp/subrouter-linux
 ```
 
-It says which build serves now, and which served before. `ssh box-public 'sudo sr update previous'` goes back to that one. Update the laptop and the box soon after each other, since they talk to each other.
+It says which build serves now, and which served before. `ssh box-public 'sudo sr update previous'` goes back to that one. Update the laptop and the box soon after each other, since they talk to each other: `sr update --everywhere` on the laptop does both, the box first.
 
 ## 8. Measure it
 

@@ -95,7 +95,7 @@ func (s Server) clearHoldElsewhere(key string, keep *RemotePool) {
 // BoxesForTurns is the boxes that a turn may go to. One without a token for turns takes commands alone.
 func BoxesForTurns(settings config.Settings) (boxes []config.Box) {
 	for _, box := range settings.Boxes {
-		if box.Token != "" {
+		if box.SSH = ""; box.Token != "" { // that is for sr update, and a change of it makes no other box (PeerSet)
 			boxes = append(boxes, box)
 		}
 	}

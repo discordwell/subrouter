@@ -52,7 +52,8 @@ func runBuild() bool {
 	}
 	version, fault := words[1], words[2]
 	releases, fetchSettings, fetchLocalDaemonUsage = words[3], srRunner.daemonSettings, srRunner.localDaemonUsageStatuses
-	quietDownload, retiredIdle = 3*time.Second, time.Second
+	quietDownload, buildAsked, retiredIdle = 3*time.Second, 100*time.Millisecond, time.Second
+	sshPatience, sshPause = 8*time.Second, 200*time.Millisecond
 	trialEnough, trialLeast, trialMost, trialEvery, trialSilence = 20, 0, 2*time.Second, 100*time.Millisecond, time.Second
 	tenMinutes := trialWatch
 	trialWatch = func() time.Duration { // which are over at once, but when the test says that they are not
@@ -1404,6 +1405,11 @@ func TestUpdateToARelease(t *testing.T) {
 	}
 	t.Parallel()
 	files, asked := t.TempDir(), make(chan struct{}, 10)
+	const newest = "fedcba9876543210fedcba9876543210fedcba98"
+	const broken = "badbadbadbad0123badbadbadbad0123badbadba"
+	var landed atomic.Bool
+	var heads atomic.Value // main, main-red and main-tested
+	heads.Store([3]string{newest, broken, strings.Repeat("0123456789ab", 4)[:40]})
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		release, name := filepath.Base(filepath.Dir(r.URL.Path)), filepath.Base(r.URL.Path)
 		file, err := os.ReadFile(filepath.Join(files, release, name))
@@ -1411,6 +1417,11 @@ func TestUpdateToARelease(t *testing.T) {
 		case name == "latest":
 			http.Redirect(w, r, "/tag/v9.9.5", http.StatusFound)
 		case release == "tag":
+		case name == "refs" && r.URL.RawQuery == "service=git-upload-pack": // as GitHub writes it
+			now := heads.Load().([3]string)
+			_, _ = fmt.Fprintf(w, "001e# service=git-upload-pack\n00000159%s HEAD\x00multi_ack\n003d%[1]s refs/heads/main\n0041%s refs/heads/main-red\n0044%s refs/heads/main-tested\n004a%s refs/tags/build-0123456789ab\n0000", now[0], now[1], now[2], strings.Repeat("0123456789ab", 4)[:40])
+		case release == "build-"+newest[:12] && !landed.Load():
+			http.NotFound(w, r)
 		case release == "v9.9.7" && name != "SHA256SUMS":
 			w.(http.Flusher).Flush()
 			asked <- struct{}{}
@@ -1429,8 +1440,12 @@ func TestUpdateToARelease(t *testing.T) {
 	}))
 	t.Cleanup(hub.Close)
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL, releases: hub.URL + "/"})
-	for _, version := range []string{"9.9.5", "9.9.6", "9.9.7"} {
-		folder, name := filepath.Join(files, "v"+version), fmt.Sprintf("subrouter_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
+	for folder, version := range map[string]string{"v9.9.5": "9.9.5", "v9.9.6": "9.9.6", "v9.9.7": "9.9.7", "build-0123456789ab": "9.9.9", "build-" + newest[:12]: "9.9.10"} {
+		called := version
+		if strings.HasPrefix(folder, "build-") {
+			called = "devel"
+		}
+		folder, name := filepath.Join(files, folder), fmt.Sprintf("subrouter_%s_%s_%s", called, runtime.GOOS, runtime.GOARCH)
 		if err := os.Mkdir(folder, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -1447,7 +1462,7 @@ func TestUpdateToARelease(t *testing.T) {
 
 	// For a build from source each release may be a step back, so it has to be named.
 	m.good(t, "Nothing newer: devel serves, and the newest release is v9.9.5. To run that one all the same: sr update v9.9.5")
-	m.refused(t, "subrouter_9.9.6_.* is not the file that the release's SHA256SUMS names", "v9.9.6")
+	m.refused(t, "subrouter_9.9.6_.* is not the file that its SHA256SUMS names", "v9.9.6")
 	m.refused(t, ".*v9.9.8/SHA256SUMS: 404 Not Found", "v9.9.8")
 	m.has(t, "subrouter v9.9.1")
 
@@ -1466,38 +1481,61 @@ func TestUpdateToARelease(t *testing.T) {
 
 	m.good(t, "v9.9.5 serves now, .*", "9.9.5")
 	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.1")
+
+	// A commit of main, by any part of its name. The newest has just landed, and GitHub is still testing and building it.
+	m.good(t, "v9.9.9 serves now, .*", "0123456789")
+	time.AfterFunc(2*time.Second, func() { heads.Store([3]string{newest, broken, newest}) })
+	time.AfterFunc(4*time.Second, func() { landed.Store(true) })
+	m.good(t, "The tests of fedcba987654, the newest commit, have not ended yet. This waits for them\n"+
+		"The build of fedcba987654 is not there yet \\(.*404 Not Found\\). This waits for it\nv9.9.10 serves now, .*", "main")
+	// The next one breaks the tests. Nobody watches what main puts on every machine, so that is not it.
+	heads.Store([3]string{broken, broken, newest})
+	m.good(t, "The tests of badbadbadbad, the newest commit, are red. So this takes fedcba987654, the newest whose tests are green\nv9.9.10 serves already. Nothing changed. .* it was asked for nothing. So nothing shows yet that it serves, and .*", "main")
+	m.refused(t, "GitHub has no build of abcdef0. .*", "abcdef0")
+	m.has(t, "subrouter v9.9.10, subrouter.previous v9.9.1")
 }
 
-// otherBuild is one that says what it was told, and whether what it was told of is itself. It fails on the machine that FAILS names.
-const otherBuild = "#!/bin/sh\ncmp -s \"$0\" \"$2\" && echo \"$1\" itself\n[ \"$HOST\" != \"$FAILS\" ] || { echo 'nothing changed' >&2; exit 1; }\n"
-
-// Over ssh the build runs its own update on the other machine, as root on a server and as the person on a Mac. One that arrives cut
-// short is not run.
-func TestUpdateOn(t *testing.T) {
-	bin, build := t.TempDir(), filepath.Join(t.TempDir(), "build")
+// otherMachines puts an ssh in the PATH that runs what it is given here, each machine in a folder of its own, and the commands that
+// tell machines apart. SYSTEM is what a machine is.
+func otherMachines(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
 	for name, script := range map[string]string{
-		"ssh":   `[ "$1" = -- ] || exit 9; if [ "$2" = lost ]; then head -c 20 | sh -c "$3"; else exec sh -c "$3"; fi`,
+		"ssh":   `while [ "$1" != -- ]; do shift 2 || exit 9; done; export HOST="$2"; case "$2" in broken) head -c 20 | sh -c "$3";; lost) [ -e "$BIN/again" ] || { : > "$BIN/again"; exit 255; }; exec sh -c "$3";; *) exec sh -c "$3";; esac`,
 		"sudo":  `echo as root; exec "$@"`,
-		"uname": `echo "$SYSTEM"`,
+		"uname": `case "$*" in -s) echo "${SYSTEM% *}";; -m) echo "${SYSTEM#* }";; *) echo "${SYSTEM% *}";; esac`,
 		"id":    `echo 501`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// It says what it was told, and whether what it was told of is itself.
-	if err := os.WriteFile(build, []byte("#!/bin/sh\ncmp -s \"$0\" \"$2\" && echo \"$1\" itself\nexit ${CODE:-0}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("BIN", bin)
+	t.Setenv("SYSTEM", "Linux x86_64")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	for _, c := range []struct{ system, host, code, want string }{
-		{"Linux", "me@box", "0", "as root\nupdate itself\n"},
-		{"Darwin", "laptop", "0", "update itself\n"},
-		{"Linux", "me@box", "1", "as root\nupdate itself\n on me@box: exit status 1"},
-		{"Linux", "lost", "0", "the build arrived cut short\n on lost: exit status 1"},
+	pause := sshPause
+	t.Cleanup(func() { sshPause = pause })
+	sshPause = 0
+}
+
+// otherBuild is one that says what it was told, and whether what it was told of is itself. It fails on the machine that FAILS names.
+const otherBuild = "#!/bin/sh\ncmp -s \"$0\" \"$2\" && echo \"$1\" itself\n[ \"$HOST\" != \"$FAILS\" ] || { echo 'nothing changed' >&2; exit 1; }\n"
+
+// Over ssh the build runs its own update on the other machine, as root on a server and as the person on a Mac. One that arrives cut
+// short is not run. A line that breaks is tried again.
+func TestUpdateOn(t *testing.T) {
+	otherMachines(t)
+	build := filepath.Join(t.TempDir(), "build")
+	putFile(t, build, otherBuild)
+	t.Setenv("FAILS", "bad")
+	for _, c := range []struct{ system, host, want string }{
+		{"Linux x86_64", "me@box", "as root\nupdate itself\n"},
+		{"Darwin arm64", "laptop", "update itself\n"},
+		{"Linux x86_64", "bad", "as root\nupdate itself\nnothing changed\n on bad: exit status 1"},
+		{"Linux x86_64", "broken", "the build arrived cut short\n on broken: exit status 1"},
+		{"Darwin arm64", "lost", "the line to it broke, and it is asked again\nupdate itself\n"},
 	} {
 		t.Setenv("SYSTEM", c.system)
-		t.Setenv("CODE", c.code)
 		var out bytes.Buffer
 		err := srRunner{out: &out, errOut: &out}.update(t.Context(), []string{"--on", c.host, build})
 		if got := out.String(); got != c.want && (err == nil || got+" "+err.Error() != c.want) {
@@ -1507,6 +1545,171 @@ func TestUpdateOn(t *testing.T) {
 	if err := (srRunner{}).update(t.Context(), []string{"--on", "-oProxyCommand=x", build}); err == nil {
 		t.Error("an option for ssh passes for a machine")
 	}
+}
+
+// One command for all machines: the first box alone, then a few, then the others with this machine. Each box fetches the build by
+// itself, and takes no other one than the sums name that this machine read. Where one fails nobody is asked after it, and the
+// command says which build runs where. Given again it goes on.
+func TestUpdateEverywhere(t *testing.T) {
+	otherMachines(t)
+	sums, served := fmt.Sprintf("%x  subrouter_9.9.5_linux_amd64\n", sha256.Sum256([]byte(otherBuild))), otherBuild
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch filepath.Base(r.URL.Path) {
+		case "SHA256SUMS":
+			_, _ = io.WriteString(w, sums)
+		case "subrouter_9.9.5_linux_amd64":
+			_, _ = io.WriteString(w, served)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(hub.Close)
+	is, page := releases, fetchSettings
+	t.Cleanup(func() { releases, fetchSettings = is, page })
+	releases = hub.URL + "/"
+	five, boxes := 5, "abcdefg"
+	fetchSettings = func(srRunner, context.Context, bool) (proxy.SettingsReport, bool, error) {
+		return proxy.SettingsReport{Accounts: &five}, true, nil
+	}
+	var entries []string
+	for i, name := range boxes {
+		entries = append(entries, fmt.Sprintf(`{"name":"%c","address":"https://203.0.113.%d:31416","pin":%q,"token":"srk_x"%s}`, name, i+1, testPin, map[bool]string{true: `,"ssh":"me@b"`}[name == 'b']))
+	}
+	configMachine(t, `{"boxes":[`+strings.Join(entries, ",")+`]}`)
+	everywhere := func(fails string) (asked string, err error) {
+		t.Helper()
+		t.Setenv("FAILS", fails)
+		var out bytes.Buffer
+		err = srRunner{out: &out, errOut: &out}.update(t.Context(), []string{"--everywhere", "v9.9.5"})
+		for _, box := range boxes {
+			if strings.Contains(out.String(), string(box)+": update itself\n") {
+				asked += string(box)
+			}
+		}
+		if !strings.Contains(out.String(), "\ng") {
+			t.Errorf("it does not say what runs on each machine: %s", out.String())
+		}
+		return asked, err
+	}
+	// This machine has no supervisor in a test, so it is always the one that fails at the end.
+	for fails, want := range map[string]string{"a": "a", "c": "abcd", "g": "abcdefg", "": "abcdefg"} {
+		asked, err := everywhere(fails)
+		at := map[bool]string{true: "this machine: ", false: fails + ": nothing changed"}[fails == ""]
+		if asked != want || err == nil || !strings.Contains(err.Error(), at) || !strings.Contains(err.Error(), fmt.Sprintf("%d of 8 machines were not asked", 8-len(want)-map[bool]int{true: 1}[len(want) > 4])) {
+			t.Errorf("%q fails: asked %s, want %s: %v", fails, asked, want, err)
+		}
+	}
+	served = otherBuild + "# and something more\n"
+	if asked, err := everywhere(""); asked != "" || err == nil {
+		t.Errorf("a box ran a build that the sums do not name: %s %v", asked, err)
+	}
+	if err := (srRunner{}).update(t.Context(), []string{"--everywhere", "./x"}); err == nil || !strings.Contains(err.Error(), "each machine can fetch") {
+		t.Errorf("a file of this machine for all others: %v", err)
+	}
+}
+
+// previous is one build on every machine, and stays that one when it is asked for again: by the same command after a line broke, and by
+// the person after it was cut off. On 2026-12-29 the first box went forward again to the build that it was leaving, and the command
+// said that all was well.
+func TestPreviousNeverGoesForward(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: a dozen real updates on three machines")
+	}
+	t.Parallel()
+	bin, machines, provider := t.TempDir(), map[string]*updatedMachine{}, friendlyProvider(t).URL
+	var starting sync.WaitGroup
+	var mu sync.Mutex
+	for _, name := range []string{"one", "two", "here"} {
+		starting.Go(func() {
+			m := updatable(t, machineOf{provider: provider})
+			m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", ""))
+			mu.Lock()
+			machines[name] = m
+			mu.Unlock()
+		})
+	}
+	starting.Wait()
+	if t.Failed() || len(machines) < 3 {
+		t.FailNow()
+	}
+	for name, m := range machines {
+		var environment strings.Builder
+		for _, one := range m.command().Env {
+			if key, value, _ := strings.Cut(one, "="); key != "PATH" && regexp.MustCompile(`^\w+$`).MatchString(key) {
+				fmt.Fprintf(&environment, "export %s='%s'\n", key, strings.ReplaceAll(value, "'", `'\''`))
+			}
+		}
+		fmt.Fprintf(&environment, "export PATH='%s:%s:%s'\n", bin, filepath.Dir(m.program), os.Getenv("PATH"))
+		putFile(t, filepath.Join(bin, name+".env"), environment.String())
+	}
+	// ssh to a machine whose line is to break brings the command there to its end, and says nothing of it.
+	ssh := `#!/bin/sh
+while [ "$1" != -- ]; do shift 2; done
+at='` + bin + `'; host=$2; . "$at/$host.env"
+[ "$(command -v sudo)" = "$at/sudo" ] || { echo "that would be the real sudo" >&2; exit 9; }
+[ ! -e "$at/$host.silent" ] || exit 255
+case "$3" in *--name*) ;; *) if [ -e "$at/$host.breaks" ]; then rm "$at/$host.breaks"; sh -c "$3" >/dev/null 2>&1; exit 255; fi;; esac
+exec sh -c "$3"
+`
+	for name, script := range map[string]string{"ssh": ssh, "sudo": "#!/bin/sh\nexec \"$@\"\n"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	here := machines["here"]
+	file := config.PathIn(filepath.Join(here.home, "state"))
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	var boxes []map[string]string
+	for i, name := range []string{"one", "two"} {
+		boxes = append(boxes, map[string]string{"name": name, "address": fmt.Sprintf("https://127.0.0.1:%d", i+1), "pin": testPin, "token": "srk_x"})
+	}
+	settings["boxes"] = boxes
+	raw, _ = json.Marshal(settings)
+	putFile(t, file, string(raw))
+	previous := func(good bool) string {
+		t.Helper()
+		command := here.command("update", "--everywhere", "previous")
+		command.Env = append(command.Env, "PATH="+bin+":"+os.Getenv("PATH"))
+		said, err := command.CombinedOutput()
+		if (err == nil) != good {
+			t.Fatalf("it ended with %v: %s", err, said)
+		}
+		return string(said)
+	}
+	all := func(builds string, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			machines[name].has(t, builds)
+		}
+	}
+	const back, forth = "subrouter v9.9.1, subrouter.previous v9.9.2", "subrouter v9.9.2, subrouter.previous v9.9.1"
+
+	putFile(t, filepath.Join(bin, "one.breaks"), "")
+	said := previous(true)
+	all(back, "one", "two", "here")
+
+	// Now all are to go to v9.9.2 again, and the second box is not there at first.
+	putFile(t, filepath.Join(bin, "two.silent"), "")
+	said = previous(false)
+	if !strings.Contains(said, "This goes on: ") {
+		t.Errorf("it does not say how to go on: %s", said)
+	}
+	all(forth, "one", "here") // which has its turn beside the second box
+	all(back, "two")
+	if err := os.Remove(filepath.Join(bin, "two.silent")); err != nil {
+		t.Fatal(err)
+	}
+	previous(true)
+	all(forth, "one", "two", "here")
+	previous(true) // that one had ended, so this is another
+	all(back, "one", "two", "here")
 }
 
 // Where it cannot be done, the person reads why and what to do instead.
@@ -1523,7 +1726,7 @@ func TestUpdateSaysWhyItCannot(t *testing.T) {
 			t.Errorf("%q, want %q", err, want)
 		}
 	}
-	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}} {
+	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}, {"--everywhere", "main", "x"}} {
 		if err := (srRunner{}).update(t.Context(), args); err == nil || !strings.HasPrefix(err.Error(), "usage: subrouter update ") {
 			t.Errorf("sr update %q: %v, want how it is used", args, err)
 		}
