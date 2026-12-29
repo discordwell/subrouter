@@ -144,69 +144,37 @@ func TestKeychainServiceIsTheSharedClaudeCodeLiteral(t *testing.T) {
 	}
 }
 
-// A profile removal must delete the keychain item of every instance path the
-// profile can live at — the canonical store path and the legacy
-// ~/.codex-accounts alias — under the exact service name Claude Code uses.
+// A login that goes takes its keychain items along, of each folder that Claude Code
+// may have known it by: the one here and its earlier name under ~/.codex-accounts.
+// So does a sign-in that was given up.
 func TestRemoveProfileDeletesKeychainCredentialAliases(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ImportProfileCredential("work", CredentialInfo{
-		AccessToken:  "access",
-		RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	kc.deletes = nil
-
-	removed, err := store.RemoveProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !removed {
-		t.Fatal("profile was not removed")
-	}
-	account := currentUsername(t)
-	wantServices := []string{
-		wantKeychainService(instancePath),
-		wantKeychainService(filepath.Join(home, ".codex-accounts", "claude", "work")),
-	}
-	for _, wantService := range wantServices {
-		if !kc.deleted(wantService, account) {
-			t.Fatalf("keychain deletes %v missing service %q for account %q", kc.deletes, wantService, account)
+	for _, registered := range []bool{true, false} {
+		kc := newFakeKeychain()
+		swapKeychain(t, kc)
+		home := t.TempDir()
+		store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
+		folder, name, err := store.CreateTempInstance()
+		if registered {
+			name = "work"
+			err = store.ImportProfileCredential(name, CredentialInfo{AccessToken: "access", RefreshToken: "refresh"})
+			folder = store.ClaudeConfigDir(name)
 		}
-	}
-}
-
-// Temp-instance cleanup after an abandoned login must delete the keychain
-// items for both the canonical path and the legacy alias.
-func TestCleanupInstanceDeletesKeychainCredentialAliases(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-
-	instancePath, dir, err := store.CreateTempInstance()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CleanupInstance(dir); err != nil {
-		t.Fatal(err)
-	}
-	account := currentUsername(t)
-	wantServices := []string{
-		wantKeychainService(instancePath),
-		wantKeychainService(filepath.Join(home, ".codex-accounts", "claude", dir)),
-	}
-	for _, wantService := range wantServices {
-		if !kc.deleted(wantService, account) {
-			t.Fatalf("keychain deletes %v missing service %q for account %q", kc.deletes, wantService, account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kc.deletes = nil
+		if registered {
+			_, err = store.RemoveProfile(name)
+		} else {
+			err = store.CleanupInstance(name)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, known := range []string{folder, filepath.Join(home, ".codex-accounts", "claude", filepath.Base(folder))} {
+			if !kc.deleted(wantKeychainService(known), currentUsername(t)) {
+				t.Errorf("a registered one %v: the item of %s is still there (%v)", registered, known, kc.deletes)
+			}
 		}
 	}
 }

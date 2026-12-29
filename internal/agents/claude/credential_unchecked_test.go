@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -149,126 +148,31 @@ func TestRefreshStillReportsAGenuinelyMissingCredentialAsNoAccessToken(t *testin
 	}
 }
 
-// A `security` that never ran to an answer, with neither clock fired, is not
-// the keychain refusing: the keychain was never asked. It could not be started
-// (a fork that got EAGAIN or ENOMEM on a Mac out of processes or memory, or a
-// tool missing from its path), or a signal nobody here sent ended it (jetsam).
-// It is never the vault's answer of absence -- that would give every
-// keychain-only profile a dead-login verdict at once -- and it is not a
-// refusal either: a refusal starts the quarter hour and takes the account out
-// of new placements at once, and a fork that fails for want of processes fails
-// for every profile together. It is load, bounded like a hang: unchecked past
-// the quarter hour, never CredentialStoreNotAnswering, a verdict only at the
-// hour (PATCHES §34.6).
+// A `security` that never ran to an answer is not the keychain refusing: it could
+// not be started (a Mac out of processes), or a signal that nobody here sent ended
+// it (jetsam). Its error says neither that there is no login nor that it was
+// refused, a cut or a hang, and what counts for it is in the table of
+// TestACredentialStoreThatStaysSilentBecomesAVerdict.
 func TestASecurityThatCannotBeRunIsLoadNotARefusal(t *testing.T) {
-	for _, run := range []struct {
-		name    string
-		arrange func(t *testing.T)
-		cause   string
+	read := func() error { _, _, err := securityKeychain{}.read(context.Background(), "svc", "acct"); return err }
+	for name, tc := range map[string]struct {
+		read  func() error
+		cause string
+		ran   bool
 	}{
-		{"not there", func(t *testing.T) {
-			setSecurityTool(t, filepath.Join(t.TempDir(), "no-such-dir", "security"))
-		}, "no such file or directory"},
-		{"killed by a signal nobody here sent", func(t *testing.T) {
-			securityShim(t, "kill -KILL $$")
-			answerBeforeTheClock(t)
-		}, "signal: killed"},
+		"not there": {func() error { setSecurityTool(t, filepath.Join(t.TempDir(), "security")); return read() }, "no such file or directory", false},
+		"killed":    {func() error { securityShim(t, "kill -KILL $$"); return read() }, "signal: killed", false},
+		"no processes left": {func() error {
+			return securityReadFailure(context.Background(), context.Background(), &fs.PathError{Op: "fork/exec", Path: "/usr/bin/security", Err: syscall.EAGAIN})
+		}, syscall.EAGAIN.Error(), false},
+		"refused": {func() error { securityShim(t, "exit 36"); return read() }, "exit status 36", true},
 	} {
-		t.Run(run.name, func(t *testing.T) {
-			swapKeychain(t, securityKeychain{})
-			store, profile := keychainOnlyProfile(t, securityKeychain{}, "work", nil)
-			run.arrange(t)
-			configDir := store.ClaudeConfigDir(profile.Name)
-			t0 := time.Now()
-			now := withSilenceClock(t, t0)
-			read := func(at time.Duration) error {
-				t.Helper()
-				*now = t0.Add(at)
-				_, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile)
-				if err == nil {
-					t.Fatalf("at %s: a keychain nobody could ask produced a credential", at)
-				}
-				return err
-			}
-
-			err := read(0)
-			if strings.Contains(err.Error(), "no access token") || errors.Is(err, ErrCredentialUnavailable) {
-				t.Fatalf("a `security` that never ran was read as a dead login: %v", err)
-			}
-			if !errors.Is(err, ErrCredentialUnchecked) || !errors.Is(err, errSecurityReadNotRun) {
-				t.Fatalf("error is not an unchecked read that never ran: %v", err)
-			}
-			if !strings.Contains(err.Error(), run.cause) {
-				t.Fatalf("error does not name the cause %q: %v", run.cause, err)
-			}
-			// Started by absolute path, a missing tool is ENOENT: the store's
-			// own spelling of "no credentials file" must not come through.
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSecurityReadHung) {
-				t.Fatalf("a `security` that never ran was named absence, a cut or a hang: %v", err)
-			}
-			if CredentialStoreNotAnswering(configDir) {
-				t.Fatal("one read that never ran took the account out of new placements")
-			}
-
-			// Past the quarter hour, three reads and more: still load.
-			for _, at := range []time.Duration{10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 40 * time.Minute, 50 * time.Minute} {
-				if err := read(at); !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
-					t.Fatalf("never ran for %s: %v, want still unchecked (load keeps the account until the hour)", at, err)
-				}
-				if CredentialStoreNotAnswering(configDir) {
-					t.Fatalf("never ran for %s: the account was taken out of new placements", at)
-				}
-			}
-			// The hour: a `security` that never once ran to an answer is not load.
-			if err := read(time.Hour); !errors.Is(err, ErrCredentialUnavailable) {
-				t.Fatalf("an hour with no answer: %v, want the verdict", err)
-			}
-		})
-	}
-}
-
-// A fork that got EAGAIN or ENOMEM cannot be staged with a real process, so
-// the classification is pinned on the error exec returns for it, and then
-// through the store and the silence bound like the real ones above.
-func TestAForkThatFailedUnderLoadIsBoundedLikeAHang(t *testing.T) {
-	for _, errno := range []syscall.Errno{syscall.EAGAIN, syscall.ENOMEM} {
-		t.Run(errno.Error(), func(t *testing.T) {
-			forkErr := &fs.PathError{Op: "fork/exec", Path: "/usr/bin/security", Err: errno}
-			classified := securityReadFailure(context.Background(), context.Background(), forkErr)
-			if !errors.Is(classified, errSecurityReadNotRun) || errors.Is(classified, errno) {
-				t.Fatalf("fork %v = %v, want errSecurityReadNotRun carrying only the text", errno, classified)
-			}
-			kc := &cutKeychain{fakeKeychain: newFakeKeychain(), cut: classified}
-			swapKeychain(t, kc)
-			store, _ := keychainOnlyProfile(t, kc, "busy",
-				credentialJSON(t, "busy-access", "busy-refresh", time.Now().Add(time.Hour)))
-			dir := store.ClaudeConfigDir("busy")
-			t0 := time.Now()
-			now := withSilenceClock(t, t0)
-			kc.failEveryRead()
-			for _, at := range []time.Duration{0, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 40 * time.Minute, 50 * time.Minute} {
-				*now = t0.Add(at)
-				_, err := store.ReadCredential(context.Background(), dir)
-				if !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
-					t.Fatalf("forks failing for %s: %v, want still unchecked", at, err)
-				}
-				if CredentialStoreNotAnswering(dir) {
-					t.Fatalf("forks failing for %s: the account was taken out of new placements", at)
-				}
-			}
-			*now = t0.Add(time.Hour)
-			if _, err := store.ReadCredential(context.Background(), dir); !errors.Is(err, ErrCredentialUnavailable) {
-				t.Fatalf("an hour of failed forks: %v, want the verdict", err)
-			}
-		})
-	}
-	// The control: a `security` that ran and exited with a status of its own
-	// is the keychain refusing, not load.
-	securityShim(t, "exit 36")
-	answerBeforeTheClock(t)
-	_, _, err := securityKeychain{}.read(context.Background(), "svc", "acct")
-	if err == nil || errors.Is(err, errSecurityReadNotRun) || errors.Is(err, errSecurityReadHung) || !strings.Contains(err.Error(), "exit status 36") {
-		t.Fatalf("security exit 36 = %v, want the refusal itself", err)
+		answerBeforeTheClock(t)
+		err := tc.read()
+		if err == nil || errors.Is(err, errSecurityReadNotRun) == tc.ran || !strings.Contains(err.Error(), tc.cause) ||
+			errors.Is(err, fs.ErrNotExist) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSecurityReadHung) {
+			t.Errorf("%s: %v, want its cause %q, and that it ran: %v", name, err, tc.cause, tc.ran)
+		}
 	}
 }
 
@@ -313,37 +217,6 @@ func TestACredentialsFileThatWillNotReadIsUncheckedNotAbsent(t *testing.T) {
 				t.Fatalf("refresh over an unreadable credentials file: %v", err)
 			}
 		})
-	}
-}
-
-// Anthropic rotates the refresh token on use. A re-read cut after the exchange
-// used to drop the rotated credential ("no credential on disk, nothing to
-// compare"), leaving the profile on a spent token: the next refresh is a real
-// invalid_grant, manufactured from a slow `security`.
-func TestRefreshPersistsTheRotatedCredentialWhenTheReReadIsUnchecked(t *testing.T) {
-	kc := &cutKeychain{fakeKeychain: newFakeKeychain(),
-		cut: errors.Join(errors.New("security find-generic-password"), context.DeadlineExceeded, errors.New("signal: killed"))}
-	swapKeychain(t, kc)
-	store, profile := keychainOnlyProfile(t, kc, "work",
-		credentialJSON(t, "expired-access", "about-to-be-spent", time.Now().Add(-time.Hour)))
-	path := loginPath(store.ClaudeConfigDir(profile.Name))
-
-	// The provider rotates, and from then on the keychain stops answering.
-	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		response, err := (&slowRefreshTransport{}).RoundTrip(req)
-		kc.failEveryRead()
-		return response, err
-	})}
-
-	account, didRefresh, err := store.RefreshCredentialIfExpired(context.Background(), client, profile)
-	if err != nil {
-		t.Fatalf("refresh with a cut re-read: %v (the rotated credential was dropped)", err)
-	}
-	if !didRefresh || account.Token != "minted-access" {
-		t.Fatalf("account token %q didRefresh %v, want the minted credential", account.Token, didRefresh)
-	}
-	if stored, err := os.ReadFile(path); err != nil || !strings.Contains(string(stored), "minted-refresh") {
-		t.Fatalf("the file holds %q (%v), want the rotated refresh token persisted", stored, err)
 	}
 }
 

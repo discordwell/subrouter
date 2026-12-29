@@ -22,8 +22,6 @@ func launchTargetEnv(t *testing.T, local string) {
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local)
 }
 
-func noopStarter() daemonStarter { return func() error { return nil } }
-
 // deadServerURL is an address nothing listens on, standing in for an
 // unreachable host. The port of a listener that was closed is not one: the
 // system may give it to the next listener.

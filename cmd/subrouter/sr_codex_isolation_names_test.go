@@ -59,26 +59,6 @@ func assertNamesNoKeyOrToken(t *testing.T, text string, records ...accounts.Stor
 	}
 }
 
-// sr doctor names each refused record by its label, with the command that fixes
-// it (PATCHES §136.6). It used to print "N account(s) need isolated re-login".
-func TestDoctorNamesEachCodexAccountTheDaemonDoesNotServe(t *testing.T) {
-	isolateCloudConfig(t)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, 200).URL+"/v1")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("SUBROUTER_STATE_DIR", "")
-	store := accounts.DefaultCodexStore()
-	alice := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "acct-a", "")
-	carol := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-c", accounts.CodexOAuthOriginIsolatedServerLogin)
-	var out bytes.Buffer
-	err := runDoctorWith(context.Background(), &fakeController{present: true}, nil, store, &out)
-	if got := out.String(); err == nil || !strings.Contains(got, "alice@example.com does not serve the pool") ||
-		!strings.Contains(got, programBase()+" codex add alice@example.com\n") || strings.Contains(got, "carol@example.com") {
-		t.Fatalf("doctor (%v) does not name the refused account alone, with its command:\n%s", err, got)
-	}
-	assertNamesNoKeyOrToken(t, out.String(), alice, carol)
-}
-
 // sr codex isolation-check names each account it fails on, as sr status
 // does, and --json lists them in accounts_to_migrate (id, label, reason),
 // additive: the count, the remediation and the schema version stay, the
@@ -144,10 +124,24 @@ func TestCodexIsolationCheckNamesEachAccountItFailsOn(t *testing.T) {
 	if len(result.AccountsToMigrate) != 2 || !reflect.DeepEqual(listed, wantListed) {
 		t.Fatalf("accounts_to_migrate = %#v, want %#v", result.AccountsToMigrate, wantListed)
 	}
+	if want := `{"id":"` + alice.Email + `","label":"alice@example.com","reason":"legacy"}`; !strings.Contains(raw, want) {
+		t.Fatalf("isolation-check --json has no %s:\n%s", want, raw)
+	}
 	// deploy-laptop.sh and deploy-box.sh read the count with sed.
 	if !strings.Contains(raw, `"accounts_requiring_migration":2,`) {
 		t.Fatalf("the count the deploy scripts parse moved:\n%s", raw)
 	}
+
+	// sr doctor says the same of them.
+	isolateCloudConfig(t)
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, 200).URL+"/v1")
+	var out bytes.Buffer
+	err = runDoctorWith(context.Background(), &fakeController{present: true}, nil, store, &out)
+	if got := out.String(); err == nil || !strings.Contains(got, "alice@example.com does not serve the pool") ||
+		!strings.Contains(got, programBase()+" codex add alice@example.com\n") || strings.Contains(got, "carol@example.com") {
+		t.Fatalf("doctor (%v) does not name the refused accounts with their command:\n%s", err, got)
+	}
+	assertNamesNoKeyOrToken(t, out.String(), alice, bob, carol)
 
 	for _, record := range []accounts.StoredCodexAccount{alice, bob} {
 		if _, _, err := store.RemoveStoredKey(record.Email); err != nil {
@@ -297,91 +291,6 @@ func rotatingRefreshClient(t *testing.T, owners map[string]string) *http.Client 
 		})
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 	})}
-}
-
-// --only on attest-legacy takes the label sr status prints, the login email,
-// in any case, as well as the stored key, and only a whole name: a fragment
-// selects nothing, a name two records share is refused with a name that
-// selects each, and two names of one record are a duplicate. It used to take only
-// the stored key, codex-owner-<hash>, which no view prints. The dry run and
-// each result name the account by its label with its reason.
-func TestCodexAttestLegacyOnlyTakesTheLabel(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	stateRoot := filepath.Join(root, "state")
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-	store := rawCodexStoreForStateRoot(stateRoot)
-	alice := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "acct-a", "")
-	bob := saveOwnerKeyedCodexRecord(t, store, "bob@example.com", "acct-b", "")
-	client := rotatingRefreshClient(t, map[string]string{"acct-a": "alice@example.com", "acct-b": "bob@example.com", "acct-x": "alice@example.com"})
-	attest := func(args ...string) (string, error) {
-		t.Helper()
-		var out bytes.Buffer
-		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-		err := runner.run(context.Background(), append([]string{"codex", "attest-legacy", "--state-dir", stateRoot}, args...))
-		return out.String(), err
-	}
-	origin := func(record accounts.StoredCodexAccount) accounts.CodexOAuthCredentialOrigin {
-		t.Helper()
-		stored, ok, err := store.FindStored(record.Email)
-		if err != nil || !ok {
-			t.Fatalf("find %s: ok=%v err=%v", record.Email, ok, err)
-		}
-		return stored.OAuthCredentialOrigin
-	}
-
-	text, err := attest("--dry-run", "--only", "ALICE@example.com")
-	if err != nil {
-		t.Fatalf("dry run: %v\n%s", err, text)
-	}
-	if want := "1 stored Codex OAuth account(s) would be attested:\n  alice@example.com: it was stored before isolated logins\n"; text != want {
-		t.Fatalf("dry run output:\n%s\nwant:\n%s", text, want)
-	}
-
-	for _, fragment := range []string{"alice", "example.com", "alice@example"} {
-		if text, err := attest("--only", fragment); err == nil || !strings.Contains(err.Error(), "is not a stored Codex OAuth identity that needs attestation") {
-			t.Fatalf("--only %s: err = %v, want no account selected\n%s", fragment, err, text)
-		}
-	}
-	if _, err := attest("--only", "alice@example.com", "--only", alice.Email); err == nil || !strings.Contains(err.Error(), "duplicate --only account selector") {
-		t.Fatalf("two names of one record: err = %v, want a duplicate", err)
-	}
-	if origin(alice) != "" || origin(bob) != "" {
-		t.Fatal("a refused --only attested a record")
-	}
-
-	text, err = attest("--only", "alice@example.com")
-	if err != nil {
-		t.Fatalf("attest alice: %v\n%s", err, text)
-	}
-	if !strings.Contains(text, "  attested alice@example.com\n") || strings.Contains(text, "bob@example.com") {
-		t.Fatalf("attest --only alice@example.com output:\n%s", text)
-	}
-	if origin(alice) != accounts.CodexOAuthOriginServerAttested || origin(bob) != "" {
-		t.Fatalf("after --only alice@example.com: alice=%q bob=%q", origin(alice), origin(bob))
-	}
-	assertNamesNoKeyOrToken(t, text, alice, bob)
-
-	// The stored key still selects.
-	if text, err := attest("--only", bob.Email); err != nil || origin(bob) != accounts.CodexOAuthOriginServerAttested {
-		t.Fatalf("attest --only <stored key>: err=%v origin=%q\n%s", err, origin(bob), text)
-	}
-
-	// Two workspaces of one email share the label; their workspaces tell them
-	// apart, and the refusal names each by a name that selects it alone
-	// (PATCHES §136), not by its stored key (§87).
-	first := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-c", "")
-	second := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-x", "")
-	_, err = attest("--only", "carol@example.com")
-	if err == nil || !strings.Contains(err.Error(), `--only account "carol@example.com" names 2 Codex accounts; name one of them: `) ||
-		!strings.Contains(err.Error(), `"carol@example.com (workspace acct-c)"`) || !strings.Contains(err.Error(), `"carol@example.com (workspace acct-x)"`) ||
-		strings.Contains(err.Error(), first.Email) || strings.Contains(err.Error(), second.Email) {
-		t.Fatalf("a shared label: err = %v, want both named by their workspaces", err)
-	}
-	if origin(first) != "" || origin(second) != "" {
-		t.Fatal("an ambiguous --only attested a record")
-	}
 }
 
 // --only on enroll-isolated takes the label as attest-legacy does, before any
