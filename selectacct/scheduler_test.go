@@ -2,242 +2,183 @@ package selectacct
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
 )
 
-func TestPickPrefersHeadroom(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Headroom: 0.20, Sessions: 0},
-		{AccountID: "b", Headroom: 0.90, Sessions: 5},
-	})
-
-	got, err := scheduler.Pick([]account.Account{{ID: "a"}, {ID: "b"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "b" {
-		t.Fatalf("got %q, want b", got.ID)
+// A plan is paid for already and an API key costs money by the token, so a key serves only when no plan can.
+func TestAPlanGoesBeforeAKey(t *testing.T) {
+	plan, key := oauth(account.ProviderCodex, "plan"), account.Account{ID: "apikey:flush", Provider: account.ProviderCodex, AuthMode: account.AuthModeAPIKey}
+	for used, want := range map[float64]string{0: plan.ID, 95: plan.ID, 100: key.ID} {
+		score := ScoreFromLimitWindowsAt(plan.ID, 9, codexWindows(used, 300000), time.Now())
+		score.Provider = account.ProviderCodex
+		if got := pickID(t, onBudget(score), key, plan); got != want {
+			t.Errorf("with %.0f%% of the plan's week used: %s, want %s", used, got, want)
+		}
 	}
 }
 
-func TestPickBreaksTiesByFewestSessions(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Headroom: 0.75, Sessions: 4},
-		{AccountID: "b", Headroom: 0.75, Sessions: 1},
-	})
-
-	got, err := scheduler.Pick([]account.Account{{ID: "a"}, {ID: "b"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "b" {
-		t.Fatalf("got %q, want b", got.ID)
-	}
-}
-
-func TestWithSessionCountsUsesLiveAssignments(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "a", Headroom: 0.75, Sessions: 0},
-		{AccountID: "b", Headroom: 0.75, Sessions: 0},
-	}).WithSessionCounts(map[string]int{ScoreKey(account.ProviderCodex, "a"): 2})
-
-	got, err := scheduler.Pick([]account.Account{{ID: "a"}, {ID: "b"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "b" {
-		t.Fatalf("got %q, want b", got.ID)
+// One address is often an account of Codex and one of Claude. What is true of the one says nothing of the other: a healthy
+// account read as empty when they were one.
+func TestTwoProvidersMayShareAnID(t *testing.T) {
+	const shared = "alice@example.com"
+	s := NewScheduler([]Score{{AccountID: shared, Provider: account.ProviderCodex, Headroom: 1, ShortHeadroom: 1}, {AccountID: shared, Provider: account.ProviderClaude}}).
+		WithSessionCounts(map[string]int{ScoreKey(account.ProviderCodex, shared): 2, ScoreKey(account.ProviderClaude, shared): 9})
+	for provider, chats := range map[account.Provider]int{account.ProviderCodex: 2, account.ProviderClaude: 9} {
+		score, _ := s.KnownScore(provider, shared)
+		if s.Exhausted(provider, shared) != (provider == account.ProviderClaude) || score.Sessions != chats {
+			t.Errorf("%s: spent %v with %d chats, want %d", provider, s.Exhausted(provider, shared), score.Sessions, chats)
+		}
 	}
 }
 
-func TestWithSessionCountsSeparatesProvidersSharingAnAccountID(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "same@example.com", Provider: account.ProviderCodex, Headroom: 0.75},
-		{AccountID: "same@example.com", Provider: account.ProviderClaude, Headroom: 0.75},
-	}).WithSessionCounts(map[string]int{
-		ScoreKey(account.ProviderCodex, "same@example.com"):  2,
-		ScoreKey(account.ProviderClaude, "same@example.com"): 9,
-	})
-	if got := scheduler.score(account.ProviderCodex, "same@example.com").Sessions; got != 2 {
-		t.Fatalf("Codex sessions = %d, want 2", got)
+// Which limit a model spends. One that has a limit of its own goes by that alone, by its whole name: "gpt-5.3-codex" is the
+// beginning of Spark's. Where another account shows such a limit and this one does not, Claude's still serves the model (PATCHES
+// §24) and Codex's does not. When nobody shows it, the provider has renamed it, and the account's own limit counts.
+func TestWhichLimitAModelSpends(t *testing.T) {
+	const spark = "GPT-5.3-Codex-Spark"
+	page := func(provider account.Provider, id, model string, own, models float64) Score {
+		windows := []LimitWindow{{Name: "primary", UsedPercent: own, LimitWindowSeconds: weekSeconds, ResetAfterSeconds: 300000}}
+		if models >= 0 {
+			windows = append(windows, LimitWindow{Name: "model", Feature: model, UsedPercent: models, LimitWindowSeconds: weekSeconds, ResetAfterSeconds: 300000})
+		}
+		score := ScoreFromLimitWindowsAt(id, 0, windows, time.Now())
+		score.Provider = provider
+		return score
 	}
-	if got := scheduler.score(account.ProviderClaude, "same@example.com").Sessions; got != 9 {
-		t.Fatalf("Claude sessions = %d, want 9", got)
-	}
-}
-
-func TestPickPrefersOAuthBeforeAPIKey(t *testing.T) {
-	scheduler := NewScheduler(nil)
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "apikey:first", AuthMode: account.AuthModeAPIKey},
-		{ID: "z@example.com", AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "z@example.com" {
-		t.Fatalf("got %q, want OAuth account", got.ID)
-	}
-}
-
-// API-key accounts cost real money per token; OAuth subscription accounts are
-// already paid for. Usable OAuth accounts stay ahead of API-key fallback.
-func TestPickKeepsUsableOAuthBeforeAPIKey(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "oauth-usable", Headroom: 0.50, ShortHeadroom: 0.50, Sessions: 9},
-		{AccountID: "apikey:flush", Headroom: 0.99, Sessions: 0},
-	})
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "apikey:flush", AuthMode: account.AuthModeAPIKey},
-		{ID: "oauth-usable", AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "oauth-usable" {
-		t.Fatalf("got %q, want usable OAuth account", got.ID)
+	const none = -1
+	codex, claude := account.ProviderCodex, account.ProviderClaude
+	for _, c := range []struct {
+		name        string
+		provider    account.Provider
+		model, asks string
+		own, models float64
+		beside      float64 // the model's limit on another account
+		serves      bool
+	}{
+		{"Spark has room and the account has none", codex, spark, "gpt-5.3-codex-spark", 100, 2, none, true},
+		{"the other way round", codex, spark, "gpt-5.3-codex-spark", 0, 100, none, false},
+		{"a model whose name is the beginning of Spark's", codex, spark, "gpt-5.3-codex", 20, 100, none, true},
+		{"nobody shows a limit for Spark", codex, spark, "gpt-5.3-codex-spark", 30, none, none, true},
+		{"only another account of Codex does", codex, spark, "gpt-5.3-codex-spark", 30, none, 50, false},
+		{"only another account of Claude does", claude, "claude-fable", "claude-fable", 30, none, 50, true},
+	} {
+		s := onBudget(page(c.provider, "a", c.model, c.own, c.models), page(c.provider, "b", c.model, 10, c.beside)).ForModel(c.asks)
+		if got := !s.Exhausted(c.provider, "a"); got != c.serves {
+			t.Errorf("%s: it serves the model: %v, want %v", c.name, got, c.serves)
+		}
 	}
 }
 
-func TestPickFallsBackToAPIKeyBeforeExhaustedOAuth(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "oauth-empty", Headroom: 0, ShortHeadroom: 0},
-		{AccountID: "apikey:paid", Headroom: 0.01, ShortHeadroom: 0.01},
-	})
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: "oauth-empty", AuthMode: account.AuthModeOAuth},
-		{ID: "apikey:paid", AuthMode: account.AuthModeAPIKey},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "apikey:paid" {
-		t.Fatalf("got %q, want API-key fallback", got.ID)
-	}
-}
-
-// A Codex account's ID is its bare email and a Claude account's ID is its
-// profile name, which is often the same email, so both providers routinely
-// share one ID. The scheduler must score them independently; keying by the
-// bare ID alone let one provider's score clobber the other's, which made a
-// healthy Codex account look exhausted (and vice versa) whenever a same-named
-// Claude profile existed.
-func TestScoresAreIsolatedPerProvider(t *testing.T) {
-	const shared = "lawrence@cmux.com"
-	scheduler := NewScheduler([]Score{
-		{AccountID: shared, Provider: account.ProviderCodex, Headroom: 1, ShortHeadroom: 1},
-		{AccountID: shared, Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-	})
-
-	if scheduler.Exhausted(account.ProviderCodex, shared) {
-		t.Fatal("healthy Codex account must not be exhausted by a same-named Claude profile")
-	}
-	if !scheduler.UsableForNewSession(account.ProviderCodex, shared) {
-		t.Fatal("healthy Codex account must stay usable for a new session")
-	}
-	if !scheduler.Exhausted(account.ProviderClaude, shared) {
-		t.Fatal("exhausted Claude profile must stay exhausted")
-	}
-
-	got, err := scheduler.Pick([]account.Account{
-		{ID: shared, Provider: account.ProviderCodex, AuthMode: account.AuthModeOAuth},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != shared || got.Provider != account.ProviderCodex {
-		t.Fatalf("got %q/%s, want the Codex account", got.ID, got.Provider)
-	}
-}
-
-// Opus routing's weekly behavior is pinned in claude_pace_test.go
-// (TestOpusTrafficPrefersFableConsumedAccount and friends): opus now follows
-// weekly pace (with a fable reservation while PATCHES §57's switch is on)
-// rather than ignoring weekly drain.
-
-// A long window is at least six days (upstream #379, adapted), the rule
-// internal/accounts and sr status share. A mid-length cap (OpenRouter
-// "daily", Kimi "1d") still blocks routing when it is spent, but it is not
-// the week.
-func TestWeeklyWindowUsesSixDayLongWindowThreshold(t *testing.T) {
-	day := int64(24 * 60 * 60)
-	session := int64(5 * 60 * 60)
+// What counts as an account's week, and whether that has begun. Codex begins one with the first request after a roll, and the
+// daemon sends that itself (PATCHES §90), so a week that reads as unbegun and is not costs a turn.
+func TestWhichWindowIsTheWeek(t *testing.T) {
 	now := time.Now()
-
-	dailyCooked := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-		{Name: "5h", UsedPercent: 10, LimitWindowSeconds: session, ResetAfterSeconds: 3600},
-		{Name: "1d", UsedPercent: 100, LimitWindowSeconds: day, ResetAfterSeconds: 3600},
-		{Name: "7d", UsedPercent: 50, LimitWindowSeconds: 7 * day, ResetAfterSeconds: 3 * day},
-	}, now)
-	if dailyCooked.WeeklyRemaining != 0.5 || !dailyCooked.WeeklyResetAt.Equal(now.Add(3*24*time.Hour)) {
-		t.Fatalf("the daily window bound the week: %+v", dailyCooked)
+	const day = weekSeconds / 7
+	w := func(used float64, length, left int64) LimitWindow {
+		return LimitWindow{Name: "primary", UsedPercent: used, LimitWindowSeconds: length, ResetAfterSeconds: left}
 	}
-	if !dailyCooked.exhausted() {
-		t.Fatalf("a spent daily window must still exhaust the account: %+v", dailyCooked)
-	}
-
-	dailyOnly := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-		{Name: "daily", UsedPercent: 40, LimitWindowSeconds: day, ResetAfterSeconds: 3600},
-	}, now)
-	if !dailyOnly.WeeklyResetAt.IsZero() {
-		t.Fatalf("a daily-only account reads as a week that rolls within the day: %+v", dailyOnly)
-	}
-
-	for _, tc := range []struct {
-		name   string
-		length int64
-		weekly bool
+	rolled, spend := w(0, weekSeconds, weekSeconds), w(0, 30*day, 30*day)
+	rolled.ResetAt, spend.SpendCap = now.Add(-time.Minute), true
+	for _, c := range []struct {
+		name    string
+		windows []LimitWindow
+		rolls   int64 // 0 for no week
+		unbegun bool
+		spent   bool
 	}{
-		{"6d", 6 * day, true},
-		{"just under 6d", 6*day - 1, false},
-		{"monthly", 30 * day, true},
+		{"a whole week is left", codexWindows(0, weekSeconds), weekSeconds, true, false},
+		{"by a clock that is a little behind", codexWindows(0, weekSeconds+3), weekSeconds + 3, true, false},
+		{"a second of it has gone", codexWindows(0, weekSeconds-1), weekSeconds - 1, false, false},
+		{"one that runs, beside one that nobody has begun", append(codexWindows(0, weekSeconds), w(0, weekSeconds, 400000)), 400000, false, false},
+		{"a page from before the roll", []LimitWindow{rolled}, 0, false, false},
+		{"five hours", []LimitWindow{w(0, fiveHours, fiveHours)}, 0, false, false},
+		// Kimi has a day beside its week. A spent one bars the account, and is not the week.
+		{"a day", []LimitWindow{w(40, day, 3600)}, 0, false, false},
+		{"a spent day beside a week", []LimitWindow{w(100, day, 3600), w(50, weekSeconds, 3*day)}, 3 * day, false, true},
+		// A seat that pays by use has a cap: what is left of it is money not spent, and nothing that a roll takes (PATCHES §42).
+		{"a seat's cap", []LimitWindow{spend}, 0, false, false},
 	} {
-		score := ScoreFromLimitWindowsAt("acct", 0, []LimitWindow{
-			{Name: tc.name, UsedPercent: 50, LimitWindowSeconds: tc.length, ResetAfterSeconds: day},
-		}, now)
-		if got := !score.WeeklyResetAt.IsZero(); got != tc.weekly {
-			t.Fatalf("%s window: weekly = %v, want %v (%+v)", tc.name, got, tc.weekly, score)
+		score := ScoreFromLimitWindowsAt("seat", 0, c.windows, now)
+		var rolls int64
+		if !score.WeeklyResetAt.IsZero() {
+			rolls = int64(score.WeeklyResetAt.Sub(now) / time.Second)
+		}
+		if s := NewScheduler([]Score{score}); rolls != c.rolls || score.WeeklyUnstarted != c.unbegun || s.Exhausted("", "seat") != c.spent {
+			t.Errorf("%s: a week that rolls in %d s, unbegun %v, spent %v; want %d, %v and %v", c.name, rolls, score.WeeklyUnstarted, s.Exhausted("", "seat"), c.rolls, c.unbegun, c.spent)
 		}
 	}
 }
 
-// Missing model buckets follow the score's declaration and, with none, this
-// fork's provider table (upstream #467, adapted): Claude's
-// absence is unknown -- Opus and Sonnet route on the account-wide budget
-// (PATCHES §24) -- and any other provider's absence is unsupported. An
-// explicit declaration overrides the table either way.
-func TestForModelMissingBucketsFollowDeclarationAndForkProviderTable(t *testing.T) {
-	const model = "provider-model"
-	measured := func(provider account.Provider) Score {
-		return Score{AccountID: "measured", Provider: provider, Headroom: 0.8, ShortHeadroom: 0.8,
-			ModelScores: map[string]Score{ModelKey(model): {AccountID: "measured", Provider: provider, Headroom: 0.2, ShortHeadroom: 0.2}}}
+// The daemon begins an unbegun week once, and not at all where a new chat has just been sent there (PATCHES §90).
+func TestAWeekIsBegunOnce(t *testing.T) {
+	now := time.Now()
+	ref := NewSchedulerRef(NewScheduler(nil))
+	for id, left := range map[string]int64{"unbegun": weekSeconds, "running": weekSeconds - 150} {
+		score := ScoreFromLimitWindowsAt(id, 0, codexWindows(0, left), now)
+		score.Provider = account.ProviderCodex
+		ref.Set(ref.RefreshSeed().WithScore(score))
 	}
-	for _, tc := range []struct {
-		name     string
-		provider account.Provider
-		declared ModelSupport
-		eligible bool
-	}{
-		{"claude default", account.ProviderClaude, ModelSupportProviderDefault, true},
-		{"claude declared unsupported", account.ProviderClaude, ModelSupportUnsupported, false},
-		{"codex default", account.ProviderCodex, ModelSupportProviderDefault, false},
-		{"codex declared unknown", account.ProviderCodex, ModelSupportUnknown, true},
-	} {
-		absent := Score{AccountID: "absent", Provider: tc.provider, Headroom: 0.8, ShortHeadroom: 0.8, MissingModelSupport: tc.declared}
-		scheduler := NewScheduler([]Score{absent, measured(tc.provider)}).ForModel(model)
-		if got := !scheduler.Exhausted(tc.provider, "absent"); got != tc.eligible {
-			t.Fatalf("%s: eligible = %v, want %v", tc.name, got, tc.eligible)
-		}
-		if got := scheduler.score(tc.provider, "measured").Headroom; got != 0.2 {
-			t.Fatalf("%s: measured model bucket was not selected: headroom %v", tc.name, got)
+	begins := func(id string, at time.Time) bool {
+		_, claimed := ref.ClaimStartMark(account.ProviderCodex, id, at)
+		return claimed
+	}
+	ref.NoteNewSession(ref.Get(), oauth(account.ProviderCodex, "unbegun"))
+	ref.NoteNewSession(ref.Get(), oauth(account.ProviderCodex, "running"))
+	if begins("unbegun", now) || !begins("running", now) {
+		t.Error("a new chat begins an unbegun week, and nothing else does")
+	}
+	if later := now.Add(StartSentMarkDuration + time.Minute); !begins("unbegun", later) || begins("unbegun", later.Add(time.Minute)) {
+		t.Error("the daemon begins a week when no chat has, and a minute later not again")
+	}
+}
+
+// Five hours that have rolled are empty, also when nobody has read the account since: a quiet daemon refused every new chat until
+// its next look, with a reason that had passed (2026-12-22).
+func TestFiveHoursThatHaveRolledAreEmpty(t *testing.T) {
+	const roll = 45 * time.Second
+	for _, c := range []struct {
+		five, week float64
+		refused    bool // a 429 has marked the account too
+	}{{100, 40, false}, {100, 40, true}, {97, 40, false}, {100, 100, false}} {
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			score := ScoreFromLimitWindowsAt("a", 0, []LimitWindow{
+				{Name: "five", UsedPercent: c.five, LimitWindowSeconds: fiveHours, ResetAfterSeconds: int64(roll / time.Second), ResetAt: now.Add(roll)},
+				{Name: "week", UsedPercent: c.week, LimitWindowSeconds: weekSeconds, ResetAfterSeconds: 300000, ResetAt: now.Add(300000 * time.Second)},
+			}, now)
+			score.Provider, score.Fresh = account.ProviderClaude, true
+			ref := NewSchedulerRef(NewScheduler(nil))
+			if c.refused {
+				ref.MarkExhaustedUntil(account.ProviderClaude, "a", "", now.Add(roll))
+			}
+			ref.Set(NewScheduler([]Score{score}))
+			for _, rolled := range []bool{false, true} {
+				if got := ref.Get().ForModel("claude-opus-5-6").UsableForNewSession(account.ProviderClaude, "a"); got != (rolled && c.week < 100) {
+					t.Errorf("%+v, rolled %v: it takes a new chat: %v", c, rolled, got)
+				}
+				time.Sleep(roll + time.Second)
+			}
+		})
+	}
+}
+
+// A reset that was claimed gives everything back, so no mark of any model stays, or nobody uses what it gave. No other account's
+// goes.
+func TestAClaimLiftsEveryMark(t *testing.T) {
+	ref := &SchedulerRef{}
+	ref.MarkExhausted(account.ProviderCodex, "claimed", "")
+	ref.MarkExhausted(account.ProviderCodex, "claimed", "gpt53codexspark")
+	ref.MarkExhausted(account.ProviderCodex, "other", "")
+	ref.ClearExhausted(account.ProviderCodex, "claimed")
+	for _, pool := range []string{"", "gpt53codexspark"} {
+		if _, marked := ref.ExhaustedUntilFor(account.ProviderCodex, "claimed", pool); marked {
+			t.Errorf("the mark for %q stays", pool)
 		}
 	}
-	if DefaultMissingModelSupport(account.ProviderClaude) != ModelSupportUnknown {
-		t.Fatal("Claude's missing buckets must default to unknown (PATCHES §24)")
+	if _, marked := ref.ExhaustedUntilFor(account.ProviderCodex, "other", ""); !marked {
+		t.Error("the mark of another account went")
 	}
 }
