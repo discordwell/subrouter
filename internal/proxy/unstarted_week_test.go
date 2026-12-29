@@ -69,7 +69,6 @@ type unstartedCodexDaemon struct {
 	mu       sync.Mutex
 	readings map[string][2]float64 // account -> used percent, reset seconds
 	byAuth   map[string]string     // Authorization header -> account
-	served   []string
 	// requests is every request the fake upstream received, in order.
 	requests []upstreamRequest
 	// answer, when set, answers the upstream's requests in place of a
@@ -125,7 +124,6 @@ func newUnstartedCodexDaemon(t *testing.T, readings map[string][2]float64) *unst
 		body, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
 		account := d.byAuth[r.Header.Get("Authorization")]
-		d.served = append(d.served, account)
 		d.requests = append(d.requests, upstreamRequest{account: account, path: r.URL.Path, header: r.Header.Clone(), body: body})
 		answer := d.answer
 		d.mu.Unlock()
@@ -176,45 +174,15 @@ func (d *unstartedCodexDaemon) setReading(account string, used float64, reset in
 func (d *unstartedCodexDaemon) newSession(t *testing.T, sessionID string) string {
 	t.Helper()
 	d.mu.Lock()
-	before := len(d.served)
+	before := len(d.requests)
 	d.mu.Unlock()
 	status, body := codexEgressPost(t, d.proxy.URL, sessionID)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if status != http.StatusOK || len(d.served) != before+1 {
-		t.Fatalf("session %s: status %d, upstream hits %v, body %.200q", sessionID, status, d.served[before:], body)
+	if status != http.StatusOK || len(d.requests) != before+1 {
+		t.Fatalf("session %s: status %d, %d requests, body %.200q", sessionID, status, len(d.requests)-before, body)
 	}
-	return d.served[before]
-}
-
-func (d *unstartedCodexDaemon) board(t *testing.T) map[string]poolRow {
-	t.Helper()
-	rows := map[string]poolRow{}
-	for _, row := range d.poolBoard(t).Rows {
-		rows[row.ID] = row
-	}
-	return rows
-}
-
-// poolBoard is the whole pool.json document.
-func (d *unstartedCodexDaemon) poolBoard(t *testing.T) poolBoard {
-	t.Helper()
-	var board poolBoard
-	if err := json.Unmarshal(d.poolJSON(t), &board); err != nil {
-		t.Fatal(err)
-	}
-	return board
-}
-
-// poolJSON is pool.json as the daemon serves it.
-func (d *unstartedCodexDaemon) poolJSON(t *testing.T) []byte {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	d.server.handlePoolData(rec, loopbackRequest(http.MethodGet, "/_subrouter/pool.json", ""))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("pool.json = %d: %s", rec.Code, rec.Body.String())
-	}
-	return rec.Body.Bytes()
+	return d.requests[before].account
 }
 
 func (d *unstartedCodexDaemon) usageStatus(t *testing.T) map[string]map[string]any {
@@ -322,7 +290,7 @@ func TestTheDaemonBeginsAWeekWithOneRequest(t *testing.T) {
 	laptop := newUnstartedCodexDaemon(t, map[string][2]float64{midweekAccount: {20, 300000}})
 	laptop.server.PeerSet = boxes(boxOf(config.Box{Address: d.proxy.URL}))
 	start, _ := d.usageStatus(t)[freshAccount]["self_start"].(map[string]any)
-	for where, row := range map[string]poolRow{"here": d.board(t)[freshAccount], "on the laptop": laptop.board(t)[freshAccount]} {
+	for where, row := range map[string]poolRow{"here": poolRowsOf(t, d.server)[freshAccount], "on the laptop": poolRowsOf(t, laptop.server)[freshAccount]} {
 		if row.SelfStart == nil || row.SelfStart.Sends != 1 || start["sent_at"] != row.SelfStart.SentAt.Format(time.RFC3339) || time.Since(row.SelfStart.SentAt) > time.Minute || !strings.Contains(row.StateNote, "sent one request") {
 			t.Errorf("%s the pool page says %+v (%s), and the usage page %v", where, row.SelfStart, row.StateNote, start)
 		}
@@ -335,7 +303,7 @@ func TestTheDaemonBeginsAWeekWithOneRequest(t *testing.T) {
 	}
 	d.setReading(freshAccount, 1, 604000)
 	d.read(t)
-	if row := d.board(t)[freshAccount]; row.SelfStart != nil || d.usageStatus(t)[freshAccount]["self_start"] != nil {
+	if row := poolRowsOf(t, d.server)[freshAccount]; row.SelfStart != nil || d.usageStatus(t)[freshAccount]["self_start"] != nil {
 		t.Errorf("once the week runs the page still says %+v", row.SelfStart)
 	}
 }
@@ -367,7 +335,9 @@ func TestHowOftenTheDaemonAsksForAWeekThatDoesNotBegin(t *testing.T) {
 			d, box := unbegun(t), codexBox(t, codexWeekScore("elsewhere", 50, 400000))
 			d.server.PeerSet, d.answer = boxes(box.pool), c.answer
 			starts, begins := newSelfStarts(), time.Now()
-			starts.timeout = 20 * time.Millisecond
+			if name == "it is silent" {
+				starts.timeout = 20 * time.Millisecond
+			}
 			var gaps []time.Duration
 			last, sent := time.Duration(0), d.asksItself(starts, begins)
 			if d.asksItself(starts, begins.Add(12*time.Hour)); sent != c.models || d.asksItself(starts, begins.Add(24*time.Hour)) != sent {
@@ -525,7 +495,7 @@ func TestThePagesSayWhichWeekHasNotBegun(t *testing.T) {
 	}{{0, 604800, true, poolFusePristine}, {1, 604000, false, poolFuseRunning}} {
 		d.setReading(freshAccount, week.used, week.left)
 		d.read(t)
-		row, usage := d.board(t)[freshAccount], d.usageStatus(t)
+		row, usage := poolRowsOf(t, d.server)[freshAccount], d.usageStatus(t)
 		if got := usage[freshAccount]["weekly_unstarted"] == true; got != week.unbegun || row.WeeklyUnstarted != got || (row.State == poolStatePristine) != got || row.Fuse == nil || row.Fuse.State != week.fuse {
 			t.Errorf("a week of which %v%% is used: the usage page says %v, the pool page %+v", week.used, usage[freshAccount], row)
 		}
