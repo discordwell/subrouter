@@ -38,10 +38,9 @@ type serverRoute struct {
 	// capability.
 	publicHandler http.Handler
 	// describesDaemon marks a public route whose body reports the daemon's
-	// CONFIGURATION (health: auth mode, account-import state). PublicHandler
-	// serves such a route from the configured server rather than from its
-	// credential-stripped copy, which would misreport a token-protected box as
-	// auth "open" with account import "disabled".
+	// CONFIGURATION (health: auth mode). PublicHandler serves such a route from
+	// the configured server rather than from its credential-stripped copy, which
+	// would misreport a token-protected box as auth "open".
 	describesDaemon bool
 	// publicAdmin marks a PRIVATE admin route that the public listener also
 	// mounts when serve runs with public_admin (PATCHES §43.1), served by
@@ -79,10 +78,9 @@ func (s Server) routeTable() []serverRoute {
 		fn("/internal/v1/session-leases/", s.requireSessionLeaseAdmin(s.handleSessionLease), false),
 		// Liveness is public: a peer must be able to tell "unreachable" from
 		// "up but refusing me" without holding a credential. Both listeners
-		// serve upstream's full body -- auth mode, account-import state,
-		// fallback endpoint names and (on request) the proof of the store. Owner
-		// decision 6 (2026-09 merge, round 2): what this tells the internet about
-		// the box is acceptable.
+		// serve upstream's full body -- auth mode, fallback endpoint names and (on
+		// request) the proof of the store. Owner decision 6 (2026-09 merge, round
+		// 2): what this tells the internet about the box is acceptable.
 		{
 			pattern:         "/_subrouter/health",
 			handler:         http.HandlerFunc(s.handleHealth),
@@ -332,8 +330,7 @@ func (s Server) publicSurfaceServer() Server {
 	// the account DELETE, which public_admin mounts here; on this listener
 	// those take a named admin-role token alone (requireAccountImportAuth),
 	// and a copy that does not hold the static secret cannot match it however
-	// a gate is later rewritten. The health handler, which reports whether
-	// import is configured, reads the unstripped server (describesDaemon).
+	// a gate is later rewritten.
 	s.AccountImportToken = ""
 	return s
 }

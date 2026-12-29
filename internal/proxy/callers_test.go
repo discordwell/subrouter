@@ -420,8 +420,8 @@ func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if open() || server.AuthMode() != "token" || server.AccountImportState() != AccountImportEnabled {
-		t.Fatalf("with an administrator's token made: open %v, mode %q, import %q", open(), server.AuthMode(), server.AccountImportState())
+	if open() || server.AuthMode() != "token" {
+		t.Fatalf("with an administrator's token made: open %v, mode %q", open(), server.AuthMode())
 	}
 	r := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
 	r.RemoteAddr = "100.64.0.9:5555"
@@ -432,8 +432,8 @@ func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 	if _, err := store.Revoke("owner"); err != nil {
 		t.Fatal(err)
 	}
-	if open() || server.AccountImportState() != AccountImportDisabled {
-		t.Fatal("a revoked administrator's token opened administration, or still counts for account import")
+	if open() {
+		t.Fatal("a revoked administrator's token opened administration")
 	}
 	for name, spoil := range map[string]func() error{
 		"a file that is gone":        func() error { return os.Remove(store.Path) },

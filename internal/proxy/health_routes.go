@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -11,23 +10,15 @@ import (
 	"github.com/discordwell/subrouter/internal/relay"
 )
 
-// Account import states reported by /_subrouter/health.
-const (
-	AccountImportEnabled  = "enabled"
-	AccountImportDisabled = "disabled"
-)
-
 // handleHealth is upstream's health body, served on both listeners (owner
-// decision 6). The local CLI reads account_import from it. On the public
-// listener it runs against the configured server, not the stripped copy (see
-// serverRoute.describesDaemon).
+// decision 6). On the public listener it runs against the configured server,
+// not the stripped copy (see serverRoute.describesDaemon).
 func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	payload := map[string]any{
-		"ok":             true,
-		"account_import": s.AccountImportState(),
-		"auth":           s.AuthMode(),
-		"version":        buildversion.Version(),
-		"build":          buildversion.Get(),
+		"ok":      true,
+		"auth":    s.AuthMode(),
+		"version": buildversion.Version(),
+		"build":   buildversion.Get(),
 		// The status line reads this for when a session goes unlinked.
 		"warm_idle_seconds": int(warmSessionIdleTTL.Seconds()),
 	}
@@ -89,21 +80,6 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	}
 	payload["recovery_counters"] = map[string]RecoveryCounters{"codex": s.recoveryCounters.snapshot(time.Now())}
 	writeJSON(w, payload)
-}
-
-// AccountImportState reports whether this server can accept `sr add` uploads.
-// Account import denies every request when no credential is configured, and
-// nothing else on the server reflects that, so a host whose binary updated past
-// the credential requirement while its configuration stayed behind looks
-// healthy right up until someone tries to add an account.
-func (s Server) AccountImportState() string {
-	if s.tenantAccountImportAuthorized ||
-		s.TailnetAuth != nil ||
-		strings.TrimSpace(s.AccountImportToken) != "" ||
-		strings.TrimSpace(s.AdminToken) != "" || s.AccessTokens.HasAdmin() {
-		return AccountImportEnabled
-	}
-	return AccountImportDisabled
 }
 
 // handleStreamStats reports dropped response streams grouped by which side

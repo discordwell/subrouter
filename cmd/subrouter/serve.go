@@ -124,7 +124,6 @@ func serve(args []string) error {
 		return err
 	}
 	w.startScores(activeGenerationCtx)
-	w.warnWithoutImportToken()
 
 	go w.server.RunPaceSampler(activeGenerationCtx, paceSampleInterval)
 	w.startClaims(activeGenerationCtx)

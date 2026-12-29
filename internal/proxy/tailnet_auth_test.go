@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -86,16 +85,5 @@ func TestConfiguredTokenStillWorksAlongsideTailnetAuth(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 for a valid admin token", resp.Code)
-	}
-}
-
-// sr reads account_import before it uploads a login: a daemon that lets its
-// tailnet in without a token takes one.
-func TestHealthReportsTailnetAuthMode(t *testing.T) {
-	resp := httptest.NewRecorder()
-	tailnetTestServer(t, &stubTailnetAuth{allow: true}).Handler().ServeHTTP(resp, tailnetRequest(http.MethodGet, "/_subrouter/health"))
-	var health map[string]any
-	if err := json.Unmarshal(resp.Body.Bytes(), &health); err != nil || health["auth"] != "tailnet" || health["account_import"] != AccountImportEnabled {
-		t.Fatalf("health says %s: %v", resp.Body, err)
 	}
 }

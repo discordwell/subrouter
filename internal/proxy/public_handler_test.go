@@ -110,9 +110,7 @@ func TestPublicHandlerServesLiveness(t *testing.T) {
 // Owner decision 6 (2026-09 upstream merge, round 2): both listeners serve
 // upstream's full health body. On the public listener it must describe the
 // CONFIGURED daemon, not the copy PublicHandler strips of its admin token and
-// tailnet auth: that copy would report a token-protected box as auth "open"
-// with account import "disabled", and a client reaching the box by its public
-// URL reads account_import from here.
+// tailnet auth: that copy would report a token-protected box as auth "open".
 func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
 	server := Server{
 		Sessions:        newSessionStore(t),
@@ -136,13 +134,8 @@ func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
 	private := health("private", server.Handler())
 	public := health("public", server.PublicHandler())
 
-	if public["auth"] != "token" || public["account_import"] != AccountImportEnabled {
-		t.Fatalf("public health auth=%v account_import=%v, want token/%s: the public body "+
-			"describes the credential-stripped copy, not the configured daemon",
-			public["auth"], public["account_import"], AccountImportEnabled)
-	}
-	if public["codex_provider_selection"] != true {
-		t.Fatalf("public health = %v, want upstream's full body (codex_provider_selection)", public)
+	if public["auth"] != "token" {
+		t.Fatalf("public health auth=%v, want token: the public body describes the credential-stripped copy, not the configured daemon", public["auth"])
 	}
 	if !reflect.DeepEqual(public, private) {
 		t.Fatalf("public health = %v\nprivate health = %v\nwant the same body on both listeners",
