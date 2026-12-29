@@ -342,8 +342,6 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		userEmail := session.ExtractUserEmail(r)
 		var account accounts.Account
-		// Set by selection: how much the chosen local account actually has
-		// left, which is what the peer gets compared against.
 		// One client request's cross-pool state (PATCHES §31): what failed on
 		// which peer this turn, and the refusal bound, shared by every entry
 		// point below that can forward. crossPool is the turn's ranking, set

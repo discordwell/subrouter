@@ -324,8 +324,8 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 			"remote_addr", clientRemoteIPOrEmpty(r),
 		)
 	}
-	// Zero capacity, as for a forced account: nothing downstream compares a
-	// targeted turn against a peer (peerAllowed is false for it).
+	// Nothing downstream compares a targeted turn against a peer (peerAllowed is
+	// false for it).
 	return target, sessionID, userEmail, nil
 }
 

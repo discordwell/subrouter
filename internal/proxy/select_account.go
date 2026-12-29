@@ -29,8 +29,7 @@ type accountSelectionOptions struct {
 	// sideChannel: the request is a side request (sideChannelRequest). It is
 	// served on the conversation's pin unless that account is evicted, and
 	// otherwise on a fresh pick -- but nothing is written: no pin, no sticky
-	// re-pick, no machine binding, and a zero capacity so no comparator
-	// can move the conversation on its behalf.
+	// re-pick, no machine binding.
 	sideChannel bool
 	// forcedSwitch: the session's hold on a peer ended by force (P8). Its
 	// local pin is a placeholder with no warmth to protect, so it re-ranks
@@ -120,7 +119,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			return accounts.Account{}, sessionID, userEmail, err
 		}
 		s.chose(agentType, sessionID, account.ID, "", string(accountMoveForced))
-		// Unmeasured on purpose -- see the sticky-reuse note below.
 		return account, sessionID, assignment.UserEmail, nil
 	}
 	if provider == accounts.ProviderClaude && controlPlanePath(r.URL.Path) {
@@ -456,8 +454,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	}
 	if options.sideChannel {
 		// Served on this pick and placed nowhere: the conversation's first
-		// model turn makes its own pick. A zero capacity keeps the comparator
-		// from moving the conversation on a side request's behalf.
+		// model turn makes its own pick.
 		return account, sessionID, userEmail, nil
 	}
 	if options.crossPool != nil && !options.crossPool.rankedAlready() {
