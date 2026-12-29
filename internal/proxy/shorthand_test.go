@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -169,14 +168,6 @@ func (s *claudeCostStore) markRevoked(accountID, credentialIdentity string) {
 }
 
 func newAttemptBudget(retries int) *attemptBudget { return newAttemptBudgetWithQuota(retries, retries) }
-
-func azureCodexBody(body []byte, deployment, cacheKey string) ([]byte, error) {
-	payload, err := azureCodexPayload(body, deployment, cacheKey)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(payload)
-}
 
 func transcodeBedrock(w io.Writer, src io.Reader, logger *slog.Logger, source, region string) bedrockStreamResult {
 	return transcodeBedrockToSSE(w, src, logger, source, region, time.Now(), "", 0)
