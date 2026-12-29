@@ -310,9 +310,11 @@ any time.
 			more: `sr config set token --from <file|-> takes the token from a file or standard input.`, run: says("set", srRunner.config)},
 		{words: "config unset", args: "<key>", about: "Take a change back", marks: loggedOut, run: says("unset", srRunner.config)},
 		{words: "update", args: "[latest|main|previous|<version>|<commit>|<file>]", about: "Put another build in the place of the one that serves, with no answer cut", marks: daily | loggedOut,
-			more: `--everywhere             do it on the boxes and here: on the first box, then on a few, then on the rest. It stops where one fails
---others                 with --everywhere: go on without the machines that can't be reached, and ask nobody
+			more: `--check                  only say which build is installed, which one serves and which there is
+--everywhere             do it on the boxes and here: on the first box, then on a few, then on the rest. It stops where one fails
 --on <ssh destination>   do it on that machine alone
+--version VERSION        the same as the version alone
+--yes                    with --everywhere: go on without the machines that can't be reached, and ask nobody
 
 Without a word it is the newest release: v0.4.0 names one. main is the newest commit whose tests are green, as GitHub built it, and
 a commit that is named is taken whatever its tests say. ./subrouter is a file from here, for one machine.

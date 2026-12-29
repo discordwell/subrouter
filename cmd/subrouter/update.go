@@ -32,12 +32,22 @@ import (
 // the one that serves, and that one ends its answers. A build that does not come up, that lost what the one before had, or that does
 // not serve its clients is taken back at once. No service manager is asked for anything, so it works from ssh too.
 func (r srRunner) update(ctx context.Context, args []string) error {
-	to, words := "", args
+	// Upstream's options are the words that they stand for: --version V is V, and --yes answers what --everywhere asks.
+	var plain []string
+	for i, word := range args {
+		if word == "--version" && i == len(args)-1 {
+			return r.usageError("update")
+		}
+		if !slices.Contains([]string{"--check", "--version", "--yes", "-y"}, word) {
+			plain = append(plain, strings.TrimPrefix(word, "--version="))
+		}
+	}
+	to, words := "", plain
 	switch {
-	case len(args) > 2 && args[0] == "--on" && args[2] != "latest":
-		to, words = args[1], args[2:]
-	case len(args) > 0 && args[0] == everywhere:
-		to, words = everywhere, slices.DeleteFunc(slices.Clone(args[1:]), func(word string) bool { return word == withoutThem })
+	case len(plain) > 2 && plain[0] == "--on" && plain[2] != "latest":
+		to, words = plain[1], plain[2:]
+	case len(plain) > 0 && plain[0] == everywhere:
+		to, words = everywhere, plain[1:]
 	}
 	from, name := "latest", ""
 	switch {
@@ -56,6 +66,12 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if slices.Contains(args, "--check") {
+		if to != "" || from != "latest" && !isKept(from) {
+			return r.usageError("update")
+		}
+		return r.asRoot(r.checkUpdate(ctx, from), args)
+	}
 	if from == "latest" {
 		before, err := r.updatable(ctx)
 		if err == nil {
@@ -70,7 +86,7 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 			return nil
 		}
 	}
-	wanted, err := wantedBuild{from: from, name: name, others: slices.Contains(args, withoutThem)}, error(nil)
+	wanted, err := wantedBuild{from: from, name: name, others: slices.Contains(args, "--yes") || slices.Contains(args, "-y")}, error(nil)
 	if isKept(from) {
 		if wanted.kept, err = findBuild(ctx, from, r.out); err != nil {
 			return err
@@ -85,10 +101,35 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 	return updateOn(ctx, to, wanted, r.out, r.errOut)
 }
 
-const (
-	everywhere  = "--everywhere"
-	withoutThem = "--others"
-)
+// checkUpdate says which build is installed, which one serves and which there is, in upstream's words, and changes nothing.
+func (r srRunner) checkUpdate(ctx context.Context, from string) error {
+	page, _, err := fetchSettings(r, ctx, false)
+	if errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	own, _ := os.Executable()
+	program, there := cmp.Or(page.Program, own), &keptBuild{}
+	if from == "latest" {
+		there.name, err = newestRelease(ctx)
+	} else {
+		there, err = findBuild(ctx, from, r.out)
+	}
+	if err != nil {
+		return err
+	}
+	installed, typed := versionOf(ctx, program), r.programOrSubrouter()+" update "+there.name
+	says := "update available. To run it: " + typed
+	if there.is(installed) && there.is(cmp.Or(page.Version, installed)) {
+		says = "up to date"
+	} else if from == "latest" && !there.is(installed) && !newer(there.name, installed) {
+		says = "nothing newer. To run that one all the same: " + typed
+	}
+	fmt.Fprintf(r.out, "install    %s\ninstalled  %s\nrunning    %s\navailable  %s\n%s\n",
+		program, installed, cmp.Or(page.Version, "no daemon answers here"), there.name, says)
+	return nil
+}
+
+const everywhere = "--everywhere"
 
 // wantedBuild is a word, a file, or a build that GitHub keeps.
 type wantedBuild struct {

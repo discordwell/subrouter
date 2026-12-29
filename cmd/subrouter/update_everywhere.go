@@ -150,7 +150,7 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 	} else {
 		_ = os.Remove(goingBack())
 	}
-	err = r.decide(ctx, g, ready, fmt.Sprintf("%s update --everywhere --others %s", r.programOrSubrouter(), strings.TrimSpace(wanted.from+" "+wanted.name)))
+	err = r.decide(ctx, g, ready, fmt.Sprintf("%s update --everywhere --yes %s", r.programOrSubrouter(), strings.TrimSpace(wanted.from+" "+wanted.name)))
 	see(all)
 	if err != nil {
 		return err
