@@ -90,6 +90,7 @@ type turn struct {
 
 	doubt *sending // it left for a box that may have it, and could not be asked yet
 	only  *Box     // a provider may be running it for this box, so no other one may have it
+	ran   int      // how often that was so: each time may be paid for
 	freed string   // why its box had it placed anew by the daemon here (GoBehind)
 
 	putOff time.Time // since when its account puts it off (PutOffHeader)
@@ -478,6 +479,8 @@ func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
 		}
 		if header.Get(AgainOnlyHereHeader) != "" {
 			t.only = t.box
+			t.ran++
+			t.front.logger.Warn("a turn is sent again that a provider may be running", "box", t.box.Name, "session", t.key.id(), "try", t.ran+1, "reason", again)
 		}
 		if again == ReasonPaused && t.putOff.IsZero() {
 			t.putOff = now
