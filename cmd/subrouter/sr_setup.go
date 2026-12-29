@@ -420,6 +420,9 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 		for _, note := range settingsNotes(report, programBase()) {
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
+		if old := supervisorNow(ctx, report).old(report); old != nil {
+			checks = append(checks, doctorCheck{map[bool]string{true: "warn", false: "ok"}[old.NeedsRenewal], "supervisor", old.Note})
+		}
 	}
 	if clientToken() == "" && localTenantRegistry().HasTenants() {
 		checks = append(checks, doctorCheck{"warn", "tenants", tenantsAskForToken(programBase())})

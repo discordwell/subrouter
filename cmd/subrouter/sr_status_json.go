@@ -50,6 +50,8 @@ type srStatusJSON struct {
 	// Boxes are the other machines that this one's daemon uses. Their accounts
 	// are not in here.
 	Boxes []srStatusBoxJSON `json:"boxes,omitempty"`
+	// Supervisor is the build of this machine's supervisor, where that is an old one which can't change it by itself.
+	Supervisor *oldSupervisor `json:"supervisor,omitempty"`
 }
 
 type srStatusBoxJSON struct {
@@ -352,10 +354,12 @@ func buildSRStatusJSON(rows []srUsageRow, now time.Time, boxes []boxRead) srStat
 	return result
 }
 
-func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, boxes ...boxRead) error {
+func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, supervisor *oldSupervisor, boxes ...boxRead) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(buildSRStatusJSON(rows, now, boxes))
+	status := buildSRStatusJSON(rows, now, boxes)
+	status.Supervisor = supervisor
+	return encoder.Encode(status)
 }
 
 // cloudStatusJSON is the --json form of cloudStatus for hosted credential
@@ -376,5 +380,5 @@ func (r srRunner) cloudStatusJSON(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return writeSRStatusJSON(r.out, rows, time.Now())
+	return writeSRStatusJSON(r.out, rows, time.Now(), nil)
 }

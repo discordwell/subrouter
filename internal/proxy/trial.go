@@ -441,13 +441,14 @@ func turnWords(total map[outcome]int, strangers int) string {
 	case len(total) > 0:
 		said += " and failed none itself"
 	}
-	others := list(map[outcome]string{turnWrong: "%d that were called wrong", turnElsewhere: "%d for which a provider or a box had no answer or no room"},
+	was := map[bool]string{true: "was", false: "were"}[total[turnWrong] == 1]
+	others := list(map[outcome]string{turnWrong: "%d " + was + " refused as a wrong request", turnElsewhere: "%d got no answer or no room from a provider or a box"},
 		turnWrong, turnElsewhere)
 	if strangers > 0 {
-		others = append(others, fmt.Sprintf("%d of strangers", strangers))
+		others = append(others, fmt.Sprintf("%d came from strangers", strangers))
 	}
 	if len(others) > 0 {
-		said += "; beside these " + strings.Join(others, ", ")
+		said += "; besides, " + strings.Join(others, ", ")
 	}
 	return said
 }

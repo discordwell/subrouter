@@ -888,7 +888,7 @@ func TestAGoodBuildIsNotTakenBackForWhatOthersDo(t *testing.T) {
 			}
 		})
 	}
-	m.good(t, `v9.9.3 serves now, .*\nIn its first \d+ seconds it answered \d+ turns and failed none itself; beside these .* that were called wrong.*`, m.build(t, "v9.9.3", ""))
+	m.good(t, `v9.9.3 serves now, .*\nIn its first \d+ seconds it answered \d+ turns and failed none itself; besides, \d+ (was|were) refused as a wrong request.*`, m.build(t, "v9.9.3", ""))
 	time.Sleep(4 * time.Second)
 	good := func(when string) {
 		t.Helper()
@@ -1086,12 +1086,20 @@ func TestASupervisorFromBeforeIsNamed(t *testing.T) {
 	m.serves(t, "after the update")
 	m.good(t, `v9.9.2 serves already\. Nothing changed`, m.build(t, "v9.9.2", ""))
 
-	anew := map[bool]string{true: "Logging out and in", false: "When nobody works, `sr daemon restart`"}[runtime.GOOS == "darwin"] + " makes it the build that serves"
-	const still = `The part that holds the sockets is still devel\+0ddba11, from before 2026-12-27, which can't change its own build\. `
+	// It works, so sr status is silent about it, and sr doctor and --json name it (the owner, 2026-12-29).
 	replace := fmt.Sprintf("cp %s %[2]s.new && mv %[2]s.new %[2]s", m.program, own)
-	m.statusSays(t, still+regexp.QuoteMeta("It was started from "+own+", which sr update leaves as it is, so first: `"+replace+"`. "+anew))
+	says := func(is bool, words string, command ...string) {
+		t.Helper()
+		if said, _ := m.command(command...).CombinedOutput(); strings.Contains(string(said), words) != is {
+			t.Errorf("%q in sr %s: %v, want %v\n%s", words, strings.Join(command, " "), !is, is, said)
+		}
+	}
+	says(false, "One part of subrouter", "status")
+	says(true, "is from Nov 22. It works, and is renewed when it next starts: first `"+replace+"`, and then ", "doctor")
+	says(true, `"needs_renewal": false`, "status", "--json")
+	says(true, `"version": "v0.1.168-0.20261122223258-24c12612c893"`, "status", "--json")
 	runCommand(t, "/bin/sh", "-c", replace)
-	m.statusSays(t, still+anew)
+	says(false, "and then", "doctor")
 
 	environment[0] = "NOW=1" // from here on its file is another build
 	_ = m.cmd.Process.Signal(syscall.SIGTERM)
@@ -1100,9 +1108,7 @@ func TestASupervisorFromBeforeIsNamed(t *testing.T) {
 		t.Fatalf("the service does not start again:\n%s", m.output.String())
 	}
 	m.supervisedBy(t, m.program)
-	if said, err := m.command("status").CombinedOutput(); err != nil || strings.Contains(string(said), "holds the sockets") {
-		t.Errorf("after the start anew sr status says: %v %s", err, said)
-	}
+	says(false, "One part of subrouter", "doctor")
 }
 
 // What a killed update, a hand or a double failure left is known to the next one: which build serves, which one is the program, and

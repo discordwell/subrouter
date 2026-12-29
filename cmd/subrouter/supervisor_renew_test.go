@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // supervisedBy waits until the machine's supervisor, still the same process, runs the build at path.
@@ -247,4 +249,20 @@ func TestAStopThatCameBeforeTheChangeOfBuild(t *testing.T) {
 		t.Error("the supervisor hears no signal any more")
 	}
 	signal.Stop(signals)
+}
+
+// sr status speaks of an old supervisor only when it has to be renewed: being old is no reason (the owner, 2026-12-29).
+func TestOnlyASupervisorThatIsTooOldIsNamed(t *testing.T) {
+	serves := proxy.SettingsReport{Callers: []proxy.Caller{}}
+	for version, renew := range map[string]bool{
+		"v0.1.168-0.20261122223258-24c12612c893": false, "v0.1.150-0.20261103101010-0123456789ab": true, "devel+0ddba11": false,
+	} {
+		old := supervisorStatus{Version: version}.old(serves)
+		if old == nil || old.NeedsRenewal != renew || strings.Contains(old.Note, "has to be renewed") != renew || strings.Contains(old.Note, version) {
+			t.Errorf("%s: %+v, want it to need renewal: %v", version, old, renew)
+		}
+	}
+	if old := (supervisorStatus{Version: "v0.1.150-0.20261103101010-0123456789ab", Starts: "/a/program"}).old(serves); old != nil {
+		t.Errorf("one that changes its build by itself is called old: %+v", old)
+	}
 }
