@@ -510,6 +510,12 @@ func (m *updatedMachine) until(t *testing.T, what string, so func(supervisorCont
 }
 
 // statusSays waits until sr status prints a line. A worker that was just started takes commands a moment later.
+// proven waits until the program is through its trial. Somebody has to ask it for something meanwhile.
+func (m *updatedMachine) proven(t *testing.T) {
+	t.Helper()
+	m.until(t, "through its trial", func(now supervisorControlStatus) bool { return now.Proven == fileID(m.program) })
+}
+
 func (m *updatedMachine) statusSays(t *testing.T, pattern string) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
@@ -691,6 +697,8 @@ func TestUpdate(t *testing.T) {
 	m.good(t, "v9.9.2 serves now, .*", "previous")
 	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.1")
 
+	m.proven(t)
+
 	// The line broke, and the same is typed again while the first still runs.
 	slow := m.command("update", m.build(t, "v9.9.3", "slow"))
 	m.begin(t, slow)
@@ -698,7 +706,7 @@ func TestUpdate(t *testing.T) {
 	if err := slow.Wait(); err != nil {
 		t.Fatalf("the first of two updates: %v", err)
 	}
-	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.1")
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2")
 
 	// The build before does not come up any more. It stays where it is.
 	m.put(t, m.build(t, "v9.9.2", "dead"), m.program+".previous")
@@ -744,13 +752,16 @@ func TestABuildThatFailsItsClientsIsTakenBack(t *testing.T) {
 			if now := getSupervisorStatus(t, m.control); len(now.Says) > 0 {
 				t.Errorf("after a good update it still says %q", now.Says)
 			}
+			if env == nil {
+				m.proven(t)
+			}
 			rest() // a worker that dies cuts what it is answering
 			if env == nil {
 				m.refused(t, `v9.9.4 serves now, .*nothing changed, devel still serves: it does not serve its clients: it does not answer the supervisor`, m.build(t, "v9.9.4", "mute"))
 				m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.1")
 				m.onTrial(t)
 				m.good(t, "v9.9.4 serves now, .*", m.build(t, "v9.9.4", "dies"))
-				m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.1")
+				m.has(t, "subrouter v9.9.4, subrouter.previous v9.9.3")
 				m.until(t, "back at the build before", func(now supervisorControlStatus) bool { return now.Worker.File == fileID(m.program+".previous") })
 				m.statusSays(t, `v9\.9\.4 was refused at \d\d:\d\d \(after \d+s its worker ended: exit status 7\), so the build before serves\. When it is mended: sr update`)
 			}
@@ -1140,8 +1151,8 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 			t.Fatal("the build of the killed update never served")
 		}
 	}
-	m.good(t, "v9.9.1 serves now, .*", "previous") // no build has served for an hour, so the first one was kept
-	m.has(t, "subrouter v9.9.1, subrouter.previous v9.9.4")
+	m.good(t, "v9.9.3 serves now, .*", "previous")
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.4")
 
 	// Somebody copied a build over the program and told nobody. It stays there, and the worker that runs goes on.
 	m.put(t, m.build(t, "v9.9.5", ""), m.program)
@@ -1171,7 +1182,32 @@ func TestUpdateAfterOneThatWasLeftHalfway(t *testing.T) {
 	m.has(t, "subrouter v9.9.8, subrouter.previous v9.9.2")
 }
 
-// A build that served for an hour is the one to go back to, however many came after it. A program that keeps dying before its hour is
+// 2026-12-29: a build had served two boxes for 44 minutes when the next one came, and `sr update previous` would have gone back by
+// two, since only one that had served for an hour was kept. Whoever types it means the build that ran a minute ago.
+func TestPreviousIsTheBuildThatRanBefore(t *testing.T) {
+	t.Parallel()
+	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
+	proven := func() {
+		t.Helper()
+		m.serves(t, "while it is on trial")
+		m.proven(t)
+	}
+	m.good(t, `v9.9.2 serves now, .*\nBack to v9.9.1: sr update previous\n.*`, m.build(t, "v9.9.2", ""))
+	proven()
+	m.good(t, `v9.9.3 serves now, .*\nBack to v9.9.2: sr update previous\n.*`, m.build(t, "v9.9.3", ""))
+	m.has(t, "subrouter v9.9.3, subrouter.previous v9.9.2")
+	proven()
+	m.good(t, "v9.9.2 serves now, .*", "previous")
+	m.has(t, "subrouter v9.9.2, subrouter.previous v9.9.3")
+	proven()
+
+	// Nobody has asked v9.9.4 for anything when v9.9.5 comes, perhaps to mend it, so the way back stays the build before.
+	m.good(t, `v9.9.4 serves now, .*\nBack to v9.9.2: sr update previous\n.*`, m.build(t, "v9.9.4", ""))
+	m.good(t, `v9.9.5 serves now, .*\nBack to v9.9.2: sr update previous \(devel ran until now, and is not kept for that, since it was not through its trial\)\n.*`, m.build(t, "v9.9.5", ""))
+	m.has(t, "subrouter v9.9.5, subrouter.previous v9.9.2")
+}
+
+// A build that served for an hour is started again however often it dies. A program that keeps dying before its hour is
 // over makes way for it by itself, as a worker and as the supervisor, and is not started again: not by the next exit, and not by the
 // next start of the service. (step-14-must-read.md: a worker that starts and dies again and again never brought in anything else.)
 func TestABuildThatKeepsDyingMakesWay(t *testing.T) {
@@ -1324,7 +1360,7 @@ func TestABuildThatNobodyHasJudgedStaysOnTrial(t *testing.T) {
 		t.Errorf("sr doctor does not say that nobody has come yet:\n%s", said)
 	}
 	m.good(t, `v9.9.2 serves already\. Nothing changed`+unknown, m.build(t, "v9.9.2", "refuses"))
-	m.good(t, `v9.9.3 serves now, [^\n]*\nBack to v9.9.1: sr update previous`+unknown, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
+	m.good(t, `v9.9.3 serves now, [^\n]*\nBack to v9.9.1: sr update previous \(devel ran [^\n]*\)`+unknown, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
 	_ = m.cmd.Process.Signal(syscall.SIGTERM)
 	<-m.exited
 	if m.start() {

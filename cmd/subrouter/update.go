@@ -236,11 +236,15 @@ func (u update) run(ctx context.Context, from string) error {
 	}
 	// From here on it ends by itself, whatever becomes of the shell or the connection that it was started from.
 	signal.Ignore(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE)
+	ran := u.running == identityOfFile(u.program)
 	said, err := u.replace(ctx, version, build, from == "previous")
 	if err != nil {
 		return err
 	}
 	back := fmt.Sprintf("Back to %s: %s update previous", versionOf(ctx, u.previous()), u.r.programOrSubrouter())
+	if ran && identityOfFile(u.previous()) != u.running {
+		back += fmt.Sprintf(" (%s ran until now, and is not kept for that, since it was not through its trial)", u.before.Version)
+	}
 	if then := u.whatThen(said); then != "" {
 		fmt.Fprintf(u.r.out, "%s\n%s\n", back, then)
 	} else {
@@ -348,11 +352,12 @@ func (u update) unstage(ctx context.Context) {
 	}
 }
 
-// name gives the staged build, which serves, the program's name. .previous is the last build that served for an hour, or the one
-// before where there is no other, or where it was the build that comes now.
+// name gives the staged build, which serves, the program's name. .previous is the build before it. Only one that was still on trial
+// is not kept where there is another: it may be what this update is to mend. Until 2026-12-29 a build had to serve for an hour, so
+// after two updates in that time previous went back by two.
 func (u update) name(back bool) error {
 	program, previous := fileID(u.program), fileID(u.previous())
-	if u.now.Worker.File != previous && (back || previous == "" || u.now.Held == program) {
+	if u.now.Worker.File != previous && (back || previous == "" || u.now.Proven == program || u.now.Held == program) {
 		if err := linkOver(u.program, u.previous()); err != nil {
 			return fmt.Errorf("the new build serves, but the one before could not be kept: %w", err)
 		}
@@ -515,9 +520,11 @@ type supervisorStatus struct {
 		PID  int    `json:"pid"`
 		File string `json:"file"` // fileID, as Held is
 	} `json:"active_worker"`
-	// Those of one that can start any file: the program, the build that served for an hour, and what a person should know.
+	// Those of one that can start any file: the program, the build that served for an hour, the last one that was through its trial
+	// (one from before 2026-12-30 does not say it), and what a person should know.
 	Starts  string         `json:"starts"`
 	Held    string         `json:"held"`
+	Proven  string         `json:"proven"`
 	Says    []string       `json:"says"`
 	Trial   *trialReport   `json:"trial"`   // of the build that came last, where the supervisor judges it
 	Refused []refusedBuild `json:"refused"` // those that it took back

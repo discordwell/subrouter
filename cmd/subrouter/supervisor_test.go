@@ -622,6 +622,7 @@ type supervisorControlStatus struct {
 	Workers      int              `json:"workers"`
 	Starts       string           `json:"starts"`
 	Held         string           `json:"held"`
+	Proven       string           `json:"proven"`
 	Says         []string         `json:"says"`
 	Worker       activeWorkerView `json:"active_worker"`
 	Version      string           `json:"version"`
