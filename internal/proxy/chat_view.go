@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -18,6 +20,19 @@ const (
 	ChatPath  = "/_subrouter/chat"
 	ChatIDMin = 8
 )
+
+// ChatLinePath is what one chat shows its person: ?agent= and ?id=, the whole id. Each open chat asks it again and again, so
+// it goes by what this daemon knows already and asks no box and no provider.
+const ChatLinePath = "/_subrouter/chat/line"
+
+// ChatLine is its answer: where the chat is, "" until its first turn, how that account stands, and which one it was on before.
+type ChatLine struct {
+	session.Chosen
+	Row    *AccountUsageStatus `json:"row,omitempty"`
+	Before *AccountUsageStatus `json:"row_before,omitempty"`
+	// Needs is as in PeersUsageStatus.
+	Needs []Need `json:"needs,omitzero"`
+}
 
 // ChatView is one chat, for a person: where it was sent last, and how many of its
 // subagents, which have places of their own, are on the same account.
@@ -46,18 +61,72 @@ type chatPlace struct {
 // hand or from before the records, is told of with the time of its last answer.
 func (s Server) chatPlaces(id string, pinAge time.Duration) (out []chatPlace) {
 	for _, known := range s.Sessions.All() {
-		at := chatPlace{known.SessionID, known.MainModel, known.Chosen}
-		if at.Chosen.On == "" && at.Chosen.Account != known.AccountID {
-			at.Chosen = session.Chosen{Place: session.Place{Account: known.AccountID}, At: known.AnsweredAt.Add(-pinAge), Told: true}
-			if place, elsewhere := s.livesOn(known.AgentType, known.SessionID); elsewhere {
-				at.Chosen.Place = place
-			}
+		if !strings.HasPrefix(known.SessionID, id) {
+			continue
 		}
-		if strings.HasPrefix(known.SessionID, id) && at.Chosen.Account != "" {
+		if at := (chatPlace{known.SessionID, known.MainModel, s.chosenFor(known, pinAge)}); at.Chosen.Account != "" {
 			out = append(out, at)
 		}
 	}
 	return out
+}
+
+func (s Server) chosenFor(known session.Assignment, pinAge time.Duration) session.Chosen {
+	if known.Chosen.On != "" || known.Chosen.Account == known.AccountID {
+		return known.Chosen
+	}
+	told := session.Chosen{Place: session.Place{Account: known.AccountID}, At: known.AnsweredAt.Add(-pinAge), Told: true}
+	if place, elsewhere := s.livesOn(known.AgentType, known.SessionID); elsewhere {
+		told.Place = place
+	}
+	return told
+}
+
+func (s Server) handleChatLine(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || s.Sessions == nil || s.AccountRef == nil {
+		http.Error(w, "GET with an agent and the id of a chat", http.StatusBadRequest)
+		return
+	}
+	agent := session.NormalizeAgentType(r.URL.Query().Get("agent"))
+	id := session.StickySessionID(agent, strings.TrimSpace(r.URL.Query().Get("id")))
+	var line ChatLine
+	for _, known := range s.Sessions.All() {
+		if known.SessionID == id && session.NormalizeAgentType(known.AgentType) == agent {
+			line.Chosen = s.chosenFor(known, 0)
+		}
+	}
+	boxes := s.knownBoxes()
+	provider := accounts.ProviderClaude
+	if agent == "codex" {
+		provider = accounts.ProviderCodex
+	}
+	row := func(place session.Place) *AccountUsageStatus {
+		var rows []AccountUsageStatus
+		if place.On == "" {
+			own, _ := s.AccountRef.UsageStatusSnapshot()
+			rows = s.usageRows(own)
+		}
+		for _, box := range boxes {
+			if box.Name == place.On {
+				_ = json.Unmarshal(box.Accounts, &rows)
+			}
+		}
+		i := slices.IndexFunc(rows, func(row AccountUsageStatus) bool {
+			return row.ID == place.Account && accountProviderFor(row.Provider) == provider
+		})
+		if i < 0 {
+			return nil
+		}
+		return &rows[i]
+	}
+	if line.Account != "" {
+		line.Row = row(line.Place)
+	}
+	if line.From.Account != "" {
+		line.Before = row(line.From)
+	}
+	line.Needs = s.needsHere(r, boxes)
+	writeJSON(w, line)
 }
 
 func (s Server) handleChat(w http.ResponseWriter, r *http.Request) {

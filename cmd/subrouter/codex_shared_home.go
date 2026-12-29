@@ -615,8 +615,8 @@ func setTomlPath(table map[string]any, path []string, value any) {
 }
 
 // codexSharedNotifyArgs is the notify hook for the shared home. It cannot
-// name a launch, because one daemon serves every sr codex window; the hook
-// matches the turn's thread or working directory to a running shared launch.
+// name a launch, because one daemon serves every sr codex window: a launch
+// goes by its working directory (sharedLaunchID).
 func codexSharedNotifyArgs(storeDir string) []string {
 	executable, err := sessionHookExecutable()
 	if err != nil {

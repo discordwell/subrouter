@@ -7,12 +7,17 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 const cliSettingsHookCommand = "echo cli-pretooluse-hook"
@@ -96,7 +101,7 @@ func TestEveryClaudeLaunchKeepsCLISettings(t *testing.T) {
 	}
 	runner := srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	pooled := func(home string, args []string) error {
-		return runner.launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "", "")
+		return runner.launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "")
 	}
 	socket := filepath.Join(t.TempDir(), "claude.sock")
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -144,5 +149,38 @@ func TestEveryClaudeLaunchKeepsCLISettings(t *testing.T) {
 				t.Fatalf("launched with %v, want the caller's env and %s=%s", settings.Env, tc.key, tc.route)
 			}
 		})
+	}
+}
+
+// A bad --settings value ends a pooled launch before anybody is asked for
+// anything.
+func TestPooledClaudeRejectsBadSettingsBeforeItAsks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(home, "cloud.json"))
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusTeapot)
+	}))
+	defer server.Close()
+	store := accounts.CodexStore{Dir: filepath.Join(home, "store", "accounts")}
+	boxesHere(t, config.Box{Name: "team", Address: server.URL, AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
+	runner := srRunner{store: store, client: server.Client(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	for name, args := range map[string][]string{
+		"missing file": {"--settings", filepath.Join(home, "missing.json"), "-p", "hi"},
+		"bad json":     {"--settings", "{not json", "-p", "hi"},
+		"no value":     {"-p", "hi", "--settings"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := runner.proxyClaudeSelectedRemote(t.Context(), args, claudeProxyLaunchOptions{})
+			if err == nil || !strings.Contains(err.Error(), "--settings") {
+				t.Fatalf("launch error = %v, want a --settings error", err)
+			}
+		})
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("bad --settings still sent %d server request(s)", got)
 	}
 }

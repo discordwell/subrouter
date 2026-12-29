@@ -37,6 +37,9 @@ func init() {
 	fetchLocalDaemonUsage = noLocalDaemonUsage
 	fetchLocalPeerView = noLocalPeerView
 	fetchLocalNeeds = func(srRunner, context.Context) []proxy.Need { return nil }
+	fetchChatLine = func(srRunner, context.Context, string, string) (proxy.ChatLine, error) {
+		return proxy.ChatLine{}, errors.New("no daemon in this test")
+	}
 	fetchChat = func(srRunner, context.Context, string) (proxy.ChatViews, bool, error) {
 		return proxy.ChatViews{}, true, nil
 	}
@@ -85,9 +88,9 @@ func serveLocalPeerView(t *testing.T, handler http.HandlerFunc) {
 
 func useLocalPeerView(t *testing.T) {
 	t.Helper()
-	previous, needs := fetchLocalPeerView, fetchLocalNeeds
-	fetchLocalPeerView, fetchLocalNeeds = srRunner.fetchLocalPeerUsage, srRunner.daemonNeeds
-	t.Cleanup(func() { fetchLocalPeerView, fetchLocalNeeds = previous, needs })
+	previous, needs, line := fetchLocalPeerView, fetchLocalNeeds, fetchChatLine
+	fetchLocalPeerView, fetchLocalNeeds, fetchChatLine = srRunner.fetchLocalPeerUsage, srRunner.daemonNeeds, srRunner.chatLine
+	t.Cleanup(func() { fetchLocalPeerView, fetchLocalNeeds, fetchChatLine = previous, needs, line })
 }
 
 // peerViewHandler answers the page of the boxes with the given ones.

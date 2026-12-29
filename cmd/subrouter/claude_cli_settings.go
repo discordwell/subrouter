@@ -64,8 +64,7 @@ func readClaudeCLISettings(value string) (map[string]any, error) {
 }
 
 // validateClaudeCLISettings reads every --settings value without using it,
-// so a pooled launch can reject a bad value before it records itself in the
-// session ledger or contacts a server.
+// so a pooled launch can reject a bad value before it contacts a server.
 func validateClaudeCLISettings(args []string) error {
 	values, err := claudeCLISettingsValues(args)
 	if err != nil {

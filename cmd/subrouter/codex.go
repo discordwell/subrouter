@@ -31,11 +31,6 @@ const (
 // entry per variable is sufficient.
 var ambientProxyEnvKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
 
-// notifyWait is how long a launch that has ended waits for Codex's notify hook, which
-// runs beside it: a one-turn `codex exec` can exit before its hook has linked the session.
-// A variable for a test.
-var notifyWait = 1500 * time.Millisecond
-
 func codex(args []string) error {
 	bin := envOrDefault("SUBROUTER_CODEX_BIN", "codex")
 	// --account comes first so launcher flags after its `--` still apply.
@@ -111,7 +106,7 @@ func codex(args []string) error {
 		}
 		relay, err = startProxyRelay(
 			codexProxyRootURL(baseURL), "v1", "codex", "", upstreamToken,
-			accountID, "", userEmail, codexModelArg(args), localRelayTransport,
+			accountID, userEmail, codexModelArg(args), localRelayTransport,
 		)
 		if err != nil {
 			return fmt.Errorf("start local Codex proxy relay: %w", err)
@@ -142,57 +137,37 @@ func codex(args []string) error {
 		// make Codex skip its background server again.
 		childArgs = sanitizeCodexRoutingArgs(args)
 	}
-	launchID := ""
-	if codexInvocationRecordsSession(args) {
-		// The daemon that this launch goes to, so that the hooks, the status line and the exit summary ask the one that
-		// served it. Another address has no name.
-		serverName := ""
-		if localTarget {
-			serverName = "local"
-		}
-		launch, ledgerErr := newSessionLedger(accounts.DefaultCodexStore().StoreDir()).startLaunch(sessionLaunchRecord{
-			Agent:     "codex",
-			Server:    serverName,
-			Pinned:    accountID != "",
-			AccountID: accountID,
-			Shared:    sharedHome != "",
-			// The shared hook matches turns by the directory Codex runs in.
-			WorkingDir: codexCdArg(args),
-		})
-		if ledgerErr == nil {
-			launchID = launch.ID
-			// A shared launch gets its notify hook from the shared home's config.
-			if notifyArgs := codexSessionNotifyConfigArgs(args, launchID, accounts.DefaultCodexStore().StoreDir()); notifyArgs != nil && sharedHome == "" {
-				childArgs = appendCodexConfigBeforeTerminator(childArgs, notifyArgs)
-			}
+	// Only Codex's notify hook knows the id of the chat. A launch on the shared home has the hook from the home's config.
+	launchID, storeDir, hooked := "", accounts.DefaultCodexStore().StoreDir(), false
+	switch runsChat := codexInvocationRunsChat(args); {
+	case runsChat && sharedHome != "":
+		launchID = sharedLaunchID(codexCdArg(args))
+	case runsChat:
+		launchID = newLaunchID(storeDir)
+		if notifyArgs := codexSessionNotifyConfigArgs(args, launchID, storeDir); notifyArgs != nil {
+			childArgs, hooked = appendCodexConfigBeforeTerminator(childArgs, notifyArgs), true
 		}
 	}
 	childEnv := directPlainHTTPEnvironment(codexChildEnv(os.Environ(), childProxyToken, programBase()), childBaseURL)
 	if sharedHome != "" {
 		childEnv = upsertEnv(childEnv, "CODEX_HOME", sharedHome)
 	}
+	began := time.Now()
 	runErr := runCodexCommand(bin, childArgs, childEnv)
 	if launchID != "" {
-		ledger := newSessionLedger(accounts.DefaultCodexStore().StoreDir())
-		for ended := time.Now(); time.Since(ended) < notifyWait; {
-			if launch, ok, _ := ledger.loadLaunch(launchID); !ok || len(launch.Sessions) > 0 {
-				break
-			}
+		note, launcher := chatNoteFile(storeDir, launchID), trustedCodexLauncher(programBase())
+		// Codex does not wait for its hook, so an `exec` of one turn can end before it.
+		command := codexSubcommand(args)
+		for wait := 0; wait < 10 && hooked && runErr == nil && (command == "exec" || command == "e") && readChatNote(note).At.Before(began); wait++ {
 			time.Sleep(100 * time.Millisecond)
 		}
-		_, _ = ledger.finishLaunch(launchID, runErr)
-		launcher := trustedCodexLauncher(programBase())
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		srRunner{store: accounts.DefaultCodexStore()}.readNeeds(ctx, ledger)
-		cancel()
-		printLaunchSessionSummary(os.Stderr, ledger, launchID, launcher, launcher+" codex resume")
+		srRunner{program: launcher}.sayChatEnded(os.Stderr, note, "codex", began, launcher+" codex resume")
 	}
 	return runErr
 }
 
-// codexInvocationRecordsSession reports whether a launch runs an agent
-// session worth recording in the session ledger.
-func codexInvocationRecordsSession(args []string) bool {
+// codexInvocationRunsChat reports whether a launch runs an agent.
+func codexInvocationRunsChat(args []string) bool {
 	switch codexSubcommand(args) {
 	case "", "exec", "e", "resume", "fork":
 		return true
@@ -201,9 +176,9 @@ func codexInvocationRecordsSession(args []string) bool {
 	}
 }
 
-// codexSessionNotifyConfigArgs points Codex's notify hook at sr so each
-// completed turn records which account served the thread. A user's own
-// notify program wins: Codex has one notify slot, so sr stays out of it.
+// codexSessionNotifyConfigArgs points Codex's notify hook at sr, which learns
+// the chat's id by it. A user's own notify program wins: Codex has one notify
+// slot, so sr stays out of it.
 func codexSessionNotifyConfigArgs(args []string, launchID, storeDir string) []string {
 	if codexArgsConfigureNotify(args) || codexHomeConfiguresNotify() {
 		return nil
@@ -212,14 +187,11 @@ func codexSessionNotifyConfigArgs(args []string, launchID, storeDir string) []st
 	if err != nil {
 		return nil
 	}
-	return []string{"-c", "notify=[" + strings.Join([]string{
-		tomlBasicString(executable),
-		tomlBasicString(sessionNotifyCommand),
-		tomlBasicString("--launch"),
-		tomlBasicString(launchID),
-		tomlBasicString("--store-dir"),
-		tomlBasicString(storeDir),
-	}, ",") + "]"}
+	command := []string{executable, sessionNotifyCommand, "--launch", launchID, "--store-dir", storeDir}
+	for i, word := range command {
+		command[i] = tomlBasicString(word)
+	}
+	return []string{"-c", "notify=[" + strings.Join(command, ",") + "]"}
 }
 
 // tomlBasicString quotes a value as a TOML basic string. strconv.Quote is

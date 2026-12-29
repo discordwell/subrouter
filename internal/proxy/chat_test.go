@@ -32,6 +32,20 @@ func (b *pairBox) askedOf(t *testing.T, id string) ChatViews {
 	return views
 }
 
+// lineOf is what the chat shows under its prompt on the box's machine.
+func (b *pairBox) lineOf(t *testing.T, agent, id string) (line ChatLine) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, ChatLinePath+"?agent="+agent+"&id="+id, nil)
+	r.RemoteAddr = "127.0.0.1:40000"
+	r.Header.Set("Authorization", "Bearer admin")
+	w := httptest.NewRecorder()
+	b.server.Handler().ServeHTTP(w, r)
+	if err := json.Unmarshal(w.Body.Bytes(), &line); w.Code != http.StatusOK || err != nil {
+		t.Fatalf("%s: status %d, %v: %s", b.name, w.Code, err, w.Body)
+	}
+	return line
+}
+
 func (b *pairBox) theChat(t *testing.T) *ChatView {
 	t.Helper()
 	views := b.askedOf(t, askedChat[:ChatIDMin])
@@ -77,6 +91,16 @@ func TestEveryDaemonSaysWhereAChatIsAndWhy(t *testing.T) {
 	}
 	if views := p.a.askedOf(t, "00000000"); len(views.Chats) != 0 || len(views.Unread) != 0 {
 		t.Errorf("a chat that nobody knows: %+v", views)
+	}
+	// What the chat shows of that: where it is, how the account stands, and where it was. Nobody else is asked for it.
+	p.b.back.Close()
+	line := p.a.lineOf(t, "claude", askedChat)
+	if line.Account != "ann" || line.On != "" || line.Row == nil || line.Row.ID != "ann" || len(line.Row.Windows) == 0 ||
+		line.From.Account != "bee" || line.From.On != "b" || line.Before == nil || line.Before.ID != "bee" {
+		t.Errorf("the line of the chat: %+v\n%+v\n%+v", line.Chosen, line.Row, line.Before)
+	}
+	if line := p.a.lineOf(t, "codex", askedChat); line.Account != "" {
+		t.Errorf("a chat of another agent has the same id: %+v", line.Chosen)
 	}
 }
 

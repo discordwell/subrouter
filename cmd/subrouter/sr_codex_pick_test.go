@@ -70,7 +70,7 @@ func TestCodexAccountPickerUsesSharedHealth(t *testing.T) {
 	}
 	_, _, err := picker.choose("3", true, nil)
 	var unusable *claudePickerUnusableError
-	if !errors.As(err, &unusable) || !strings.Contains(err.Error(), "sr add") || strings.Contains(err.Error(), "sr add claude") {
+	if !errors.As(err, &unusable) || !strings.Contains(err.Error(), "sr codex add dead@example.com") {
 		t.Fatalf("broken Codex account refusal = %v", err)
 	}
 	if id, err := picker.resolveSelector("okish"); err != nil || id != "okish@example.com" {

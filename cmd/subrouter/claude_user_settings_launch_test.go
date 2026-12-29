@@ -117,7 +117,7 @@ func TestClaudeProxyLaunchCarriesTheUsersSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"forceLoginMethod":"claudeai"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", profile, "", ""); err != nil {
+	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", profile, ""); err != nil {
 		t.Fatal(err)
 	}
 	doc, env := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))

@@ -1,16 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // What tests call by a shorter name than the program does.
@@ -23,33 +17,6 @@ func codexArgs(args []string, baseURL, userEmail, accountID string) []string {
 		accountID,
 		"",
 	)
-}
-
-func formatQuotaWindow(name string, window *accounts.UsageWindow, fetchedAt, now time.Time) string {
-	return formatQuotaWindowWith(name, window, fetchedAt, now, false)
-}
-
-// sessionEvents returns switch events for one session, oldest first.
-func (s sessionLedger) sessionEvents(agent, sessionID string) []sessionSwitchEvent {
-	file, err := os.Open(filepath.Join(s.dir, "events.jsonl"))
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	agent = sanitizeLedgerAgent(agent)
-	var out []sessionSwitchEvent
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 4096), 1<<20)
-	for scanner.Scan() {
-		var event sessionSwitchEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			continue
-		}
-		if event.Agent == agent && event.SessionID == sessionID {
-			out = append(out, event)
-		}
-	}
-	return out
 }
 
 func (r srRunner) requireNativeProxyDataPlane(ctx context.Context, root, proxyToken string) error {
@@ -70,7 +37,7 @@ func startNativeProxyRelay(targetRoot string, spec nativeProxySpec, sessionID, p
 	if err != nil {
 		return nil, fmt.Errorf("secure proxy target transport: %w", err)
 	}
-	return startProxyRelay(targetRoot, spec.route, spec.agent, sessionID, proxyToken, forcedAccountID, "", "", "", transport)
+	return startProxyRelay(targetRoot, spec.route, spec.agent, sessionID, proxyToken, forcedAccountID, "", "", transport)
 }
 
 func claudeSettingsForLocal(path, root string) (routed, configured bool) {

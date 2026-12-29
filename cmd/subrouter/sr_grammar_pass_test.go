@@ -323,7 +323,6 @@ func newGrammarMachine(t *testing.T, boxNames ...string) *grammarMachine {
 	// developer's real daemon.
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "http://127.0.0.1:1/v1")
 
-	launchesEndAtOnce(t)
 	m := &grammarMachine{
 		t:         t,
 		home:      home,

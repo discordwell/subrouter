@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,38 +70,32 @@ func claudePromptCacheHint(lastActive, now time.Time) string {
 // Enter default while that is worth anything: the prompt cache may still be
 // warm and the account is known healthy. Otherwise the healthiest account
 // stays the default and the reason says why.
-func (p *claudeAccountPicker) applyResumeAffinity(span sessionAccountSpan, now time.Time) {
+func (p *claudeAccountPicker) applyResumeAffinity(accountID string, last, now time.Time) {
 	if !p.withUsage {
 		// Without health data, never make an unknown account the default
 		// of a pinned, no-failover launch.
 		return
 	}
-	label := span.Label
-	if label == "" {
-		label = span.AccountID
+	label, ago := accountID, formatAgo(now.Sub(last))
+	at := slices.IndexFunc(p.entries, func(entry claudePickerEntry) bool { return entry.account.ID == accountID })
+	if at >= 0 {
+		label = p.entries[at].row.displayAccount
 	}
-	ago := formatAgo(now.Sub(span.To))
 	instead := "recommending the healthiest account instead"
 	if p.defaultIndex < 0 {
 		instead = "and no account has headroom right now"
 	}
-	if now.Sub(span.To) >= claudePromptCacheExtendedTTL {
+	switch {
+	case now.Sub(last) >= claudePromptCacheExtendedTTL:
 		p.defaultReason = fmt.Sprintf("%s last ran this session %s; its prompt cache has expired, so any account costs the same", label, ago)
-		return
-	}
-	for i, entry := range p.entries {
-		if entry.account.ID != span.AccountID {
-			continue
-		}
-		if entry.tier == claudePickerUsable {
-			p.defaultIndex = i
-			p.defaultReason = fmt.Sprintf("last ran this session, %s; %s", ago, claudePromptCacheHint(span.To, now))
-			return
-		}
+	case at < 0:
+		p.defaultReason = fmt.Sprintf("%s last ran this session (%s) but is no longer in the pool; %s", label, ago, instead)
+	case p.entries[at].tier == claudePickerUsable:
+		p.defaultIndex = at
+		p.defaultReason = fmt.Sprintf("last ran this session, %s; %s", ago, claudePromptCacheHint(last, now))
+	default:
 		p.defaultReason = fmt.Sprintf("%s last ran this session (%s) but cannot take a new session now; %s", label, ago, instead)
-		return
 	}
-	p.defaultReason = fmt.Sprintf("%s last ran this session (%s) but is no longer in the pool; %s", label, ago, instead)
 }
 
 // claudePickerUnusableError refuses a broken account; the picker re-prompts.

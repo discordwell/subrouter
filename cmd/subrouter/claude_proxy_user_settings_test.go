@@ -151,7 +151,7 @@ func TestClaudeProxyLaunchHonorsSettingSources(t *testing.T) {
 		in:      strings.NewReader(""), out: io.Discard, errOut: io.Discard,
 	}
 	for _, args := range [][]string{{"--setting-sources", "project"}, {"--setting-sources=project,local"}} {
-		if err := runner.runProxyClaude(t.Context(), args, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), "", ""); err != nil {
+		if err := runner.runProxyClaude(t.Context(), args, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), ""); err != nil {
 			t.Fatal(err)
 		}
 		doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
@@ -159,7 +159,7 @@ func TestClaudeProxyLaunchHonorsSettingSources(t *testing.T) {
 			t.Fatalf("%q: the user's settings rode in although the caller chose the sources: %v", args, doc)
 		}
 	}
-	if err := runner.runProxyClaude(t.Context(), []string{"--", "--setting-sources", "project"}, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), "", ""); err != nil {
+	if err := runner.runProxyClaude(t.Context(), []string{"--", "--setting-sources", "project"}, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json")); doc["hooks"] == nil {
@@ -186,7 +186,7 @@ func TestClaudeProxyLaunchKeepsTheUsersPromptCacheTTLSetting(t *testing.T) {
 		store:   accounts.CodexStore{Dir: filepath.Join(storepath.CodexDir(), "accounts")},
 		in:      strings.NewReader(""), out: io.Discard, errOut: io.Discard,
 	}
-	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), "", ""); err != nil {
+	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), ""); err != nil {
 		t.Fatal(err)
 	}
 	doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
@@ -220,27 +220,22 @@ func TestWithClaudeUserSettingsLetsSRStatusLineWin(t *testing.T) {
 	}
 }
 
-// The picker shows the last copy when the server is slow to answer.
-func TestAccountPickerUsageDoesNotWaitOnSlowServer(t *testing.T) {
+// A daemon that is reading its accounts holds no picker: it shows the last reading, and says so.
+func TestAccountPickerDoesNotWaitForANewReading(t *testing.T) {
 	previousWait := accountPickerUsageWait
-	accountPickerUsageWait = 50 * time.Millisecond
+	accountPickerUsageWait = 500 * time.Millisecond
 	t.Cleanup(func() { accountPickerUsageWait = previousWait })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { <-req.Context().Done() }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Query().Get("snapshot") == "" {
+			<-req.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "work"}, UsageFetchedAt: time.Now().Add(-time.Minute)}})
+	}))
 	defer server.Close()
-	runner := srRunner{store: accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}, out: io.Discard, errOut: io.Discard, client: http.DefaultClient}
-	config := srServerConfig{Name: "team", URL: server.URL}
-	ledger := newSessionLedger(runner.store.StoreDir())
-	cached := []proxy.AccountUsageStatus{{AccountStatus: proxy.AccountStatus{ID: "cached-account"}}}
-	if err := ledger.writeJSON(sessionUsageCachePath(ledger, config.Name), sessionUsageCache{FetchedAt: time.Now().Add(-time.Minute), Statuses: cached}); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	statuses, notice := runner.accountPickerUsage(context.Background(), config)
-	if len(statuses) != 1 || statuses[0].ID != "cached-account" || !strings.Contains(notice, "from 1m") {
-		t.Fatalf("statuses = %+v, notice = %q, want the recent cached copy", statuses, notice)
-	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("picker waited %s on a slow server", elapsed)
+	statuses, notice := srRunner{client: http.DefaultClient}.accountPickerUsage(t.Context(), srServerConfig{Name: "local", URL: server.URL})
+	if len(statuses) != 1 || statuses[0].ID != "work" || !strings.Contains(notice, "up to 1m old") {
+		t.Fatalf("the picker shows %+v and says %q", statuses, notice)
 	}
 }
 
@@ -290,7 +285,7 @@ func TestEveryClaudeLaunchKeepsOldTranscripts(t *testing.T) {
 	for name, launch := range map[string]func(home string, args ...string) error{
 		"pool": func(home string, args ...string) error {
 			return srRunner{store: accounts.CodexStore{Dir: filepath.Join(home, "store")}, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.
-				launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "", "")
+				launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "")
 		},
 		"socket": func(home string, args ...string) error {
 			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.

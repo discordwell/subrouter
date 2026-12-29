@@ -2,11 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -157,7 +153,7 @@ func TestClaudeAccountPickerResumeAffinity(t *testing.T) {
 
 	// A healthy last account becomes the Enter default even with less headroom.
 	picker := newClaudeAccountPicker(eligible, statuses)
-	picker.applyResumeAffinity(sessionAccountSpan{AccountID: "healthy-low", Label: "healthy-low", To: now.Add(-3 * time.Minute)}, now)
+	picker.applyResumeAffinity("healthy-low", now.Add(-3*time.Minute), now)
 	if id, _, _ := picker.choose("", true, eligible); id != "healthy-low" {
 		t.Fatalf("Enter = %q, want the account that last ran the session", id)
 	}
@@ -172,7 +168,7 @@ func TestClaudeAccountPickerResumeAffinity(t *testing.T) {
 	// A dead or protected last account never becomes the default.
 	for _, dead := range []string{"default", "protected"} {
 		picker = newClaudeAccountPicker(eligible, statuses)
-		picker.applyResumeAffinity(sessionAccountSpan{AccountID: dead, To: now.Add(-time.Minute)}, now)
+		picker.applyResumeAffinity(dead, now.Add(-time.Minute), now)
 		if id, _, _ := picker.choose("", true, eligible); id != "healthy-high" {
 			t.Fatalf("%s: Enter = %q, want the healthiest account", dead, id)
 		}
@@ -182,83 +178,29 @@ func TestClaudeAccountPickerResumeAffinity(t *testing.T) {
 	}
 
 	picker = newClaudeAccountPicker(eligible, statuses)
-	picker.applyResumeAffinity(sessionAccountSpan{AccountID: "gone", To: now}, now)
+	picker.applyResumeAffinity("gone", now, now)
 	if picker.defaultIndex != 0 || !strings.Contains(picker.defaultReason, "no longer in the pool") {
 		t.Fatalf("removed account: default %d reason %q", picker.defaultIndex, picker.defaultReason)
 	}
 
 	// Once the cache has expired, affinity buys nothing: keep the healthiest.
 	picker = newClaudeAccountPicker(eligible, statuses)
-	picker.applyResumeAffinity(sessionAccountSpan{AccountID: "healthy-low", To: now.Add(-2 * time.Hour)}, now)
+	picker.applyResumeAffinity("healthy-low", now.Add(-2*time.Hour), now)
 	if picker.defaultIndex != 0 || !strings.Contains(picker.defaultReason, "expired") {
 		t.Fatalf("cold session: default %d reason %q", picker.defaultIndex, picker.defaultReason)
 	}
 
 	// Without health data a pinned Enter must not pin an unknown account.
 	picker = newClaudeAccountPicker(eligible, nil)
-	picker.applyResumeAffinity(sessionAccountSpan{AccountID: "default", To: now}, now)
+	picker.applyResumeAffinity("default", now, now)
 	if picker.defaultIndex != -1 {
 		t.Fatalf("no-usage picker gained a default: %d", picker.defaultIndex)
 	}
 
 	// No healthy account: the reason must not claim a recommendation.
 	picker = newClaudeAccountPicker(eligible[:1], statuses)
-	picker.applyResumeAffinity(sessionAccountSpan{AccountID: "default", To: now}, now)
+	picker.applyResumeAffinity("default", now, now)
 	if strings.Contains(picker.defaultReason, "recommending") || !strings.Contains(picker.defaultReason, "no account has headroom") {
 		t.Fatalf("reason = %q", picker.defaultReason)
-	}
-}
-
-// A pooled --resume must not steer the session back to an account that can
-// no longer serve it; the pool picks instead, and the user is told why. An
-// account whose health is merely unknown, or protected, keeps the preference.
-func TestResumePreferenceHealthGate(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	_, statuses := pickerFixture()
-	statuses = append(statuses, proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "unpolled", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}})
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/_subrouter/usage-status" {
-			http.NotFound(w, req)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(statuses)
-	}))
-	defer serverHTTP.Close()
-	server := srServerConfig{Name: "team", URL: serverHTTP.URL}
-	ledger := newSessionLedger(store.StoreDir())
-	for session, account := range map[string]string{
-		"s-dead": "default", "s-ok": "healthy-low", "s-protected": "protected",
-		"s-unpolled": "unpolled", "s-missing": "not-in-status",
-	} {
-		if _, _, err := ledger.observe(sessionObservation{Agent: "claude", SessionID: session, AccountID: account, Label: account}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var errOut bytes.Buffer
-	runner := srRunner{store: store, out: &bytes.Buffer{}, errOut: &errOut, client: serverHTTP.Client()}
-	resume := func(session string) string {
-		errOut.Reset()
-		return runner.resumePreferredClaudeAccount(context.Background(), server, []string{"--resume", session}, "", "")
-	}
-	if got := resume("s-dead"); got != "" || !strings.Contains(errOut.String(), "cannot take a new session now, so the pool will pick") {
-		t.Fatalf("dead account: %q %q", got, errOut.String())
-	}
-	for session, want := range map[string]string{"s-ok": "healthy-low", "s-protected": "protected", "s-unpolled": "unpolled", "s-missing": "not-in-status"} {
-		if got := resume(session); got != want {
-			t.Fatalf("%s: preferred %q, want %q (%s)", session, got, want, errOut.String())
-		}
-	}
-	if got := resume("s-ok"); got == "" || !strings.Contains(errOut.String(), "prompt cache likely warm") {
-		t.Fatalf("notice = %q", errOut.String())
-	}
-
-	// A cold session is not steered at all.
-	ledger.now = func() time.Time { return time.Now().Add(-2 * time.Hour) }
-	if _, _, err := ledger.observe(sessionObservation{Agent: "claude", SessionID: "s-cold", AccountID: "healthy-low"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := resume("s-cold"); got != "" || !strings.Contains(errOut.String(), "prompt cache has expired") {
-		t.Fatalf("cold session: %q %q", got, errOut.String())
 	}
 }
