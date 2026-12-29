@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/session"
 )
 
 // launchNote is what this machine keeps of an agent that sr started, also after its end: the folder, the process, when, and the
@@ -42,11 +44,58 @@ type chatAccount struct {
 	Label   string    `json:"label,omitempty"`
 	From    time.Time `json:"from,omitzero"`
 	To      time.Time `json:"to,omitzero"`
+	Input   int64     `json:"input_tokens,omitempty"`
+	Output  int64     `json:"output_tokens,omitempty"`
+	USD     float64   `json:"cost_usd,omitempty"`
+	// Unpriced is how many of the tokens are of a model without a list price.
+	Unpriced int64 `json:"unpriced_tokens,omitempty"`
 }
 
 // accountOf is where the daemon says that a chat is.
 func accountOf(line proxy.ChatLine) chatAccount {
 	return chatAccount{Account: line.Account, Label: chatPlaceName(line.Row, line.Account, line.On), From: line.Chosen.At}
+}
+
+// spentBy is what each account gave a chat, with its name.
+func spentBy(spent []session.Spent, names map[[2]string]string) (accounts []chatAccount) {
+	for _, s := range spent {
+		name := cmp.Or(names[[2]string{s.On, s.Account}], s.Account)
+		if s.On != "" {
+			name += " on " + s.On
+		}
+		accounts = append(accounts, chatAccount{s.Account, name, s.From, s.To, s.InputTokens, s.OutputTokens, s.CostUSD, s.Unpriced})
+	}
+	return accounts
+}
+
+// spentWords is that for a person, "" when nothing was counted.
+func spentWords(accounts []chatAccount) string {
+	var all chatAccount
+	var each []string
+	money := func(a chatAccount) string {
+		switch {
+		case a.Unpriced == a.Input+a.Output:
+			return ", no list price"
+		case a.Unpriced > 0:
+			return fmt.Sprintf(", %s and %s tokens without a list price", listPrice(a.USD), tokenFigure(a.Unpriced))
+		}
+		return ", " + listPrice(a.USD)
+	}
+	for _, a := range accounts {
+		if a.Input+a.Output == 0 {
+			continue
+		}
+		all.Input, all.Output, all.USD, all.Unpriced = all.Input+a.Input, all.Output+a.Output, all.USD+a.USD, all.Unpriced+a.Unpriced
+		each = append(each, fmt.Sprintf("%s %s%s", a.Label, tokenFigure(a.Input+a.Output), money(a)))
+	}
+	if len(each) == 0 {
+		return ""
+	}
+	words := fmt.Sprintf("%s tokens in / %s out%s", tokenFigure(all.Input), tokenFigure(all.Output), money(all))
+	if len(each) > 1 {
+		words += ": " + strings.Join(each, " · ")
+	}
+	return words
 }
 
 // launchesKept is how many launches are remembered. Past it a tenth goes, the oldest ones, so not every launch has to look.

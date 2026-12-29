@@ -119,6 +119,7 @@ func (a Assignment) changedTo(theirs, base Assignment) Assignment {
 		a.CreatedAt = theirs.CreatedAt
 	}
 	a.UpdatedAt, a.AnsweredAt = later(a.UpdatedAt, theirs.UpdatedAt), later(a.AnsweredAt, theirs.AnsweredAt)
+	a.Spent = AddSpent(theirs.Spent, sinceSpent(a.Spent, base.Spent)...)
 	return a
 }
 

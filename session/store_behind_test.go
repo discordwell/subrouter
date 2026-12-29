@@ -75,11 +75,12 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 			}
 			for range 400 {
 				// Each daemon has the sessions of its own turns, and any may be
-				// removed by hand on either, once both know of it.
-				which, kind := rng.IntN(2), rng.IntN(9)
+				// removed by hand on either, once both know of it. The turns of
+				// one that moved may end on either too.
+				which, kind := rng.IntN(2), rng.IntN(10)
 				agent, id := []string{"claude", "codex", "Claude"}[rng.IntN(3)], fmt.Sprintf("%d-%d:%d", which, rng.IntN(60), rng.IntN(2))
 				account := fmt.Sprintf("account-%d", rng.IntN(5))
-				if kind == 8 {
+				if kind >= 8 {
 					which = rng.IntN(2)
 					time.Sleep(2 * timesSavedWithin)
 					synctest.Wait()
@@ -100,6 +101,8 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 						_, _, err = store.Touch(agent, id)
 					case 8:
 						_, err = store.Delete(agent, id)
+					case 9: // a power of two, so that no order of adding rounds
+						store.Spend(agent, []string{"none", id}, Spent{Place: Place{Account: account}, From: time.Now(), To: time.Now(), InputTokens: 7, CostUSD: 0.25})
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -110,7 +113,7 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 					time.Sleep(2 * timesSavedWithin) // or the other daemon goes on with what is no more
 				}
 			}
-			for _, daemon := range daemons {
+			for _, daemon := range append(daemons, atOnce) {
 				if err := daemon.SaveAtOnce(); err != nil {
 					t.Fatal(err)
 				}

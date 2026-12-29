@@ -188,8 +188,8 @@ func serve(args []string) error {
 	_ = w.usageHistory.Close()
 	// Transcript events are buffered; write them out once the server has
 	// drained so a graceful stop loses nothing.
-	if err := errors.Join(w.server.Transcripts.Close(), w.multiTenantHandler.CloseTranscripts()); err != nil {
-		slog.Warn("transcript flush on shutdown failed", "error", err)
+	if err := errors.Join(w.server.Transcripts.Close(), w.multiTenantHandler.Close()); err != nil {
+		slog.Warn("flush of transcripts and tenants on shutdown failed", "error", err)
 	}
 	return serveErr
 }

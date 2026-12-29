@@ -316,9 +316,9 @@ func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socke
 	}
 	if s.TokenUsage != nil {
 		turns.usageClient, turns.usageClientBlocking = s.TokenUsage.tokenUsageClient(r, up.user)
-		if tokenUsageTrackedSession(r, up.session) {
-			turns.usageSessionKey = tokenUsageSessionKey(account.Provider, up.agent, up.session)
-		}
+	}
+	if tokenUsageTrackedSession(r, up.session) {
+		turns.usageSession = up.session
 	}
 	var reported sync.Once // a lease hears of one outcome
 	report := func(status int) {

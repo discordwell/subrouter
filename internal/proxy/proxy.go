@@ -1215,14 +1215,16 @@ func (s Server) proxyHandler() http.Handler {
 				// After the capture, so an exhaustion it just marked is read.
 				s.stampTargetedResponse(response, responseAccount, requestPoolModel)
 			}
-			usageSessionKey := ""
+			usageSession := ""
 			if tokenUsageTrackedSession(r, sessionID) {
-				usageSessionKey = tokenUsageSessionKey(requestProvider, sessionAgentType, sessionID)
+				usageSession = sessionID
 			}
 			s.wrapTokenUsageBody(response, r, tokenUsageRequest{
 				userEmail:    userEmail,
 				requestModel: requestModel,
-				sessionKey:   usageSessionKey,
+				agent:        sessionAgentType,
+				session:      usageSession,
+				sessionKey:   tokenUsageSessionKey(requestProvider, sessionAgentType, usageSession),
 				// The Claude pool model, or the Codex request model.
 				sessionModel:    retryPoolModel,
 				placedAccountID: account.ID,

@@ -103,7 +103,9 @@ sr <email> is the same as sr status <email>.`,
 --json      print the figures as JSON`, run: srRunner.stats},
 		{words: "sessions", also: "whoami", about: "List the chats of the last day, each with its account, its folder, and whether it runs, ended or crashed", marks: daily,
 			more: `--all    chats without a turn in the last day too
---json   print it as JSON`, run: srRunner.sessions},
+--json   print it as JSON
+
+What a chat took is counted by the daemon, with its subagents: input from the cache too, and dollars by the API's list prices. A plan bills none of them.`, run: srRunner.sessions},
 		{words: "errors", also: "error", args: "[claude|codex]", about: "What the providers refused lately, and what every account had left then", marks: daily,
 			more: `--provider NAME   claude or codex alone
 --account ID      one account alone
