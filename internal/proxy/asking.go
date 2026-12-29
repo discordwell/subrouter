@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -35,7 +34,9 @@ import (
 //     The box that is chosen has twice as long to take the chat.
 //   - A turn without one waits until each box has answered or is silent. The front says
 //     which is silent: a look has not found it (relay.Front.Ask). Most silences last
-//     seconds, so one that is not yet known to be down is waited for as well.
+//     seconds, so one that is not yet known to be down is waited for as well. But not by a
+//     turn with an account that nobody has read lately, which may have a full week: once no
+//     box is merely slow and lateBox is over, it goes there.
 //   - No turn waits longer than relay.AskFor, whatever its kind. The front gives a
 //     connection up after the same minute without a sign of life. A Codex socket has to
 //     get its answer here, since a front holds none. The owner agreed on 2026-12-27 that
@@ -44,6 +45,10 @@ import (
 // After that the chat goes to what there is, an account with nothing left included. Codex
 // goes on there with its credits, and the owner is "fine spending those" (2026-12-27).
 const lateBox = 2 * time.Second
+
+// readBy is how often a turn that waits looks whether the accounts here have been read by now. A
+// lid that opens finds each reading old, and the new ones come within seconds.
+const readBy = time.Second
 
 // heardBox is what one box has said about a turn.
 type heardBox struct {
@@ -80,7 +85,18 @@ func (h heardBox) String() string {
 	return words
 }
 
-func (h heardBox) hasRoom() bool { return slices.ContainsFunc(h.Offers, accountOffer.room) }
+func (h heardBox) hasRoom() bool { return bestStanding(h.Offers) == budget.Open }
+
+// bestStanding is the best among accounts that take the turn, Spent for none.
+func bestStanding(offers []accountOffer) budget.Standing {
+	best := budget.Spent
+	for _, offer := range offers {
+		if offer.takes() {
+			best = min(best, offer.Standing)
+		}
+	}
+	return best
+}
 
 // questionFor describes the turn of a session to other boxes. model is what the turn asks
 // for once this daemon has had its say about that, and the sessions are the names that a
@@ -146,15 +162,23 @@ func (s Server) askBox(ctx context.Context, p *RemotePool, question offerQuestio
 }
 
 // askBoxes asks the peers at once what they offer the turn. waited is how long the turn has
-// waited for boxes before, for the same model, room whether this daemon has a place with room
-// itself, and enough, if given, ends the wait at an answer.
-func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.Time, peers []*RemotePool, question offerQuestion, room func() bool, enough func(heardBox) bool) []heardBox {
+// waited for boxes before, for the same model, here what this daemon has for it itself now, and
+// enough, if given, ends the wait at an answer.
+func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.Time, peers []*RemotePool, question offerQuestion, here func() budget.Standing, enough func(heardBox) bool) []heardBox {
 	heard := make([]heardBox, len(peers))
 	for i, p := range peers {
 		heard[i] = heardBox{peer: p, at: time.Now()}
 	}
-	room = sync.OnceValue(room)
-	if waited >= lateBox && room() {
+	var read time.Time
+	best := budget.Standing(-1)
+	// Once for each reading: a look at accounts whose last one is older starts another.
+	standing := func() budget.Standing {
+		if at := s.SchedulerRef.UpdatedAt(); best < 0 || !at.Equal(read) {
+			read, best = at, here()
+		}
+		return best
+	}
+	if waited >= lateBox && standing() == budget.Open {
 		return heard
 	}
 	ctx, stop := context.WithDeadline(ctx, until)
@@ -186,8 +210,17 @@ func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.T
 	are := func(is hearing) bool { return slices.ContainsFunc(heard, func(h heardBox) bool { return h.is == is }) }
 	late, overdue := time.After(lateBox-waited), false
 	for are(noWord) || are(silent) {
-		if (overdue || !are(noWord)) && (slices.ContainsFunc(heard, heardBox.hasRoom) || room()) {
-			break
+		if overdue || !are(noWord) {
+			has := standing()
+			for _, h := range heard {
+				has = min(has, bestStanding(h.Offers))
+			}
+			if has == budget.Open || has == budget.Unread && overdue && !are(noWord) {
+				break
+			}
+			if has == budget.Unread && late == nil {
+				late = time.After(readBy)
+			}
 		}
 		select {
 		case said := <-words:
@@ -195,6 +228,10 @@ func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.T
 				return heard
 			}
 		case <-late:
+			late = nil
+			if overdue {
+				continue
+			}
 			overdue = true
 			if turn := relayTurnOf(ctx); turn != nil && turn.body != nil {
 				turn.body.ask(turn.body.say) // on this goroutine, where this box may write to the front
@@ -207,9 +244,9 @@ func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.T
 	return heard
 }
 
-// hear asks the boxes that have not answered this turn yet for the ranking's model. room is
-// whether one of the accounts that it ranks here has room.
-func (c *crossPoolRanking) hear(room func() bool) {
+// hear asks the boxes that have not answered this turn yet for the ranking's model. here is
+// what the accounts are that it ranks on this machine.
+func (c *crossPoolRanking) hear(here func() budget.Standing) {
 	model := c.model()
 	known, r := slices.Clone(c.turn.heard[model]), c.request
 	of := func(p *RemotePool) int { return slices.IndexFunc(known, func(h heardBox) bool { return h.peer == p }) }
@@ -233,8 +270,12 @@ func (c *crossPoolRanking) hear(room func() bool) {
 			question.Served = sessionID
 		}
 		current := slices.DeleteFunc(slices.Clone(known), func(h heardBox) bool { return h.old })
-		for _, h := range c.server.askBoxes(r.Context(), c.turn.waited[model], waitsUntil(r), ask, question, func() bool {
-			return slices.ContainsFunc(c.offered(current), func(place crossPoolCandidate) bool { return place.Offer.room() }) || room()
+		for _, h := range c.server.askBoxes(r.Context(), c.turn.waited[model], waitsUntil(r), ask, question, func() budget.Standing {
+			best := here()
+			for _, place := range c.offered(current) {
+				best = min(best, bestStanding([]accountOffer{place.Offer}))
+			}
+			return best
 		}, nil) {
 			switch i := of(h.peer); {
 			case i < 0:
@@ -369,12 +410,12 @@ func attemptOn(r *http.Request, place crossPoolCandidate) *http.Request {
 		attempted{crowded: place.Offer.last(), elsewhere: place.RoomElsewhere}))
 }
 
-// hasRoom is whether this daemon has a place with room for the turn itself.
-func (s Server) hasRoom(ctx context.Context, question offerQuestion) bool {
+// standingHere is what this daemon has for the turn itself.
+func (s Server) standingHere(ctx context.Context, question offerQuestion) budget.Standing {
 	turn, err := question.request(ctx, "")
 	if err != nil {
-		return false
+		return budget.Spent
 	}
 	offers, _ := s.offersFor(turn)
-	return slices.ContainsFunc(offers, accountOffer.room)
+	return bestStanding(offers)
 }

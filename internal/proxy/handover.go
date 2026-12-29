@@ -18,6 +18,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/pieces"
 	"github.com/discordwell/subrouter/internal/relay"
@@ -729,8 +730,11 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		return h.Session != "" && (hereFor < 0 || h.Idle-h.took <= hereFor || slices.Index(sessions, h.Session) < len(sessions)-1)
 	}
 	began := time.Now()
-	heard := s.askBoxes(r.Context(), 0, waitsUntil(r), ask, question, func() bool {
-		return knows || side || hereFor >= 0 || s.hasRoom(r.Context(), question)
+	heard := s.askBoxes(r.Context(), 0, waitsUntil(r), ask, question, func() budget.Standing {
+		if knows || side || hereFor >= 0 {
+			return budget.Open // it needs no new place
+		}
+		return s.standingHere(r.Context(), question)
 	}, itsBox)
 	for _, h := range heard {
 		if !itsBox(h) {

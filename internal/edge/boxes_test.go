@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/models"
 )
 
 // macAndBox is a laptop with accounts of its own and a box that it knows.
@@ -401,6 +403,60 @@ var boxes = []Scenario{
 				time.Sleep(20 * time.Minute)
 			}
 		}
+	}},
+	{"both-boxes-are-away-for-an-evening", virtual, func(s *Stage) {
+		// The owner, 2026-12-29: "find out, since that is a real evening at the owner's home." When the lid opened there, each reading of
+		// the laptop's accounts was hours old and no box answered. The first turn of every chat then waited a minute for the boxes,
+		// though the accounts had been read again after two seconds.
+		mac, one, two := s.macAndTwo(disliked("m1"), liked("b1"), liked("c1"))
+		mac.hold(&Account{Name: "mg", Codex: true, Week: 60, WeekRolls: hours(140)})
+		one.hold(&Account{Name: "bg", Codex: true, Week: 30, WeekRolls: hours(20)})
+		mac.chat("before", opus).turn()
+		away := func(d time.Duration) { s.lab.off(one, d); s.lab.off(two, d) }
+		begins := func(kind string, n int, within time.Duration) {
+			c := mac.chat(fmt.Sprint(kind, n), map[bool]string{true: gpt, false: opus}[strings.HasPrefix(kind, "codex")])
+			turn := c.turn
+			switch kind {
+			case "subagent":
+				turn = mac.chat("before", opus, "X-Claude-Code-Agent-Id", fmt.Sprint("agent-", n)).turn
+			case "codex-socket":
+				turn = c.SocketTurn
+			}
+			a := turn()
+			s.say("a new %s has its answer in time: %v", kind, a.Code == 200 && a.Took < within)
+		}
+		kinds := []string{"chat", "subagent", "codex", "codex-socket"}
+		for n, kind := range kinds {
+			away(3*time.Hour + 10*time.Minute)
+			mac.lid(3 * time.Hour)
+			s.say("the lid opens after three hours, and no box answers")
+			time.Sleep(6 * time.Second) // until the network is there
+			begins(kind, n, 5*time.Second)
+			time.Sleep(15 * time.Minute)
+		}
+
+		away(time.Hour)
+		for _, name := range []string{"m1", "mg"} {
+			s.set(name, func(a *Account) { a.NoUsage = true })
+		}
+		for _, m := range models.Versions(models.Fable) {
+			s.unserved = append(s.unserved, m.ID) // the daemon's question of one token gets no answer either
+		}
+		s.say("the boxes are away for an hour, and nobody can read how much the laptop's accounts have left")
+		time.Sleep(20 * time.Minute)
+		for n, kind := range kinds {
+			mac.restart()
+			begins(kind, n+4, 15*time.Second)
+		}
+		time.Sleep(40 * time.Minute)
+		s.say("the boxes are back")
+		begins("chat", 8, 5*time.Second)
+
+		time.Sleep(20 * time.Minute)
+		s.set("m1", func(a *Account) { a.Week = 100 })
+		away(30 * time.Second)
+		s.say("the laptop's account is used up, which nobody has read, and the boxes are away for half a minute")
+		begins("chat", 9, 45*time.Second)
 	}},
 	{"a-box-dies-between-its-offer-and-the-turn", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1"), {Name: "mg", Codex: true, Week: 100, WeekRolls: hours(140)}},

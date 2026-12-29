@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/session"
 )
@@ -269,6 +270,6 @@ func (s Server) fableIsBack(r *http.Request, agentType, sessionID string, turn *
 		}
 	}
 	boxes := s.newCrossPoolRanking(r, accounts.ProviderClaude, models.Pool(model), turn)
-	boxes.hear(func() bool { return true })
+	boxes.hear(func() budget.Standing { return budget.Open })
 	return len(boxes.offered(turn.heard[boxes.model()])) > 0
 }

@@ -414,7 +414,11 @@ func (s Server) takesForLess(r *http.Request, agent, sessionID, model string, th
 		boxes := slices.DeleteFunc(slices.Clone(s.peers()), func(p *RemotePool) bool {
 			return turn != nil && !turn.here && !p.handsTo(r.Context())
 		})
-		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor()), boxes, question, func() bool { return than < budget.Spent }, heardBox.hasRoom) {
+		own := budget.Spent
+		if than < budget.Spent {
+			own = budget.Open // it goes on where it is
+		}
+		for _, h := range s.askBoxes(r.Context(), 0, time.Now().Add(relay.AskFor()), boxes, question, func() budget.Standing { return own }, heardBox.hasRoom) {
 			asked, found = append(asked, h.String()), found || slices.ContainsFunc(h.Offers, less)
 		}
 	}
