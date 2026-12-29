@@ -800,19 +800,106 @@ func TestWhoMaySignInOrDeleteATeam(t *testing.T) {
 	}
 }
 
-// Until August 2026 upstream gave a team a key that named no rights. A server from then may still have such keys on its list.
-func TestAStackKeyThatNamesNoRightsOpensNothing(t *testing.T) {
+// Until August 2026 upstream gave a team a key that named no rights. A server from then may still have such keys on its list. They open
+// nothing, unless its operator lets them (--stack-legacy-key-grace): then everything of the team until one day, which no later start
+// puts off.
+func TestAStackKeyThatNamesNoRightsOpensNothingWithoutItsGrace(t *testing.T) {
 	key, err := tenant.DeriveKey([]byte(testStackKeySecret), "project", "team")
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, base := tenant.NewRegistry(t.TempDir()), Server{MaxBodyBytes: 1024}
-	if _, err := registry.EnsureExternal("team", "Acme", key, []tenant.Capability{tenant.CapabilityUse}); err != nil {
+	const day = 24 * time.Hour
+	for name, row := range map[string]struct {
+		began time.Duration // before now, was the first start with a grace of 30 days
+		opens bool
+	}{"no grace": {}, "within the grace": {29 * day, true}, "after it": {31 * day, false}} {
+		dir := t.TempDir()
+		list := `{"tenants":[{"id":"team","name":"Acme","keys":[{"hash":"` + tenant.HashKey(key) + `","prefix":"` + key[:12] + `"}]}]}` // as upstream wrote it then
+		if err := os.WriteFile(filepath.Join(dir, "tenants.json"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		registry, base := tenant.NewRegistry(dir), Server{MaxBodyBytes: 1024}
+		tenants := &MultiTenant{Base: base, Registry: registry, StackProjectID: "project", StackTenantKeySecret: []byte(testStackKeySecret)}
+		if row.began > 0 {
+			_, first := registry.LegacyKeysUntil(time.Now().Add(-row.began), 30*day)
+			if tenants.LegacyKeysUntil, err = registry.LegacyKeysUntil(time.Now(), 60*day); err != nil || first != nil {
+				t.Fatal(first, err)
+			}
+		}
+		handler := tenants.Handler(base.Handler())
+		for _, path := range []string{"/_subrouter/whoami", "/_subrouter/accounts", "/_subrouter/sessions"} { // the last one is for who manages the team
+			want := map[bool]int{true: http.StatusOK, false: http.StatusUnauthorized}[row.opens]
+			if code := serveCode(handler, http.MethodGet, "/t/"+key+path, "198.51.100.7:5555", nil); code != want {
+				t.Errorf("%s: %s answers the key with %d, want %d", name, path, code, want)
+			}
+		}
+	}
+	if _, err := tenant.NewRegistry(t.TempDir()).LegacyKeysUntil(time.Now(), 91*day); err == nil {
+		t.Error("a grace of more than 90 days is taken")
+	}
+}
+
+// Upstream's own service moves a team's keys here in three steps: they count all together or not at all, whatever is in between, a
+// restart too, and can be taken out again without touching what the team had. A login does not come this way.
+func TestATeamsKeysMoveInTogetherOrNotAtAll(t *testing.T) {
+	registry, server := tenant.NewRegistry(t.TempDir()), Server{MaxBodyBytes: 1 << 16}
+	handler := (&MultiTenant{Base: server, Registry: registry}).Handler(server.Handler())
+	team, key, err := registry.Create("team")
+	if err != nil {
 		t.Fatal(err)
 	}
-	handler := (&MultiTenant{Base: base, Registry: registry, StackProjectID: "project", StackTenantKeySecret: []byte(testStackKeySecret)}).Handler(base.Handler())
-	if code := serveCode(handler, http.MethodGet, "/t/"+key+"/_subrouter/whoami", "198.51.100.7:5555", nil); code != http.StatusUnauthorized {
-		t.Errorf("the key opens the server: %d", code)
+	ask := func(method, path, body string) (int, string) {
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, httptest.NewRequest(method, "/t/"+key+"/_subrouter/accounts"+path, strings.NewReader(body)))
+		return answer.Code, answer.Body.String()
+	}
+	has := func() string {
+		code, body := ask(http.MethodGet, "", "")
+		var rows []AccountStatus
+		if err := json.Unmarshal([]byte(body), &rows); err != nil {
+			t.Fatalf("%d %s: %v", code, body, err)
+		}
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		slices.Sort(ids)
+		return strings.Join(ids, " ")
+	}
+	if code, body := ask(http.MethodPost, "", `{"provider":"openai-apikey","accountId":"theirs","label":"Theirs","apiKey":"sk-theirs"}`); code != http.StatusOK {
+		t.Fatalf("a key of the team: %d %s", code, body)
+	}
+	oneKey := func(id string) string {
+		return `{"provider":"anthropic-apikey","accountId":"` + id + `","label":"Shared","apiKey":"sk-` + id + `"}`
+	}
+	for _, step := range []struct {
+		path, body string
+		code       int
+		says       string // a part of the answer
+		has        string
+	}{
+		{"stage", `{"migrationId":"m1","accounts":[` + oneKey("a") + `,` + oneKey("b") + `]}`, 200, `"accountIds"`, "theirs"},
+		{"stage", `{"migrationId":"m1","accounts":[` + oneKey("a") + `,` + oneKey("c") + `]}`, 200, `"c"`, "theirs"}, // in place of the first
+		{"stage", `{"migrationId":"m2","accounts":[` + oneKey("a") + `]}`, 409, "stage migration accounts", "theirs"},
+		{"stage", `{"migrationId":"m2","accounts":[` + oneKey("theirs") + `]}`, 409, "stage migration accounts", "theirs"},
+		{"stage", `{"migrationId":"../m2","accounts":[` + oneKey("d") + `]}`, 409, "stage migration accounts", "theirs"},
+		{"stage", `{"migrationId":"m2","accounts":[{"provider":"codex","accountId":"d","label":"Theirs","tokens":{"accessToken":"a","refreshToken":"r","idToken":"i"}}]}`, 400, "server-attested", "theirs"},
+		{"activate", `{"migrationId":"m1","accountIds":["a"]}`, 409, "activate migration accounts", "theirs"},
+		{"activate", `{"migrationId":"m1","accountIds":["c","a"]}`, 200, `"activated"`, "a c theirs"},
+		{"activate", `{"migrationId":"m1","accountIds":["c","a"]}`, 200, `"activated"`, "a c theirs"}, // the answer to the first was lost
+		{"stage", `{"migrationId":"m1","accounts":[` + oneKey("a") + `]}`, 409, "stage migration accounts", "a c theirs"},
+		{"rollback", `{"migrationId":"m1"}`, 200, `"rolledBack": true`, "theirs"},
+		{"rollback", `{"migrationId":"m1"}`, 200, `"rolledBack": true`, "theirs"},
+	} {
+		code, body := ask(http.MethodPost, "/migration/"+step.path, step.body)
+		if code != step.code || !strings.Contains(body, step.says) || has() != step.has {
+			t.Fatalf("%s %s: %d %s, and the team has %q, want %d and %q", step.path, step.body, code, body, has(), step.code, step.has)
+		}
+		handler = (&MultiTenant{Base: server, Registry: registry}).Handler(server.Handler()) // another worker goes on
+	}
+	left, _ := os.ReadDir(filepath.Join(registry.Dir(team.ID), "codex", "accounts", ".migration-batches"))
+	if len(left) != 0 {
+		t.Errorf("a migration that was taken back leaves %v", left)
 	}
 }
 

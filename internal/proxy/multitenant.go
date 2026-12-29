@@ -53,7 +53,10 @@ type MultiTenant struct {
 	StackProjectID         string
 	StackTenantKeySecret   []byte
 	StackTenantDeleteToken []byte
-	PublicURL              string
+	// LegacyKeysUntil is how long a team's key without named rights still counts
+	// (--stack-legacy-key-grace), zero for not at all.
+	LegacyKeysUntil time.Time
+	PublicURL       string
 
 	mu    sync.Mutex
 	sites map[string]*tenantSite
@@ -248,9 +251,9 @@ func (m *MultiTenant) serveResolvedTenant(
 }
 
 // stackKeyWithoutRights is whether key is one that a team got before such a key named its rights. Those may still stand in
-// tenants.json, and open nothing: a team that signs in again gets another.
+// tenants.json, and open nothing, or everything of the team until LegacyKeysUntil. A team that signs in again gets another.
 func (m *MultiTenant) stackKeyWithoutRights(tenantID, key string) bool {
-	if strings.TrimSpace(m.StackProjectID) == "" || len(m.StackTenantKeySecret) < 32 {
+	if strings.TrimSpace(m.StackProjectID) == "" || len(m.StackTenantKeySecret) < 32 || time.Now().Before(m.LegacyKeysUntil) {
 		return false
 	}
 	old, err := tenant.DeriveKey(m.StackTenantKeySecret, m.StackProjectID, tenantID)
@@ -281,6 +284,9 @@ var tenantRoutes = []tenantRoute{
 	{method: http.MethodDelete, path: "/_subrouter/accounts/", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
 		handleTenantAccountDelete(t.server, w, r)
 	}},
+	{method: http.MethodPost, path: "/_subrouter/accounts/migration/stage", right: tenant.CapabilityManageAccounts, serve: tenantMigration("stage")},
+	{method: http.MethodPost, path: "/_subrouter/accounts/migration/activate", right: tenant.CapabilityManageAccounts, serve: tenantMigration("activate")},
+	{method: http.MethodPost, path: "/_subrouter/accounts/migration/rollback", right: tenant.CapabilityManageAccounts, serve: tenantMigration("rollback")},
 	{path: "/_subrouter/account-import", right: tenant.CapabilityManageAccounts},
 	{path: "/_subrouter/qwen-console", right: tenant.CapabilityManageAccounts},
 	{path: "/_subrouter/reload-accounts", right: tenant.CapabilityManageAccounts},
@@ -788,24 +794,112 @@ type tenantAccountUpload struct {
 	ClaudeAIOAuth *agentclaude.CredentialInfo `json:"claudeAiOauth"`
 }
 
+// readsUpload reads the one JSON object of a request, and answers one that is something else.
+func (s *Server) readsUpload(w http.ResponseWriter, r *http.Request, input any) bool {
+	limit := s.MaxBodyBytes
+	if limit <= 0 {
+		limit = 1 << 20
+	}
+	decoder := json.NewDecoder(io.LimitReader(r.Body, limit))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(input) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// tenantMigration moves up to 16 API keys into a tenant's pool together: "stage" stores them where nobody uses them, "activate" has
+// all of them count at once, and "rollback" takes them out again. A second service is the only caller that upstream has for it. A login
+// comes by /_subrouter/accounts alone, since only one place may renew it.
+func tenantMigration(step string) func(*tenantSite, http.ResponseWriter, *http.Request) {
+	return func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
+		server := t.server
+		if server.AccountRef == nil {
+			http.Error(w, "tenant account store unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		var input struct {
+			MigrationID string                `json:"migrationId"`
+			Accounts    []tenantAccountUpload `json:"accounts"`
+			AccountIDs  []string              `json:"accountIds"`
+		}
+		if !server.readsUpload(w, r, &input) {
+			return
+		}
+		batch, store := strings.TrimSpace(input.MigrationID), server.AccountRef.store
+		var records []accounts.StoredCodexAccount
+		answer := map[string]any{"ok": true}
+		run := func() error { return store.RollbackBatch(batch) }
+		switch step {
+		case "stage":
+			var ids []string
+			for _, upload := range input.Accounts {
+				record, err := keyToMigrate(upload)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				records, ids = append(records, record), append(ids, record.Email)
+			}
+			if len(records) == 0 || len(records) > 16 {
+				http.Error(w, "migration account count is invalid", http.StatusBadRequest)
+				return
+			}
+			run, answer["accountIds"] = func() error { return store.StageBatch(batch, records) }, ids
+		case "activate":
+			run, answer["activated"] = func() error { return store.ActivateBatch(batch, input.AccountIDs) }, input.AccountIDs
+		default:
+			answer["rolledBack"] = true
+		}
+		_, err := server.installAccountMutation(r.Context(), func() (string, func() error, error) {
+			if _, count, err := server.accountImportInventory(r.Context()); step == "activate" && (err != nil || count+len(input.AccountIDs) > maxAccountImportAccounts) {
+				return "", nil, cmp.Or[error](err, &accountImportCapacityError{})
+			}
+			return batch, run, nil
+		})
+		if err != nil {
+			if server.Logger != nil {
+				server.Logger.Warn("a migration of accounts failed", "tenant", t.tenant.ID, "step", step, "error", err)
+			}
+			status := http.StatusConflict
+			if step == "rollback" {
+				status = http.StatusInternalServerError
+			}
+			http.Error(w, step+" migration accounts", status)
+			return
+		}
+		writeJSON(w, answer)
+	}
+}
+
+func keyToMigrate(input tenantAccountUpload) (record accounts.StoredCodexAccount, err error) {
+	record = accounts.StoredCodexAccount{Email: strings.TrimSpace(input.AccountID), Label: strings.TrimSpace(input.Label), Provider: accounts.ProviderCodex,
+		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: strings.TrimSpace(input.APIKey)}}
+	switch provider := strings.ToLower(strings.TrimSpace(input.Provider)); {
+	case !validTenantAccountText(record.Label):
+		return record, errors.New("account label is invalid")
+	case !validTenantAccountText(record.Email):
+		return record, errors.New("account id is invalid")
+	case provider == "codex":
+		return record, errors.New("Codex OAuth migration requires individual server-attested account upload")
+	case provider != "openai-apikey" && provider != "anthropic-apikey":
+		return record, errors.New("unsupported migration provider")
+	case record.Auth.OpenAIAPIKey == "":
+		return record, errors.New("API key is required")
+	case provider == "anthropic-apikey":
+		record.Provider = accounts.ProviderClaude
+	}
+	return record, nil
+}
+
 func handleTenantAccountUpload(server *Server, w http.ResponseWriter, r *http.Request) {
 	if server.AccountRef == nil {
 		http.Error(w, "tenant account store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	bodyLimit := server.MaxBodyBytes
-	if bodyLimit <= 0 {
-		bodyLimit = 1 << 20
-	}
 	var input tenantAccountUpload
-	decoder := json.NewDecoder(io.LimitReader(r.Body, bodyLimit))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if !server.readsUpload(w, r, &input) {
 		return
 	}
 	input.Provider = strings.ToLower(strings.TrimSpace(input.Provider))

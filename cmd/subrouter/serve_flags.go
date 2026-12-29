@@ -49,6 +49,7 @@ type serveFlags struct {
 	publicURL, stackAPIURL, stackProjectID       *string
 	stackPublishableClientKey                    *string
 	stackTenantKeySecret, stackTenantDeleteToken *string
+	stackLegacyKeyGrace                          *time.Duration
 
 	// Bedrock.
 	bedrockEnable, bedrockAutoBump, fableBedrockPrimary *bool
@@ -124,6 +125,7 @@ func (w *worker) parser() *flag.FlagSet {
 	w.stackPublishableClientKey = flags.String("stack-publishable-client-key", "", "Stack Auth publishable client key; defaults to SUBROUTER_STACK_PUBLISHABLE_CLIENT_KEY")
 	w.stackTenantKeySecret = flags.String("stack-tenant-key-secret", "", "local-development override for stable Stack-team tenant keys; deployments use SUBROUTER_STACK_TENANT_KEY_SECRET")
 	w.stackTenantDeleteToken = flags.String("stack-tenant-delete-token", "", "trusted cmux.com token required for hosted tenant exchange and deletion; deployments use SUBROUTER_STACK_TENANT_DELETE_TOKEN")
+	w.stackLegacyKeyGrace = flags.Duration("stack-legacy-key-grace", 0, "for so long from the first start with it, 90 days at most, a key that a Stack team got before such keys named their rights opens everything of its team; without it such a key opens nothing")
 	w.bedrockEnable = flags.Bool("bedrock", false, "enable the /bedrock/* AWS SigV4 signing gateway for Claude Code Bedrock mode")
 	w.bedrockRegion = flags.String("bedrock-region", "us-east-1", "comma-separated AWS regions for the Bedrock signing gateway")
 	w.bedrockGatewayToken = flags.String("bedrock-gateway-token", "", "optional bearer token clients must present to the Bedrock gateway; defaults to SUBROUTER_BEDROCK_GATEWAY_TOKEN")
