@@ -1171,7 +1171,7 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		}
 		return r.addOAuth(ctx, options.name)
 	case "list":
-		return r.list(ctx, false)
+		return r.list(ctx)
 	case "switch":
 		if len(args) < 2 {
 			return r.defaultInteractive(ctx)
@@ -1862,40 +1862,22 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 	return nil
 }
 
-// prepareClaudeLoginFastPath seeds a fresh profile's config dir so Claude
-// Code boots straight into the browser OAuth flow instead of walking the
-// first-run wizard: onboarding is marked complete (skips the theme picker
-// and tour) and the login method is pinned to the Claude-account flow
-// (skips the claude.ai-vs-Console picker). Existing values are preserved,
-// so re-running add against a lived-in profile changes nothing.
+// prepareClaudeLoginFastPath has Claude Code begin the browser sign-in at once in
+// a new folder: without its first-run wizard, and without asking whether the
+// account is one of claude.ai. The user's MCP servers are in the folder's
+// .claude.json already, and stay.
 func prepareClaudeLoginFastPath(configDir string) error {
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return err
-	}
 	state, err := readClaudeConfigFile(filepath.Join(configDir, ".claude.json"))
 	if err != nil {
 		return err
 	}
-	if onboarded, _ := state.value["hasCompletedOnboarding"].(bool); !onboarded {
-		state.value["hasCompletedOnboarding"] = true
-		if err := state.write(); err != nil {
-			return err
-		}
-	}
-	settings, err := readClaudeConfigFile(filepath.Join(configDir, "settings.json"))
-	if err != nil {
-		return err
-	}
-	if _, ok := settings.value["forceLoginMethod"]; ok {
-		return nil
-	}
-	settings.value["forceLoginMethod"] = "claudeai"
-	return settings.write()
+	state.value["hasCompletedOnboarding"] = true
+	settings := claudeConfigFile{path: filepath.Join(configDir, "settings.json"), value: map[string]any{"forceLoginMethod": "claudeai"}}
+	return errors.Join(state.write(), settings.write())
 }
 
-func (r claudeRunner) list(ctx context.Context, numbered bool) error {
-	infos := r.fetchInfos(ctx)
-	displayClaudeProfiles(r.out, infos, numbered)
+func (r claudeRunner) list(ctx context.Context) error {
+	displayClaudeProfiles(r.out, r.fetchInfos(ctx), false)
 	return nil
 }
 

@@ -13,12 +13,10 @@ import (
 	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// launchTargetEnv points localBaseURL at a test daemon and clears the pin, so a
-// test observes the launch decision rather than the developer's environment.
+// launchTargetEnv points localBaseURL at a test daemon.
 func launchTargetEnv(t *testing.T, local string) {
 	t.Helper()
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local)
-	t.Setenv("SUBROUTER_DISABLE_FALLBACK", "")
 }
 
 func noopStarter() daemonStarter { return func() error { return nil } }
