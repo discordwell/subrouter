@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -246,6 +247,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	// The consume came back as a redeem: the credit is spent, whatever the
 	// read after it gets (§102.1).
 	ref.sharedHeldResets().forgetCredit(account.ID, credit.ID)
+	ref.sharedAutoResets().claimLanded(key)
 	s.noteResetClaimed(account, resetClaimed{kind: kind, block: codexBlockAfterRedeem(before.ComplimentaryReset),
 		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows, sentAt)})
 	// The 429 that cooked the account also paused its admission gate; every
@@ -253,7 +255,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	s.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderCodex), account.ID)
 	afterAt := time.Now()
 	result.readAfter = resetReadAfter{asked: afterAt, measuredAt: afterAt}
-	after, err := accounts.FetchCodexUsageDetails(work, ref.client, account)
+	after, err := ref.fetchCodexPage(work, ref.client, account)
 	if err != nil {
 		result.readAfter.err = err
 		s.armClaimFollowUp(account, result.readAfter)
@@ -273,11 +275,19 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 }
 
 // codexResetFoundUsed answers a redeem with a list of credits after it that shows
-// credit used, and the usage read that was asked for at.
+// credit used, and the usage page that was asked for at.
 func (s Server) codexResetFoundUsed(account accounts.Account, credit accounts.RateLimitResetCredit, windows []accounts.UsageWindow, at time.Time, err error, result *RateLimitResetResult) {
 	credit.Status = "redeemed"
 	result.Eligible, result.Reset, result.Credit, result.FoundUsed, result.Unconfirmed, result.Error = true, true, &credit, true, false, ""
-	result.WindowsAfter, result.readAfter = windows, resetReadAfter{asked: at, measuredAt: at, err: err}
+	memory := s.AccountRef.sharedAutoResets()
+	last := memory.claimLanded(autoResetKey(account))
+	if old := memory.pageBeforeClaim(account, windows, at); err == nil && old != nil {
+		err = old
+		s.noteResetClaimed(account, resetClaimed{kind: cmp.Or(strings.TrimSpace(credit.ResetType), codexRateLimitsResetType), before: windows, beforeAt: at, meters: codexGivenBack(windows, last.sentAt())})
+	}
+	if result.readAfter = (resetReadAfter{asked: at, measuredAt: at, err: err}); err == nil {
+		result.WindowsAfter = windows
+	}
 	s.AccountRef.sharedHeldResets().forgetCredit(account.ID, credit.ID)
 	s.releaseAfterReset(account)
 }

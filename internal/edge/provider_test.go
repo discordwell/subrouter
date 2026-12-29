@@ -140,6 +140,7 @@ type Account struct {
 	before               *Account
 	speaks               time.Time // when its usage page names resets again, after MuteAfterClaim
 	catchesUp            time.Time // until then nobody can know what a claim gave back
+	unheard              any       // the answer to its last claim, until somebody hears of it
 }
 
 // Told is what a provider said last of an account's limits, and when: in percent, as whole numbers.
@@ -631,6 +632,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			a.asks(body, now, cmp.Or(answer.Result, fmt.Sprint(answer.Status)))
 		} else {
 			said = w.claim(a, body, now)
+			a.unheard = said
 		}
 		w.lingers("a claim")
 		if a.before == nil && (answer.Lost || answer.Slow >= unheard) { // until somebody reads the usage page
@@ -663,6 +665,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.gaveBack(said)
+		a.unheard = nil
 		reply(200, said)
 	case path == "chatgpt.com/backend-api/wham/usage":
 		a.reads = append(a.reads, now)
@@ -676,6 +679,10 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		reply(500, map[string]any{"error": map[string]string{"message": "Internal server error"}})
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
 		seen := a.credits(now)
+		if a.unheard != nil { // the list says that this claim landed
+			a.gaveBack(a.unheard)
+			a.unheard = nil
+		}
 		w.lingers("a list")
 		reply(200, map[string]any{"credits": seen})
 	case path == "api.anthropic.com/api/claude_code/policy_limits":

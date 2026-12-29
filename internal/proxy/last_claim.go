@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -94,6 +95,44 @@ func (l autoResetLatch) fate(r resetListing) claimFate {
 		return claimUnused
 	}
 	return claimFateUnknown
+}
+
+// clockSlack is how far a week of OpenAI's may seem to begin before the claim that
+// began it, since two clocks differ.
+const clockSlack = time.Hour
+
+// showsOldWeek reports a usage page asked for at asked that still shows the week which
+// the claim ended: within claimShownWithin of the claim, spent, and rolling before a
+// week that began with the claim would. A claim that keeps the roll has no such page.
+func (l autoResetLatch) showsOldWeek(windows []accounts.UsageWindow, asked time.Time) bool {
+	restarts, _ := autoResetKind(l.Kind).restartsClock().Restarts()
+	week, read := autoResetReadingsIn(l.Provider, windows, asked)[autoResetWeek]
+	return l.Landed && restarts && read && 1-week.left >= autoResetExpiryGain && !week.roll.IsZero() &&
+		asked.Sub(l.sentAt()) < claimShownWithin && week.roll.Before(l.sentAt().Add(cmp.Or(week.length, usageMeterLength)-clockSlack))
+}
+
+// pageBeforeClaim is the error of a usage page of account, asked for at, that is no
+// reading, since it still shows the week that the account's last claim ended.
+func (m *autoResets) pageBeforeClaim(account accounts.Account, windows []accounts.UsageWindow, at time.Time) error {
+	asked := m.askedAt(at)
+	m.mu.Lock()
+	last := m.latches[autoResetKey(account)]
+	m.mu.Unlock()
+	if !last.showsOldWeek(windows, asked) {
+		return nil
+	}
+	return fmt.Errorf("a reset of this account was used %s ago, and OpenAI's page still shows the week before it", asked.Sub(last.sentAt()).Round(time.Second))
+}
+
+// claimLanded notes that the account's last claim used its reset, before anything is
+// read after it.
+func (m *autoResets) claimLanded(key string) autoResetLatch {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	latch := m.latches[key]
+	latch.Landed = true
+	m.latches[key] = latch
+	return latch
 }
 
 // sameReset is that the claim's own request may go out again before a reading can

@@ -503,6 +503,8 @@ type codexClaimAccount struct {
 	resetAfter int64
 	// window is the length of its long window in seconds; 0 is a week.
 	window int64
+	// shown is the account before its last consume, for pages that are behind.
+	shown *codexClaimAccount
 }
 
 // codexClaimFake is a fake ChatGPT whose accounts spend: a turn meets the
@@ -526,6 +528,9 @@ type codexClaimFake struct {
 	redeemIDs   []string
 	// lost loses the answer to a consume that is carried out.
 	lost bool
+	// behind is how many usage pages after a consume still show the account as it
+	// was before.
+	behind int
 	// outputFirst makes a socket turn forward output before its refusal.
 	outputFirst bool
 	// unknownAfterFirstList lists every credit with a reset_type this daemon
@@ -651,14 +656,18 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 		f.t.Errorf("a request %s %s on an unknown credential", req.Method, req.URL.Path)
 		return respond(http.StatusNotFound, nil)
 	}
-	available := 0
-	for _, credit := range account.credits {
-		if credit.Status == "available" {
-			available++
-		}
-	}
 	switch req.URL.Path {
 	case "/backend-api/wham/usage":
+		if f.behind > 0 && account.shown != nil {
+			f.behind--
+			account = account.shown
+		}
+		available := 0
+		for _, credit := range account.credits {
+			if credit.Status == "available" {
+				available++
+			}
+		}
 		resetAfter := cmp.Or(account.resetAfter, 518400)
 		body, _ := json.Marshal(map[string]any{"plan_type": "pro",
 			"rate_limit": map[string]any{"limit_reached": account.used >= 100, "primary_window": map[string]any{
@@ -694,8 +703,10 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 		}
 		for i := range account.credits {
 			if account.credits[i].ID == consume.CreditID && account.credits[i].Status == "available" {
+				before := *account
+				before.credits = slices.Clone(account.credits)
 				account.credits[i].Status = "redeemed"
-				account.used = 0
+				account.used, account.resetAfter, account.shown = 0, cmp.Or(account.window, 604800), &before
 				if f.lost {
 					return nil, io.ErrUnexpectedEOF
 				}
@@ -790,6 +801,40 @@ func TestRealRedeemsACodexCreditAtTheWallAndServesTheTurnInPlace(t *testing.T) {
 	if decision := f.decision(heldCodex); decision.Verdict != AutoResetClaimed || decision.Reset != "credit-soon" ||
 		!strings.Contains(decision.Reason, "the credit credit-soon was redeemed") {
 		t.Fatalf("last decision %+v, want credit-soon claimed", decision)
+	}
+}
+
+// In four of five redeems of December 2026 OpenAI's page still showed the spent week
+// when the daemon read it. The chat that waited for the redeem was moved, and the
+// account with the new week was passed over for six days or until a later reading.
+func TestACodexChatStaysThoughThePageStillShowsTheOldWeek(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		setAutoResetForTest(t, AutoResetReal, true)
+		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
+			heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
+			spareCodex: {used: 30},
+		})
+		f.pinSession("conversation", heldCodex)
+		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+		f.behind, f.lost = 2, lost
+		for turn := 1; turn <= 2; turn++ {
+			if _, body := f.post("conversation"); !strings.Contains(body, "served-from-"+heldCodex) {
+				_, served := f.counts()
+				t.Errorf("answer lost %v, turn %d got %.200q; OpenAI saw %v, want it served on the account whose reset was used", lost, turn, body, served)
+			}
+			f.measure() // the second page that is behind
+		}
+		if consumes, _ := f.counts(); consumes != 1 || f.behind != 0 {
+			t.Errorf("answer lost %v: %d redeems and %d late pages left, want one redeem and every late page read", lost, consumes, f.behind)
+		}
+		// The page of the new week counts at once, also when that is used up already.
+		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+		f.measure()
+		_, before := f.counts()
+		f.post("another")
+		if _, served := f.counts(); !reflect.DeepEqual(served[len(before):], []string{spareCodex + " 200"}) {
+			t.Errorf("answer lost %v: a new chat after the new week was read as spent went to %v, want the spare alone", lost, served[len(before):])
+		}
 	}
 }
 

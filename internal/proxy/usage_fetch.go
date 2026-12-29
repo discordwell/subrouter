@@ -170,6 +170,17 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 	return agentclaude.WithUnusedFableWindow(windows), reset, nil
 }
 
+// fetchCodexPage reads the usage page of account at OpenAI. One that
+// still shows the week which a claim ended is no reading (pageBeforeClaim).
+func (r *AccountRef) fetchCodexPage(ctx context.Context, client *http.Client, account accounts.Account) (accounts.CodexUsageDetails, error) {
+	started := time.Now()
+	details, err := accounts.FetchCodexUsageDetails(ctx, client, account)
+	if err == nil {
+		err = r.sharedAutoResets().pageBeforeClaim(account, details.Windows, started)
+	}
+	return details, err
+}
+
 // fetchCodexUsageDetails is both sweeps' read of a Codex OAuth account's
 // usage. When OpenAI refuses it with token_expired, which it does days before
 // the JWT exp after a ChatGPT plan change, it renews that account's stored
@@ -196,7 +207,7 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	if refused, held := r.usageHold(account); held {
 		return accounts.CodexUsageDetails{}, false, refused
 	}
-	details, err := accounts.FetchCodexUsageDetails(ctx, client, account)
+	details, err := r.fetchCodexPage(ctx, client, account)
 	if !accounts.CodexAccessTokenRejectedAsExpired(err) {
 		record(account, started, details, err)
 		return details, false, err
@@ -218,7 +229,7 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	}
 	r.replace(next)
 	started = time.Now()
-	details, err = accounts.FetchCodexUsageDetails(ctx, client, next)
+	details, err = r.fetchCodexPage(ctx, client, next)
 	record(next, started, details, err)
 	return details, didRefresh, err
 }
