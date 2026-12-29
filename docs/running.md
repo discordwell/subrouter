@@ -70,7 +70,8 @@ For bash, save the script with `sr completion bash > ~/.sr-completion.bash` and 
 
 ```bash
 sr update               # the newest release
-sr update previous      # back to the one before
+sr update previous      # back to the one before. sr rollback is the same
+sr update --check       # what is installed, what runs and what there is
 sr update --everywhere  # your boxes and this machine
 ```
 
@@ -103,7 +104,7 @@ With Claude Code, set `CLAUDE_CODE_RETRY_WATCHDOG=1` if your machine sleeps or l
 | `sr status` | the accounts, and below them what only you can do |
 | `sr sessions` | the chats of the last day, each with the account that serves it, its folder, whether it runs, and its tokens with what they would cost. Folder and state are known for [the chats that `sr` remembers](clients.md#the-account-below-the-prompt) |
 | `sr errors` | what the providers refused lately, and what every account had left then |
-| `sr doctor` | whether requests can flow, and what stands in the way |
+| `sr doctor` | whether requests can flow, what stands in the way, and whether the command and the daemon are of one build |
 | `sr daemon`, `sr daemon logs` | whether it runs, and its log |
 | `sr version` | which build this is |
 | `sr help`, `sr help all`, `sr <command> --help` | the commands of every day, all of them, one with its options |

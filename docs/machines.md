@@ -1,6 +1,6 @@
 # Several machines
 
-You can have accounts on several machines and use them as one pool. Three words:
+You can have accounts on several machines and use them as one pool. (`sr server` and `sr remote`, as upstream has them, do what `sr box` and `sr daemon` do.) Three words:
 
 - A **box** is another machine of yours whose daemon has accounts. A small Linux server that is always on is the usual one.
 - The **front** is the part of the daemon that takes a chat to the box that has its account.

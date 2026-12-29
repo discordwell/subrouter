@@ -44,7 +44,7 @@ Not released yet.
 - A chat goes from your machine straight to the one that has its account. Of a long one only the new part crosses.
 - When a machine is silent, its chats wait for it as long as their cache lives. Then they go on elsewhere. A new chat goes elsewhere within seconds.
 - Before a chat is placed, every machine is asked at that moment what it would give it.
-- `sr box` adds, lists and removes another machine. It takes the place of `sr server` and `sr remote`.
+- `sr box` adds, lists and removes another machine. `sr server` and `sr remote` do the same.
 - `subrouter relay` serves a machine that has no accounts.
 - [A guide](ops/deploy/lightsail/GUIDE.md) for a small server on AWS, written for an agent too.
 
@@ -87,8 +87,8 @@ Not released yet.
 
 ### Gone
 
-- Google logins, with `sr agy`, `sr antigravity` and `sr gemini`. Google allows them in its own programs alone.
-- `sr server`, `sr remote`, `sr peer`, `sr rollback` and `install-launchd`. Each says what does its work now.
+- Google logins, with `sr agy`, `sr antigravity` and `sr gemini`. Google allows them in its own programs alone. A key for Gemini works.
+- `sr peer` and `install-launchd`. Each says what does its work now.
 - Most `SUBROUTER_` variables about the choice of an account, resets and waiting. Each rule runs as it did without them, and `sr config` has the numbers that you can change.
 - The original project's own deployments, and its reader of browser cookies.
 
@@ -117,4 +117,4 @@ What this fork does that [manaflow-ai/subrouter](https://github.com/manaflow-ai/
 6. **An update cuts no answer**, on a Mac and on Linux.
 7. **A token for each machine**, with a role and an end, that can be taken back alone.
 8. **Logins** are moved and never copied, and survive a full disk. Your own `~/.codex` and plain `claude` stay yours.
-9. **Different for those who come from upstream:** a first setup keeps the logins on this machine and not at cmux.com. `sr server` is `sr box`. Settings are in one `config.json`. `sr update` is another command than upstream's. [All of it](docs/upgrades.md#what-answers-differently)
+9. **Different for those who come from upstream:** a first setup keeps the logins on this machine and not at cmux.com. Settings are in one `config.json`. `sr update` is another command than upstream's. [All of it](docs/upgrades.md#what-answers-differently)
