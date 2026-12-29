@@ -288,6 +288,7 @@ Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client 
 
 - `sr claude push` without a name asks which login goes when there are several. It took the active one, which the daemon changes every few minutes. Without a terminal it sends nothing, names the logins and ends with an error, so a script has to say `sr claude push <name>`. The only login of a machine goes without a question, as before.
 - `sr claude` starts on this machine's pool and asks nothing, also where a box is known. `sr claude <name>` begins its chats on that login while it takes chats, and they go on in the pool when it has run out.
+- Each chat that `sr claude` starts has a line below the prompt, under your own status line: its account, and what is left of it. Only those of `sr claude proxy` had one. `SUBROUTER_CLAUDE_STATUSLINE=0` leaves it out.
 - `sr naked claude` runs on your own login, also where your shell or `settings.json` leads Claude Code to Subrouter.
 
 ## Coming from upstream's program

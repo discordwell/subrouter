@@ -125,7 +125,7 @@ func TestEveryClaudeLaunchKeepsOldTranscripts(t *testing.T) {
 				launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "")
 		},
 		"socket": func(home string, args ...string) error {
-			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.
+			return srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.
 				launchSocketClaude(t.Context(), args, filepath.Join(home, "claude.sock"), filepath.Join(home, "proxy"))
 		},
 		"own login": func(home string, args ...string) error {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/session"
 )
@@ -270,6 +272,91 @@ func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
 	}
 }
 
+// Upstream's `sr claude` had the line and the record in each form. Here only `sr claude proxy` on this machine's daemon had kept them, so
+// `sr sessions` said of the others that sr had not started them (2026-12-29). On the hosted cmux the chat is one that no daemon here
+// knows, so its server is asked, for what a team's key may read.
+func TestEveryLaunchOfClaudeCodeHasItsLineAndIsRemembered(t *testing.T) {
+	for _, row := range []struct {
+		args   []string
+		hosted bool
+		resume string
+	}{
+		{nil, false, "sr claude --resume"},
+		{[]string{"work", "--model", "opus"}, false, "sr claude --resume"},
+		{[]string{"proxy"}, false, "sr claude proxy --resume"},
+		{nil, true, "sr claude --resume"},
+		{[]string{"proxy"}, true, "sr claude proxy --resume"},
+	} {
+		t.Run(fmt.Sprintf("%q hosted %v", row.args, row.hosted), func(t *testing.T) {
+			sandboxHostConfig(t)
+			chosen := session.Chosen{Place: session.Place{Account: "b"}, At: time.Now()}
+			bob := proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: "b", Label: "bob@example.com", Provider: accounts.ProviderClaude}}
+			answer := func(w http.ResponseWriter, r *http.Request) {
+				switch path := r.URL.Path[strings.Index(r.URL.Path, "/_subrouter/"):]; path {
+				case "/_subrouter/sessions":
+					_ = json.NewEncoder(w).Encode([]proxy.SessionView{{Assignment: session.Assignment{AgentType: "claude", SessionID: "chat-1", AccountID: "b", Chosen: chosen, UpdatedAt: time.Now()}}})
+				case usageStatusRoute:
+					_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{bob})
+				case proxy.ChatLinePath:
+					_ = json.NewEncoder(w).Encode(proxy.ChatLine{Chosen: chosen, Row: &bob})
+				default:
+					_, _ = w.Write([]byte(`{"ok":true}`))
+				}
+			}
+			serveLocalPeerView(t, answer)
+			if row.hosted {
+				cmux := httptest.NewServer(http.HandlerFunc(answer))
+				defer cmux.Close()
+				launchOnHosted(t, cmux.URL)
+				t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1") // no daemon, and none is needed
+			}
+			emptyClaudeProfile(t, claude.DefaultStore(), "work")
+			recorded := writeRecordingClaudeCLI(t)
+			bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]
+			putFile(t, filepath.Join(bin, "claude"), "#!/bin/sh\ncp \"$2\" \"$RECORD_DIR/settings\" && mv \"$RECORD_DIR/settings\" \"$RECORD_DIR/settings.json\"\nwhile [ ! -e \"$RECORD_DIR/end\" ]; do sleep 0.02; done\n")
+			if err := os.Chmod(filepath.Join(bin, "claude"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var said, out bytes.Buffer
+			runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), client: http.DefaultClient, in: strings.NewReader(""), out: io.Discard, errOut: &said}
+			ended := make(chan error, 1)
+			go func() { ended <- runner.claude(t.Context(), row.args) }()
+			var settings struct {
+				StatusLine struct{ Command string } `json:"statusLine"`
+			}
+			for deadline := time.Now().Add(10 * time.Second); settings.StatusLine.Command == ""; time.Sleep(20 * time.Millisecond) {
+				body, _ := os.ReadFile(filepath.Join(recorded, "settings.json"))
+				if _ = json.Unmarshal(body, &settings); time.Now().After(deadline) {
+					t.Fatalf("Claude Code got no line of sr's: %s", body)
+				}
+			}
+			_, hook, _ := strings.Cut(strings.ReplaceAll(settings.StatusLine.Command, "'", ""), sessionStatusLineCommand+" ")
+			var line bytes.Buffer
+			if err := runSessionStatusLine("sr", strings.Fields(hook), strings.NewReader(`{"session_id":"chat-1"}`), &line); err != nil || !strings.HasPrefix(line.String(), "sr: bob@example.com") {
+				t.Errorf("the line says %q (%v)", &line, err)
+			}
+			sessions := func() string {
+				out.Reset()
+				if err := (srRunner{program: "sr", store: runner.store, client: http.DefaultClient, out: &out, errOut: &out}).run(t.Context(), []string{"sessions"}); err != nil {
+					t.Fatal(err)
+				}
+				return out.String()
+			}
+			here, _ := os.Getwd()
+			if got := sessions(); !strings.Contains(got, fmt.Sprintf("running (pid %d), began ", os.Getpid())) || !strings.Contains(got, filepath.Base(here)) {
+				t.Errorf("sr sessions says of a chat that runs\n%s", got)
+			}
+			putFile(t, filepath.Join(recorded, "end"), "")
+			if err := <-ended; err != nil || !strings.Contains(said.String(), "session chat-1 served by bob@example.com\n") || !strings.Contains(said.String(), "resume with: "+row.resume+" chat-1\n") {
+				t.Errorf("at the end sr says (%v)\n%s", err, &said)
+			}
+			if got := sessions(); !strings.Contains(got, "        ended ") {
+				t.Errorf("sr sessions says of a chat that has ended\n%s", got)
+			}
+		})
+	}
+}
+
 // jsonFields is every field of an answer, by its path.
 func jsonFields(t *testing.T, body []byte) map[string]bool {
 	t.Helper()
@@ -350,10 +437,6 @@ func TestWithClaudeSessionStatusLine(t *testing.T) {
 	}
 	if !bytes.Equal(disabled, body) {
 		t.Fatalf("disabled status line still changed settings: %s", disabled)
-	}
-	t.Setenv(sessionStatusDisableEnv, "")
-	if unchanged, _ := withClaudeSessionStatusLine(body, "", "/tmp/store dir", nil); !bytes.Equal(unchanged, body) {
-		t.Fatal("a launch that has no note got a status line")
 	}
 }
 

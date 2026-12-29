@@ -142,6 +142,7 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
+			r.launch.Server = server.Name
 			return r.proxyClaudeTo(ctx, args, root, server.TenantKey)
 		}
 		// Everything else runs on this machine's daemon. A box that the
@@ -249,10 +250,10 @@ func (r srRunner) claudeProxyLaunch(ctx context.Context, args []string) error {
 		return fmt.Errorf("create isolated Claude proxy config: %w", err)
 	}
 	r.sayNotShared(prepareClaudeProxySharedState(configDir, r.store.StoreDir()))
+	r.launch = launchNote{Server: server.Name, Pinned: accountID != "", AccountID: accountID, resume: "claude proxy --resume"}
 	if hosted {
 		return r.launchProxyClaude(ctx, args, address, proxyToken, configDir, accountID)
 	}
-	r.launch = launchNote{ID: newLaunchID(), Agent: "claude", Server: "local", Pinned: accountID != "", AccountID: accountID, Resumes: claudeResumeSessionID(args)}
 	// The relay keeps the durable token and the choice of the account, and Claude
 	// gets only its short-lived word. It drops every X-Subrouter-Session that the
 	// client sends and sets its own, so the caller's session key has to be its.
@@ -567,8 +568,10 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 
 // launchPooledClaude starts Claude Code on the route that settingsBody and
 // environ name, over the daemon's address or its socket, with the caller's own
-// --settings and the person's hooks, permissions and status line.
+// --settings and the person's hooks, permissions and status line. Each launch
+// gets sr's own line and a note (launchNote).
 func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configDir, baseURL string, settingsBody []byte, environ map[string]string) error {
+	r.launch.ID, r.launch.Agent, r.launch.Server, r.launch.Resumes = newLaunchID(), "claude", cmp.Or(r.launch.Server, "local"), claudeResumeSessionID(args)
 	// managedClaudeLaunchArgs drops the caller's --settings; their content
 	// rides in the private file instead (upstream #502).
 	settingsBody, err := withClaudeCLISettings(settingsBody, args)
@@ -639,12 +642,9 @@ func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configD
 		// (upstream #485).
 		cmd.Env = upsertEnv(cmd.Env, "CLAUDE_CODE_REMOTE_MEMORY_DIR", memoryRoot)
 	}
-	if r.launch.ID == "" {
-		return cmd.Run()
-	}
 	running := r.launch.begin(r.store.StoreDir())
 	runErr := cmd.Run()
-	r.sayChatEnded(r.errOut, running, runErr, r.programOrSubrouter()+" claude proxy --resume")
+	r.sayChatEnded(r.errOut, running, runErr, r.programOrSubrouter()+" "+cmp.Or(r.launch.resume, "claude --resume"))
 	return runErr
 }
 
