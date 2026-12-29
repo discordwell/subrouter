@@ -398,9 +398,17 @@ var seldom = []Scenario{
 		mac.hold(liked("m1"), &Account{Name: "x1", Codex: true, Week: 40})
 		mac.chat("s1", opus).turn()
 		mac.chat("s2", gpt).turn()
-		for _, name := range []string{"health", "usage-status", "traffic", "device-usage", "claude-key-credit"} {
+		for _, name := range []string{"health", "usage-status", "traffic", "device-usage", "claude-key-credit", "account-state", "codex-capacity"} {
 			_, body := mac.call("GET", "/_subrouter/"+name, nil)
 			s.lacks(name, body)
+		}
+		_, metrics := mac.call("GET", "/_subrouter/metrics", nil)
+		names := strings.Fields(string(must1(upstreams.ReadFile("testdata/upstream/metrics.txt"))))
+		s.say("metrics lacks %s", strings.Join(slices.DeleteFunc(names, func(name string) bool { return strings.Contains(string(metrics), "# TYPE "+name+" ") }), " "))
+		for line := range strings.Lines(string(metrics)) {
+			if strings.HasPrefix(line, "subrouter_routed_requests_total") {
+				s.say("  %s", strings.TrimSpace(line))
+			}
 		}
 		// Upstream's said: anthropic-key  $200.00 of $200.00 left, expires 2027-01-28 16:59Z, burn $0.00/h, on schedule (defaulted; set with sr key-credit set)
 		s.say("sr key-credit: %s", mac.says("key-credit"))

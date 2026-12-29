@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -196,6 +197,14 @@ func TestAnEndedClaudeLoginLeavesAtItsFirstAnswer(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // it would be written beside the turn
 	if _, refused := daemon.logins().of(has); !refused {
 		t.Error("a late answer to an older login brings back one that has ended")
+	}
+	// The page says who is out now, and what happened last.
+	page, ask := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+ClaudeCredentialDeathsPath+"?limit=1&account=revoked@example.com", nil)
+	ask.RemoteAddr = "127.0.0.1:4711"
+	server.Handler().ServeHTTP(page, ask)
+	var says struct{ Dead, Events []claudeLoginEvent }
+	if err := json.Unmarshal(page.Body.Bytes(), &says); err != nil || len(says.Dead) != 1 || len(says.Events) != 1 || says.Events[0].Event != "dead" || says.Dead[0].Kind != loginRevoked {
+		t.Errorf("the page of ended logins says %d %s", page.Code, page.Body)
 	}
 }
 

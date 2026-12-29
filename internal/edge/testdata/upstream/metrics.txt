@@ -1,0 +1,10 @@
+subrouter_capacity_marks_total
+subrouter_failover_peak_1m
+subrouter_failovers_1h
+subrouter_failovers_total
+subrouter_placements_total
+subrouter_pool_busiest_share_1h
+subrouter_pool_placements_1h
+subrouter_routed_requests_total
+subrouter_sticky_assignments
+subrouter_sticky_evictions_total

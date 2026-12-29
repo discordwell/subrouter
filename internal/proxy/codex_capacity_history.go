@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -113,4 +115,53 @@ func (c *socketRelay) capacityHappened(event CodexCapacityEvent) {
 	event.Transport, event.Region, event.Account = "websocket", c.codexRegions.name(c.link.currentRegion()), c.account.ID
 	event.Model, event.Tier, event.Agent, event.Session = c.model(), c.turns.currentTier(), c.agent, c.session
 	c.codexCapacity.happened(event)
+}
+
+// CodexCapacityPath is that file as a page: how often a model had no room, by region and by what became of the turn, over the last quarter
+// of an hour, hour and day, and the last turns whose client saw it. How often it was at each account stands on MetricsPath.
+const CodexCapacityPath = "/_subrouter/codex-capacity"
+
+type codexCapacityCount struct {
+	Outcome string `json:"outcome"`
+	Region  string `json:"region,omitempty"`
+	Last15m int    `json:"last_15m"`
+	Last1h  int    `json:"last_1h"`
+	Last24h int    `json:"last_24h"`
+}
+
+const capacityVisibleShown = 50
+
+func (s Server) handleCodexCapacity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	now, counts, visible := time.Now(), []*codexCapacityCount{}, []CodexCapacityEvent{}
+	path := s.codexCapacity.events.path
+	for _, event := range readHistory[CodexCapacityEvent](path) {
+		age := now.Sub(event.Time)
+		if age > 24*time.Hour {
+			continue
+		}
+		at := slices.IndexFunc(counts, func(c *codexCapacityCount) bool { return c.Outcome == event.Outcome && c.Region == event.Region })
+		if at < 0 {
+			at, counts = len(counts), append(counts, &codexCapacityCount{Outcome: event.Outcome, Region: event.Region})
+		}
+		counts[at].Last24h++
+		if age <= time.Hour {
+			counts[at].Last1h++
+		}
+		if age <= 15*time.Minute {
+			counts[at].Last15m++
+		}
+		if event.Outcome == capacityVisible {
+			visible = append(visible, event)
+		}
+	}
+	slices.SortFunc(counts, func(a, b *codexCapacityCount) int {
+		return cmp.Or(cmp.Compare(a.Outcome, b.Outcome), cmp.Compare(a.Region, b.Region))
+	})
+	slices.Reverse(visible)
+	writeJSON(w, map[string]any{"generated_at": now.UTC().Format(time.RFC3339),
+		"events": map[string]any{"path": path, "counts": counts, "recent_client_visible": visible[:min(capacityVisibleShown, len(visible))]}})
 }

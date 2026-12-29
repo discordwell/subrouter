@@ -20,6 +20,14 @@ func addToHistory[T any](path string, most int64, lines ...T) {
 	}
 }
 
+// readHistory is what stands in such a file and in the one before it, the oldest line first.
+func readHistory[T any](path string) (lines []T) {
+	for _, part := range []string{path + ".1", path} {
+		_ = fsutil.ReadLines(part, func(line T) { lines = append(lines, line) }) // there is none as long as nothing happened
+	}
+	return lines
+}
+
 // historyFile is one that no turn waits for: the lines are written beside the turn that they are about.
 type historyFile[T any] struct {
 	path string

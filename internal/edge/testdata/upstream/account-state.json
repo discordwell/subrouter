@@ -1,0 +1,50 @@
+[
+ {
+  "id": 0,
+  "at": "2026-12-29T22:21:29.868039459Z",
+  "provider": "claude",
+  "total": 2,
+  "usable_new": 2,
+  "usable": 2,
+  "accounts": [
+   {
+    "account": "home",
+    "auth_mode": "oauth",
+    "tier": "plan",
+    "known": true,
+    "fresh": true,
+    "headroom": 0.59,
+    "short_headroom": 0.8,
+    "weekly_headroom": 0.59,
+    "usable_new": true,
+    "exhausted": false,
+    "sessions": 1,
+    "active_sessions": 1
+   }
+  ]
+ },
+ {
+  "id": 0,
+  "at": "2026-12-29T22:21:29.868230571Z",
+  "provider": "codex",
+  "total": 2,
+  "usable_new": 2,
+  "usable": 2,
+  "accounts": [
+   {
+    "account": "codex-owner-88c1c0b5e94bf599c3b15c82216b2011de8c9dbd1a5642173f4a71f0166cfb77",
+    "auth_mode": "oauth",
+    "tier": "plan",
+    "known": true,
+    "fresh": true,
+    "headroom": 0.67,
+    "short_headroom": 0.9,
+    "weekly_headroom": 0.67,
+    "usable_new": true,
+    "exhausted": false,
+    "sessions": 1,
+    "active_sessions": 1
+   }
+  ]
+ }
+]

@@ -52,6 +52,8 @@ type TrafficStats struct {
 	turns        turnBook
 	versionsMu   sync.Mutex
 	versions     map[string]uint64
+	accountsMu   sync.Mutex
+	accounts     map[accountCount]uint64 // for MetricsPath
 }
 
 // ClientVersionHeader is the build of the sr that sent a request, which a host of several people counts to see who still has an old

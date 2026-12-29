@@ -24,6 +24,10 @@ import (
 // state captured when each one happened.
 const ErrorEventsPath = "/_subrouter/errors"
 
+// AccountStatePath is what an event's snapshot shows of the accounts, as they are now: of ?provider, or of Claude and Codex, and with
+// ?pool_model of what they have left of the limit of one model.
+const AccountStatePath = "/_subrouter/account-state"
+
 const (
 	errorEventMemoryLimit  = 2000
 	errorEventFileMaxBytes = 32 << 20
@@ -715,6 +719,22 @@ func (s Server) handleErrorEvents(w http.ResponseWriter, r *http.Request) {
 		query.Limit = limit
 	}
 	writeJSON(w, s.ErrorEvents.Query(query))
+}
+
+func (s Server) handleAccountState(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	asked, providers := r.URL.Query(), []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex}
+	if one := asked.Get("provider"); one != "" {
+		providers = []accounts.Provider{accounts.Provider(one)}
+	}
+	page := []AccountPoolSnapshot{}
+	for _, provider := range providers {
+		page = append(page, s.accountPoolSnapshot(r.Context(), provider, asked.Get("pool_model")))
+	}
+	writeJSON(w, page)
 }
 
 // parseSinceParam accepts an RFC 3339 time or a duration back from now.

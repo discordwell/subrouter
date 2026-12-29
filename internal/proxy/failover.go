@@ -1003,6 +1003,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		} else if modelUnsupported {
 			failoverReason = accountMoveModel
 		}
+		t.server.Traffic.count(countFailed, t.provider, previousAccount, failoverReason)
 		accountID = nextAccount.ID
 		accountCredential = nextAccount.CredentialIdentity()
 		claudeTransient429Retries = 0

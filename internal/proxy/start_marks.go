@@ -12,6 +12,7 @@ const startMarkSetMessage = "weekly window not started; this new session starts 
 // noteNewSession marks account, a local account a new session was placed on,
 // when scheduler (the ranking that placed it) read its week as unstarted.
 func (s Server) noteNewSession(scheduler selectacct.Scheduler, account accounts.Account, agentType, sessionID string) {
+	s.Traffic.count(countPlaced, account.Provider, account.ID, "")
 	if s.SchedulerRef.NoteNewSession(scheduler, schedulerAccount(account)) && s.Logger != nil {
 		s.Logger.Info(startMarkSetMessage, "agent", agentType, "session", sessionID, "account", account.ID,
 			"provider", string(accountProviderOrCodex(account)))
