@@ -12,14 +12,7 @@
 
 **Install this program over it and run its setup. It goes on with your accounts, your chats, your addresses and your tokens.**
 
-1. Stop upstream's own updater, if you ever installed one. It would put upstream's program back at its next release. The first line is for a Mac, the second for a server from upstream's recipe for Google Cloud:
-
-   ```bash
-   launchctl bootout gui/$(id -u)/ai.manaflow.subrouter-cli-autoupdate && rm ~/Library/LaunchAgents/ai.manaflow.subrouter-cli-autoupdate.plist
-   sudo systemctl disable --now subrouter-autoupdate.timer
-   ```
-
-2. On your own machine:
+1. On your own machine:
 
    ```bash
    curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
@@ -33,7 +26,12 @@
    sudo sr install-systemd
    ```
 
-   If you added a variable to `/etc/default/subrouter` that stands there empty too, delete the empty line before: the install reads the first one.
+2. Stop upstream's own updater, if there is one. It goes on after the change, and puts upstream's program back at its next release. `sr setup` and `sr doctor` say whether one runs here, with the command that stops it. On a Mac and on a server that is:
+
+   ```bash
+   launchctl bootout gui/$(id -u)/ai.manaflow.subrouter-cli-autoupdate; rm ~/Library/LaunchAgents/ai.manaflow.subrouter-cli-autoupdate.plist
+   sudo systemctl disable --now subrouter-autoupdate.timer
+   ```
 
 3. Read what `sr status` says under "Settings of this machine", if it says anything. That is [what you have to do](#what-you-have-to-do).
 
@@ -82,7 +80,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr claude` | a line below the prompt, with the account | only with `sr claude proxy`. `sr config set status_line on` has it for each |
 | `sr claude`, on a machine that knows a server | asks which account | starts on the pool and asks nothing |
 | `sr claude <name>`, `sr claude run <name>` | runs on that login itself, or in its folder only | the chats begin on that account, and go on in the pool when it has run out. `sr claude proxy --account <name>` holds to it |
-| `sr naked claude` | goes through the pool where your shell or `settings.json` says so | runs on your own login |
+| `sr naked claude`, `sr naked codex` | go through the pool where your shell, `settings.json` or `config.toml` says so | run on your own login |
 | `sr claude push`, with several logins | sends the active one | asks which. A script has to name it |
 | `sr setup` | a plan with questions, and a token for the programs of this machine | a list and one Enter. It makes no token, and takes the old one away, since plain `codex` cannot show it. With no terminal it needs `--yes`, or ends with 1 |
 | a first setup | keeps logins at cmux.com | keeps them on this machine. `sr setup --storage hosted` is the other way |

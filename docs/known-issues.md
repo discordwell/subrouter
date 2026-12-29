@@ -10,8 +10,6 @@ What is wrong or surprising today, and what to do about it. The list was held ag
 
 **Plain `claude` on the pool loads the description of every tool at its start.** It does that at any address but Anthropic's own. Add `"ENABLE_TOOL_SEARCH": "true"` to `env` in `~/.claude/settings.json` ([why](clients.md#by-hand)). `sr claude` does it by itself.
 
-**`sr naked codex` still uses the pool after `sr setup codex`,** because `~/.codex/config.toml` leads there. `sr naked claude` does go past it.
-
 ## Chats
 
 **Claude Code over a socket waits as long as the daemon is away.** It has no other way. Over the ordinary address it gives up after some tries, or never with `CLAUDE_CODE_RETRY_WATCHDOG=1`.
