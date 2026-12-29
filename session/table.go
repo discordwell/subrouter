@@ -51,9 +51,18 @@ func (t *table) changing(key string) {
 }
 
 // loadedTable is a file's assignments as this version keys them, with every
-// agent type and session ID normalized.
-func loadedTable(file map[string]Assignment) table {
+// agent type and session ID normalized. Where one does not say since when it is
+// counted, that is the first turn that anybody in the file has counted, or now.
+func loadedTable(file map[string]Assignment, now time.Time) table {
 	var out table
+	counting := now
+	for _, assignment := range file {
+		for _, spent := range assignment.Spent {
+			if spent.From.Before(counting) {
+				counting = spent.From
+			}
+		}
+	}
 	for key, assignment := range file {
 		if assignment.SessionID == "" {
 			assignment.SessionID = key
@@ -63,6 +72,9 @@ func loadedTable(file map[string]Assignment) table {
 			assignment.AgentType = "codex"
 		}
 		assignment.SessionID = StickySessionID(assignment.AgentType, assignment.SessionID)
+		if assignment.CountedSince.IsZero() {
+			assignment.CountedSince = later(assignment.CreatedAt, counting)
+		}
 		nextKey := ScopedSessionKey(assignment.AgentType, assignment.SessionID)
 		if existing, ok := out.rows[nextKey]; ok && existing.UpdatedAt.After(assignment.UpdatedAt) {
 			continue
@@ -117,6 +129,9 @@ func (a Assignment) changedTo(theirs, base Assignment) Assignment {
 	}
 	if !theirs.CreatedAt.Equal(base.CreatedAt) {
 		a.CreatedAt = theirs.CreatedAt
+	}
+	if !theirs.CountedSince.Equal(base.CountedSince) {
+		a.CountedSince = theirs.CountedSince
 	}
 	a.UpdatedAt, a.AnsweredAt = later(a.UpdatedAt, theirs.UpdatedAt), later(a.AnsweredAt, theirs.AnsweredAt)
 	a.Spent = AddSpent(theirs.Spent, sinceSpent(a.Spent, base.Spent)...)

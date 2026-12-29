@@ -152,7 +152,7 @@ func TestSessionsAreTheDaemonsChats(t *testing.T) {
 	there.ServedBy, there.ServedAccount, there.ServedPeer = "remote", "far", "box"
 	sub.ParentSessionID = "chat-here"
 	here := chat("claude", "chat-here", "work", time.Minute)
-	here.Spent = []session.Spent{{Place: session.Place{Account: "far", On: "box"}, InputTokens: 900_000, OutputTokens: 100_000, CostUSD: 1.5},
+	here.Spent = []session.Spent{{Place: session.Place{Account: "far", On: "box"}, InputTokens: 900_000, OutputTokens: 100_000, CostUSD: 1.5, Since: now},
 		{Place: session.Place{Account: "work"}, InputTokens: 100_000, CostUSD: 0.25, Unpriced: 1000}}
 	was := fetchBudget
 	t.Cleanup(func() { fetchBudget = was })
@@ -167,7 +167,7 @@ func TestSessionsAreTheDaemonsChats(t *testing.T) {
 	if err := runner.run(t.Context(), []string{"sessions"}); err != nil {
 		t.Fatal(err)
 	}
-	near, far := strings.Index(out.String(), "w@example.com, with 1 subagent\n        1.00M tokens in / 100K out, $1.75 and 1.00K tokens without a list price: far@example.com on box 1.00M, $1.50 · w@example.com 100K, $0.25 and"), strings.LastIndex(out.String(), "far@example.com on box")
+	near, far := strings.Index(out.String(), "w@example.com, with 1 subagent\n        1.00M tokens in / 100K out, $1.75 and 1.00K tokens without a list price, counted since "+now.Format("15:04")+": far@example.com on box 1.00M, $1.50 · w@example.com 100K, $0.25 and"), strings.LastIndex(out.String(), "far@example.com on box")
 	if near < 0 || far < near || strings.Contains(out.String(), "chat-old") {
 		t.Errorf("sr sessions:\n%s", out)
 	}

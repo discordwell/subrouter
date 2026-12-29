@@ -53,6 +53,8 @@ type chatAccount struct {
 	USD     float64   `json:"cost_usd,omitempty"`
 	// Unpriced is how many of the tokens are of a model without a list price.
 	Unpriced int64 `json:"unpriced_tokens,omitempty"`
+	// Since is from when all of it is counted, where the chat is older than the counting.
+	Since time.Time `json:"counted_since,omitzero"`
 }
 
 // accountOf is where the daemon says that a chat is.
@@ -67,7 +69,7 @@ func spentBy(spent []session.Spent, names map[[2]string]string) (accounts []chat
 		if s.On != "" {
 			name += " on " + s.On
 		}
-		accounts = append(accounts, chatAccount{s.Account, name, s.From, s.To, s.InputTokens, s.OutputTokens, s.CostUSD, s.Unpriced})
+		accounts = append(accounts, chatAccount{s.Account, name, s.From, s.To, s.InputTokens, s.OutputTokens, s.CostUSD, s.Unpriced, s.Since})
 	}
 	return accounts
 }
@@ -86,6 +88,9 @@ func spentWords(accounts []chatAccount) string {
 		return ", " + listPrice(a.USD)
 	}
 	for _, a := range accounts {
+		if a.Since.After(all.Since) {
+			all.Since = a.Since
+		}
 		if a.Input+a.Output == 0 {
 			continue
 		}
@@ -96,6 +101,9 @@ func spentWords(accounts []chatAccount) string {
 		return ""
 	}
 	words := fmt.Sprintf("%s tokens in / %s out%s", tokenFigure(all.Input), tokenFigure(all.Output), money(all))
+	if !all.Since.IsZero() {
+		words += ", counted since " + clockWords(all.Since, time.Now())
+	}
 	if len(each) > 1 {
 		words += ": " + strings.Join(each, " · ")
 	}

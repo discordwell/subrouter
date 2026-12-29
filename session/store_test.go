@@ -194,3 +194,45 @@ func TestATornFileCostsNoStartAndNoChat(t *testing.T) {
 		})
 	}
 }
+
+// Whoever comes from a build that counted nothing has chats of days whose sums begin today, and those looked whole (2026-12-29). A record
+// says since when it is counted, also after a build of before has written the file without that word.
+func TestAChatOlderThanTheCountingSaysSinceWhen(t *testing.T) {
+	path, now := filepath.Join(t.TempDir(), "sessions.json"), time.Now().UTC().Truncate(time.Second)
+	at := func(ago time.Duration) time.Time { return now.Add(-ago) }
+	row := func(id string, ago time.Duration, counted ...Spent) Assignment {
+		return Assignment{AgentType: "claude", SessionID: id, AccountID: "a", CreatedAt: at(ago), UpdatedAt: now, Spent: counted}
+	}
+	turn := func(ago time.Duration) Spent {
+		return Spent{Place: Place{Account: "a"}, From: at(ago), To: at(ago), InputTokens: 1}
+	}
+	for name, test := range map[string]struct {
+		file []Assignment
+		want map[string]time.Time
+	}{
+		"nobody counted": {[]Assignment{row("old", 36*time.Hour)}, map[string]time.Time{"old": now, "new": {}}},
+		"counted for an hour, without this word": {[]Assignment{row("old", 36*time.Hour, turn(50*time.Minute)), row("quiet", 36*time.Hour), row("first", 61*time.Minute, turn(time.Hour)), row("later", 30*time.Minute, turn(20*time.Minute))},
+			map[string]time.Time{"old": at(time.Hour), "quiet": at(time.Hour), "later": {}, "new": {}}},
+	} {
+		writeAssignments(t, path, test.file)
+		for _, when := range []string{"at the first start", "at the next one"} {
+			store, err := NewStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Put("claude", "new", "a", ""); err != nil {
+				t.Fatal(err)
+			}
+			store.Spend("claude", []string{"old"}, turn(0))
+			for id, want := range test.want {
+				got, _ := store.Get("claude", id)
+				if since := got.UncountedBefore(); since.Sub(want).Abs() > 5*time.Second {
+					t.Errorf("%s, %s: %s is counted since %v, want %v", name, when, id, since, want)
+				}
+			}
+			if err := store.SaveAtOnce(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

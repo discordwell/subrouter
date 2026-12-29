@@ -74,6 +74,17 @@ type Assignment struct {
 	Chosen Chosen `json:"chosen,omitzero"`
 	// Spent is what its turns took of each account of this daemon (Spend).
 	Spent []Spent `json:"spent,omitempty"`
+	// CountedSince is from when its turns are in Spent: its beginning, and for a session that is older than the counting the time at which
+	// that began. A file of a build before this one has it not (loadedTable).
+	CountedSince time.Time `json:"counted_since,omitzero"`
+}
+
+// UncountedBefore is until when the session had turns that are not in Spent, and zero where all of them are.
+func (a Assignment) UncountedBefore() time.Time {
+	if a.CountedSince.After(a.CreatedAt) {
+		return a.CountedSince
+	}
+	return time.Time{}
 }
 
 // Place is an account, and the peer that has it, "" for the daemon that says so.
@@ -205,7 +216,7 @@ func blank(agentType, sessionID string, now time.Time) (key string, assignment A
 		agentType = "codex"
 	}
 	sessionID = StickySessionID(agentType, sessionID)
-	return ScopedSessionKey(agentType, sessionID), Assignment{AgentType: agentType, SessionID: sessionID, CreatedAt: now, UpdatedAt: now}
+	return ScopedSessionKey(agentType, sessionID), Assignment{AgentType: agentType, SessionID: sessionID, CreatedAt: now, UpdatedAt: now, CountedSince: now}
 }
 
 // placedOn is a new placement of was, the session's record before it, on
@@ -213,7 +224,7 @@ func blank(agentType, sessionID string, now time.Time) (key string, assignment A
 func (a Assignment) placedOn(accountID, userEmail string, was Assignment) Assignment {
 	a.AccountID, a.UserEmail = accountID, NormalizeUserEmail(userEmail)
 	a.CreatedAt, a.AnsweredAt, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Chosen
-	a.MainModel, a.Models, a.Spent = was.MainModel, was.Models, was.Spent
+	a.MainModel, a.Models, a.Spent, a.CountedSince = was.MainModel, was.Models, was.Spent, was.CountedSince
 	if a.UserEmail == "" {
 		a.UserEmail = was.UserEmail
 	}
