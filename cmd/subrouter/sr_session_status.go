@@ -407,12 +407,11 @@ func (r srRunner) sayChatEnded(out io.Writer, launch *runningLaunch, ran error, 
 				served += " since " + clockWords(line.Chosen.At, time.Now()) + ", before that by " + chatPlaceName(line.Before, line.From.Account, line.From.On)
 			}
 		}
-		r.noteSpent(launch)
-		fmt.Fprintf(out, "%s: session %s%s\n", r.programOrSubrouter(), note.Chat, served)
+		fmt.Fprintf(out, "%s: session %s%s\n%[1]s: resume with: %[4]s %[2]s\n", r.programOrSubrouter(), note.Chat, served, resume)
+		r.noteSpent(launch) // last, since it waits for every box
 		if words := spentWords(launch.Served[note.Chat]); words != "" {
 			fmt.Fprintf(out, "%s: it took %s\n", r.programOrSubrouter(), words)
 		}
-		fmt.Fprintf(out, "%s: resume with: %s %s\n", r.programOrSubrouter(), resume, note.Chat)
 	}
 	if agent == "codex" {
 		for _, need := range line.Needs {
@@ -817,7 +816,7 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 		fmt.Fprintf(r.out, "These figures are without what the chats took on %s, which did not say.\n", strings.Join(unread, " and "))
 	}
 	if unlaunched {
-		fmt.Fprintf(r.out, "Folder, process, begin and end are known only of what %s started on this machine.\n", r.programOrSubrouter())
+		fmt.Fprintf(r.out, "Folder, process, begin and end are known only of what %s started on this machine, and not of `claude -p`.\n", r.programOrSubrouter())
 	}
 	fmt.Fprintf(r.out, "Why one is there: %[1]s status <chat>. To go on with one: %[1]s claude proxy --resume <chat>, or %[1]s codex resume <chat>.\n", r.programOrSubrouter())
 	return nil
