@@ -237,7 +237,7 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 		}
 		saveCodexRecord(t, store, key, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth(email, workspace))
 	}
-	saveCodexRecord(t, store, "codex-owner-5", accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("alone@example.com", "five"))
+	saveCodexRecord(t, store, "codex-owner-5", accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("alone@example.com", "workspace-five"))
 	list := func(args ...string) string {
 		var out bytes.Buffer
 		if err := (srRunner{program: "sr", store: store, out: &out, errOut: &out}).run(t.Context(), append([]string{"list"}, args...)); err != nil {
@@ -246,7 +246,7 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 		return out.String()
 	}
 	text, withIDs := list(), list("--ids")
-	for _, name := range []string{"owner@example.com (workspace one)", "owner@example.com (workspace two)", "alone@example.com", "sr list --ids"} {
+	for _, name := range []string{"owner@example.com (workspace one)", "owner@example.com (workspace two)", "alone@example.com [workspace workspac]", "sr list --ids"} {
 		if !strings.Contains(text, name) {
 			t.Errorf("the list has no %q:\n%s", name, text)
 		}
@@ -257,7 +257,7 @@ func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 	if found, ok, err := store.FindStoredByName("owner@example.com (workspace two)"); err != nil || !ok || found.Email != "codex-owner-2" {
 		t.Errorf("the name of a workspace selects %q (%t, %v)", found.Email, ok, err)
 	}
-	if found, ok, err := store.FindStored("alone@example.com"); err != nil || !ok || found.Email != "codex-owner-5" {
+	if found, ok, err := store.FindStored("alone@example.com [workspace workspac]"); err != nil || !ok || found.Email != "codex-owner-5" {
 		t.Errorf("the name from the list selects %q (%t, %v)", found.Email, ok, err)
 	}
 	if _, ok, err := store.FindStored("same@example.com"); ok || err == nil || !strings.Contains(err.Error(), "multiple accounts match") {
