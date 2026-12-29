@@ -65,9 +65,7 @@ func (w *worker) readSettings() error {
 	}
 	w.publicHanded = os.Getenv(publicListenerFDEnv) != ""
 	old := w.ownPlaces(stateDir)
-	if err := old.notWithLess(); err != nil {
-		return err
-	}
+	old.beginSaying()
 	settings, problems, broken, err := config.Load(stateDir)
 	if err != nil {
 		return fmt.Errorf("%w. Correct it. To begin anew, remove both", err)
@@ -76,7 +74,7 @@ func (w *worker) readSettings() error {
 	if w.handed != nil { // its supervisor opened what this file says
 		w.opened.listen, w.opened.public = settings.Listen, settings.PublicListen
 	}
-	moved := slices.DeleteFunc(old.say(), func(place string) bool { // an installer writes the same address into both
+	moved := slices.DeleteFunc(slices.Sorted(maps.Keys(old.say())), func(place string) bool { // an installer writes the same address into both
 		return place == "--addr" && w.opened.listen == settings.Listen || place == "--public-addr" && (w.publicHanded || w.opened.public == settings.PublicListen)
 	})
 	if len(moved) > 0 {

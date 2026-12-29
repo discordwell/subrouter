@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -281,127 +281,90 @@ func TestTheLogSaysAsMuchAsTheFileWants(t *testing.T) {
 	}
 }
 
-// Each place where a setting stood before. One that still says something keeps serve from its start on a machine without
-// config.json, and beside the file it does not count and is named in the log.
-func TestServeDoesNotStartWithLessThanItHad(t *testing.T) {
-	type place struct {
-		name string
-		args []string
-		put  func(t *testing.T, stateDir string)
+// 2026-12-29, found in the review: whoever came from the last release or from upstream's program had a daemon that ended at its
+// start, for ever, over settings that stood where those two write them. It starts, goes on with what it can read, says once what
+// it did not take over, and no value of a secret.
+func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
+	inFile := func(name, text string) func(*testing.T, string) {
+		return func(t *testing.T, stateDir string) { putFile(t, filepath.Join(stateDir, name), text) }
 	}
-	places := []place{{name: "--addr", args: []string{"--addr", "127.0.0.1:4444"}}, {name: "--public-addr", args: []string{"--public-addr", "0.0.0.0:31416"}}}
-	// The names stand here again: a test that asks the program for its list does not see what is missing there.
-	for _, name := range strings.Fields("--unix-socket --tailscale-auth-users --tailscale-auth-tags --admin-token --account-import-token") {
-		places = append(places, place{name: name, args: []string{name, "x"}})
-	}
-	for _, name := range strings.Fields("--public-admin --tailscale-auth") {
-		places = append(places, place{name: name, args: []string{name}})
-	}
-	for _, name := range strings.Fields(`GOMEMLIMIT SUBROUTER_CLAUDE_SOCKET SUBROUTER_IDENTITY_ACCOUNT SUBROUTER_CLAUDE_CODE_VERSION SUBROUTER_LOG_LEVEL
-		SUBROUTER_PUBLIC_ADMIN SUBROUTER_TAILSCALE_AUTH SUBROUTER_AUTO_RESET SUBROUTER_SELF_START_WEEK SUBROUTER_RESERVED_ACCOUNTS
-		SUBROUTER_PIN_ONLY_ACCOUNTS SUBROUTER_PEER_TAILNET SUBROUTER_SHARED_CLIENTS SUBROUTER_REMOTE_POOLS_FILE SUBROUTER_REMOTE_POOL
-		SUBROUTER_PROXY_TOKEN SUBROUTER_PROXY_TOKEN_FILE SUBROUTER_ADMIN_TOKEN SUBROUTER_ADMIN_TOKEN_FILE SUBROUTER_ACCOUNT_IMPORT_TOKEN
-		SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE`) {
-		places = append(places, place{name: name, put: func(t *testing.T, _ string) { t.Setenv(name, "1") }})
-	}
-	for name, text := range map[string]string{"admission.json": `{"limit":12}`, "peers.json": `{"peers":[]}`, "codex/servers.json": `{}`,
-		"cloud.json": `{"version":1,"localProxyToken":"own-token"}`} {
-		places = append(places, place{name: name, put: func(t *testing.T, stateDir string) { putFile(t, filepath.Join(stateDir, name), text) }})
-	}
-	for _, place := range places {
-		t.Run(place.name, func(t *testing.T) {
+	for name, c := range map[string]struct {
+		args  string
+		env   string
+		put   func(t *testing.T, stateDir string)
+		file  string // what config.json says then
+		names string // what the log says of the rest
+	}{
+		"the last release":            {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`},
+		"another port":                {args: "--addr 127.0.0.1:4444", file: `{"listen":"127.0.0.1:4444"}`},
+		"an address for others":       {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"127.0.0.1:4444"}`, names: "0.0.0.0:4444 SUBROUTER_ADMIN_TOKEN subrouter\\ token\\ mint"},
+		"a public address":            {args: "--public-addr 0.0.0.0:31416", file: `{}`, names: "0.0.0.0:31416 public_listen"},
+		"tokens as flags":             {args: "--admin-token s3cret --account-import-token s3cret", file: `{}`, names: "--admin-token --account-import-token"},
+		"a shared token for turns":    {env: "SUBROUTER_PROXY_TOKEN=s3cret", file: `{"token":"s3cret"}`},
+		"a token's file":              {env: "SUBROUTER_PROXY_TOKEN_FILE=/nowhere", file: `{}`, names: "SUBROUTER_PROXY_TOKEN_FILE"},
+		"who comes over Tailscale":    {args: "--tailscale-auth --tailscale-auth-users me@example.com --tailscale-cli /bin/false", file: `{"tailscale_access":{"users":["me@example.com"]}}`},
+		"Tailscale switched off":      {args: "--tailscale-auth=false --tailscale-auth-users me@example.com", file: ``},
+		"variables":                   {env: "GOMEMLIMIT=2500MiB SUBROUTER_IDENTITY_ACCOUNT=me SUBROUTER_AUTO_RESET=shadow", file: `{"identity":"me","memory":"2500MiB"}`},
+		"a value that is none":        {env: "GOMEMLIMIT=off", file: `{}`, names: "GOMEMLIMIT"},
+		"another machine":             {put: inFile("codex/servers.json", `{"servers":[]}`), file: `{}`, names: "servers.json sr\\ box\\ add"},
+		"behind a flag of upstream's": {args: "--antigravity-local-credential --unix-socket /tmp/x.sock", file: `{"claude_socket":"/tmp/x.sock"}`},
+		"a new machine":               {},
+	} {
+		t.Run(name, func(t *testing.T) {
 			restoreRules(t)
 			stateDir := settingsHome(t)
+			for one := range strings.FieldsSeq(c.env) {
+				key, value, _ := strings.Cut(one, "=")
+				t.Setenv(key, value)
+			}
+			if c.put != nil {
+				c.put(t, stateDir)
+			}
 			log := captureDefaultLog(t)
-			start := func() (*worker, error) {
-				w := &worker{}
-				if err := w.readFlags(append([]string{"--sessions", filepath.Join(stateDir, "sessions.json")}, place.args...)); err != nil {
-					t.Fatal(err)
+			args := append([]string{"--sessions", filepath.Join(stateDir, "sessions.json"), "--cloud-config", filepath.Join(stateDir, "cloud.json")}, strings.Fields(c.args)...)
+			ranWith(t, args...)
+			body, _ := os.ReadFile(config.PathIn(stateDir))
+			if got := strings.Join(strings.Fields(string(body)), ""); got != c.file {
+				t.Errorf("config.json says %s, want %s", got, c.file)
+			}
+			for one := range strings.FieldsSeq(strings.ReplaceAll(c.names, `\ `, "\x00")) {
+				if one = strings.ReplaceAll(one, "\x00", " "); !strings.Contains(log.String(), one) {
+					t.Errorf("the log does not say %q:\n%s", one, log)
 				}
-				return w, w.readSettings()
 			}
-			if w, err := start(); place.put != nil && err != nil {
-				t.Fatalf("an empty machine does not start: %v", err)
-			} else if place.put != nil && !reflect.DeepEqual(w.settings, config.Default()) {
-				t.Fatalf("an empty machine runs with %+v", w.settings)
+			if strings.Contains(log.String(), "s3cret") {
+				t.Errorf("the log says a token:\n%s", log)
 			}
-			if place.put != nil {
-				place.put(t, stateDir)
-			}
-			if _, err := start(); err == nil || !strings.Contains(err.Error(), "("+place.name+")") || !strings.Contains(err.Error(), "sr config import --write") {
-				t.Fatalf("without config.json: %v, want a refusal that names %s and the way out", err, place.name)
-			}
-			if config.Exists(stateDir) {
-				t.Fatal("the refusal wrote a config.json")
-			}
-			good := filepath.Join(stateDir, "config.last-good.json")
-			putFile(t, good, `{"identity":"me"}`) // while config.json is gone, this is it
-			if w, err := start(); err != nil || w.settings.Identity != "me" || w.settingsReport().Broken == "" {
-				t.Fatalf("beside a good copy alone serve runs with %+v (%v), and must say what is wrong", w.settings, err)
-			}
-			if err := os.Remove(good); err != nil {
-				t.Fatal(err)
-			}
-			putFile(t, config.PathIn(stateDir), `{}`)
-			w, err := start()
-			if err != nil || !reflect.DeepEqual(w.settings, config.Default()) {
-				t.Fatalf("beside an empty config.json serve runs with %+v (%v)", w.settings, err)
-			}
-			if !strings.Contains(log.String(), "not read") || !strings.Contains(log.String(), place.name) || strings.Contains(log.String(), "own-token") {
-				t.Fatalf("the log does not name %s, or says a token: %s", place.name, log)
+			log.Reset()
+			if ranWith(t, args...); strings.Contains(log.String(), "taken over") {
+				t.Errorf("the next start says it again:\n%s", log)
 			}
 		})
 	}
 }
 
-// A machine whose settings stand in its service, in whatever form, gets no config.json from anybody: it would switch them off.
-func TestNobodyBeginsAFileOverWhatTheServiceSays(t *testing.T) {
-	const word = "<string>%s</string>"
-	plist := func(args, env map[string]string) string {
-		text := `<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x</string><key>ProgramArguments</key><array><string>/x/subrouter</string><string>serve</string>`
-		for name, value := range args {
-			text += fmt.Sprintf(word+word, name, value)
-		}
-		text += `</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/x</string>`
-		for name, value := range env {
-			text += "<key>" + name + "</key>" + fmt.Sprintf(word, value)
-		}
-		return text + `</dict></dict></plist>`
+// Whoever writes a machine's first config.json, a command or an installer, begins it with what the service says, in whatever form.
+func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
+	plist := func(words, env string) string {
+		return `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/x/subrouter</string><string>serve</string>` + words +
+			`</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/x</string>` + env + `</dict></dict></plist>`
 	}
-	one := func(name, value string) map[string]string { return map[string]string{name: value} }
+	const me = "<key>SUBROUTER_IDENTITY_ACCOUNT</key><string>me</string>"
 	for name, c := range map[string]struct {
 		plist, workerConfig, defaults string
-		says                          string // the place that each refusal names; "" where nothing would be lost
+		want                          config.Settings
 	}{
-		"a variable of the plist":           {plist: plist(nil, one("SUBROUTER_IDENTITY_ACCOUNT", "me")), says: "SUBROUTER_IDENTITY_ACCOUNT"},
-		"an address in the plist":           {plist: plist(one("--addr", "127.0.0.1:4000"), nil), says: "--addr"},
-		"the default address in the plist":  {plist: plist(one("--addr", "127.0.0.1:31415"), nil)},
-		"a public address in the plist":     {plist: plist(one("--public-addr", "0.0.0.0:31416"), nil), says: "--public-addr"},
-		"a variable of the worker's config": {plist: plist(one("--worker-config", "WORKER"), nil), workerConfig: `{"args":[],"env":{"SUBROUTER_AUTO_RESET":"1"}}`, says: "SUBROUTER_AUTO_RESET"},
-		"a flag of the worker's config":     {plist: plist(one("--worker-config", "WORKER"), nil), workerConfig: `{"args":["serve","--tailscale-auth"]}`, says: "--tailscale-auth"},
-		"a worker's config that is torn":    {plist: plist(one("--worker-config", "WORKER"), nil), workerConfig: `{"args":`, says: "worker-config.json"},
-		"another daemon's plist":            {plist: plist(nil, map[string]string{"SUBROUTER_IDENTITY_ACCOUNT": "me", "SUBROUTER_STATE_DIR": "/x/elsewhere"})},
-		"a variable of the unit":            {defaults: "SUBROUTER_RESERVED_ACCOUNTS=me\n", says: "SUBROUTER_RESERVED_ACCOUNTS"},
-		"a public address of the unit":      {defaults: "SUBROUTER_EXTRA_ARGS=\"--fetch-usage=false --public-addr 0.0.0.0:31416\"\n", says: "--public-addr"},
-		"a unit that says nothing":          {defaults: "SUBROUTER_ADDR=127.0.0.1:31415\nSUBROUTER_EXTRA_ARGS=\"--fetch-usage=false\"\n"},
+		"a variable of a plist":             {plist: plist("", me), want: config.Settings{Identity: "me"}},
+		"an address in a plist":             {plist: plist("<string>--addr</string><string>127.0.0.1:4000</string>", ""), want: config.Settings{Listen: "127.0.0.1:4000"}},
+		"a variable of the worker's config": {plist: plist("<string>--worker-config</string><string>WORKER</string>", ""), workerConfig: `{"args":[],"env":{"SUBROUTER_IDENTITY_ACCOUNT":"me"}}`, want: config.Settings{Identity: "me"}},
+		"another daemon's plist":            {plist: plist("", me+"<key>SUBROUTER_STATE_DIR</key><string>/x/elsewhere</string>")},
+		"a variable of a unit":              {defaults: "SUBROUTER_IDENTITY_ACCOUNT=me\n", want: config.Settings{Identity: "me"}},
+		"a flag of a unit":                  {defaults: "SUBROUTER_EXTRA_ARGS=\"--fetch-usage=false --unix-socket /tmp/x.sock\"\n", want: config.Settings{ClaudeSocket: "/tmp/x.sock"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			daemonSays(t, proxy.SettingsReport{}, true, nil)
 			etc, service := systemdEtcDir, systemdServiceHome
 			t.Cleanup(func() { systemdEtcDir, systemdServiceHome = etc, service })
-			machine := func() (home, stateDir string) {
-				home = sandboxHostConfig(t)
-				systemdEtcDir, systemdServiceHome = t.TempDir(), t.TempDir()
-				if stateDir = filepath.Join(home, ".subrouter"); c.defaults != "" {
-					stateDir = systemdServiceHome
-					putFile(t, filepath.Join(systemdEtcDir, "default", "subrouter"), c.defaults)
-				} else {
-					putFile(t, filepath.Join(home, "worker-config.json"), c.workerConfig)
-					putFile(t, launchAgentPath(home, defaultDaemonLabel), strings.ReplaceAll(c.plist, "WORKER", filepath.Join(home, "worker-config.json")))
-				}
-				t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-				return home, stateDir
-			}
 			sr := func(args ...string) func(string, string) error {
 				return func(string, string) error {
 					return srRunner{program: "sr", in: strings.NewReader("srk_x\n"), out: io.Discard, errOut: io.Discard}.run(t.Context(), args)
@@ -410,7 +373,6 @@ func TestNobodyBeginsAFileOverWhatTheServiceSays(t *testing.T) {
 			commands := map[string]func(home, stateDir string) error{
 				"sr config set": sr("config", "set", "log_level", "debug"),
 				"sr box add":    sr("box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", "-"),
-				"sr setup":      func(string, string) error { return beginWithToken() },
 			}
 			if c.defaults != "" {
 				commands["install-systemd"] = func(_, stateDir string) error {
@@ -420,45 +382,32 @@ func TestNobodyBeginsAFileOverWhatTheServiceSays(t *testing.T) {
 					}
 					return errors.Join(systemdListen(unit, true), systemdListen(unit, false))
 				}
-			} else {
+			} else if !strings.HasPrefix(name, "another") { // it goes by that daemon's folder
 				commands["install-daemon"] = func(home, _ string) error {
 					return installDaemonWithConfig(testDaemonConfig(home), home, commandRunner{})
 				}
 			}
-			if strings.HasPrefix(name, "another") { // install-daemon goes by that daemon's folder
-				delete(commands, "install-daemon")
-			}
 			for command, run := range commands {
-				home, stateDir := machine()
-				err := run(home, stateDir)
-				if c.says == "" && err != nil {
-					t.Errorf("%s is refused where nothing would be lost: %v", command, err)
+				home := sandboxHostConfig(t)
+				stateDir := filepath.Join(home, ".subrouter")
+				systemdEtcDir, systemdServiceHome = t.TempDir(), t.TempDir()
+				if c.defaults != "" {
+					stateDir = systemdServiceHome
+					putFile(t, filepath.Join(systemdEtcDir, "default", "subrouter"), c.defaults)
+				} else {
+					putFile(t, filepath.Join(home, "worker-config.json"), c.workerConfig)
+					putFile(t, launchAgentPath(home, defaultDaemonLabel), strings.ReplaceAll(c.plist, "WORKER", filepath.Join(home, "worker-config.json")))
 				}
-				if c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "sr config import --write") || config.Exists(stateDir)) {
-					t.Errorf("%s: %v, and there is a config.json: %t; want a refusal that names %s", command, err, config.Exists(stateDir), c.says)
+				t.Setenv("SUBROUTER_STATE_DIR", stateDir)
+				if err := run(home, stateDir); err != nil {
+					t.Errorf("%s: %v", command, err)
+				}
+				got, _, _, err := config.Load(stateDir)
+				if want := cmp.Or(c.want.Listen, config.DefaultListen); err != nil || got.Identity != c.want.Identity || got.ClaudeSocket != c.want.ClaudeSocket || got.Listen != want {
+					t.Errorf("after %s the file says %+v (%v), want %+v", command, got, err, c.want)
 				}
 			}
 		})
-	}
-}
-
-// deploy-laptop.sh knows a build that refuses such a machine by these words, and asks it before it changes anything.
-func TestTheLaptopsDeployKnowsTheRefusal(t *testing.T) {
-	script, err := os.ReadFile("../../ops/deploy/macos/laptop-deploy-lib.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, asks, _ := strings.Cut(string(script), "\nnot_moved() {")
-	asks, _, _ = strings.Cut(asks, "\n}")
-	words := regexp.MustCompile(`grep -aq '([^']+)'|\*"([^"]+)"\*`).FindAllStringSubmatch(asks, -1)
-	refusal := oldPlaces{flags: map[string]string{"public-addr": "0.0.0.0:31416"}, stateDir: t.TempDir()}.notWithLess()
-	if len(words) != 2 || refusal == nil {
-		t.Fatalf("the script looks for %q, and the refusal is %v", words, refusal)
-	}
-	for _, word := range words {
-		if !strings.Contains(refusal.Error(), word[1]+word[2]) {
-			t.Errorf("the script looks for %q in: %v", word[1]+word[2], refusal)
-		}
 	}
 }
 
@@ -468,12 +417,18 @@ func TestASharedTokenOfAFlagOpensNothing(t *testing.T) {
 	stateDir := settingsHome(t)
 	putFile(t, config.PathIn(stateDir), `{}`)
 	flags := []string{"--sessions", filepath.Join(stateDir, "sessions.json"), "--admin-token", "s3cret-shared", "--account-import-token", "s3cret-import"}
-	w := &worker{}
-	if err := w.readFlags(flags); err != nil {
-		t.Fatal(err)
+	ask := func(handler http.Handler, from, token string) int {
+		request := httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts?account=nobody&confirm=nobody", nil)
+		request.RemoteAddr = from
+		request.Header.Set("Authorization", "Bearer "+token)
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer.Code
 	}
-	if err := w.readSecrets(); err == nil || !strings.Contains(err.Error(), "--role admin") || strings.Contains(err.Error(), "s3cret") {
-		t.Fatalf("with no administrator: %v, want a refusal that says how to make one", err)
+	w := ranWith(t, flags...)
+	alone := w.refusingOthers(w.server.Handler())
+	if here, there := ask(alone, "127.0.0.1:5555", ""), ask(alone, "100.64.0.9:5555", "s3cret-shared"); here == http.StatusForbidden || there != http.StatusForbidden {
+		t.Errorf("with no administrator this machine is answered %d and another %d", here, there)
 	}
 	named, _, err := (accesstoken.Store{Path: accesstoken.PathIn(stateDir)}).Mint("me", accesstoken.RoleAdmin, time.Now().Add(time.Hour))
 	if err != nil {
@@ -481,12 +436,8 @@ func TestASharedTokenOfAFlagOpensNothing(t *testing.T) {
 	}
 	handler := ranWith(t, flags...).server.Handler()
 	for token, refused := range map[string]bool{"s3cret-shared": true, "s3cret-import": true, named: false} {
-		request := httptest.NewRequest(http.MethodDelete, "/_subrouter/accounts?account=nobody&confirm=nobody", nil)
-		request.RemoteAddr = "100.64.0.9:5555"
-		request.Header.Set("Authorization", "Bearer "+token)
-		answer := httptest.NewRecorder()
-		if handler.ServeHTTP(answer, request); (answer.Code == http.StatusUnauthorized) != refused {
-			t.Errorf("a token of %d letters is answered %d; refused: want %t", len(token), answer.Code, refused)
+		if code := ask(handler, "100.64.0.9:5555", token); (code == http.StatusUnauthorized) != refused {
+			t.Errorf("a token of %d letters is answered %d; refused: want %t", len(token), code, refused)
 		}
 	}
 }
@@ -565,28 +516,6 @@ func TestSrFindsTheDaemonAtThePortOfTheFile(t *testing.T) {
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:5555/v1")
 	if got := localBaseURL(); got != "http://127.0.0.1:5555/v1" {
 		t.Errorf("the environment names another, and sr goes to %s", got)
-	}
-}
-
-// No other file of this package asks the environment for a setting that config.json has.
-func TestASettingIsReadInOnePlace(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") || file == "serve_secrets.go" || file == "daemon_log.go" || file == "settings_moved.go" { // a server of tenants has its tokens there, a supervisor its log level, and an old one is compared
-			continue
-		}
-		text, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range movedVariables {
-			if call := `Getenv("SUBROUTER_` + name + `")`; strings.Contains(string(text), call) {
-				t.Errorf("%s: %s, which config.json would not reach", file, call)
-			}
-		}
 	}
 }
 

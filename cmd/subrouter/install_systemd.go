@@ -309,10 +309,12 @@ func writeFileAtomic(path string, body []byte, mode os.FileMode) error {
 }
 
 // systemdListen has config.json say the address that systemd opens, or with check only looks whether it can: a first one is not
-// begun where settings stand elsewhere, and others do not reach a daemon that has no administrator's token.
+// begun without what stands elsewhere, and others do not reach a daemon that has no administrator's token.
 func systemdListen(config systemdConfig, check bool) error {
-	if err := systemdPlaces(config).notWithLess(); err != nil {
-		return err
+	if !check {
+		if err := systemdPlaces(config).beginTelling(os.Stderr); err != nil {
+			return err
+		}
 	}
 	settings, _, _, err := configfile.Load(config.Home)
 	if err != nil {

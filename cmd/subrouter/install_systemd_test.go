@@ -312,10 +312,4 @@ func TestInstallSystemdHasConfigJSONSayTheAddress(t *testing.T) {
 	if addr, err := install(home, "SUBROUTER_ADDR=127.0.0.1:31415\n"); err != nil || addr != "100.64.0.1:31415" || listens(home) != addr {
 		t.Fatalf("again without --addr: %s, %v", addr, err)
 	}
-	for _, defaults := range []string{"SUBROUTER_ADMIN_TOKEN=\"shared\"\n", "SUBROUTER_AUTO_RESET=1\n"} {
-		old := t.TempDir()
-		if _, err := install(old, defaults); err == nil || !strings.Contains(err.Error(), "sr config import") || strings.Contains(err.Error(), "shared") || configfile.Exists(old) {
-			t.Errorf("over %q: %v", defaults, err)
-		}
-	}
 }

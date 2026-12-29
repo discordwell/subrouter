@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/proxy"
 )
@@ -23,35 +24,37 @@ func serveUntilTheCloudConfig(t *testing.T, args ...string) string {
 	return log.String()
 }
 
-// The rule on what a claim is worth is off until serve turns it on, whatever an older setting says.
+// The rule on what a claim is worth is off until serve turns it on.
 func TestServeTurnsOnTheRuleThatHadASwitch(t *testing.T) {
 	worth := proxy.AutoResetWorth()
 	t.Cleanup(func() { proxy.SetAutoResetWorth(worth) })
 	proxy.SetAutoResetWorth(false)
-	t.Setenv("SUBROUTER_BUDGET_ROUTING", "0")
 	serveUntilTheCloudConfig(t)
 	if !proxy.AutoResetWorth() {
 		t.Fatal("a claim is not weighed")
 	}
 }
 
-// A setting from before must not stop the daemon: serve names it and starts.
-func TestServeStartsOnSettingsThatItNoLongerReads(t *testing.T) {
-	t.Setenv("SUBROUTER_HOLD_DEADLINE", "not a duration")
-	t.Setenv("SUBROUTER_FABLE_CHOICES", "nine hundred")
-	log := serveUntilTheCloudConfig(t, "--hold-max-bytes", "64MiB", "--reset-credit-autospend=spend", "--allow-unauthenticated-admin")
-	for _, name := range []string{"SUBROUTER_HOLD_DEADLINE", "SUBROUTER_FABLE_CHOICES", "--hold-max-bytes", "--reset-credit-autospend", "--allow-unauthenticated-admin"} {
-		if !strings.Contains(log, name) {
-			t.Errorf("the start does not name %s:\n%s", name, log)
+// A service file names the flags of the build that wrote it. What this one does not know must neither stop the daemon nor hide the
+// flags behind it, and its value is not said.
+func TestServeStartsOnFlagsThatItDoesNotKnow(t *testing.T) {
+	clearControlSecretEnv(t)
+	log := captureDefaultLog(t)
+	w := &worker{}
+	if err := w.readFlags(strings.Fields("--hold-max-bytes 64MiB --reset-credit-autospend=spend --allow-unauthenticated-admin --fetch-usage false --shutdown-timeout 7s")); err != nil {
+		t.Fatal(err)
+	}
+	if *w.shutdownTimeout != 7*time.Second {
+		t.Error("the last flag does not count")
+	}
+	said := strings.Join(w.notKnown(), " ")
+	for _, name := range []string{"--hold-max-bytes", "--reset-credit-autospend", "--allow-unauthenticated-admin", "behind --fetch-usage"} {
+		if !strings.Contains(said, name) {
+			t.Errorf("the start does not name %s: %s", name, said)
 		}
 	}
-	for _, value := range []string{"not a duration", "nine hundred", "64MiB"} {
-		if strings.Contains(log, value) {
-			t.Errorf("the start prints the value %q of a setting", value)
-		}
-	}
-	if log := serveUntilTheCloudConfig(t); !strings.Contains(log, "SUBROUTER_HOLD_DEADLINE") || strings.Contains(log, "--hold-max-bytes") {
-		t.Errorf("without the flags the start says:\n%s", log)
+	if strings.Contains(said+log.String(), "64MiB") {
+		t.Errorf("the start prints a value: %s", said)
 	}
 }
 

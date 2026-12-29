@@ -93,8 +93,8 @@ func TestUnenforcedDaemonStillGetsTheDummyToken(t *testing.T) {
 	}
 }
 
-// Setup gives a new machine a token of its own, once. A machine that has a config.json without one keeps it so, and one whose
-// settings stand in the places from before gets none, since the file would switch them off.
+// Setup gives a new machine a token of its own, once. A machine that has a config.json without one keeps it so, and one from before
+// keeps the token that it had.
 func TestSetupGivesANewMachineAToken(t *testing.T) {
 	stateDir := settingsHome(t)
 	if err := beginWithToken(); err != nil {
@@ -114,8 +114,8 @@ func TestSetupGivesANewMachineAToken(t *testing.T) {
 		}
 	}
 	putFile(t, filepath.Join(stateDir, "cloud.json"), `{"version":1,"localProxyToken":"own-token"}`)
-	if err := beginWithToken(); err == nil || !strings.Contains(err.Error(), "cloud.json") || config.Exists(stateDir) {
-		t.Fatalf("over the settings from before: %v", err)
+	if err := beginWithToken(); err != nil || clientToken() != "own-token" { // the clients' files have that one
+		t.Fatalf("the token from before is gone (%v)", err)
 	}
 }
 

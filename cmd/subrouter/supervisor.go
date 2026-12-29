@@ -164,6 +164,10 @@ func supervise(args []string) error {
 		_, _, _, err := settings.Load(storepath.StateDir())
 		return err
 	}
+	if given == nil { // the addresses are read from the file here, and not first by the worker
+		flags := flagsIn(args)
+		oldPlaces{flags: flags, env: environment(), stateDir: storepath.StateDir(), cloudConfig: flags["cloud-config"]}.beginSaying()
+	}
 	// Asked for before the first address is open, as in a worker (askForSignals).
 	signals := make(chan os.Signal, 2)
 	hear(signals)
