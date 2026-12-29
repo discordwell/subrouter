@@ -33,8 +33,8 @@ type burnTracker struct {
 	// poolBurn is what a session last spent on the pool, at poolBurnAt.
 	poolBurn   float64
 	poolBurnAt time.Time
-	// ages is the hours subagents ran, each counted by how old they were (NoteAges).
-	ages budget.Burned
+	// ages is the hours chats and subagents ran, each counted by how old they were (NoteAges).
+	ages [2]budget.Burned
 	// agents is the average of the last notes counts of NoteAgents.
 	agents map[account.Provider]float64
 	notes  int
@@ -204,21 +204,41 @@ func (r *SchedulerRef) PoolBurn() (burn float64, at time.Time) {
 	return r.burn.poolBurn, r.burn.poolBurnAt
 }
 
-// NoteAges takes in how many subagents run on this daemon now and how old they are
-// together, 120 times an hour. SubagentHours is how old one is on average while it
-// runs, over their last 200 hours or so, which is as long as one still goes on, and
-// what that was on 2026-12-23 until enough of them have run.
-func (r *SchedulerRef) NoteAges(running float64, ages time.Duration) {
+// NoteAges takes in how many chats and how many subagents run on this daemon now and
+// how old they are together, 120 times an hour. SessionHours is how old one of each
+// kind is on average while it runs, over their last 200 hours or so, which is as long as
+// one still goes on, and until enough of them have run what that was taken for: twelve
+// hours for a chat, and what it was on 2026-12-23 for a subagent. Until 2026-12-29 each
+// chat counted for twelve hours however long they lasted. Most were a program's single
+// questions, and an account with 92% left and 15 hours to go stood at 18 sessions (the
+// owner: "This is near the end of the week for those accounts! I would expect them to be
+// ramping").
+func (r *SchedulerRef) NoteAges(running [2]float64, ages [2]time.Duration) {
 	r.burn.mu.Lock()
 	defer r.burn.mu.Unlock()
-	was, keep := r.burn.ages, max(0, 1-running/120/200)
-	r.burn.ages = budget.Burned{Spent: was.Spent*keep + ages.Hours()/120, Hours: was.Hours*keep + running/120}
+	for kind, n := range running {
+		was, keep := r.burn.ages[kind], max(0, 1-n/120/200)
+		r.burn.ages[kind] = budget.Burned{Spent: was.Spent*keep + ages[kind].Hours()/120, Hours: was.Hours*keep + n/120}
+	}
 }
 
-func (r *SchedulerRef) SubagentHours() float64 {
+func (r *SchedulerRef) SessionHours() [2]float64 {
 	r.burn.mu.Lock()
 	defer r.burn.mu.Unlock()
-	return r.burn.ages.PerSession(2.5)
+	return [2]float64{r.burn.ages[0].PerSession(12), r.burn.ages[1].PerSession(2.5)}
+}
+
+// Ages is what is behind SessionHours, for RestoreAges in the next process.
+func (r *SchedulerRef) Ages() [2]budget.Burned {
+	r.burn.mu.Lock()
+	defer r.burn.mu.Unlock()
+	return r.burn.ages
+}
+
+func (r *SchedulerRef) RestoreAges(ages [2]budget.Burned) {
+	r.burn.mu.Lock()
+	defer r.burn.mu.Unlock()
+	r.burn.ages = ages
 }
 
 // NoteAgents takes in how many sessions of provider run on this machine now, on
