@@ -131,12 +131,13 @@ func TestTheExpiryMomentKeepsEverySafety(t *testing.T) {
 // claimed in the last minutes when no reading can be had: that costs nothing, as
 // the claim keeps the roll.
 func TestAnOldReadingDoesNotSayWhatAClaimAdds(t *testing.T) {
-	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(0, 19*time.Minute)})
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(0, 25*time.Minute)})
 	refusing := true
 	f.refuseReads(d, &refusing)
-	d.server.AccountRef.InvalidateUsageStatusCache()
 	d.passAt(0)
-	f.wantClaims("a week that read unused, and no reading to be had", 1)
+	f.wantClaims("a week that has just read unused", 0)
+	d.passAt(autoResetReadingMaxAge + time.Minute)
+	f.wantClaims("a week that read unused some minutes ago, and no reading to be had", 1)
 }
 
 // A claim that went by the last answered reading, 40% used, is settled by a later
@@ -196,10 +197,6 @@ func TestAResetNotClaimedInItsLastHourIsSaidOnce(t *testing.T) {
 		d.measure()
 	}
 	for why, change := range map[string]func(*claudeClaimFake, *claudeClaimDaemon){
-		"this reset only applies at a usage limit": func(f *claudeClaimFake, d *claudeClaimDaemon) {
-			f.set("held", func(p *claudeClaimProfile) { p.usableEarly = false })
-			d.measure()
-		},
 		"next_grant_id is null": func(f *claudeClaimFake, d *claudeClaimDaemon) {
 			block(f, d, func(block map[string]any) { block["next_grant_id"] = nil })
 		},

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,8 +63,9 @@ func (m AutoResetMode) String() string {
 const autoResetNearEmptyLeft = 0.01
 
 const (
-	// autoResetReadingMaxAge is the oldest reading the condition, and the
-	// reading moment, go by.
+	// autoResetReadingMaxAge is the oldest reading the condition goes by, but
+	// for a spent meter (stillSpent), and how often a spent account is looked at
+	// again without a new one.
 	autoResetReadingMaxAge = 5 * time.Minute
 	// autoResetReadingUsed is how used a meter must read for a reading to be
 	// a moment: 99.5 percent.
@@ -323,6 +323,13 @@ type autoResetReading struct {
 	length time.Duration
 }
 
+// stillSpent reports a meter that had nothing left when it was read, however long ago,
+// and has not rolled since. Nobody reads such an account again before its roll, and a
+// claim that goes by its reading reads it live first.
+func (r autoResetReading) stillSpent(now time.Time) bool {
+	return r.left < autoResetNearEmptyLeft && r.roll.After(now)
+}
+
 // autoResetFacts is everything one decision reads.
 type autoResetFacts struct {
 	moment autoResetMoment
@@ -543,7 +550,7 @@ func autoResetMeterLeft(f autoResetFacts, meter autoResetMeter) (left float64, k
 	if !ok {
 		return 0, false, meter.words() + " is unread"
 	}
-	if age := f.now.Sub(reading.at); age > autoResetReadingMaxAge {
+	if age := f.now.Sub(reading.at); age > autoResetReadingMaxAge && !(f.moment == autoResetOnAReading && reading.stillSpent(f.now)) {
 		return reading.left, false, fmt.Sprintf("%s was last read %s ago", meter.words(), age.Round(time.Minute))
 	}
 	return reading.left, true, ""
@@ -571,8 +578,9 @@ type autoResets struct {
 	// lines is when the last would-claim line was logged, by ScoreKey and kind,
 	// and which not-claimed lines were (warnNotClaimed).
 	lines map[string]time.Time
-	// readings is the newest reading already considered, by ScoreKey.
-	readings map[string]time.Time
+	// readings is the newest reading already considered, by ScoreKey, and looked
+	// when that was.
+	readings, looked map[string]time.Time
 	// credits are the Codex credit lists a decision read, by ScoreKey.
 	credits map[string]autoResetCreditList
 	// running is the automatic claim in flight on an account, by ScoreKey,
@@ -590,7 +598,7 @@ type autoResetCreditList struct {
 
 func newAutoResets() *autoResets {
 	return &autoResets{now: time.Now, last: map[string]AutoResetDecision{}, lines: map[string]time.Time{},
-		readings: map[string]time.Time{}, credits: map[string]autoResetCreditList{},
+		readings: map[string]time.Time{}, looked: map[string]time.Time{}, credits: map[string]autoResetCreditList{},
 		running: map[string]*autoResetClaim{}, latches: map[string]autoResetLatch{}}
 }
 
@@ -628,15 +636,18 @@ func (m *autoResets) record(key string, d AutoResetDecision) bool {
 	return true
 }
 
-// firstLook reports whether the reading measured at is newer than the last
-// one considered for key, and remembers it.
-func (m *autoResets) firstLook(key string, at time.Time) bool {
+// looksNow reports whether the spent account key is due for a look at its reading
+// measured at, and remembers it: when that is newer than the last one considered, or
+// autoResetReadingMaxAge after the last look, since what the pool needs changes without
+// a reading of this account.
+func (m *autoResets) looksNow(key string, at time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !at.After(m.readings[key]) {
+	now := m.now()
+	if !at.After(m.readings[key]) && now.Sub(m.looked[key]) < autoResetReadingMaxAge {
 		return false
 	}
-	m.readings[key] = at
+	m.readings[key], m.looked[key] = at, now
 	return true
 }
 
@@ -808,16 +819,7 @@ func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall
 	if claim := s.autoResetRunningClaim(account); claim != nil {
 		return claim
 	}
-	row := s.autoResetRow(account)
-	if row == nil { // another account's claim dropped the sweep, and nobody has asked for usage since
-		readings := s.AccountRef.lastReadings()
-		if i := slices.IndexFunc(readings, func(r AccountUsageStatus) bool {
-			return r.ID == account.ID && accountProviderFor(r.Provider) == accountProviderOrCodex(account)
-		}); i >= 0 {
-			row = &readings[i]
-		}
-	}
-	d, f := s.considerAutoReset(ctx, account, row, autoResetFacts{
+	d, f := s.considerAutoReset(ctx, account, s.autoResetRow(account), autoResetFacts{
 		moment: autoResetAtTheWall, wallMeter: wall.meter, demand: true,
 	}, turn)
 	return s.actOnAutoReset(account, f, d)
@@ -887,24 +889,19 @@ func (s Server) refreshStaleResetPeers() {
 // noteResetNeeds reads the pool, so that its need of its saved resets is remembered
 // from one pass to the next (resetNeeds) whether or not anybody asks for a page.
 func (s Server) noteResetNeeds() {
-	if rows, ok := s.AccountRef.UsageStatusSnapshot(); ok {
-		s.resetPoolOf(s.AccountRef.withUsageBurn(s.withHeldResets(rows)), s.AccountRef.sharedAutoResets().clock())
-	}
+	s.resetPoolOf(s.AccountRef.withUsageBurn(s.withHeldResets(s.autoResetRows())), s.AccountRef.sharedAutoResets().clock())
 }
 
-// autoResetReadings is one pass over this daemon's own usage rows. A row is
-// a moment when its reading is new, at most five minutes old, says a meter a
-// saved reset gives back is at least 99.5% used, and the account's next
-// reset can be claimed now.
+// autoResetReadings is one pass over the last readings of this daemon's own
+// accounts. One is a moment when it says that a meter which a saved reset gives
+// back is at least 99.5% used, is at most five minutes old or not rolled since
+// (stillSpent), is due for a look (looksNow), and the account's next reset can be
+// claimed now.
 func (s Server) autoResetReadings(ctx context.Context) {
 	if mode, _ := AutoReset(); mode == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
 		return
 	}
-	rows, ok := s.AccountRef.UsageStatusSnapshot()
-	if !ok {
-		return
-	}
-	memory := s.AccountRef.sharedAutoResets()
+	memory, rows := s.AccountRef.sharedAutoResets(), s.autoResetRows()
 	now := memory.clock()
 	for i := range rows {
 		row := rows[i]
@@ -918,12 +915,14 @@ func (s Server) autoResetReadings(ctx context.Context) {
 		}
 		key := selectacct.ScoreKey(schedulerAccountProvider(provider), account.ID)
 		// Any reading may settle an earlier automatic claim (§93.2).
-		s.settleAutoResetLatch(memory, key, autoResetReadingsOf(&row))
-		if now.Sub(row.UsageMeasuredAt) > autoResetReadingMaxAge || !memory.firstLook(key, row.UsageMeasuredAt) {
-			continue
+		readings := autoResetReadingsOf(&row)
+		last := s.autoResetLatchNow(key, readings)
+		meter, spent := autoResetSpentMeter(provider, readings)
+		if last.Landed && row.UsageMeasuredAt.Before(last.sentAt()) {
+			continue // what it says was given back since
 		}
-		meter, spent := autoResetSpentMeter(provider, autoResetReadingsOf(&row))
-		if !spent || s.pinOnlyAccount(account.ID) {
+		if !spent || s.pinOnlyAccount(account.ID) || now.Sub(row.UsageMeasuredAt) > autoResetReadingMaxAge && !readings[meter].stillSpent(now) ||
+			!memory.looksNow(key, row.UsageMeasuredAt) {
 			continue
 		}
 		if next := s.autoResetNextFor(account, &row, autoResetOnAReading, now); next.none != "" {
@@ -994,8 +993,7 @@ func (s Server) considerAutoReset(ctx context.Context, account accounts.Account,
 func (s Server) autoResetWorthFor(account accounts.Account, f autoResetFacts) *autoResetWorth {
 	provider := usageHistoryProvider(account)
 	spec, _ := accounts.ResetKindNamed(accounts.Provider(provider), f.next.kind.tableKind())
-	rows, _ := s.AccountRef.UsageStatusSnapshot()
-	rows = s.AccountRef.withUsageBurn(s.withHeldResets(rows))
+	rows := s.AccountRef.withUsageBurn(s.withHeldResets(s.autoResetRows()))
 	var own UsageBurn
 	for _, row := range rows {
 		if row.ID == account.ID && usageHistoryProvider(accounts.Account{ID: row.ID, Provider: row.Provider}) == provider {
@@ -1078,13 +1076,23 @@ func (s Server) autoResetOwnAccount(provider accounts.Provider, id string) (acco
 	return accounts.Account{}, false
 }
 
-// autoResetRow is account's row in this daemon's last usage sweep, or nil.
-func (s Server) autoResetRow(account accounts.Account) *AccountUsageStatus {
-	rows, ok := s.AccountRef.UsageStatusSnapshot()
-	if !ok {
-		return nil
+// autoResetRows is the last reading of each of this daemon's own accounts, whoever asked
+// for it. The page of the last sweep is not enough: it is renewed when somebody looks at
+// it, and a claim drops it. A row is as old as UsageMeasuredAt says.
+func (s Server) autoResetRows() []AccountUsageStatus {
+	rows := s.AccountRef.lastReadings()
+	for i := range rows {
+		rows[i].UsageFresh = !rows[i].UsageMeasuredAt.IsZero()
+		if counted := s.AccountRef.sharedHeldResets().counted(rows[i].ID); rows[i].Provider == accounts.ProviderCodex && counted != nil {
+			rows[i].ComplimentaryReset = counted
+		}
 	}
-	provider := accountProviderOrCodex(account)
+	return rows
+}
+
+// autoResetRow is account's row of those, or nil.
+func (s Server) autoResetRow(account accounts.Account) *AccountUsageStatus {
+	rows, provider := s.autoResetRows(), accountProviderOrCodex(account)
 	for i := range rows {
 		if rows[i].ID == account.ID && accountProviderFor(rows[i].Provider) == provider {
 			return &rows[i]
@@ -1226,8 +1234,7 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	first := agentclaude.ResetInfo(state.status, now)
 	grant, refusal := chooseClaudeResetGrant(state.status, "", now)
-	if refusal != "" && !(moment == autoResetAtTheWall && grant != nil && grant.ID == state.status.NextGrantID &&
-		claudeGrantWaitsOnlyForALimit(state.status, *grant, now)) {
+	if refusal != "" && !(moment != autoResetOnAReading && claudeGrantWaitsOnlyForALimit(state.status, grant, now)) {
 		if first.NotUsableWhy != "" {
 			refusal += " (its block says " + first.NotUsableWhy + ")"
 		}
@@ -1253,14 +1260,16 @@ func (s Server) claimAgain(account accounts.Account, now time.Time) (autoResetNe
 // claudeGrantWaitsOnlyForALimit reports a next grant whose block says it
 // cannot be used only because the account was not at a limit when the block
 // was read. At the wall the account is at one, and a claim reads the block
-// again before it sends anything.
-func claudeGrantWaitsOnlyForALimit(status *agentclaude.ResetStatus, grant agentclaude.ResetGrant, now time.Time) bool {
-	if !status.Eligible || agentclaude.ResetStatusUnread(status) || status.AtLimit || grant.UsableNow || !grant.UseRequiresLimit {
+// again before it sends anything. In its last hour the grant is lost if nobody
+// tries, and Anthropic's refusal uses nothing.
+func claudeGrantWaitsOnlyForALimit(status *agentclaude.ResetStatus, next *agentclaude.ResetGrant, now time.Time) bool {
+	if next == nil || next.ID != status.NextGrantID || !status.Eligible || agentclaude.ResetStatusUnread(status) || status.AtLimit || next.UsableNow || !next.UseRequiresLimit {
 		return false
 	}
 	if until, ok := agentclaude.ParseResetTime(status.CooldownUntil); ok && now.Before(until) {
 		return false
 	}
+	grant := *next
 	grant.UsableNow = true
 	return claudeResetGrantUnusable(grant, status, now) == ""
 }

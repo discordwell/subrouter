@@ -14,6 +14,7 @@ turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
   provider messages as a1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
+  provider claims week_reset_0 of a1, whose week was 60% used
   provider messages as a1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
   provider messages as a1 (model claude-opus-5-6)
@@ -22,4 +23,5 @@ turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
   provider messages as a1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
+read profile: a1
 read usage: a1

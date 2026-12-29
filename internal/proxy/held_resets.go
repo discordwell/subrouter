@@ -39,8 +39,11 @@ const (
 // heldResets is the daemon's memory for the resets list: the Codex credit
 // lists as last read, and when each unknown kind was last logged.
 type heldResets struct {
-	mu      sync.Mutex
-	codex   map[string]*codexResetExpiry
+	mu    sync.Mutex
+	codex map[string]*codexResetExpiry
+	// counts is each Codex account's credits as its usage page last counted them,
+	// whoever read it.
+	counts  map[string]*accounts.ComplimentaryResetInfo
 	warned  map[string]time.Time
 	timeout time.Duration
 	// now nil is time.Now: the clock the list is published by.
@@ -63,7 +66,7 @@ type codexResetExpiry struct {
 }
 
 func newHeldResets() *heldResets {
-	return &heldResets{codex: map[string]*codexResetExpiry{}, warned: map[string]time.Time{}, timeout: codexResetExpiryTimeout}
+	return &heldResets{codex: map[string]*codexResetExpiry{}, counts: map[string]*accounts.ComplimentaryResetInfo{}, warned: map[string]time.Time{}, timeout: codexResetExpiryTimeout}
 }
 
 // sharedHeldResets returns the daemon's memory, created on first use.
@@ -78,6 +81,18 @@ func (r *AccountRef) sharedHeldResets() *heldResets {
 	}
 	r.heldResetMemory.CompareAndSwap(nil, newHeldResets())
 	return r.heldResetMemory.Load()
+}
+
+func (h *heldResets) count(id string, read *accounts.ComplimentaryResetInfo) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.counts[id] = cloneResetInfo(read)
+}
+
+func (h *heldResets) counted(id string) *accounts.ComplimentaryResetInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return cloneResetInfo(h.counts[id])
 }
 
 func (h *heldResets) clock() time.Time {
@@ -107,8 +122,8 @@ func (s Server) RunCodexResetExpiryReader(ctx context.Context, every time.Durati
 	}
 }
 
-// readCodexResetExpiries is one pass at now. It reads the counts the last
-// usage sweep published, so it adds no usage read, and starts a list read for
+// readCodexResetExpiries is one pass at now. It goes by the last count of each
+// account (autoResetRows), so it adds no usage read, and starts a list read for
 // each account due. Only an account this daemon holds a credential for is
 // read: a peer's account is never in its sweep, and in team mode the daemon
 // holds no credential of its own.
@@ -116,10 +131,7 @@ func (s Server) readCodexResetExpiries(ctx context.Context, memory *heldResets, 
 	if ctx.Err() != nil || s.AccountRef == nil || s.CredentialBroker != nil || s.Lifecycle.Draining() {
 		return
 	}
-	rows, ok := s.AccountRef.UsageStatusSnapshot()
-	if !ok {
-		return
-	}
+	rows := s.autoResetRows()
 	held := map[string]accounts.Account{}
 	for _, account := range oauthAccounts(filterAccountsForProvider(s.accountList(), accounts.ProviderCodex)) {
 		if account.Token != "" {

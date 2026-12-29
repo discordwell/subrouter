@@ -1,14 +1,11 @@
 # Promises that today's program breaks, and the step of the rebuild that ends each. This list only gets shorter.
 # step | promise | world or scenario | words of the break
-step 15 | reset-once-never-lapses | a-reset-that-needs-a-limit-in-its-last-hour | ran out unused
-step 15 | served-while-anyone-can | empty-accounts-hold-resets-and-nobody-looks | with week_reset_0 in hand
 step 16 | served-while-anyone-can | a-box | claude-haiku-5
 step 16 | warm-chat-stays | a-box | claude-haiku-5
 step 16 | served-while-anyone-can | rented | claude-haiku-5
 step 19 | served-while-anyone-can | codex-at-its-limit-and-room-on-the-box | usage_limit_reached
 step 19 | served-while-anyone-can | a-box | usage_limit_reached
 step 19 | served-while-anyone-can | rented | usage_limit_reached
-step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused
 step 19 | served-while-anyone-can | two-boxes | usage_limit_reached
 step 16 | served-while-anyone-can | two-boxes | claude-haiku-5
 step 16 | warm-chat-stays | two-boxes | claude-haiku-5
@@ -36,7 +33,6 @@ step 16 | shown-as-told | hearsay | of its Fable are used by the page
 step 19 | served-while-anyone-can | hearsay | rate_limit_exceeded
 step 19 | served-while-anyone-can | codex | rate_limit_exceeded
 step 19 | warm-chat-stays | codex | gpt-5.6-codex
-step 15 | reset-once-never-lapses | he-asks-again-when-the-account-was-not-as-he-saw-it | and nobody can use it by hand since he was turned down once
 step 19 | served-while-anyone-can | a-hundred-chats-and-one-account | no non-exhausted claude accounts available
 step 16 | shown-as-told | haiku-meets-the-five-hours-on-a-spent-week | the page calls it used up until
 step 16 | shown-as-told | hearsay | the page calls it used up until

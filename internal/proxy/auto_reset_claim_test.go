@@ -854,6 +854,27 @@ func TestRealRedeemsACodexCreditAtTheWallAndServesTheTurnInPlace(t *testing.T) {
 	}
 }
 
+// On a new machine the daemon reads its accounts' limits for the choice, and nobody has
+// opened the usage page yet. It knows the Codex resets from those readings all the same,
+// and uses one at the limit.
+func TestACodexResetIsKnownBeforeAnybodyLooks(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit")}})
+	ref := f.server.AccountRef
+	ref.InvalidateUsageStatusCache()
+	ref.usageStatusMu.Lock()
+	ref.lastGoodUsage = nil // the page that the fake asked for
+	ref.usageStatusMu.Unlock()
+	ref.sharedHeldResets().counts = map[string]*accounts.ComplimentaryResetInfo{}
+	ref.InvalidateUsageWindowsCache()
+	f.server.ScoreOAuthAccounts(t.Context(), ref.All())
+	f.pinSession("conversation", heldCodex)
+	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+	if status, body := f.post("conversation"); status != http.StatusOK {
+		t.Errorf("the turn got %d %.200s: %s", status, body, f.decision(heldCodex).Reason)
+	}
+}
+
 // In four of five redeems of December 2026 OpenAI's page still showed the spent week
 // when the daemon read it. The chat that waited for the redeem was moved, and the
 // account with the new week was passed over for six days or until a later reading.

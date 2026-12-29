@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,10 +114,12 @@ type ClaudeResetRequest struct {
 	// (§94.2) and before an expiry, makes that read a live one, never the cache.
 	// lastMinutes, set with both just before an expiry (§169), tries the live read
 	// once, since a wait would eat the time that is left, and when it fails goes
-	// by the last answered one as a claim by hand does.
+	// by the last answered one as a claim by hand does. lastHour tries a reset too
+	// that is given only at a limit (claudeGrantWaitsOnlyForALimit).
 	check       func(windows []accounts.UsageWindow, at time.Time) error
 	readLive    bool
 	lastMinutes bool
+	lastHour    bool
 	// auto is the automatic claim that asks, nil for one by hand.
 	auto *autoResetClaim
 }
@@ -577,6 +580,9 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	}
 	if grant == nil {
 		grant, refusal = chooseClaudeResetGrant(state.status, request.GrantID, now)
+		if request.lastHour && claudeGrantWaitsOnlyForALimit(state.status, grant, now) {
+			refusal = ""
+		}
 	}
 	response.Grant = grant
 	if grant != nil {
@@ -679,8 +685,8 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	response.Unconfirmed = claim.MayHaveLanded() || stands
 	// A reset -- or an unconfirmed answer that says what it cleared, which
 	// Claude Code applies too -- drops the marks and reads the account again.
-	// Whatever the answer, no block read before this POST is gone by again
-	// (noteClaudeResetClaimSent): the next call reads live.
+	// No block read before this POST is gone by again (noteClaudeResetClaimSent),
+	// so the next call reads live, unless the answer says that it used nothing.
 	landed := claim.Result == agentclaude.ResetResultReset || (claim.MayHaveLanded() && len(claim.Cleared) > 0)
 	switch {
 	case claim.Result == agentclaude.ResetResultReset:
@@ -695,6 +701,8 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		// By the earlier claim, whose request this was.
 		landed = true
 		response.Result, response.FoundUsed = agentclaude.ResetResultReset, true
+	case claim.Result == agentclaude.ResetResultAlreadyUsed, slices.Contains(resetRefusals, claim.Result):
+		ref.keepClaudeResetsAfterRefusal(account.ID, grant.ID, claim.Result == agentclaude.ResetResultAlreadyUsed)
 	case claim.MayHaveLanded():
 		// One reading now may tell what the answer did not.
 		sent := s.autoResetLatchNow(key, nil)
@@ -957,6 +965,30 @@ func (r *AccountRef) noteClaudeResetClaimSent(accountID string, at time.Time) {
 		r.claudeResetClaimSentAt = map[string]time.Time{}
 	}
 	r.claudeResetClaimSentAt[accountID] = at
+}
+
+// keepClaudeResetsAfterRefusal has what was known of accountID's saved resets before
+// a claim that used nothing count again, less grantID when somebody else had used that:
+// nobody may be able to read the page for hours, and what is left can still be claimed.
+// With more than one left only Anthropic says which is next, so then the page has to.
+func (r *AccountRef) keepClaudeResetsAfterRefusal(accountID, grantID string, used bool) {
+	r.claudeResetMu.Lock()
+	defer r.claudeResetMu.Unlock()
+	if entry := r.claudeResetStatuses[accountID]; used && entry.status != nil {
+		status := *entry.status
+		status.NextGrantID = ""
+		status.Grants = slices.DeleteFunc(slices.Clone(status.Grants), func(grant agentclaude.ResetGrant) bool { return grant.ID == grantID })
+		switch len(status.Grants) {
+		case 0:
+		case 1:
+			status.NextGrantID = status.Grants[0].ID
+		default:
+			return
+		}
+		entry.status = &status
+		r.claudeResetStatuses[accountID] = entry
+	}
+	delete(r.claudeResetClaimSentAt, accountID)
 }
 
 // knownClaudeResets is what the daemon knows of accountID's saved resets: the last

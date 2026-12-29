@@ -613,7 +613,7 @@ func (s Server) autoResetClaimClaude(account accounts.Account, running *autoRese
 	claim, asked := false, time.Now()
 	memory := s.AccountRef.sharedAutoResets()
 	request := ClaudeResetRequest{Account: account.ID, ConfirmAccount: account.ID, DryRun: &claim, GrantID: grant, auto: running,
-		readLive: f.moment != autoResetAtTheWall, lastMinutes: f.moment == autoResetBeforeExpiry && inLastMinutes(f.next.expiresAt, memory.clock())}
+		readLive: f.moment != autoResetAtTheWall, lastHour: f.moment == autoResetBeforeExpiry, lastMinutes: f.moment == autoResetBeforeExpiry && inLastMinutes(f.next.expiresAt, memory.clock())}
 	request.check = func(windows []accounts.UsageWindow, at time.Time) error {
 		live := autoResetReadingsIn(accounts.ProviderClaude, windows, at)
 		if f.moment == autoResetBeforeExpiry {
@@ -737,21 +737,6 @@ func (m *autoResets) noteClaimGoesBy(claim *autoResetClaim, reading autoResetRea
 	m.mu.Lock()
 	claim.latch.BackUsed = backUsedAfter(reading, now)
 	m.mu.Unlock()
-}
-
-// settleAutoResetLatch settles the account's last automatic claim with a
-// reading, in memory and on disk.
-func (s Server) settleAutoResetLatch(memory *autoResets, key string, readings map[autoResetMeter]autoResetReading) {
-	memory.mu.Lock()
-	latch, ok := memory.latches[key]
-	changed := ok && latch.settle(readings)
-	if changed {
-		memory.latches[key] = latch
-	}
-	memory.mu.Unlock()
-	if changed {
-		s.saveAutoResetLatch(key, latch)
-	}
 }
 
 // autoResetLatchPath is where the latch of key is kept, or "" with no state
