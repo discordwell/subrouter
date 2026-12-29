@@ -53,3 +53,34 @@ func TestOutboundTransportReusesConnectionsUnderConcurrency(t *testing.T) {
 		}
 	}
 }
+
+// OpenAI's edge meets a caller by IPv6 with a check for robots, so a provider's name is looked up for IPv4 alone, by a turn and by
+// a socket. Here a server has only an address of IPv6, and is asked for by its name.
+func TestAProviderIsNotReachedByIPv6UnderItsName(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 here")
+	}
+	provider := httptest.NewUnstartedServer(http.NotFoundHandler())
+	provider.Listener.Close()
+	provider.Listener = listener
+	provider.Start()
+	defer provider.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	called := false
+	for _, name := range []string{"localhost", "ip6-localhost"} { // a Mac has the first for ::1, and Ubuntu the second
+		if ips, _ := net.DefaultResolver.LookupIP(t.Context(), "ip6", name); len(ips) == 0 {
+			continue
+		}
+		called = true
+		if response, err := (&http.Client{Transport: NewOutboundTransport()}).Get("http://" + net.JoinHostPort(name, port)); err == nil {
+			t.Errorf("a turn for %s arrives by IPv6: %d", name, response.StatusCode)
+		}
+		if _, response, _ := outboundWebSocketDialer().DialContext(t.Context(), "ws://"+net.JoinHostPort(name, port), nil); response != nil {
+			t.Errorf("a socket for %s arrives by IPv6: %d", name, response.StatusCode)
+		}
+	}
+	if !called {
+		t.Skip("no name here has an address of IPv6")
+	}
+}
