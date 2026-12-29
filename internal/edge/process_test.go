@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -33,22 +33,29 @@ type Proc struct {
 	doorURL string
 }
 
-var portsTaken atomic.Int32
-
-// freePort is one of the ports that the fence lets this run use.
-func freePort() int {
-	first := must1(strconv.Atoi(os.Getenv("EDGE_PORTS")))
-	n := int(portsTaken.Add(1)) - 1
-	if n >= 60 {
-		panic("more daemons than the fence has ports for")
+// portsLeft are those that the fence lets this run use. A play gives its own back when it has ended.
+var portsLeft = sync.OnceValue(func() chan int {
+	first, left := must1(strconv.Atoi(os.Getenv("EDGE_PORTS"))), make(chan int, 60)
+	for n := range cap(left) {
+		left <- first + n
 	}
-	return first + n
+	return left
+})
+
+func freePort() int {
+	select {
+	case port := <-portsLeft():
+		return port
+	default:
+		panic("more daemons at a time than the fence has ports for")
+	}
 }
 
 // serveAsProxy puts the providers behind an HTTPS proxy, which the program is told of by its settings. It opens a tunnel
 // for the name that the program asks for, and the fake is at the end of each.
 func (w *World) serveAsProxy(ca authority) (address string, stop func()) {
-	l := must1(net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", freePort())))
+	port := freePort()
+	l := must1(net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)))
 	tunnels := &memListener{n: newMemNet(), conns: make(chan net.Conn), done: make(chan struct{})}
 	s := &http.Server{Handler: w, ConnContext: withWire, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
 	go s.Serve(wires{tunnels, &tls.Config{Certificates: []tls.Certificate{ca.cert}}})
@@ -76,7 +83,7 @@ func (w *World) serveAsProxy(ca authority) (address string, stop func()) {
 			}()
 		}
 	}()
-	return "http://" + l.Addr().String(), func() { l.Close(); s.Close() }
+	return "http://" + l.Addr().String(), func() { l.Close(); s.Close(); portsLeft() <- port }
 }
 
 func (p *Proc) call(method, path string, body any) (int, []byte) {
