@@ -53,7 +53,7 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 		{name: "its limit, and the second box is best", own: pool{"fourteen": fresh(2 * day), "fifteen": half}, a: pool{"a": fresh(4 * day)}, b: pool{"b": fresh(3 * day)}, spent: "fourteen", begins: "fourteen", goes: "b"},
 		{name: "its limit, the best refuses, and this machine is next", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen", begins: "fourteen", goes: "fifteen", asks: 1},
 		{name: "the same, and nobody here is left", own: own, a: pool{"burns": burns, "a": fresh(7 * day)}, busy: "burns", fills: true, spent: "fourteen fifteen", begins: "fourteen", goes: "a", asks: 1},
-		{name: "its limit on a box, and this machine is next", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, begins: "burns", goes: "fourteen", asks: 3},
+		{name: "its limit on a box, and this machine is next", own: own, a: pool{"burns": burns}, spent: "burns", status: 529, begins: "burns", goes: "fourteen", asks: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -90,9 +90,6 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 			turn := func(want string) {
 				t.Helper()
 				began, got := time.Now(), e2eTurn(t, handler, "s", nil)
-				if got.Status == 529 { // which its agent tries again
-					got = e2eTurn(t, handler, "s", nil)
-				}
 				if got.Status != http.StatusOK || got.ServedBy != want || time.Since(began) > 5*time.Second {
 					t.Fatalf("%d from %q after %s, want %s; the box saw %+v", got.Status, got.ServedBy, time.Since(began), want, a.seen())
 				}

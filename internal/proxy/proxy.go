@@ -1277,9 +1277,10 @@ func (s Server) proxyHandler() http.Handler {
 				if !forcedAccountSelection {
 					// Another account may serve in a minute, but never a pin's.
 					s.capProviderWait(r, response)
-					if broughtByAFront(r) && response.StatusCode == http.StatusTooManyRequests &&
-						(claudeResponseRejectedForPool(response.Header, requestPoolModel) || usageLimitJSON(peekResponseBodyPrefix(response)) ||
-							!relayTurnOf(r.Context()).waitsForItsAccount()) {
+					// Anthropic says that a limit is reached with a 529 too.
+					limited := response.StatusCode == http.StatusTooManyRequests
+					if broughtByAFront(r) && ((limited || claudeOverloadStatus(response.StatusCode)) && claudeResponseRejectedForPool(response.Header, requestPoolModel) ||
+						limited && (usageLimitJSON(peekResponseBodyPrefix(response)) || !relayTurnOf(r.Context()).waitsForItsAccount())) {
 						response.Header.Set(relay.ReasonHeader, relay.ReasonAccountLimit)
 					}
 					if broughtByAFront(r) && response.StatusCode == http.StatusForbidden && claudeMessagesPath(r.URL.Path) {
