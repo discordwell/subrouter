@@ -16,8 +16,7 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// The box transport's bounds. Dial and TLS are the peer link's
-// (remotePoolDialTimeout): a dead box must cost seconds, so the next one is
+// The box transport's bounds. A dead box must cost seconds, so the next one is
 // tried while the client still waits. The header bound is longer than the
 // peer link's 30 s because the peer link can fall back to local accounts and
 // the stand-in cannot; 150 s stays inside Claude Code's 180 s first-byte

@@ -255,7 +255,7 @@ Fix-ups 389-1 and 389-2 (2026-09-28): chatgpt.com streams Codex turns with no Co
 
 Differences from upstream: the keep check's guard is `!Evicted`, not `!Exhausted`, because §20 forbids keeping a session inside its owner's holdout. "Can hold the session" is `UsableForStickySession`, stricter than upstream's 5% floor. The capacity clause outranks machine binding and endgame drain. A websocket reconnect reads the marks of its session's last rerouted model (10-minute window), because Codex's upgrade names no model and the session never reached the two-failure exit. After visible output, the websocket quota filter returns the quota error instead of closing 1013. Not ported (flagged, not decided): persist mode, the shedding tracker, `X-Subrouter-Retry` (would let a client stretch a size-kept hold to 60 min), the Claude 8-minute overload ladder and its opt-in reroute, the Fable header strip, upstream's spread-band change (the fork's `Pick` is deterministic, §10). Claude marks nothing.
 
-- Knobs: none. The failover is always on, and its numbers are constants (`codexOverloadMaxInput` 32,000 tokens, `codexCapacityDefaultStayMaxWait` 4 min, `codexOverloadMarkTTL` 2 min).
+- Knobs: none. The failover is always on, and its numbers are constants (`codexOverloadMaxInput` 32,000 tokens, `codexCapacityStayMaxWait` 4 min, `codexOverloadMarkTTL` 2 min).
 - Code: `selectacct/capacity.go` (`MarkCapacityUntil`, `CapacityEvicting`, `CapacityStickyEvictFailures = 2`), `selectacct/explain.go` (`compare`), `codex_overload.go` (`RoundTrip`).
 - Related: works inside the §20/§21 warm rule.
 

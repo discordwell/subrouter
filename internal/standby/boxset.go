@@ -31,8 +31,7 @@ const (
 	defaultTestEvery   = 10 * time.Minute
 	boxTestTimeout     = 10 * time.Second
 	// An address that could not be reached goes after its box's other
-	// addresses for this long: the peer link's tailnet cooldown
-	// (remotePoolTailnetCooldown).
+	// addresses for this long, as a front's tailnet address does (nearAgain).
 	addressCooldown   = time.Minute
 	tokenFileMaxBytes = 4 << 10
 	tokenDir          = "standby-tokens"

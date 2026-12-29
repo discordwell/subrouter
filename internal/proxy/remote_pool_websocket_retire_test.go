@@ -15,9 +15,6 @@ func TestStoppingWaitsForATurnForwardedToAPeer(t *testing.T) {
 	release := make(chan struct{})
 	peerURL := startTurnHoldingCodexUpstream(t, &creates, release)
 	pool := boxOf(config.Box{Address: daemonBefore(t, peerURL), Token: "peer-token"})
-	if pool == nil {
-		t.Fatal("NewRemotePool returned nil")
-	}
 	lifecycle := NewLifecycle()
 	busy, _, err := dialThroughSubrouter(t, Server{PeerSet: boxes(pool), Sessions: newSessionStore(t), Lifecycle: lifecycle}, "/v1/responses")
 	if err != nil {
