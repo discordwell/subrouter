@@ -80,6 +80,7 @@ type setup struct {
 
 	steps   []setupStep
 	changes bool     // one of the steps does
+	server  *systemd // whose daemon answers here, where it is not this person's (serverHere)
 	notes   []string // what stays as it is, and why
 	here    *exec.Cmd
 	ends    []string // what is said at the end
@@ -216,9 +217,9 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	service, noService := thisService()
 	installed := noService == nil && service.installed()
 	switch {
-	case answers && s.o.noBackground:
+	case answers && (s.o.noBackground || installed && service.describe() == serversService().describe()):
 		return nil // whoever keeps it running
-	case ours && (!installed || service.describe() == serversService().describe() || isAsInstalled(service)):
+	case ours && (!installed || isAsInstalled(service)):
 		return nil
 	case answers && !installed:
 		return fmt.Errorf("another Subrouter answers at %s, and no service of yours runs it. End it, or give this one a port of its own: %s config set listen 127.0.0.1:31500. Nothing was changed", listen, s.r.programOrSubrouter())

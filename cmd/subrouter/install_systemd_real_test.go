@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 )
 
@@ -228,5 +232,46 @@ WantedBy=default.target
 	s.put(t, path, unit)
 	if now := setup(); now != unit {
 		t.Errorf("a file that has all of ours, and a line of a person, becomes\n%s", now)
+	}
+}
+
+// 2026-12-29, found in the review: beside a server's service setup had somebody sign in to a folder where its daemon never looks, and
+// said so after three minutes, as an answer that did not come in time. doctor counted those logins.
+func TestSetupBesideAServersServiceNamesTheCommandForIt(t *testing.T) {
+	ownHome(t)
+	isolateCloudConfig(t)
+	useTempSystemdEtc(t)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/usage-status") {
+			_, _ = io.WriteString(w, `[{"id":"codex-owner-1","provider":"codex"}]`)
+		} else if !strings.HasSuffix(r.URL.Path, "/health") {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(daemon.Close)
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
+	putFile(t, serverUnitPath("service"), "[Service]\nUser=router\n")
+	putFile(t, serverUnitPath("socket"), "[Socket]\nListenStream="+strings.TrimPrefix(daemon.URL, "http://")+"\n")
+	clients := t.TempDir()
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(clients, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", clients+":/usr/bin:/bin")
+	plantLocalClaudeProfile(t, "work") // which the server never sees
+	var out bytes.Buffer
+	r := srRunner{program: "sr", store: accounts.DefaultCodexStore(), out: &out, errOut: &out}
+	if err := r.setup(t.Context(), []string{"--plan"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"subrouter.service", systemdServiceHome, "Claude Code stays as it is", "sudo -H -u router ", "/sr claude addr", "have Codex answer"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("setup does not say %q:\n%s", want, &out)
+		}
+	}
+	out.Reset()
+	if _ = runDoctor(t.Context(), accounts.DefaultCodexStore(), &out); !strings.Contains(out.String(), "1 for Codex") || strings.Contains(out.String(), "for Claude Code") {
+		t.Errorf("doctor counts other logins than those of the daemon:\n%s", &out)
 	}
 }
