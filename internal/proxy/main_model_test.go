@@ -30,6 +30,7 @@ func subagentHeaders() http.Header {
 
 // A chat's main model is the one of its own last turn, and decides where its cache is and whether a subagent gets a place of its own.
 // Five things look like such a turn and are none.
+// The tests of a chat that moves with its main model rest on this one for what is no main model.
 func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
 	laptop := newCrossPoolLaptop(t, opusPoolScores(0.9, 0.9, "one", "two"), nil)
 	laptop.server.AdminToken = "admin"

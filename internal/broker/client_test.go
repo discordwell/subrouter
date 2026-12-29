@@ -153,11 +153,12 @@ func TestALeaseServesUntilItsAccountIsRefused(t *testing.T) {
 			if want := []any{nil, "session_of_the_server", "session_of_the_server", "session_of_the_server"}; !reflect.DeepEqual(tokens, want) {
 				t.Errorf("the chat was asked for with %v, want %v", tokens, want)
 			}
-			ask("lease-7", LeaseRequest{SessionID: "chat", PreferAccountID: "ann@example.com", UserEmail: "bob@example.com"})
+			ask("lease-7", LeaseRequest{SessionID: "chat", UserEmail: "bob@example.com"})
+			ask("lease-8", LeaseRequest{SessionID: "chat", PreferAccountID: "ann@example.com", UserEmail: "bob@example.com"})
 			if asked["preferAccountId"] != "ann@example.com" || asked["forceAccountId"] != nil || asked["userEmail"] != "bob@example.com" {
 				t.Errorf("a wish is sent as %v", asked)
 			}
-			ask("lease-8", LeaseRequest{SessionID: "chat", ForceAccountID: "ann@example.com"})
+			ask("lease-9", LeaseRequest{SessionID: "chat", ForceAccountID: "ann@example.com"})
 			if asked["forceAccountId"] != "ann@example.com" || asked["preferAccountId"] != nil {
 				t.Errorf("a pin is sent as %v", asked)
 			}

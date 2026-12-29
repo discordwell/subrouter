@@ -53,6 +53,7 @@ func TestTenantCodexAttestationRecoversRotatedCredentialAfterCanonicalSaveFailur
 
 // Whoever sends that login again gets the renewed one saved, since the token that they have is spent. Somebody else's login
 // under the same name does not finish the transfer.
+// Nothing else of this package looks for an account by an address that no account has (CodexStore.FindStored).
 func TestPendingCodexAttestationCannotCrossOAuthIdentity(t *testing.T) {
 	store, pending := stagedCodexLogin(t)
 	openAI := &http.Client{Transport: proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {

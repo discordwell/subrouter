@@ -183,6 +183,7 @@ func TestAnOfferIsReadByAnotherBuild(t *testing.T) {
 // The owner, 2026-09-28 (P3, P7): the best across everything that a daemon can see, and
 // each account judged by its own daemon. So a daemon that asks the others chooses as one
 // daemon with all the accounts would, with chats that begin and end and accounts that fill.
+// Nothing else holds that an account counts as good where nobody keeps a record of refusals (loginBook.of).
 func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 	const provider = accounts.ProviderClaude
 	compared, full, other := 0, 0, 0
