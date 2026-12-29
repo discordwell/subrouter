@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -61,9 +60,8 @@ func takeCodexAccountFlag(args []string) (codexAccountOptions, []string, error) 
 
 // resolveCodexLaunchAccount turns --account into a server routing ID, showing
 // the same health and usage table as `sr` when picking. chosen=false means
-// the user cancelled.
-// resolveCodexLaunchAccount prints to out (stderr in production) so the
-// picker never mixes into Codex's stdout.
+// the user cancelled. out is stderr in production, so that the picker never
+// mixes into Codex's stdout.
 func resolveCodexLaunchAccount(ctx context.Context, server srServerConfig, options codexAccountOptions, in io.Reader, out io.Writer) (string, bool, error) {
 	r := srRunner{
 		program: programBase(),
@@ -105,7 +103,7 @@ func resolveCodexLaunchAccount(ctx context.Context, server srServerConfig, optio
 	}
 	picker := newAccountPicker(accounts.ProviderCodex, eligible, statuses)
 	if options.selector != "" {
-		accountID, err := picker.resolveSelector(options.selector)
+		accountID, err := resolveAccountSelector("Codex", eligible, inventory, options.selector)
 		if err != nil {
 			if isKnownCodexCommand(options.selector) {
 				err = fmt.Errorf("%w; to open the picker before a Codex command, use '%s codex --account -- %s ...'", err, r.programOrSubrouter(), options.selector)
@@ -117,24 +115,7 @@ func resolveCodexLaunchAccount(ctx context.Context, server srServerConfig, optio
 		}
 		return accountID, true, nil
 	}
-	fmt.Fprintln(out, "Choose one Codex account for this PINNED process. No account failover will occur.")
-	picker.display(out, r.programOrSubrouter(), true)
-	reader := bufio.NewReader(in)
-	for attempt := 0; ; attempt++ {
-		answer, err := promptLine(out, reader, picker.prompt(true))
-		if err != nil {
-			return "", false, err
-		}
-		accountID, chosen, pickErr := picker.choose(strings.TrimSpace(answer), true, inventory)
-		if pickErr == nil {
-			return accountID, chosen, nil
-		}
-		var unusable *claudePickerUnusableError
-		if !errors.As(pickErr, &unusable) || attempt >= 2 {
-			return "", false, pickErr
-		}
-		fmt.Fprintln(out, pickErr.Error())
-	}
+	return picker.ask(in, out, r.programOrSubrouter(), inventory)
 }
 
 func stdinIsTerminal(in io.Reader) bool {

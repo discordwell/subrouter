@@ -48,7 +48,7 @@ func TestTheUsersSettingsRideOnlyWhereTheyWouldNotBeRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(claudeProxyUserSettingsEnv, tc.setting)
-			if err := runner.runProxyClaude(t.Context(), tc.args, "http://127.0.0.1:31415/v1", "tok", tc.folder, ""); err != nil {
+			if err := runner.runProxyClaude(t.Context(), tc.args, "http://127.0.0.1:31415/v1", "tok", tc.folder); err != nil {
 				t.Fatal(err)
 			}
 			if doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json")); (doc["hooks"] != nil) != tc.ride {
@@ -77,7 +77,7 @@ func TestClaudeProxyLaunchKeepsTheUsersPromptCacheTTLSetting(t *testing.T) {
 		store:   accounts.CodexStore{Dir: filepath.Join(storepath.CodexDir(), "accounts")},
 		in:      strings.NewReader(""), out: io.Discard, errOut: io.Discard,
 	}
-	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", t.TempDir(), ""); err != nil {
+	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))

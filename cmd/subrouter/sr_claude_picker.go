@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -158,10 +161,6 @@ func claudePickerDisplayName(name string) string {
 	return name
 }
 
-func newClaudeAccountPicker(eligible []proxy.AccountStatus, statuses []proxy.AccountUsageStatus) claudeAccountPicker {
-	return newAccountPicker(accounts.ProviderClaude, eligible, statuses)
-}
-
 // newAccountPicker builds the health-ordered launch picker for one
 // provider's accounts. Claude and Codex share it.
 func newAccountPicker(provider accounts.Provider, eligible []proxy.AccountStatus, statuses []proxy.AccountUsageStatus) claudeAccountPicker {
@@ -211,10 +210,7 @@ func newAccountPicker(provider accounts.Provider, eligible []proxy.AccountStatus
 	return picker
 }
 
-func (p claudeAccountPicker) display(out io.Writer, program string, pinned bool) {
-	if !pinned {
-		fmt.Fprintln(out, "  0) Automatic current recommendation (the server picks and fails over)")
-	}
+func (p claudeAccountPicker) display(out io.Writer, program string) {
 	if !p.withUsage {
 		for i, entry := range p.entries {
 			fmt.Fprintf(out, "  %d) %s\n", i+1, entry.row.displayAccount)
@@ -250,49 +246,53 @@ func (p claudeAccountPicker) display(out io.Writer, program string, pinned bool)
 	}
 }
 
-func (p claudeAccountPicker) prompt(pinned bool) string {
+// ask shows the accounts and reads the choice, twice more after one that cannot
+// serve. chosen is false when the person cancels.
+func (p claudeAccountPicker) ask(in io.Reader, out io.Writer, program string, inventory []proxy.AccountStatus) (accountID string, chosen bool, err error) {
+	fmt.Fprintf(out, "Choose one %s account for this PINNED process. No account failover will occur.\n", providerDisplayName(p.provider))
+	p.display(out, program)
 	enter := "cancel"
-	if !pinned {
-		enter = "automatic"
-	}
 	if p.defaultIndex >= 0 {
 		enter = fmt.Sprintf("%d", p.defaultIndex+1)
 	}
-	return fmt.Sprintf("Launch account (# or exact profile, Enter = %s): ", enter)
+	reader := bufio.NewReader(in)
+	for attempt := 0; ; attempt++ {
+		answer, err := promptLine(out, reader, fmt.Sprintf("Launch account (# or exact profile, Enter = %s): ", enter))
+		if err != nil {
+			return "", false, err
+		}
+		accountID, chosen, err := p.choose(strings.TrimSpace(answer), inventory)
+		var unusable *claudePickerUnusableError
+		if attempt >= 2 || !errors.As(err, &unusable) {
+			return accountID, chosen, err
+		}
+		fmt.Fprintln(out, err.Error())
+	}
 }
 
-// choose resolves one picker answer. chosen=false means the user cancelled a
-// pinned launch; an empty ID with chosen=true is the automatic pooled pick.
-func (p claudeAccountPicker) choose(answer string, pinned bool, inventory []proxy.AccountStatus) (string, bool, error) {
+// choose resolves one answer. inventory is every account of the pool, for what
+// to say about one that this agent cannot use.
+func (p claudeAccountPicker) choose(answer string, inventory []proxy.AccountStatus) (accountID string, chosen bool, err error) {
 	if answer == "" {
-		if p.defaultIndex >= 0 {
-			return p.entries[p.defaultIndex].account.ID, true, nil
+		if p.defaultIndex < 0 {
+			return "", false, nil
 		}
-		return "", !pinned, nil
-	}
-	if !pinned && answer == "0" {
-		return "", true, nil
+		return p.entries[p.defaultIndex].account.ID, true, nil
 	}
 	index, isNumber, err := parsePickerNumber(answer, len(p.entries))
-	if err != nil {
-		return "", false, err
-	}
-	var accountID string
-	switch {
-	case isNumber:
+	if isNumber && err == nil {
 		accountID = p.entries[index].account.ID
-	case p.provider == accounts.ProviderClaude || p.provider == "":
-		accountID, err = resolveClaudeProxyAccountSelector(inventory, answer)
-		if err != nil {
-			return "", false, err
+	} else if err == nil {
+		eligible := make([]proxy.AccountStatus, len(p.entries))
+		for i, entry := range p.entries {
+			eligible[i] = entry.account
 		}
-	default:
-		accountID, err = p.resolveSelector(answer)
-		if err != nil {
-			return "", false, err
-		}
+		accountID, err = resolveAccountSelector(providerDisplayName(p.provider), eligible, inventory, answer)
 	}
-	if err := p.refuseBroken(accountID); err != nil {
+	if err == nil {
+		err = p.refuseBroken(accountID)
+	}
+	if err != nil {
 		return "", false, err
 	}
 	return accountID, true, nil
@@ -309,30 +309,45 @@ func (p claudeAccountPicker) refuseBroken(accountID string) error {
 	return nil
 }
 
-// resolveSelector matches a typed account against the picker's own entries:
-// an exact ID or label, else a unique substring of one.
-func (p claudeAccountPicker) resolveSelector(selector string) (string, error) {
-	selector = strings.ToLower(strings.TrimSpace(selector))
+// resolveAccountSelector is the routing ID of the one account of eligible that a
+// typed selector names: by its whole ID or label, or else by a part that no other
+// has. all is the whole pool, where IDs of several agents can be the same; it is
+// asked only to say what is wrong with an account that is not eligible. agent is
+// its name for a person.
+func resolveAccountSelector(agent string, eligible, all []proxy.AccountStatus, selector string) (string, error) {
+	selector = strings.TrimSpace(selector)
 	if selector == "" {
-		return "", fmt.Errorf("account selector cannot be empty")
+		return "", fmt.Errorf("%s account selector cannot be empty", agent)
 	}
-	var partial []string
-	for _, entry := range p.entries {
-		id := strings.ToLower(entry.account.ID)
-		label := strings.ToLower(strings.TrimSpace(entry.account.Label))
-		if id == selector || (label != "" && label == selector) {
-			return entry.account.ID, nil
+	wanted := strings.ToLower(selector)
+	named := func(candidates []proxy.AccountStatus) []proxy.AccountStatus {
+		whole, part := map[string]proxy.AccountStatus{}, map[string]proxy.AccountStatus{}
+		for _, account := range candidates {
+			id, label := strings.ToLower(strings.TrimSpace(account.ID)), strings.ToLower(strings.TrimSpace(account.Label))
+			if id == wanted || label == wanted {
+				whole[id] = account
+			} else if strings.Contains(id, wanted) || strings.Contains(label, wanted) {
+				part[id] = account
+			}
 		}
-		if strings.Contains(id, selector) || (label != "" && strings.Contains(label, selector)) {
-			partial = append(partial, entry.account.ID)
+		if len(whole) > 0 {
+			part = whole
 		}
+		return slices.Collect(maps.Values(part))
 	}
-	switch len(partial) {
-	case 0:
-		return "", fmt.Errorf("%s account %q was not found", p.provider, selector)
-	case 1:
-		return partial[0], nil
-	default:
-		return "", fmt.Errorf("%s account %q is ambiguous (%s); use the exact account ID", p.provider, selector, strings.Join(partial, ", "))
+	matches := named(eligible)
+	switch {
+	case len(matches) > 1:
+		return "", fmt.Errorf("account selector %q is ambiguous; use the exact %s account ID or label", selector, agent)
+	case len(matches) == 1:
+		accountID := strings.TrimSpace(matches[0].ID)
+		if !validClaudeProxyAccountID(accountID) {
+			return "", fmt.Errorf("%s account %q has an invalid server routing ID", agent, selector)
+		}
+		return accountID, nil
 	}
+	if others := named(all); len(others) > 0 {
+		return "", fmt.Errorf("account %q is no %s subscription but an account of %s with auth mode %s, and --account cannot pin it", selector, agent, others[0].Provider, others[0].AuthMode)
+	}
+	return "", fmt.Errorf("%s account %q was not found in the current account inventory", agent, selector)
 }
