@@ -706,15 +706,16 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 
 var systemdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-func readDefaultValue(path, name string) string {
+// readDefaultValue is what an environment file sets name to: by its last line for it, as systemd has it.
+func readDefaultValue(path, name string) (value string) {
 	body, _ := os.ReadFile(path)
 	for line := range strings.Lines(string(body)) {
 		if systemdEnvironmentKey(line) == name {
-			_, value, _ := strings.Cut(line, "=")
-			return parseSystemdEnvironmentValue(strings.TrimSpace(value))
+			_, said, _ := strings.Cut(line, "=")
+			value = parseSystemdEnvironmentValue(strings.TrimSpace(said))
 		}
 	}
-	return ""
+	return value
 }
 
 // keepSystemdEnvironment is the environment file with each line of the one before that sets something else, or says something, and the
