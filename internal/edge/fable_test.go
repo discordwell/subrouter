@@ -113,6 +113,21 @@ var fables = []Scenario{
 		sub.turn()
 		c.turn()
 	}},
+	{"a-fork-whose-account-has-no-fable-left", virtual, func(s *Stage) {
+		// A fork begins with all that its chat has said, which only the chat's account has in its cache. So it goes there as Opus,
+		// though another account has Fable, and the chat's next turn goes on as Fable.
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 30, Fable: 40, WeekRolls: hours(20)}}, []*Account{{Name: "b1", Week: 60, Fable: 20, WeekRolls: hours(140)}})
+		c := mac.chat("s1", fable)
+		c.turn()
+		s.set("m1", func(a *Account) { a.Fable = 100 })
+		mac.settle()
+		s.say("m1 has used up its Fable, and the box has some. The chat forks")
+		fork := mac.chat("s1", fable, "X-Claude-Code-Agent-Id", "agent-1", "X-Claude-Code-Agent-Type", "fork")
+		fork.aside, fork.was, fork.last = true, c.was, c.last
+		fork.turn()
+		s.say("the chat itself")
+		c.turn()
+	}},
 	{"a-new-fable-runs-short-and-is-forgotten-again", virtual, func(s *Stage) {
 		// The owner, 2026-12-25: "I'm sure that Anthropic will release a new Fable model again ... Ideally subrouter will Just Work because
 		// it's looking at Fable quotas and once that starts being a rate-limiting factor all the fable preservation code kicks in!"

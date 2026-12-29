@@ -815,7 +815,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(promise, "it goes to %s, %s", a.By, passed)
 		}
 	}
-	if a.By != "" && strings.Contains(c.model, "fable") && !strings.Contains(model, "fable") && len(able) > 0 {
+	forked := slices.Contains(c.headers, "fork") && a.By == c.was // it begins with what its chat has in the cache there
+	if a.By != "" && strings.Contains(c.model, "fable") && !strings.Contains(model, "fable") && len(able) > 0 && !forked {
 		broke(fableLast, "answered by %s though %s has Fable", model, strings.Join(able, " and "))
 	}
 	switch {
