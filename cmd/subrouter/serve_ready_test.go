@@ -23,7 +23,8 @@ import (
 // running one read them again, so an update waited up to ten minutes for that
 // (2026-12-24, and the owner on 2026-12-28: "why is it waiting for a routine
 // check of the Codex accounts"). It is ready within seconds and has read them,
-// and while they are refused or silent it knows what the last worker knew.
+// and while they are refused or silent it knows what the last worker knew, also
+// where nobody ever looked at that one's page.
 func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 	t.Parallel()
 	var spent atomic.Value
@@ -50,7 +51,7 @@ func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 	withoutBoxes(t, home)
 
 	chats := 0
-	start := func(when, room string) {
+	start := func(when, room string, looked bool) {
 		t.Helper()
 		want, err := accounts.CodexOAuthIdentifier(codexAuthValidFor(room+"@example.com", "acct_"+room, time.Hour))
 		if err != nil {
@@ -83,14 +84,14 @@ func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 				t.Errorf("%s: chat %d goes to %s, want %s: the other one's week is used up; serve's output:\n%s", when, chats, account, want, child.output.String())
 			}
 		}
-		if !silent.Load() {
-			get("/_subrouter/usage-status?refresh=1") // as whoever looks at the machine does all the time
+		if looked {
+			get("/_subrouter/usage-status?refresh=1")
 		}
 		child.stop(t, syscall.SIGTERM, time.Minute)
 	}
-	tenMinutesLater := func() {
+	twentyMinutesLater := func() { // a page of under fifteen minutes counts as a reading
 		t.Helper()
-		file, then := filepath.Join(home, "state/codex/.usage-status-snapshot.json"), time.Now().Add(-defaultSRSwitchInterval)
+		file, then := filepath.Join(home, "state/codex/.usage-status-snapshot.json"), time.Now().Add(-20*time.Minute)
 		var page struct {
 			SavedAt        time.Time `json:"saved_at"`
 			SchemaVersion  int       `json:"schema_version"`
@@ -122,16 +123,19 @@ func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 		}
 	}
 	spent.Store("copper")
-	start("the first", "tin")
-	tenMinutesLater()
+	start("the first", "tin", true)
+	twentyMinutesLater()
 	refused.Store(true)
-	start("ten minutes after the last reading, while the pages are refused", "tin")
-	tenMinutesLater()
+	start("twenty minutes after the last reading, while the pages are refused", "tin", true)
+	twentyMinutesLater()
 	silent.Store(true)
-	start("ten minutes after that, while the pages are silent", "tin")
-	tenMinutesLater()
+	start("twenty minutes after that, while the pages are silent", "tin", false)
+	twentyMinutesLater()
 	refused.Store(false)
 	silent.Store(false)
 	spent.Store("tin")
-	start("ten minutes after the last reading", "copper")
+	start("twenty minutes after the last reading", "copper", false)
+	twentyMinutesLater()
+	refused.Store(true)
+	start("while the pages are refused, after a worker whose page nobody looked at", "copper", false)
 }

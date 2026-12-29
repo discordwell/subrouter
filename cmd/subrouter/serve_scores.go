@@ -7,8 +7,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // firstReadingLimit is how long a new worker can say that it is not ready. The
@@ -57,7 +59,12 @@ func (w *worker) startScores(ctx context.Context) {
 		Ranking:      w.server.NewSessionScheduler,
 		// The one reading that knows each provider's own page. A reading that asked
 		// OpenAI's for every account left all of Claude's at no room for ever.
-		FetchScores: w.server.ScoreOAuthAccounts,
+		FetchScores: func(ctx context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
+			scores, successful := w.server.ScoreOAuthAccounts(ctx, candidates)
+			// The next worker goes by the saved page until it has read the accounts itself.
+			w.accountRef.RefreshUsageStatusSnapshotFromWindows(scores...)
+			return scores, successful
+		},
 		SwitchActiveClaude: func(accountID string) error {
 			// Not DefaultStore, which would move an old store's files from inside the daemon.
 			store := claude.DefaultStoreForReadOnlyInspection()
