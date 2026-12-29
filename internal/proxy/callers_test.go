@@ -485,16 +485,6 @@ func TestATurnAsksTailscaleNothing(t *testing.T) {
 	}
 }
 
-// Whoever runs a server of tenants may have set the same secret for its three shared tokens. Then it does what each of them does.
-func TestOneSecretForAllSharedTokensDoesWhatEachDoes(t *testing.T) {
-	server, _ := membershipPoolServer(t, okUpstream(t))
-	server.LocalProxyToken, server.AdminToken, server.AccountImportToken = "one-secret", "one-secret", "one-secret"
-	const from, to = "100.64.0.9:50000", "100.64.0.1:31415"
-	if got := askDoors(server.Handler(), "TAIX", "", from, to, to, bearer("one-secret")); got != "TAIX" {
-		t.Errorf("it is granted %s, want a turn, the pages, and logins in and out", got)
-	}
-}
-
 // onTailnetForTest says whether this machine's Tailscale is up.
 func onTailnetForTest(t *testing.T, up bool) {
 	t.Helper()
@@ -559,227 +549,130 @@ func TestTheTailnetIsLookedAtNowAndThen(t *testing.T) {
 	})
 }
 
-// With no proxy token set, a turn from this machine is served and one from any other machine is refused: until 2026-12-23 an
-// empty token opened the pool to every host that reached the port, as on 2026-08-13.
-func TestWithoutAProxyTokenOnlyThisMachineIsServed(t *testing.T) {
-	private := Server{}
-	allowed, tenant, withToken := Server{AllowUnauthenticatedProxy: true}, Server{tenantControlAuthorized: true}, Server{LocalProxyToken: "set"}
-	for _, c := range []struct {
-		name   string
-		server Server
-		from   string
-		want   bool
+// Callers that testdata/callers.txt does not have: at places that only some systems have, with what only looks like a token, and where
+// a setting has changed since the daemon started. Until 2026-12-23 an empty token opened the pool to every host that reached the port.
+func TestCallersThatTheTableDoesNotHave(t *testing.T) {
+	const near, box, boxOutside, far = "100.64.0.9:5555", "100.64.0.1:31416", "203.0.113.5:31416", "198.51.100.7:5555"
+	bare := Server{Upstream: okUpstream(t), Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1024, Accounts: []accounts.Account{login("ann@example.com", accounts.ProviderCodex)}}
+	named, tokens := membershipPoolServer(t, bare.Upstream)
+	one, asking, silent := named, bare, bare
+	one.LocalProxyToken, one.AdminToken, one.AccountImportToken = "one-secret", "one-secret", "one-secret"
+	inFile := []string{"first", "second", "third"} // each that config.json has named since the start
+	asking.MachineTokens = func() (bool, []string) { return true, inFile }
+	silent.MachineTokens = func() (bool, []string) { return false, inFile }
+	leasing := leases(t, bare, bare.Accounts...).normalized()
+	lease, _ := issueSessionLease(t, leasing.Handler(), "codex", "gpt-5.4")
+	made := tokenOf(lease)[:len(tokenOf(lease))-4] + "AAAA"
+	for _, row := range []struct {
+		name           string
+		handler        http.Handler
+		asks, from, to string
+		header         map[string]string
+		granted        string
 	}{
-		{"loopback", private, "127.0.0.1:5555", true},
-		{"loopback, IPv6", private, "[::1]:5555", true},
-		{"a Unix socket on Linux", private, "@", true},
-		{"a Unix socket on a Mac", private, "", true},
-		{"the tailnet", private, "100.64.0.9:5555", false},
-		{"the local network", private, "192.168.1.9:5555", false},
-		{"an address that cannot be read", private, "somewhere", false},
-		{"the tailnet, with --allow-unauthenticated-proxy", allowed, "100.64.0.9:5555", true},
-		{"the public address, with --allow-unauthenticated-proxy", allowed.publicSurfaceServer(), "198.51.100.7:5555", false},
-		{"the public address, from this machine", private.publicSurfaceServer(), "127.0.0.1:5555", false},
-		{"a tenant, whose key the path carried", tenant, "198.51.100.7:5555", true},
-		{"loopback, with a token set", withToken, "127.0.0.1:5555", false},
+		{"a program on the socket of a Mac", bare.Handler(), "T", "", "", nil, "T"},
+		{"a program here, by IPv6", bare.Handler(), "T", "[::1]:5555", "", nil, "T"},
+		{"a program here, by a relay that says so", bare.Handler(), "T", "127.0.0.1:5555", "", map[string]string{"X-Forwarded-For": "127.0.0.1"}, "T"},
+		{"an address that cannot be read", bare.Handler(), "T", "somewhere", "", nil, "401:T"},
+		{"another machine that says that it is here", bare.Handler(), "T", near, box, map[string]string{"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1"}, "401:T"},
+		{"a lease", leasing.Handler(), "T", near, box, bearer(tokenOf(lease)), "T"},
+		{"a lease that somebody made up", leasing.Handler(), "T", near, box, bearer(made), "401:T"},
+		{"one that is shown as a key", leasing.Handler(), "T", near, box, map[string]string{"X-Api-Key": made}, "401:T"},
+		{"a word in the place of a lease", leasing.Handler(), "T", near, box, map[string]string{"X-Subrouter-Lease": "anything"}, "401:T"},
+		{"one secret in the place of three", one.Handler(), "TAIX", near, box, bearer("one-secret"), "TAIX"},
+		{"a token that config.json names since", asking.Handler(), "T", "127.0.0.1:5555", "", bearer("third"), "T"},
+		{"a token that it does not name", asking.Handler(), "T", "127.0.0.1:5555", "", bearer("thir"), "401:T"},
+		{"a token that it names, from another machine", asking.Handler(), "T", near, box, bearer("third"), "401:T"},
+		{"no token, where none is asked", silent.Handler(), "T", "127.0.0.1:5555", "", nil, "T"},
+		{"no token, where none is asked, from another machine", silent.Handler(), "T", near, box, nil, "401:T"},
+		// An administrator is one at the public port too, but over the tailnet alone, and never pays for a turn there.
+		{"an administrator over the tailnet", named.PublicHandler(), "TALU", near, box, bearer(tokens.admin), "AU 401:T 404:L"},
+		{"by IPv6", named.PublicHandler(), "TALU", "[fd7a:115c:a1e0::9]:5555", "[fd7a:115c:a1e0::1]:31416", bearer(tokens.admin), "AU 401:T 404:L"},
+		{"from outside, at the address of the tailnet", named.PublicHandler(), "TALU", far, box, bearer(tokens.admin), "401:TU 404:AL"},
+		{"from the tailnet, at the address for everybody", named.PublicHandler(), "TALU", near, boxOutside, bearer(tokens.admin), "401:TU 404:AL"},
+		{"by a relay on the box, which may bring anybody", named.PublicHandler(), "TALU", "100.64.0.1:5555", box, bearer(tokens.admin), "401:TU 404:AL"},
 	} {
-		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", nil)
-		r.RemoteAddr = c.from
-		// A header is no place: whoever stands elsewhere can write one.
-		r.Header.Set("X-Forwarded-For", "127.0.0.1")
-		r.Header.Set("X-Real-IP", "127.0.0.1")
-		if got := c.server.localProxyAuthorized(r); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		onTailnetForTest(t, true)
+		if got := askDoors(row.handler, row.asks, "", row.from, row.to, "127.0.0.1:31415", row.header); got != row.granted {
+			t.Errorf("%s: %s, want %s", row.name, got, row.granted)
 		}
+	}
+	onTailnetForTest(t, false)
+	if got := askDoors(named.PublicHandler(), "A", "", near, box, box, bearer(tokens.admin)); got != "404:A" {
+		t.Errorf("an administrator over the tailnet while Tailscale is down: %s", got)
 	}
 }
 
-// A lease that an administrator gave a sandbox opens turns from wherever the sandbox stands on the private address. One that is
-// made up opens nothing, in any of the ways to show one, nor does a real one at the public address.
-func TestOnlyARealLeaseIsAToken(t *testing.T) {
-	server := Server{
-		Accounts: []accounts.Account{{ID: "oauth@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "t", AccountID: "a"}},
-		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), AdminToken: "service-admin-token", MaxBodyBytes: 1024,
-	}.normalized()
-	lease, _ := issueSessionLease(t, server.Handler(), "codex", "openai/gpt-5.4")
-	real := lease.Environment["CLOUDMUX_SUBROUTER_LEASE_TOKEN"]
-	forged := real[:len(real)-4] + "AAAA"
-	if !looksLikeSessionLeaseToken(forged) {
-		t.Fatal("the forged lease does not look like one, and the test proves nothing")
-	}
-	for _, c := range []struct {
-		name, header, value string
-		server              Server
-		want                bool
-	}{
-		{"a real one", "Authorization", "Bearer " + real, server, true},
-		{"a real one at the public address", "Authorization", "Bearer " + real, server.publicSurfaceServer(), false},
-		{"a forged one", "Authorization", "Bearer " + forged, server, false},
-		{"a forged one as a key", "X-Api-Key", forged, server, false},
-		{"a word in the header for leases", "X-Subrouter-Lease", "anything", server, false},
-	} {
-		r := httptest.NewRequest(http.MethodPost, "http://100.64.0.1:31415/v1/responses", nil)
-		r.RemoteAddr = "100.64.0.9:5555"
-		r.Header.Set(c.header, c.value)
-		if got := c.server.localProxyAuthorized(r); got != c.want {
-			t.Errorf("%s, from another machine: %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-// The token of config.json is asked of callers on this machine and taken from them alone: at any other place it is no
-// credential, and administration never takes it.
-func TestTheMachinesOwnTokenCountsOnThisMachineAlone(t *testing.T) {
-	onTailnetForTest(t, true)
-	server, _ := namedTokenServer(t)
-	const token = "the-machines-token"
-	server.LocalProxyToken = ""
-	server.MachineTokens = func() (bool, []string) { return true, []string{token} }
-	for _, c := range []struct {
-		name, from string
-		server     Server
-		token      string
-		want       bool
-	}{
-		{"here with it", "127.0.0.1:5555", server, "the-machines-token", true},
-		{"here on a socket", "@", server, "the-machines-token", true},
-		{"here without it", "127.0.0.1:5555", server, "", false},
-		{"here with another", "127.0.0.1:5555", server, "the-machines-toke", false},
-		{"the tailnet", "100.64.0.9:5555", server, "the-machines-token", false},
-		{"the local network", "192.168.1.9:5555", server, "the-machines-token", false},
-		{"the public address", "198.51.100.7:5555", server.publicSurfaceServer(), "the-machines-token", false},
-		{"the public address, from this machine", "127.0.0.1:5555", server.publicSurfaceServer(), "the-machines-token", false},
-	} {
-		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", nil)
-		r.RemoteAddr = c.from
-		r.Header.Set("Authorization", "Bearer "+c.token)
-		if got := c.server.localProxyAuthorized(r); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-		if c.server.pageCaller(r).admin {
-			t.Errorf("%s: administration takes it", c.name)
-		}
-	}
-	// The file changed since the daemon started. Each token that it named meanwhile is taken here until the next worker, and while
-	// none is asked every caller here is served. A caller elsewhere gets in with none of them.
-	for _, asked := range []bool{true, false} {
-		server.MachineTokens = func() (bool, []string) { return asked, []string{"first", "second", "third"} }
-		for token, want := range map[string]bool{"first": true, "second": true, "third": true, "fourth": !asked, "": !asked} {
-			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", nil)
-			r.Header.Set("Authorization", "Bearer "+token)
-			r.RemoteAddr = "127.0.0.1:5555"
-			if got := server.localProxyAuthorized(r); got != want {
-				t.Errorf("a token is asked: %v; here with %q: %v, want %v", asked, token, got, want)
-			}
-			r.RemoteAddr = "100.64.0.9:5555"
-			if server.localProxyAuthorized(r) {
-				t.Errorf("a token is asked: %v; over the tailnet %q gets in", asked, token)
-			}
-		}
-	}
-}
-
-// control.sock asks for no token, whatever tokens the daemon knows, and takes every command. It takes no turn, no path that would
-// go to a provider, and nothing that a web page sends. The private address is as it was: a caller without a token who is not here
-// gets nothing by naming the same route.
+// control.sock takes every command without a token, also one that is added later, but no turn and no path that would go to a provider.
+// None of those commands opens at the private address to a stranger, a box or a client, but for what a box may read of another.
 func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
-	names, pools, secrets := callerPools(t)
-	ask := func(handler http.Handler, method, path string, header ...string) int {
-		r := httptest.NewRequest(method, "http://anything"+path, strings.NewReader("{}"))
-		r.RemoteAddr = "control.sock uid=0 pid=7"
-		for i := 0; i+1 < len(header); i += 2 {
-			r.Header.Set(header[i], header[i+1])
+	server, tokens := membershipPoolServer(t, okUpstream(t))
+	server.Boxes = func() []config.Box { t.Error("a box was looked up"); return nil }
+	control, private := server.ControlHandler(), server.Handler()
+	const socket, elsewhere = "control.sock uid=0 pid=7", "203.0.113.9:5555"
+	closed := func(code int) bool { return code == http.StatusUnauthorized || code == http.StatusForbidden }
+	for _, route := range server.normalized().routeTable() {
+		if !strings.HasPrefix(route.pattern, "/_subrouter/") || strings.HasSuffix(route.pattern, "/") || route.public && !route.publicAdmin {
+			continue // turns, folders, and what has a gate of its own
 		}
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		return w.Code
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			if code := serveCode(control, method, route.pattern, socket, nil); closed(code) {
+				t.Errorf("%s %s over control.sock answers %d", method, route.pattern, code)
+			}
+		}
+		if route.pattern == "/_subrouter/stream-stats" {
+			continue
+		}
+		for who, token := range map[string]string{"nobody": "", "a box": tokens.peer, "a client": tokens.membership} {
+			reads := who == "a box" && (route.pattern == "/_subrouter/usage-status" || route.pattern == AccountLedgerPath)
+			if code := serveCode(private, http.MethodGet, route.pattern, elsewhere, bearer(token)); closed(code) == reads {
+				t.Errorf("%s at the private address answers %d to %s", route.pattern, code, who)
+			}
+		}
 	}
-	for _, name := range names {
-		server := pools[name]
-		server.Boxes = func() []config.Box { t.Errorf("%s: a box was looked up", name); return nil }
-		control, private := server.ControlHandler(), server.Handler()
-		// No command is passed on from an address.
-		for _, method := range []string{http.MethodGet, http.MethodPost} {
-			public := server.PublicHandler()
-			for where, handler := range map[string]http.Handler{"private": private, "public": public} {
-				path := AtPath + "one/_subrouter/accounts"
-				r := httptest.NewRequest(method, "http://127.0.0.1:31415"+path, nil)
-				r.RemoteAddr = "127.0.0.1:5555"
-				r.Header.Set("Authorization", "Bearer "+secrets["live admin"])
-				w := httptest.NewRecorder()
-				if handler.ServeHTTP(w, r); w.Code/100 == 2 {
-					t.Errorf("%s: %s of %s at the %s address answers %d", name, method, path, where, w.Code)
-				}
+	for _, path := range []string{"/", "/v1/messages", "/v1/responses", "/backend-api/codex/responses", "/t/key/v1/messages", "/bedrock/model/x/invoke"} {
+		for _, method := range []string{http.MethodPost, http.MethodHead} {
+			if code := serveCode(control, method, path, socket, bearer(tokens.peer)); code != http.StatusNotFound {
+				t.Errorf("a turn over control.sock, %s %s, answers %d, want 404", method, path, code)
 			}
 		}
-		for _, route := range pools[name].normalized().routeTable() {
-			if !strings.HasPrefix(route.pattern, "/_subrouter/") || strings.HasSuffix(route.pattern, "/") || route.public && !route.publicAdmin {
-				continue // turns, folders, and what has a gate of its own
-			}
-			for _, method := range []string{http.MethodGet, http.MethodDelete} {
-				if code := ask(control, method, route.pattern); code == http.StatusUnauthorized || code == http.StatusForbidden {
-					t.Errorf("%s: %s %s over control.sock answers %d", name, method, route.pattern, code)
-				}
-			}
-			if name == "rows alone, a box after the import" && route.pattern != "/_subrouter/stream-stats" {
-				for _, shown := range []string{"nothing", "live peer", "live membership"} {
-					if shown == "live peer" && (route.pattern == "/_subrouter/usage-status" || route.pattern == AccountLedgerPath) {
-						continue // what a box may read of another
-					}
-					if code := ask(private, http.MethodGet, route.pattern, "Authorization", "Bearer "+secrets[shown]); code != http.StatusUnauthorized && code != http.StatusForbidden {
-						t.Errorf("%s at the private address, from elsewhere, answers %d to %s", route.pattern, code, shown)
-					}
-				}
-			}
-		}
-		for _, path := range []string{"/", "/v1/messages", "/v1/responses", "/backend-api/codex/responses", "/t/key/v1/messages", "/bedrock/model/x/invoke"} {
-			for _, method := range []string{http.MethodPost, http.MethodHead} {
-				if code := ask(control, method, path, "Authorization", "Bearer "+secrets["live peer"]); code != http.StatusNotFound {
-					t.Errorf("%s: a turn over control.sock, %s %s, answers %d, want 404", name, method, path, code)
-				}
-			}
-		}
-		if code := ask(control, http.MethodGet, "/_subrouter/sessions", "Origin", "https://evil.example"); code != http.StatusForbidden {
-			t.Errorf("%s: a web page's request over control.sock answers %d", name, code)
+	}
+	// A command for a box goes to it over control.sock alone, and from no address.
+	for where, handler := range map[string]http.Handler{"private": private, "public": server.PublicHandler()} {
+		if code := serveCode(handler, http.MethodGet, AtPath+"one/_subrouter/accounts", "127.0.0.1:5555", bearer(tokens.admin)); code/100 == 2 {
+			t.Errorf("a command for a box at the %s address answers %d", where, code)
 		}
 	}
 }
 
-// Once an administrator's token was made, administration needs one for good: revoked, run out, gone from the file or
-// unreadable, it never falls back to "anybody" while the daemon runs.
+// Once an administrator's token was made, administration needs one for good: revoked, run out, gone from the file or unreadable, it
+// never falls back to "anybody" while the daemon runs. A revoke counts at the next request, and for that token alone.
 func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 	store := accesstoken.Store{Path: accesstoken.PathIn(t.TempDir())}
-	server := Server{AccessTokens: accesstoken.NewChecker(store.Path, nil)}
-	asked := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
-	asked.RemoteAddr = "100.64.0.9:5555"
-	open := func() bool { return server.authorizeAdmin(asked.Clone(t.Context())) }
-	if !open() || server.AuthMode(asked) != "open" {
+	server := Server{AccessTokens: accesstoken.NewChecker(store.Path, nil), Sessions: newSessionStore(t)}
+	open := func(token string) bool {
+		return serveCode(server.Handler(), http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", "100.64.0.9:5555", bearer(token)) == http.StatusOK
+	}
+	mint := func(name string, role accesstoken.Role) string {
+		t.Helper()
+		secret, _, err := store.Mint(name, role, time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return secret
+	}
+	if !open("") {
 		t.Fatal("a daemon that never had an administrator's token refused a caller of its private address (owner decision 8)")
 	}
-	if _, _, err := store.Mint("client", accesstoken.RoleMembership, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if !open() {
+	if mint("client", accesstoken.RoleMembership); !open("") {
 		t.Fatal("a client's token closed administration")
 	}
-	secret, _, err := store.Mint("owner", accesstoken.RoleAdmin, time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
+	owner, other := mint("owner", accesstoken.RoleAdmin), mint("other", accesstoken.RoleAdmin)
+	if open("") || !open(owner) || !open(other) {
+		t.Fatalf("with two administrators: open to nobody %v, to them %v and %v", open(""), open(owner), open(other))
 	}
-	if open() || server.AuthMode(asked) != "token" {
-		t.Fatalf("with an administrator's token made: open %v, mode %q", open(), server.AuthMode(asked))
-	}
-	r := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
-	r.RemoteAddr = "100.64.0.9:5555"
-	r.Header.Set("Authorization", "Bearer "+secret)
-	if !server.authorizeAdmin(r) {
-		t.Fatal("the administrator's own token was refused")
-	}
-	if _, err := store.Revoke("owner"); err != nil {
-		t.Fatal(err)
-	}
-	if open() {
-		t.Fatal("a revoked administrator's token opened administration")
+	if _, err := store.Revoke("owner"); err != nil || open(owner) || !open(other) || open("") {
+		t.Fatalf("one is revoked (%v): it opens %v, the other %v, none %v", err, open(owner), open(other), open(""))
 	}
 	for name, spoil := range map[string]func() error{
 		"a file that is gone":        func() error { return os.Remove(store.Path) },
@@ -789,7 +682,7 @@ func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 		if err := spoil(); err != nil {
 			t.Fatal(err)
 		}
-		if open() {
+		if open("") {
 			t.Errorf("%s opened administration", name)
 		}
 	}
@@ -797,56 +690,8 @@ func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
 	if err := os.WriteFile(store.Path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server.AccessTokens = accesstoken.NewChecker(store.Path, nil)
-	if open() {
+	if server.AccessTokens = accesstoken.NewChecker(store.Path, nil); open("") {
 		t.Error("a new process opened administration on a token file that it cannot read")
-	}
-}
-
-// While public_admin is off, a named administrator's token is taken at the public port over the tailnet and nowhere else, and
-// it never pays for a turn there.
-func TestAnAdministratorOverTheTailnetNeedsNoPublicAdmin(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	public := server.PublicHandler()
-	ask := func(method, path, from, to, token string) int {
-		r := httptest.NewRequest(method, "https://"+to+path, nil)
-		r.RemoteAddr = from
-		local, err := net.ResolveTCPAddr("tcp", to)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
-		r.Header.Set("Authorization", "Bearer "+token)
-		w := httptest.NewRecorder()
-		public.ServeHTTP(w, r)
-		return w.Code
-	}
-	const near, box, far, outside = "100.64.0.9:5555", "100.64.0.1:31416", "198.51.100.7:5555", "203.0.113.5:31416"
-	onTailnetForTest(t, true)
-	for _, c := range []struct {
-		name, method, path, from, to, token string
-		want                                int
-	}{
-		{"an admin route", "GET", "/_subrouter/sessions", near, box, tokens.admin, 200},
-		{"an admin route, IPv6", "GET", "/_subrouter/sessions", "[fd7a:115c:a1e0::9]:5555", "[fd7a:115c:a1e0::1]:31416", tokens.admin, 200},
-		{"the usage page", "GET", "/_subrouter/usage-status", near, box, tokens.admin, 200},
-		{"a turn", "HEAD", "/", near, box, tokens.admin, 401},
-		{"an admin route that is never public", "GET", "/_subrouter/token-usage", near, box, tokens.admin, 404},
-		{"the shared token", "GET", "/_subrouter/sessions", near, box, "admin-token", 404},
-		{"a peer's token", "GET", "/_subrouter/sessions", near, box, tokens.peer, 404},
-		{"from the internet", "GET", "/_subrouter/sessions", far, outside, tokens.admin, 404},
-		{"a tailnet source at the outside address", "GET", "/_subrouter/sessions", near, outside, tokens.admin, 404},
-		{"an outside source at the tailnet address", "GET", "/_subrouter/sessions", far, box, tokens.admin, 404},
-		{"a relay on the box itself, which may bring anybody", "GET", "/_subrouter/sessions", "100.64.0.1:5555", box, tokens.admin, 404},
-		{"the usage page from the internet", "GET", "/_subrouter/usage-status", far, outside, tokens.admin, 401},
-	} {
-		if got := ask(c.method, c.path, c.from, c.to, c.token); got != c.want {
-			t.Errorf("%s: %d, want %d", c.name, got, c.want)
-		}
-	}
-	onTailnetForTest(t, false)
-	if got := ask("GET", "/_subrouter/sessions", near, box, tokens.admin); got != 404 {
-		t.Errorf("with Tailscale down an address of its range got %d, want 404", got)
 	}
 }
 
