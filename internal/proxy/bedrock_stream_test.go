@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -285,30 +286,28 @@ func TestTranscodeBedrockIdleWatchdogAbortsSilentStream(t *testing.T) {
 // but alive stream reaches message_stop with no synthetic error.
 func TestBedrockIdleWatchdogSparesSlowButAliveStream(t *testing.T) {
 	t.Parallel()
-	var frames [][]byte
-	for i := 0; i < 5; i++ {
-		frames = append(frames, buildEventStreamFrame(t, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}`))
-	}
-	frames = append(frames, buildEventStreamFrame(t, `{"type":"message_stop"}`))
-	pr, pw := io.Pipe()
-	go func() {
-		for _, frame := range frames {
-			time.Sleep(60 * time.Millisecond)
-			_, _ = pw.Write(frame)
-		}
-		_ = pw.Close()
-	}()
-	watchdog := newBedrockIdleWatchdogReader(pr, pr, 250*time.Millisecond, 250*time.Millisecond)
-	defer watchdog.stop()
+	synctest.Test(t, func(t *testing.T) {
+		pr, pw := io.Pipe()
+		go func() {
+			for range 5 {
+				time.Sleep(50 * time.Second)
+				_, _ = pw.Write(buildEventStreamFrame(t, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}`))
+			}
+			_, _ = pw.Write(buildEventStreamFrame(t, `{"type":"message_stop"}`))
+			_ = pw.Close()
+		}()
+		watchdog := newBedrockIdleWatchdogReader(pr, pr, time.Minute, time.Minute)
+		defer watchdog.stop()
 
-	rec := httptest.NewRecorder()
-	result := transcodeBedrock(rec, watchdog, nil, "aw0", "us-east-1")
-	if !result.SawMessageStop || result.ReadErr != nil {
-		t.Fatalf("result = %+v, want clean message_stop", result)
-	}
-	if out := rec.Body.String(); strings.Contains(out, "event: error") {
-		t.Fatalf("live stream got a synthetic error:\n%s", out)
-	}
+		rec := httptest.NewRecorder()
+		result := transcodeBedrock(rec, watchdog, nil, "aw0", "us-east-1")
+		if !result.SawMessageStop || result.ReadErr != nil {
+			t.Fatalf("result = %+v, want clean message_stop", result)
+		}
+		if out := rec.Body.String(); strings.Contains(out, "event: error") {
+			t.Fatalf("live stream got a synthetic error:\n%s", out)
+		}
+	})
 }
 
 // End-to-end: the committed-stream goroutine in claudeFableBedrockResponse
