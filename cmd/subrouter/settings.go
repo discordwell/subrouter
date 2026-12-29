@@ -65,7 +65,7 @@ func (w *worker) readSettings() error {
 	}
 	w.publicHanded = os.Getenv(publicListenerFDEnv) != ""
 	old := w.ownPlaces(stateDir)
-	old.beginSaying()
+	begun := old.beginSaying()
 	settings, problems, broken, err := config.Load(stateDir)
 	if err != nil {
 		return fmt.Errorf("%w. Correct it. To begin anew, remove both", err)
@@ -77,7 +77,7 @@ func (w *worker) readSettings() error {
 	moved := slices.DeleteFunc(slices.Sorted(maps.Keys(old.say())), func(place string) bool { // an installer writes the same address into both
 		return place == "--addr" && w.opened.listen == settings.Listen || place == "--public-addr" && (w.publicHanded || w.opened.public == settings.PublicListen)
 	})
-	if len(moved) > 0 {
+	if len(moved) > 0 && !begun { // else it has just said what became of them
 		slog.Info("these do not count: config.json has every setting of this machine", "not read", strings.Join(moved, " "))
 	}
 	if broken != nil {
@@ -231,6 +231,7 @@ func (w *worker) keptShares() map[string]float64 {
 // the file may have changed since this worker read it. No token is in it.
 func (w *worker) settingsReport() proxy.SettingsReport {
 	report := proxy.SettingsReport{Settings: w.settings.Masked(), Supervisor: w.supervisorSocket, Untold: w.untold, Program: w.program, SupervisorFile: w.supervisorFile, PID: os.Getpid(), Version: buildversion.Version()}
+	report.Begun = begunIn(storepath.StateDir(), w.server.AccessTokens.Path())
 	now, problems, broken, err := w.takeSettings()
 	if err != nil {
 		report.Broken = err.Error()
