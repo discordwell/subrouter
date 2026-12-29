@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -215,6 +216,20 @@ var boxes = []Scenario{
 		for i := range 3 {
 			mac.chat(fmt.Sprintf("s%d", i), opus).turn()
 			time.Sleep(time.Minute)
+		}
+	}},
+	{"where-the-time-of-a-turn-goes", virtual, func(s *Stage) {
+		// The owner asked on 2026-12-28 how fast this can get, and the log says what a turn waits for. Whoever moves a part of
+		// the turn sees here that its time is still counted where it belongs. No agent is told any of it.
+		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{disliked("b1")})
+		for _, name := range []string{"m1", "b1"} {
+			s.set(name, func(a *Account) { a.Next = []Answer{{Slow: 3 * time.Second, Drips: 200 * time.Millisecond}} })
+			s.say("the provider thinks for three seconds and then says something every 200 ms")
+			mac.chat("s-"+name, opus).turn()
+			log, _ := os.ReadFile(mac.log.Name())
+			s.say("the log on where the time went: %s", regexp.MustCompile(`session=s-` + name + ` .*took="(.*)"`).FindSubmatch(log)[1])
+			s.set("m1", func(a *Account) { a.Week = 100 })
+			mac.settle()
 		}
 	}},
 	{"a-box-that-takes-and-never-answers", virtual, func(s *Stage) {

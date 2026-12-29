@@ -4,16 +4,20 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // A process that is leaving waits for the requests it still has (PATCHES
@@ -54,19 +58,40 @@ func stuckAfterFrom(value string) time.Duration {
 	return after
 }
 
-// requestPhase is what a request is waiting for, as the log words it.
-type requestPhase string
+// requestPhase is what a request is waiting for.
+type requestPhase int
 
 const (
-	phaseReading       requestPhase = "reading the request"
-	phaseRouting       requestPhase = "choosing an account"
-	phaseHeld          requestPhase = "held for a retry"
-	phaseAdmission     requestPhase = "waiting for a place on the account"
-	phaseProvider      requestPhase = "waiting for the provider's answer"
-	phasePeer          requestPhase = "waiting for a peer's answer"
-	phaseAnswering     requestPhase = "being answered"
-	phaseWebSocketOpen requestPhase = "websocket open"
+	phaseReading requestPhase = iota
+	phaseRouting
+	phaseAsking
+	phasePeer
+	phaseAdmission
+	phaseConnecting
+	phaseSending
+	phaseProvider
+	phaseAnswering
+	phaseHeld
+	phaseWebSocketOpen
+	phases
 )
+
+// phaseNames is how a line for a person words each phase, and its name in requestProgress.took.
+var phaseNames = [phases]struct{ words, short string }{
+	phaseReading:       {"reading the request", "body"},
+	phaseRouting:       {"choosing an account", "choose"},
+	phaseAsking:        {"asking the other boxes", "ask"},
+	phasePeer:          {"waiting for a peer's answer", "place"},
+	phaseAdmission:     {"waiting for a place on the account", "gate"},
+	phaseConnecting:    {"connecting to the provider", "connect"},
+	phaseSending:       {"sending the request to the provider", "send"},
+	phaseProvider:      {"waiting for the provider's answer", "provider"},
+	phaseAnswering:     {"being answered", "held"}, // until the client gets the first byte
+	phaseHeld:          {"held for a retry", "retry"},
+	phaseWebSocketOpen: {"websocket open", "socket"},
+}
+
+func (p requestPhase) String() string { return phaseNames[p].words }
 
 // requestProgress is one request in flight. Every method accepts nil, for a
 // handler run without TrackRequests.
@@ -83,12 +108,17 @@ type requestProgress struct {
 	bytesIn  atomic.Int64
 	bytesOut atomic.Int64
 	cut      atomic.Bool
+	tries    atomic.Int64 // at a provider
+	dialed   atomic.Int64 // connections opened for them
 
 	mu       sync.Mutex
 	agent    string
 	session  string
 	account  string
 	phase    requestPhase
+	since    time.Time             // when that began
+	spent    [phases]time.Duration // in each phase before it
+	reports  bool                  // to the front of another machine (relay.TookHeader)
 	hijacked net.Conn
 }
 
@@ -119,16 +149,82 @@ func (p *requestProgress) identify(agent, session string) {
 	}
 }
 
-// at notes what the request waits for. An empty account keeps the last one.
+// at notes what the request waits for from now on. An empty account keeps the last one.
 func (p *requestProgress) at(phase requestPhase, account string) {
 	if p != nil {
 		p.mu.Lock()
-		p.phase = phase
+		p.turnTo(phase)
 		if account != "" {
 			p.account = account
 		}
 		p.mu.Unlock()
 	}
+}
+
+// reportsHome: the front of another machine brings this turn, and writes down what it waited for here.
+func (p *requestProgress) reportsHome() {
+	if p != nil {
+		p.mu.Lock()
+		p.reports = true
+		p.mu.Unlock()
+	}
+}
+
+// after is at for word that comes from another goroutine and may come late: it counts only
+// while the request still waits for was.
+func (p *requestProgress) after(was, phase requestPhase) {
+	if p != nil {
+		p.mu.Lock()
+		if p.phase == was {
+			p.turnTo(phase)
+		}
+		p.mu.Unlock()
+	}
+}
+
+// turnTo wants mu held.
+func (p *requestProgress) turnTo(phase requestPhase) {
+	if p.phase == phaseAnswering && phase != phaseAnswering {
+		p.phase = phaseHeld // that answer was not the client's
+	}
+	now := time.Now()
+	p.spent[p.phase] += now.Sub(p.since)
+	p.phase, p.since = phase, now
+}
+
+// answers says where the time to the first byte went, as the answer to the client begins: to
+// the front of another machine in the head, and in the log for a turn that a provider has
+// answered on this machine.
+func (p *requestProgress) answers(status int, header http.Header) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	served := p.phase == phaseAnswering
+	p.turnTo(p.phase)
+	switch {
+	case p.reports:
+		header.Set(relay.TookHeader, p.took())
+	case served:
+		slog.Info("turn times", "agent", p.agent, "session", p.session, "path", p.path, "status", status,
+			"first_ms", p.since.Sub(p.started).Milliseconds(), "bytes", p.bytesIn.Load(), "took", p.took())
+	}
+}
+
+// took is the time in each phase that had some, in milliseconds: "body=180 choose=2 provider=1240".
+// It wants mu held.
+func (p *requestProgress) took() string {
+	var out strings.Builder
+	for phase, spent := range p.spent {
+		if ms := spent.Round(time.Millisecond).Milliseconds(); ms > 0 {
+			fmt.Fprintf(&out, "%s=%d ", phaseNames[phase].short, ms)
+		}
+	}
+	if tries := p.tries.Load(); tries > 1 {
+		fmt.Fprintf(&out, "tries=%d ", tries)
+	}
+	if dialed := p.dialed.Load(); dialed > 0 {
+		fmt.Fprintf(&out, "dialed=%d ", dialed)
+	}
+	return strings.TrimSpace(out.String())
 }
 
 // waitsFor is what the request waits for, for a log line.
@@ -138,7 +234,7 @@ func (p *requestProgress) waitsFor(now time.Time) []any {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return []any{"phase", string(p.phase), "account", p.account, "age", now.Sub(p.started).Round(time.Second).String()}
+	return []any{"phase", p.phase.String(), "account", p.account, "age", now.Sub(p.started).Round(time.Second).String()}
 }
 
 const clientLeftMessage = "the client left before its turn was answered; nothing else is tried for it"
@@ -177,7 +273,7 @@ func (p *requestProgress) cutNow(now time.Time, grace time.Duration) {
 	}
 	p.mu.Lock()
 	slog.Info(stuckCutMessage,
-		"agent", p.agent, "session", p.session, "account", p.account, "phase", string(p.phase),
+		"agent", p.agent, "session", p.session, "account", p.account, "phase", p.phase.String(),
 		"age", now.Sub(p.started).Round(time.Second).String(), "silent", p.silentFor(now).Round(time.Second).String(),
 		"bytes_in", p.bytesIn.Load(), "bytes_out", p.bytesOut.Load(),
 		"method", p.method, "path", p.path, "remote_addr", p.remote)
@@ -313,7 +409,7 @@ func (l *Lifecycle) track(next http.Handler, command bool) http.Handler {
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
 		now := time.Now()
-		p := &requestProgress{started: now, method: r.Method, path: r.URL.Path, remote: clientRemoteIP(r), cancel: cancel, command: command, phase: phaseReading}
+		p := &requestProgress{started: now, method: r.Method, path: r.URL.Path, remote: clientRemoteIP(r), cancel: cancel, command: command, since: now}
 		if r.ProtoMajor == 1 {
 			p.http1Conn, _ = ctx.Value(clientConnKey{}).(net.Conn)
 		}
@@ -322,7 +418,7 @@ func (l *Lifecycle) track(next http.Handler, command bool) http.Handler {
 		if r.Body == nil || r.Body == http.NoBody {
 			p.phase = phaseRouting
 		} else {
-			r.Body = &progressBody{ReadCloser: r.Body, progress: p, total: &p.bytesIn, atEOF: phaseRouting}
+			r.Body = &progressBody{ReadCloser: r.Body, progress: p, total: &p.bytesIn, awaited: true}
 		}
 		l.requests.add(p)
 		defer l.requests.remove(p)
@@ -382,15 +478,14 @@ type progressBody struct {
 	io.ReadCloser
 	progress *requestProgress
 	total    *atomic.Int64
-	atEOF    requestPhase
+	awaited  bool // it is the client's, for which the request waits (phaseReading)
 }
 
 func (b *progressBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.progress.moved(n, b.total)
-	if errors.Is(err, io.EOF) && b.atEOF != "" {
-		b.progress.at(b.atEOF, "")
-		b.atEOF = ""
+	if b.awaited && errors.Is(err, io.EOF) {
+		b.progress.after(phaseReading, phaseRouting)
 	}
 	return n, err
 }
@@ -407,11 +502,12 @@ type progressWriter struct {
 
 // start is called before an answer's status goes out. One of a retired worker
 // ends the connection, so that the client opens its next one to the new worker.
-func (w *progressWriter) start() {
+func (w *progressWriter) start(status int) {
 	if w.started {
 		return
 	}
 	w.started = true
+	w.progress.answers(status, w.Header())
 	select {
 	case <-w.retired:
 		w.Header().Set("Connection", "close")
@@ -426,7 +522,7 @@ func (w *progressWriter) WriteHeader(status int) {
 		return
 	}
 	if status >= http.StatusOK {
-		w.start()
+		w.start(status)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -435,7 +531,7 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 	if w.progress.cut.Load() {
 		return 0, errRequestStuck
 	}
-	w.start()
+	w.start(http.StatusOK)
 	n, err := w.ResponseWriter.Write(p)
 	w.progress.moved(n, &w.progress.bytesOut)
 	return n, err
@@ -447,7 +543,7 @@ func (w *progressWriter) FlushError() error {
 	if w.progress.cut.Load() {
 		return errRequestStuck
 	}
-	w.start()
+	w.start(http.StatusOK)
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
@@ -508,22 +604,32 @@ func newRequestTable() requestTable {
 	}
 }
 
-// progressTransport watches one physical attempt: the upload, the wait for an
-// answer, and the answer's own bytes.
+// progressTransport watches one physical attempt: the connection, the upload, the wait
+// for an answer, and the answer's own bytes.
 type progressTransport struct {
 	base     http.RoundTripper
 	progress *requestProgress
 }
 
 func (t progressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.progress.at(phaseProvider, "")
+	t.progress.tries.Add(1)
+	t.progress.at(phaseConnecting, "")
+	next := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(got httptrace.GotConnInfo) {
+			if t.progress.after(phaseConnecting, phaseSending); !got.Reused {
+				t.progress.dialed.Add(1)
+			}
+		},
+		WroteRequest: func(httptrace.WroteRequestInfo) { t.progress.after(phaseSending, phaseProvider) },
+	}))
 	if req.Body != nil && req.Body != http.NoBody {
-		next := *req
 		next.Body = &progressBody{ReadCloser: req.Body, progress: t.progress}
-		req = &next
 	}
-	response, err := t.base.RoundTrip(req)
+	response, err := t.base.RoundTrip(next)
 	if err != nil {
+		if req.Context().Err() == nil {
+			t.progress.at(phaseHeld, "")
+		}
 		return response, err
 	}
 	t.progress.at(phaseAnswering, "")

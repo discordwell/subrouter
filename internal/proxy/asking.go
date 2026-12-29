@@ -143,6 +143,8 @@ func (s Server) askBox(ctx context.Context, p *RemotePool, question offerQuestio
 func (s Server) askBoxes(ctx context.Context, until time.Time, peers []*RemotePool, question offerQuestion, room func() bool, enough func(heardBox) bool) []heardBox {
 	ctx, stop := context.WithDeadline(ctx, until)
 	defer stop()
+	progressOf(ctx).at(phaseAsking, "")
+	defer progressOf(ctx).at(phaseRouting, "")
 	type word struct {
 		heardBox
 		of int

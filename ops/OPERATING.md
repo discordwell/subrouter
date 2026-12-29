@@ -389,6 +389,8 @@ grep -h ' ERROR .* do=' ~/Library/Logs/subrouter.err.log* | tail
 
 Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `upstream`. A `remote pool decision` line says why a turn went to a peer, with `target_peer`, `target_account`, and `session_state`. A `weekly window not started; this new session starts its clock` line names each account a new session was sent to so that its week starts (§86), and a `weekly window not started; the daemon sent one request to start its clock` line each account the daemon sent its own turn to (§90). A `claude subagent placed on its own` line names where a subagent on another model than its session's went (§115); the lines about its turns name its own key, `<session id>:agent-<agent id>`, as `session`. A turn kept on its account logs that line at Debug. To see those, run `sr config set log_level debug`.
 
+To see where the time to the first byte of a turn goes, run `sr-times`. It reads this machine's log of the last 24 hours and tells apart what subrouter waits for by its own choice, the way to a box and back, and the provider. `sr-times gate` shows one part by hour and by size. The figures are `took` in the lines `turn times`, of a turn that this machine served, and `serving from remote pool`, of one that a box served.
+
 ## Point clients at the pool
 
 ### Use claude-route
