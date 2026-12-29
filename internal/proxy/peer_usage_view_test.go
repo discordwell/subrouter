@@ -268,11 +268,8 @@ func TestPeersUsageStatusRefusesABodyThatIsNotAnArray(t *testing.T) {
 // A peer that has never answered has no accounts at all (null), which is not
 // the same thing as a box reporting none ([]).
 func TestPeersUsageStatusSeparatesNoReadingFromAnEmptyBox(t *testing.T) {
-	dead := httptest.NewServer(http.NotFoundHandler())
-	deadURL := dead.URL
-	dead.Close()
 	server := peerViewServer(t,
-		NewRemotePool(deadURL, "peer-token", "").WithName("dead"),
+		NewRemotePool("http://127.0.0.1:1", "peer-token", "").WithName("dead"),
 		NewRemotePool(usagePeer(t, `null`).URL, "peer-token", "").WithName("empty"),
 	)
 	rec := httptest.NewRecorder()
@@ -418,11 +415,8 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 // A failed read's error is relayed without the peer's URL: net/http puts the
 // whole request URL in it, userinfo, tenant path and query included.
 func TestPeersUsageStatusErrorCarriesNoPeerURL(t *testing.T) {
-	dead := httptest.NewServer(http.NotFoundHandler())
-	host := strings.TrimPrefix(dead.URL, "http://")
-	dead.Close()
 	server := testServer(t)
-	server.RemotePool = NewRemotePool("http://opsuser:pw-secret@"+host+"/t/srt_tenantsecret?q=querysecret", "peer-token", "")
+	server.RemotePool = NewRemotePool("http://opsuser:pw-secret@127.0.0.1:1/t/srt_tenantsecret?q=querysecret", "peer-token", "")
 
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath, ""))

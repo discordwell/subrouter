@@ -213,20 +213,6 @@ func wirePeer(name string, rows []remoteServerUsageStatus, reachable bool, asOf 
 	return peer
 }
 
-// closedLoopbackURL is a loopback address nothing listens on.
-func closedLoopbackURL(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return "http://" + address
-}
-
 // capturedPage is one of the reference script's fixture pages, as cut into
 // internal/burnpace's goldens, without the lines this implementation does not
 // print.
@@ -376,7 +362,7 @@ func TestPlotNamesNoBoxWhereTheDaemonHasNone(t *testing.T) {
 func TestPlotWithNoDaemonSaysHowToStartIt(t *testing.T) {
 	plotMachine(t)
 	serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", closedLoopbackURL(t)+"/v1")
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", deadServerURL+"/v1")
 	out, _, err := runPlot(t)
 	if err == nil || !strings.Contains(err.Error(), "no daemon is running on this machine") || !strings.Contains(err.Error(), "sr daemon start") {
 		t.Fatalf("err = %v, want how to start the daemon", err)

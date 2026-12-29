@@ -806,8 +806,6 @@ func TestPeerRouteLineSaysWhyTheTailnetDialFailed(t *testing.T) {
 	logs := logRouteLines(t)
 	identity := boxIdentity(t)
 	public, _ := servePeer(t, "public", identity.Certificate)
-	stopped, stop := servePeer(t, "stopped", identity.Certificate)
-	stop()
 	impostor, _ := servePeer(t, "impostor", boxIdentity(t).Certificate)
 	plain := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(plain.Close)
@@ -815,7 +813,7 @@ func TestPeerRouteLineSaysWhyTheTailnetDialFailed(t *testing.T) {
 	for _, tc := range []struct {
 		failure, tailnet string
 	}{
-		{"connect", stopped},
+		{"connect", "127.0.0.1:1"}, // the port of a peer that was stopped could go to one of the others here
 		{"pin_mismatch", impostor},
 		{"handshake_timeout", silentListener(t).Addr().String()},
 		{"handshake", plain.Listener.Addr().String()},

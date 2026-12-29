@@ -352,7 +352,7 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 				t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 				boxesHere(t, config.Box{Name: "home", Address: "https://203.0.113.7:31415", AdminToken: "box-token"})
 				if tc.own == nil {
-					t.Setenv("SUBROUTER_LOCAL_BASE_URL", closedLoopbackURL(t)+"/v1")
+					t.Setenv("SUBROUTER_LOCAL_BASE_URL", deadServerURL+"/v1")
 					useRealDaemonReads(t)
 				} else {
 					(&daemonPages{own: tc.own}).serve(t)
