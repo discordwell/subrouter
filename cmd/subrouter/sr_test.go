@@ -225,48 +225,61 @@ func TestARefusedCommandChangesNoAccount(t *testing.T) {
 	}
 }
 
-// Each name that sr list prints selects its account for a removal, or the list says that it takes --ids: two workspaces of one address
-// have names of their own, and the stable keys are shown to nobody who did not ask.
+// Each name that sr list prints selects its account for sr switch, sr trace and sr remove, or the list says that it takes --ids: two
+// workspaces of one address have names of their own. sr remove knew those and the others did not (2026-12-29). The stable keys are
+// shown to nobody who did not ask.
 func TestTheListNamesEachAccountSoThatItCanBeChosen(t *testing.T) {
 	sandboxHostConfig(t)
 	store := accounts.DefaultCodexStore()
-	for key, workspace := range map[string]string{"codex-owner-1": "one", "codex-owner-2": "two", "codex-owner-3": "", "codex-owner-4": ""} {
-		email := "owner@example.com"
-		if workspace == "" {
-			email = "same@example.com"
-		}
-		saveCodexRecord(t, store, key, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth(email, workspace))
+	for key, login := range map[string][2]string{
+		"codex-owner-1": {"owner@example.com", "one"}, "codex-owner-2": {"owner@example.com", "two"},
+		"codex-owner-3": {"same@example.com", ""}, "codex-owner-4": {"same@example.com", ""},
+		"codex-owner-5": {"alone@example.com", "workspace-five"}, "codex-owner-8": {"not-alone@example.com", "workspace-eight"},
+		"codex-owner-6": {"twin@example.com", "workspace-six"}, "codex-owner-7": {"twin@example.com", "workspace-seven"}, // that begin alike
+	} {
+		saveCodexRecord(t, store, key, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth(login[0], login[1]))
 	}
-	saveCodexRecord(t, store, "codex-owner-5", accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("alone@example.com", "workspace-five"))
-	for key, workspace := range map[string]string{"codex-owner-6": "workspace-six", "codex-owner-7": "workspace-seven"} { // that begin alike
-		saveCodexRecord(t, store, key, accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("twin@example.com", workspace))
-	}
-	list := func(args ...string) string {
+	serveLocalDaemonUsage(t, nil, true, nil)
+	sr := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		if err := (srRunner{program: "sr", store: store, out: &out, errOut: &out}).run(t.Context(), append([]string{"list"}, args...)); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+		err := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, grok: &fakeGrokStore{}}.run(t.Context(), args)
+		return out.String(), err
 	}
-	text, withIDs := list(), list("--ids")
-	for _, name := range []string{"owner@example.com (workspace one)", "owner@example.com (workspace two)", "alone@example.com [workspace workspac]", "sr list --ids"} {
-		if !strings.Contains(text, name) {
+	text, err := sr("list")
+	if err != nil || strings.Contains(text, "codex-owner") || !strings.Contains(text, "sr list --ids") {
+		t.Errorf("the list shows keys, or does not say how to see them (%v):\n%s", err, text)
+	}
+	if withIDs, err := sr("list", "--ids"); err != nil || strings.Count(withIDs, "[codex-owner-") != 8 {
+		t.Errorf("with --ids (%v):\n%s", err, withIDs)
+	}
+	for _, name := range []string{"same@example.com", "owner@example.com", "twin@example.com [workspace workspac]"} {
+		for _, verb := range []string{"switch", "trace", "remove"} {
+			if said, err := sr(verb, name); err == nil || !strings.Contains(err.Error(), "multiple accounts match") && !strings.Contains(err.Error(), "more than one account") {
+				t.Errorf("sr %s %q, a name that two have: %v\n%s", verb, name, err, said)
+			}
+		}
+	}
+	for name, want := range map[string][2]string{
+		"owner@example.com (workspace one)": {"codex-owner-1", "one"}, "owner@example.com (workspace two)": {"codex-owner-2", "two"},
+		"twin@example.com (workspace workspace-six)": {"codex-owner-6", "workspace-six"}, "twin@example.com (workspace workspace-seven)": {"codex-owner-7", "workspace-seven"},
+		"alone@example.com": {"codex-owner-5", "workspace-five"}, "not-alone@example.com [workspace workspac]": {"codex-owner-8", "workspace-eight"},
+	} {
+		if !strings.Contains(text, "  "+name) {
 			t.Errorf("the list has no %q:\n%s", name, text)
 		}
-	}
-	if strings.Contains(text, "codex-owner") || strings.Count(withIDs, "[codex-owner-") != 7 {
-		t.Errorf("without --ids:\n%s\nwith it:\n%s", text, withIDs)
-	}
-	if found, ok, err := store.FindStoredByName("owner@example.com (workspace two)"); err != nil || !ok || found.Email != "codex-owner-2" {
-		t.Errorf("the name of a workspace selects %q (%t, %v)", found.Email, ok, err)
-	}
-	if found, ok, err := store.FindStored("alone@example.com [workspace workspac]"); err != nil || !ok || found.Email != "codex-owner-5" {
-		t.Errorf("the name from the list selects %q (%t, %v)", found.Email, ok, err)
-	}
-	for _, name := range []string{"same@example.com", "twin@example.com [workspace workspac]"} {
-		if _, ok, err := store.FindStored(name); ok || err == nil || !strings.Contains(err.Error(), "multiple accounts match") {
-			t.Errorf("%s, a name that two have: %t, %v", name, ok, err)
+		if said, err := sr("switch", name); err != nil || !bytes.Contains(codexFile(t), []byte(`"refresh-`+want[1]+`"`)) {
+			t.Errorf("sr switch %q leaves another login in ~/.codex (%v)\n%s", name, err, said)
 		}
+		if said, err := sr("trace", name); err != nil || !strings.Contains(said, want[0]+".json") { // the switch left a line there
+			t.Errorf("sr trace %q (%v):\n%s", name, err, said)
+		}
+		said, err := sr("remove", name)
+		if _, still, _ := store.FindStoredKey(want[0]); err != nil || still {
+			t.Errorf("sr remove %q left it there: %t (%v)\n%s", name, still, err, said)
+		}
+	}
+	if left, err := store.ListStored(); err != nil || len(left) != 2 {
+		t.Errorf("%d are left, want the two that have one name (%v)", len(left), err)
 	}
 }
 

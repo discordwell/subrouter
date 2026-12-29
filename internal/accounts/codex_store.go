@@ -585,6 +585,8 @@ func validateStoredAccountIdentifier(identifier string) error {
 	return nil
 }
 
+// FindStored finds the record that a person means: the one that identifier names in full (CodexRecordsNamed), else the only one that has
+// it in its key or login email.
 func (s CodexStore) FindStored(identifier string) (StoredCodexAccount, bool, error) {
 	needle := strings.TrimSpace(identifier)
 	if needle == "" {
@@ -604,30 +606,28 @@ func (s CodexStore) FindStored(identifier string) (StoredCodexAccount, bool, err
 	if err != nil {
 		return StoredCodexAccount{}, false, err
 	}
-	// A name in full comes first, as sr list prints it. One that several accounts have is ambiguous, not missing.
-	named, others := CodexRecordsNamed(all, needle)
-	if len(named) == 0 {
-		named = others
-	}
-	lower := strings.ToLower(needle)
-	var matches []StoredCodexAccount
-	for index, account := range all {
-		if slices.Contains(named, index) ||
-			len(named) == 0 && (strings.Contains(strings.ToLower(account.Email), lower) || strings.Contains(strings.ToLower(account.LoginEmail()), lower)) {
-			matches = append(matches, account)
-		}
-	}
+	matches, byName := CodexRecordsNamed(all, needle)
 	if len(matches) == 0 {
-		return StoredCodexAccount{}, false, nil
+		matches = byName
 	}
-	if len(matches) > 1 {
-		names := make([]string, 0, len(matches))
-		for _, match := range matches {
-			names = append(names, match.Email)
+	if lower := strings.ToLower(needle); len(matches) == 0 {
+		for index, account := range all {
+			if strings.Contains(strings.ToLower(account.Email), lower) || strings.Contains(strings.ToLower(account.LoginEmail()), lower) {
+				matches = append(matches, index)
+			}
 		}
-		return StoredCodexAccount{}, false, fmt.Errorf("multiple accounts match %q: %s", identifier, strings.Join(names, ", "))
 	}
-	return matches[0], true, nil
+	switch len(matches) {
+	case 0:
+		return StoredCodexAccount{}, false, nil
+	case 1:
+		return all[matches[0]], true, nil
+	}
+	names := make([]string, 0, len(matches))
+	for _, index := range matches {
+		names = append(names, all[index].Email)
+	}
+	return StoredCodexAccount{}, false, fmt.Errorf("multiple accounts match %q: %s", identifier, strings.Join(names, ", "))
 }
 
 // ErrAmbiguousStoredName is FindStoredByName's answer for a name that more
