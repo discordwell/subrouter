@@ -13,7 +13,7 @@ on an account that is kept for pinned sessions: nothing used, said aloud 1 times
 on a machine that may not use resets: nothing used
 on a machine that nobody told to use resets: nothing used
 Codex, on a machine that nobody told to use resets: nothing used
-its login has ended: nothing used
+its login has ended: nothing used, said aloud 1 times
 somebody uses it in Claude itself, two hours before: week_reset of a16 after 2h00, 2h00 before it ends. 0 of 180 turns refused, 0 moves, now on a16 a16 a16, none slower than 1 s
 one that lasts stands before it: nothing used, said aloud 1 times
 the usage page says nothing of resets for the last two hours: week_reset of a18 after 3h40, 0h20 before it ends. 0 of 180 turns refused, 0 moves, now on a18 a18 a18, none slower than 1 s

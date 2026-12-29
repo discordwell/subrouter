@@ -79,8 +79,7 @@ func TestAuthOnlyOAuthRefreshPreservesRequestTimeExhaustion(t *testing.T) {
 	})})
 	ref.oauthSources = []OAuthAccountSource{source}
 	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{AccountID: account.ID, Provider: account.Provider, Headroom: 0.63, ShortHeadroom: 0.61}}))
-	_, generation, revision := ref.CredentialSnapshot()
-	schedulerRef.AdvanceAccountGenerationWithAccounts(generation, revision, SchedulerAccounts([]accounts.Account{account}))
+	schedulerRef.AdvanceAccountGenerationWithAccounts(ref.Generation(), SchedulerAccounts([]accounts.Account{account}))
 	server := Server{AccountRef: ref, SchedulerRef: schedulerRef, UsageScoreTTL: time.Nanosecond}
 
 	scores, scored := server.scoreAccounts(t.Context(), []accounts.Account{account})
@@ -148,12 +147,13 @@ func TestScoreAccountsDoesNotBakeExpiringExhaustionOverlay(t *testing.T) {
 // recovers via human re-auth, so probing it again costs a doomed round trip on
 // a path that fronts proxy requests. With a fully expired Claude pool that made
 // every scoring sweep pay N dead round trips and `sr` stopped responding.
-// scoreAccounts must zero a known-dead account without any network call.
+// scoreAccounts must pass over a known-dead account without any network call.
 func TestScoreAccountsSkipsKnownDeadCredentialWithoutNetwork(t *testing.T) {
 	transport := &usageRoundTripper{responses: []*http.Response{usageOKResponse()}}
 	ref := cacheTestAccountRef(t, transport)
 	account := accounts.Account{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
 
+	ref.accounts = []accounts.Account{account}
 	ref.noteCredResult(account, errors.New(`Claude OAuth refresh failed: 400 Bad Request: {"error": "invalid_grant"}`))
 
 	server := Server{
@@ -163,18 +163,12 @@ func TestScoreAccountsSkipsKnownDeadCredentialWithoutNetwork(t *testing.T) {
 		})),
 	}
 
-	scores, scored := server.scoreAccounts(context.Background(), []accounts.Account{account})
-	if transport.calls != 0 {
-		t.Fatalf("transport.calls = %d, want 0 (a dead credential must not be re-probed)", transport.calls)
+	server = server.normalized()
+	if _, scored := server.scoreAccounts(context.Background(), []accounts.Account{account}); scored != 0 || transport.calls != 0 {
+		t.Fatalf("scored = %d with %d calls, want none (a dead credential must not be re-probed)", scored, transport.calls)
 	}
-	if scored != 0 {
-		t.Fatalf("scored = %d, want 0", scored)
-	}
-	if len(scores) != 1 {
-		t.Fatalf("scores = %d, want 1", len(scores))
-	}
-	if scores[0].Headroom != 0 || scores[0].ShortHeadroom != 0 {
-		t.Fatalf("dead credential must be zeroed out of routing: %+v", scores[0])
+	if !server.scheduler().Exhausted(account.Provider, account.ID) {
+		t.Fatal("the choice still takes the dead login")
 	}
 }
 

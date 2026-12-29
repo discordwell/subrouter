@@ -1,14 +1,12 @@
 package proxy
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -97,114 +95,20 @@ func claudeResponseCooksWeeklyWindow(header http.Header) bool {
 	return false
 }
 
-// credentialExhaustionTTL is how long an account with a dead credential
-// (401 / invalid_grant) stays out of routing before one re-probe. Credentials
-// only recover via human re-auth, so probes are pure overhead; but the mark
-// must still lapse so a re-authed account rejoins without waiting for a
-// successful usage refresh.
+// credentialExhaustionTTL is how long an account whose login was refused stays
+// out of routing before one more try. Only a person brings most of them back,
+// so tries are pure overhead; but the provider may have been wrong.
 const credentialExhaustionTTL = time.Hour
 
+// markAccountExhaustedCredentialForAccount takes in the provider's 401 to a turn.
 func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Account) {
-	s.markCredentialEnded(account, nil)
+	s.refuseLogin(account, loginRefusal{Kind: loginDenied, Status: http.StatusUnauthorized, Source: "proxy"})
 }
 
-// markCredentialEnded marks a login that no retry brings back, for cause (see
-// refusedByProvider).
-func (s Server) markCredentialEnded(account accounts.Account, cause error) {
-	if s.SchedulerRef == nil {
-		return
-	}
-	if s.AccountRef == nil {
-		s.markCredentialRefused(account, credentialExhaustionTTL, cause)
-		return
-	}
-	loaded, _, _ := s.AccountRef.CredentialSnapshot()
-	current := false
-	var refused accounts.Account
-	for _, candidate := range loaded {
-		if !sameCredentialProvider(candidate.Provider, account.Provider) || candidate.ID != account.ID {
-			continue
-		}
-		if candidate.CredentialIdentity() == account.CredentialIdentity() {
-			current, refused = true, candidate
-			break
-		}
-	}
-	if !current {
-		return
-	}
-	if refused.Provider == accounts.ProviderClaude && s.AccountRef.adoptReplacedClaudeCredential(refused) {
-		return
-	}
-	s.markCredentialRefused(account, credentialExhaustionTTL, cause)
-}
-
-// markCredentialRefused is the one mark of a refused login: the choice of
-// accounts skips the account by it, and a refusal names the account by it.
-// cause is nil where a new sign-in is what helps.
-func (s Server) markCredentialRefused(account accounts.Account, retry time.Duration, cause error) {
-	provider, until := schedulerAccountProvider(account.Provider), time.Now().Add(retry)
-	// Legacy/test servers without a reloadable AccountRef have no credential
-	// generation to advance, so retain the historical TTL-backed behavior.
-	if s.AccountRef == nil {
-		s.SchedulerRef.MarkExhaustedUntil(provider, account.ID, "", until)
-		return
-	}
-	loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
-	s.SchedulerRef.MarkCredentialExhaustedForSnapshot(
-		provider, account.ID, account.CredentialIdentity(), until, cause,
-		generation, credentialRevision, SchedulerAccounts(loaded),
-	)
-}
-
-// markPersistentAuthorizationDenial excludes an account's exact credential
-// until a credential update restores it. The scheduler keeps this separate
-// from expiring quota and refresh marks, so stale usage snapshots cannot make
-// a denied OAuth credential selectable again.
+// markPersistentAuthorizationDenial takes in that the organization of an
+// account lets nobody in with a login.
 func (s Server) markPersistentAuthorizationDenial(account accounts.Account) {
-	if s.SchedulerRef == nil || account.ID == "" {
-		return
-	}
-	if s.AccountRef == nil {
-		// Legacy/test servers without an AccountRef cannot bind a denial to a
-		// credential generation. Keep their historical bounded exclusion.
-		s.SchedulerRef.MarkAccountUnavailableUntil(
-			schedulerAccountProvider(account.Provider), account.ID, time.Now().Add(credentialExhaustionTTL),
-		)
-		return
-	}
-	loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
-	s.SchedulerRef.MarkCredentialUnavailableForSnapshot(
-		schedulerAccountProvider(account.Provider), account.ID, account.CredentialIdentity(),
-		generation, credentialRevision, SchedulerAccounts(loaded),
-	)
-}
-
-// hearLogin takes in what a turn, a renewal, a probe or a usage read was told
-// about a login, whoever asked. said is nil when the provider took the login
-// for a request sent at asked. A failure that reached no verdict changes
-// nothing. What is heard stands until something newer is heard about the same
-// login.
-func (s Server) hearLogin(account accounts.Account, said error, asked time.Time) {
-	var probe *agentclaude.ProbeError
-	var usage *accounts.CodexUsageStatusError
-	switch {
-	case s.SchedulerRef == nil, refreshFailureIsTransient(nil, said):
-	case said == nil:
-		s.SchedulerRef.CredentialAccepted(schedulerAccountProvider(account.Provider), account.ID, account.CredentialIdentity(), asked)
-	case errors.As(said, &probe) && probe.StatusCode == http.StatusUnauthorized,
-		errors.As(said, &usage) && usage.StatusCode == http.StatusUnauthorized,
-		isTerminalCredentialError(said):
-		s.markCredentialEnded(account, said)
-	case refreshFailureCannotServe(said):
-		s.markCredentialRefused(account, selectacct.DefaultExhaustedTTL, said)
-	}
-}
-
-func (r *AccountRef) hearLogin(account accounts.Account, said error, asked time.Time) {
-	if hear := r.loginHeard.Load(); hear != nil {
-		(*hear)(account, said, asked)
-	}
+	s.refuseLogin(account, loginRefusal{Kind: loginForbidden, Source: "proxy"})
 }
 
 // claudeExhaustionExpiry picks when an exhaustion mark should lapse:

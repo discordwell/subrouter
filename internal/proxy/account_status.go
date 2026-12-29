@@ -101,14 +101,17 @@ func (r *AccountRef) storedAccountStatus(ctx context.Context, stored accounts.St
 	}
 	status.AuthMode = accounts.AuthModeOAuth
 	status.AuthChecked = true
-	var refreshed accounts.StoredCodexAccount
-	var didRefresh bool
-	var refreshErr error
-	if forceRefresh {
-		refreshed, didRefresh, refreshErr = r.store.RefreshStored(accounts.WithCodexRefreshReason(ctx, "account-status.force"), r.client, stored)
-	} else {
-		refreshed, didRefresh, refreshErr = r.store.RefreshStoredIfExpired(accounts.WithCodexRefreshReason(ctx, "account-status.if-expired"), r.client, stored)
+	login := storedCodexLogin(stored)
+	if failure, refused := r.terminalCredFailure(login); refused {
+		status.Error = failure.Error()
+		return status
 	}
+	refresh, reason := r.store.RefreshStoredIfExpired, "account-status.if-expired"
+	if forceRefresh {
+		refresh, reason = r.store.RefreshStored, "account-status.force"
+	}
+	refreshed, didRefresh, refreshErr := refresh(accounts.WithCodexRefreshReason(ctx, reason), r.client, stored)
+	r.noteCredResult(login, refreshErr)
 	if refreshErr != nil {
 		// A refresh the caller's clock cut, or a credential store that never
 		// answered, is not a verdict about the account: unchecked, not invalid
@@ -136,14 +139,17 @@ func (r *AccountRef) claudeProfileStatus(ctx context.Context, profile agentclaud
 		Source:      r.claudeStore.ClaudeConfigDir(profile.Name),
 		AuthChecked: true,
 	}
-	var account accounts.Account
-	var didRefresh bool
-	var err error
-	if forceRefresh {
-		account, didRefresh, err = r.claudeStore.ForceRefreshCredential(ctx, r.client, profile)
-	} else {
-		account, didRefresh, err = r.claudeStore.RefreshCredentialIfExpired(ctx, r.client, profile)
+	login, _ := r.claudeLogin(ctx, profile)
+	if failure, refused := r.terminalCredFailure(login); refused {
+		status.Error = failure.Error()
+		return status
 	}
+	refresh := r.claudeStore.RefreshCredentialIfExpired
+	if forceRefresh {
+		refresh = r.claudeStore.ForceRefreshCredential
+	}
+	account, didRefresh, err := refresh(ctx, r.client, profile)
+	r.noteCredResult(login, err)
 	if err != nil {
 		// As in storedAccountStatus: a cut or a silent store is unchecked.
 		if sweepCut(err) {

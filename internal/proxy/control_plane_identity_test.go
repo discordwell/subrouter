@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
@@ -174,7 +175,7 @@ func wantIdentityRefused(t *testing.T, reply identityReply, state string) {
 
 func markCredentialDead(t *testing.T, server Server, id, token string) {
 	t.Helper()
-	server.claudeCosts.markDead(id, token, claudeRevokedState{Kind: agentclaude.CredentialDeathRevoked, Status: http.StatusUnauthorized})
+	server.claudeCosts.markRevoked(id, token)
 }
 
 // The 2026-11-19 laptop: the socket configured and nothing pinned, so the
@@ -343,7 +344,8 @@ func TestClaudeControlPlaneLeavesALoginThatCannotBeRenewed(t *testing.T) {
 				AccessToken: "tok-" + name, RefreshToken: "refresh-" + name, ExpiresAt: time.Now().Add(lasts).UnixMilli()}); err != nil {
 				t.Fatal(err)
 			}
-			pool = append(pool, accounts.Account{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + name})
+			pool = append(pool, accounts.Account{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + name,
+				CredentialVersion: accountpkg.OAuthCredentialVersion("tok-"+name, "refresh-"+name)})
 		}
 		server := identityServer(t, upstreamURL, "", pinned)
 		if pinned {
@@ -425,8 +427,8 @@ func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 }
 
 // Anthropic's "has been revoked" is a fact about the credential wherever it is
-// said: the first policy call says that the login is refused and records the death,
-// with no scheduler mark, and the next one is refused without being sent.
+// said: the first policy call says that the login is refused and records that,
+// and the next one is refused without being sent.
 func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
 	upstream.setAnswer(func(path, token string) (int, string) {
@@ -442,9 +444,6 @@ func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
 	wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityDead)
 	if calls := upstream.seen(); len(calls) != 1 {
 		t.Fatalf("upstream calls = %v, want only the first", calls)
-	}
-	if _, explicit := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, "alpha@example.com", "", time.Now()); explicit {
-		t.Fatal("the control-plane 401 set a scheduler mark")
 	}
 	if identity, _ := healthIdentity(t, subrouter.URL); identity.State != identityDead {
 		t.Fatalf("health = %+v, want dead", identity)

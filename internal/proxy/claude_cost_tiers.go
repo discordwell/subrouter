@@ -128,17 +128,14 @@ func (s Server) markClaudeCreditExhausted(accountID string) {
 }
 
 // withClaudeCostTiers labels every Claude status row with the cost tier the
-// router would spend it in, an API key's credit state, and a revoked OAuth
-// credential.
+// router would spend it in, and an API key's credit state.
 func (s Server) withClaudeCostTiers(statuses []AccountUsageStatus) []AccountUsageStatus {
 	out := append([]AccountUsageStatus(nil), statuses...)
 	s.ensureClaudeCreditKeys(s.accountListContext(context.Background()))
 	now := time.Now()
 	var views map[string]claudeCreditView
-	costFile := newClaudeCostStateFile()
 	if s.claudeCosts != nil {
 		views = s.claudeCosts.views(now)
-		costFile = s.claudeCosts.snapshot()
 	}
 	for i := range out {
 		if accountProviderFor(out[i].Provider) != accounts.ProviderClaude {
@@ -161,10 +158,6 @@ func (s Server) withClaudeCostTiers(statuses []AccountUsageStatus) []AccountUsag
 		case accounts.AuthModeOAuth:
 			out[i].CostTier = claudeCostTierPlan
 			out[i].CostTierRank = 1
-			if since, revoked := claudeRevokedSince(costFile, out[i].ID, s.claudeCredentialIdentity(out[i].ID)); revoked {
-				out[i].RevokedSince = since.UTC()
-				out[i].RevokedKind = costFile.Revoked[out[i].ID].kind()
-			}
 		}
 	}
 	return out
@@ -220,20 +213,6 @@ func (s Server) claudeAuthMode(account accounts.Account) accounts.AuthMode {
 	return ""
 }
 
-// claudeCredentialIdentity is the current credential identity of a Claude
-// account, or "" when the account is unknown.
-func (s Server) claudeCredentialIdentity(accountID string) string {
-	if s.AccountRef != nil {
-		return s.AccountRef.credentialSnapshot(accounts.ProviderClaude, accountID).CredentialIdentity()
-	}
-	for _, account := range s.Accounts {
-		if accountProviderOrCodex(account) == accounts.ProviderClaude && account.ID == accountID {
-			return account.CredentialIdentity()
-		}
-	}
-	return ""
-}
-
 // ensureClaudeCreditKeys gives every Claude API key a credit record, so a
 // newly added key is metered from its add date with the default grant.
 func (s Server) ensureClaudeCreditKeys(all []accounts.Account) {
@@ -249,7 +228,7 @@ func (s Server) ensureClaudeCreditKeys(all []accounts.Account) {
 	s.claudeCosts.ensureKeys(keys)
 }
 
-// withClaudeCostOverlay applies spent-balance holds and revocations to a routing
+// withClaudeCostOverlay applies spent-balance holds to a routing
 // view of the scheduler. It is never written back to SchedulerRef.
 func (s Server) withClaudeCostOverlay(base selectacct.Scheduler) selectacct.Scheduler {
 	if s.claudeCosts == nil {
@@ -257,10 +236,10 @@ func (s Server) withClaudeCostOverlay(base selectacct.Scheduler) selectacct.Sche
 	}
 	now := time.Now()
 	file := s.claudeCosts.snapshot()
-	if len(file.Keys) == 0 && len(file.Revoked) == 0 {
+	if len(file.Keys) == 0 {
 		return base
 	}
-	scores := make([]selectacct.Score, 0, len(file.Keys)+len(file.Revoked))
+	scores := make([]selectacct.Score, 0, len(file.Keys))
 	for id, state := range file.Keys {
 		view := evaluateClaudeCredit(*state, now)
 		if view.HeldUntil.IsZero() {
@@ -271,19 +250,6 @@ func (s Server) withClaudeCostOverlay(base selectacct.Scheduler) selectacct.Sche
 		score.MissingModelSupport = selectacct.ModelSupportUnknown
 		score.Headroom, score.ShortHeadroom, score.ModelScores = 0, 0, nil
 		score.ExhaustedResetAt, score.ExhaustedResetUnknown = view.HeldUntil, false
-		scores = append(scores, score)
-	}
-	for id := range file.Revoked {
-		if _, revoked := claudeRevokedSince(file, id, s.claudeCredentialIdentity(id)); !revoked {
-			continue
-		}
-		score := base.ScoreFor(accounts.ProviderClaude, id)
-		score.AccountID, score.Provider = id, accounts.ProviderClaude
-		score.Headroom, score.ShortHeadroom, score.ModelScores = 0, 0, nil
-		// A revoked credential only heals by re-login, which changes the
-		// credential and drops this overlay. The far reset keeps failover
-		// from treating it as a last-resort candidate.
-		score.ExhaustedResetAt, score.ExhaustedResetUnknown = now.Add(365*24*time.Hour), false
 		scores = append(scores, score)
 	}
 	// One copy-then-modify WithScore per overlaid account: the fork's
@@ -319,17 +285,6 @@ func (r *AccountRef) claudeCostStore() *claudeCostStore {
 	}
 	r.claudeCosts.CompareAndSwap(nil, newClaudeCostStore(filepath.Join(r.store.Dir, accounts.ClaudeCostStateFile)))
 	return r.claudeCosts.Load()
-}
-
-// claudeCredentialRevokedSince reports whether account is a Claude OAuth
-// account whose current credential Anthropic has revoked. The record is
-// keyed by credential, so a re-login clears it.
-func claudeCredentialRevokedSince(costs *claudeCostStore, account accounts.Account) (time.Time, bool) {
-	if costs == nil || account.ID == "" || accountProviderOrCodex(account) != accounts.ProviderClaude ||
-		account.AuthMode == accounts.AuthModeAPIKey {
-		return time.Time{}, false
-	}
-	return claudeRevokedSince(costs.snapshot(), account.ID, account.CredentialIdentity())
 }
 
 // meterClaudeCredit returns the spend recorder for a Claude API key response,

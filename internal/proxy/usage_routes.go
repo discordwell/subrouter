@@ -20,10 +20,6 @@ func (s Server) handleAccountStatus(w http.ResponseWriter, r *http.Request) {
 	forceRefresh := r.Method == http.MethodPost
 	if s.AccountRef != nil {
 		statuses := s.AccountRef.Statuses(r.Context(), forceRefresh)
-		if s.SchedulerRef != nil {
-			loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
-			s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
-		}
 		writeJSON(w, statuses)
 		return
 	}
@@ -118,10 +114,6 @@ func (s Server) readUsage(ctx context.Context, read func(context.Context) ([]Acc
 	}
 	statuses, ok := read(ctx)
 	if ok {
-		if s.SchedulerRef != nil {
-			loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
-			s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
-		}
 		// Scheduler first: normalization reads the scores this call refreshes.
 		s.updateSchedulerFromUsageStatusesAtScoreRevision(ctx, statuses, scoreRevision)
 	}
@@ -168,7 +160,7 @@ func (s Server) readBehind(older time.Duration) (ago time.Duration, read <-chan 
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.
 func (s Server) usageRows(rows []AccountUsageStatus) []AccountUsageStatus {
-	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(rows))))))))))
+	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withLogins(rows)))))))))))
 }
 
 func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageStatus {
@@ -243,6 +235,17 @@ func (s Server) withSessionActivity(statuses []AccountUsageStatus) []AccountUsag
 	return out
 }
 
+// withLogins has the rows say what was heard of their logins since they were read.
+func (s Server) withLogins(rows []AccountUsageStatus) []AccountUsageStatus {
+	out := slices.Clone(rows)
+	for i := range out {
+		if refusal, refused := s.logins().of(s.AccountRef.credentialSnapshot(out[i].Provider, out[i].ID)); refused {
+			out[i].showRefusal(refusal)
+		}
+	}
+	return out
+}
+
 func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) []AccountUsageStatus {
 	if s.SchedulerRef == nil {
 		return statuses
@@ -258,8 +261,7 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		if !ok || !until.After(now) {
 			continue
 		}
-		cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(status.Provider), status.ID)
-		if !refused && slices.ContainsFunc(status.Windows, func(window accounts.UsageWindow) bool {
+		if _, refused := s.logins().of(s.AccountRef.credentialSnapshot(status.Provider, status.ID)); !refused && slices.ContainsFunc(status.Windows, func(window accounts.UsageWindow) bool {
 			return window.Feature == "" && window.UsedPercent >= 100 && window.ResetTime(status.UsageFetchedAt).After(until)
 		}) {
 			continue // its own reading says that it is spent, and for longer
@@ -290,12 +292,6 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		// (and raced concurrent readers of the same array).
 		status.MeasuredWindows = append([]accounts.UsageWindow{}, status.Windows...)
 		status.Windows = slices.Clone(status.MeasuredWindows)
-		if refused {
-			status.LoginUnusable = "the provider answered 401 Unauthorized to a turn"
-			if cause != nil {
-				status.LoginUnusable = cause.Error()
-			}
-		}
 		updated := false
 		for j := range status.Windows {
 			if status.Windows[j].Name == name {

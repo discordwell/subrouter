@@ -106,12 +106,6 @@ func (s Server) accountForSessionProvider(provider accounts.Provider, agentType,
 	return s.accountForSessionProviderWithOptions(provider, agentType, sessionID, r, accountSelectionOptions{})
 }
 
-// markRevoked records a revoked credential the first time it is seen.
-func (s *claudeCostStore) markRevoked(accountID, credentialIdentity string) time.Time {
-	state, _ := s.markDead(accountID, credentialIdentity, claudeRevokedState{Kind: agentclaude.CredentialDeathRevoked})
-	return state.FirstSeen
-}
-
 func (a *admissionControl) acquire(ctx context.Context, key admissionKey) (*admissionLease, error) {
 	return a.acquireFor(ctx, key, admissionSessionKey{})
 }
@@ -182,4 +176,9 @@ func setAccountRollbackActive(storeDir string) error {
 		Target:   accountRollbackTargetGeneric,
 		Progress: accountRollbackPrepared,
 	})
+}
+
+// markRevoked records a revoked credential.
+func (s *claudeCostStore) markRevoked(accountID, credentialIdentity string) {
+	(&loginBook{kept: s}).refuse(accounts.Account{ID: accountID, Provider: accounts.ProviderClaude, CredentialVersion: credentialIdentity}, loginRefusal{Kind: loginRevoked})
 }

@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
@@ -438,7 +437,7 @@ func (r *AccountRef) mergeUsageStatusesLocked(out []AccountUsageStatus, epoch ui
 		}
 		// A refused credential is a verdict, not a blip, even when its text
 		// reads like neither.
-		if authLikeUsageError(status.Error) || !status.RevokedSince.IsZero() || status.CredentialRefused {
+		if authLikeUsageError(status.Error) || status.CredentialRefused {
 			out[i].LoginWorkedAt = r.lastGoodUsage[key].at
 			continue
 		}
@@ -676,18 +675,9 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		}
 		status.AuthMode = accounts.AuthModeOAuth
 		status.AuthChecked = true
-		credential := accounts.Account{ID: stored.Email, Provider: provider, AuthMode: accounts.AuthModeOAuth}
-		if stored.Auth.Tokens != nil {
-			credential.Token = stored.Auth.Tokens.AccessToken
-			credential.CredentialVersion = accountpkg.OAuthCredentialVersion(
-				stored.Auth.Tokens.AccessToken, stored.Auth.Tokens.RefreshToken,
-			)
-		}
-		if failure, dead := r.terminalCredFailure(credential); dead {
-			status.AuthValid = false
-			status.Error = failure.Error()
-
-			status.CredentialRefused = true
+		credential := storedCodexLogin(stored)
+		if _, refusal, resting := r.restingLogin(ctx, credential); resting {
+			status.showRefusal(refusal)
 			out[i] = status
 			continue
 		}
@@ -714,13 +704,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			next := out[i]
 			next.Refreshed = didRefresh
 			if refreshErr != nil {
-				next.AuthValid = false
-				if refreshReachedNoVerdict(refreshErr) {
-					next.AuthChecked = false
-					next.SweepCut = true
-				}
-				next.CredentialRefused = isTerminalCredentialError(refreshErr)
-				next.Error = refreshErr.Error()
+				next.notRenewed(refreshErr)
 				out[i] = next
 				return
 			}
@@ -772,17 +756,10 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			Active:   profile.Name == activeClaude,
 			PlanType: "unknown",
 		}
-		credential := accounts.Account{ID: profile.Name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
-		if current, err := r.claudeStore.ProfileCredential(ctx, profile, ""); err == nil && current != nil {
-			credential.Token = current.AccessToken
-			credential.CredentialVersion = accountpkg.OAuthCredentialVersion(
-				current.AccessToken, current.RefreshToken,
-			)
-			status.LoginEndsAt = current.LoginEndsAt()
-		}
-		if failure, dead := r.terminalCredFailure(credential); dead {
-			status.AuthValid = false
-			status.Error = failure.Error()
+		credential, current := r.claudeLogin(ctx, profile)
+		status.LoginEndsAt = current.LoginEndsAt()
+		if _, refusal, resting := r.restingLogin(ctx, credential); resting {
+			status.showRefusal(refusal)
 			out[i] = status
 			continue
 		}
@@ -803,27 +780,12 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 				out[i] = next
 				return
 			}
-			if since, dead := claudeCredentialRevokedSince(r.claudeCostStore(), credential); dead {
-				// Refreshing a dead credential would give it a new fingerprint
-				// and silently return it to routing.
-				next := out[i]
-				next.AuthValid = true
-				next.RevokedSince = since.UTC()
-				next.RevokedKind = r.claudeCostStore().snapshot().Revoked[credential.ID].kind()
-				out[i] = next
-				return
-			}
 			account, details, didRefresh, err := r.claudeStore.RefreshCredentialDetailsIfExpired(sweepCtx, r.client, profile)
 			r.noteCredResult(credential, err)
 			next := out[i]
 			next.Refreshed = didRefresh
 			if err != nil {
-				next.AuthValid = false
-				if refreshReachedNoVerdict(err) {
-					next.AuthChecked = false
-					next.SweepCut = true
-				}
-				next.Error = err.Error()
+				next.notRenewed(err)
 				out[i] = next
 				return
 			}
@@ -837,15 +799,6 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 				next.ComplimentaryReset = agentclaude.UnreadableResetInfo()
 			}
 			r.replace(account)
-			if since, revoked := claudeCredentialRevokedSince(r.claudeCostStore(), account); revoked {
-				// Anthropic answers a revoked token's usage probe with 429, so
-				// polling it only adds noise and a misleading throttle flag.
-				// A re-login changes the credential and resumes polling.
-				next.RevokedSince = since.UTC()
-				next.RevokedKind = r.claudeCostStore().snapshot().Revoked[account.ID].kind()
-				out[i] = next
-				return
-			}
 			read := r.readUsageWindowsCached(sweepCtx, r.client, account)
 			windows, fresh, measuredAt, servedOver, err := read.windows, read.fresh, read.measuredAt, read.servedOver, read.err
 			// The saved resets stand until an answer says otherwise, whatever became
@@ -941,13 +894,15 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 						batch[accountIndex] = status
 						return
 					}
+					if _, refusal, resting := r.restingLogin(sweepCtx, sourceAccount); resting {
+						status.showRefusal(refusal)
+						batch[accountIndex] = status
+						return
+					}
 					refreshed, refreshErr := source.RefreshAccount(sweepCtx, r.client, sourceAccount)
+					r.noteCredResult(sourceAccount, refreshErr)
 					if refreshErr != nil {
-						if refreshReachedNoVerdict(refreshErr) {
-							status.AuthChecked = false
-							status.SweepCut = true
-						}
-						status.Error = refreshErr.Error()
+						status.notRenewed(refreshErr)
 						batch[accountIndex] = status
 						return
 					}

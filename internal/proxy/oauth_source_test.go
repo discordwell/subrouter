@@ -340,7 +340,7 @@ func TestALoginThatEndedSendsItsTurnToAnother(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-
+		server = server.normalized()
 		got, pending, err := server.refreshSelectedAccount(context.Background(), provider, string(provider), "session-1", "", request, dead)
 		if err != nil {
 			t.Fatal(err)

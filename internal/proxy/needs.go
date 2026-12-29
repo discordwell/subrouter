@@ -319,12 +319,13 @@ func (s Server) needs(views []PeerUsageView) []Need {
 	}
 	any := len(s.accountList()) > 0 // which notices that somebody signed in
 	own, read := s.AccountRef.UsageStatusSnapshot()
+	own = s.usageRows(own)
 	if !read && any || slices.ContainsFunc(own, func(row AccountUsageStatus) bool {
-		return row.AuthMode == accounts.AuthModeOAuth && row.AuthChecked && !row.AuthValid && row.Error == ""
+		return row.AuthMode == accounts.AuthModeOAuth && row.AuthChecked && !row.AuthValid && row.Error == "" && row.RevokedSince.IsZero()
 	}) {
 		return nil
 	}
-	needs := needsOf(s.usageRows(own), views, time.Now())
+	needs := needsOf(own, views, time.Now())
 	for _, need := range needs {
 		if s.Logger != nil && need.Do != "" {
 			s.Logger.Error("a person is needed", "need", need.Kind, "about", need.About, "do", need.Do, "words", need.Words)

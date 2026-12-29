@@ -46,7 +46,7 @@ func TestRefreshWithoutTheAccountKeepsItsExhaustionMark(t *testing.T) {
 		t.Fatal("a refresh with no score for the account dropped its exhaustion mark")
 	}
 	// The account leaving the snapshot is what ends the mark early.
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{{ID: "a", Provider: account.ProviderCodex}})
+	ref.AdvanceAccountGenerationWithAccounts(1, []account.Account{{ID: "a", Provider: account.ProviderCodex}})
 	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "ghost", ""); ok {
 		t.Fatal("the mark outlived its account's removal from the snapshot")
 	}

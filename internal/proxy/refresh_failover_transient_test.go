@@ -61,6 +61,7 @@ func newRefreshProbe(t *testing.T, fail func(ctx context.Context, account accoun
 			return account, nil
 		},
 	}
+	p.server = p.server.normalized()
 	return p
 }
 

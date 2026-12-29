@@ -7,7 +7,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // serveScores is the first sweep over the accounts' limits, and the one that repeats it.
@@ -51,15 +50,7 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 		// (upstream's fetchCodexScores*) fetched every account's usage from the
 		// Codex endpoint and 401'd every Claude account; it is not restored,
 		// not even for the Codex-only startup coordinator.
-		scoreOAuthAccounts := w.server.ScoreOAuthAccounts
-		fetchScores := func(ctx context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
-			scores, successful := scoreOAuthAccounts(ctx, candidates)
-			// A refresh inside the sweep may rotate a credential; re-key the
-			// scheduler's credential-scoped marks to what is loaded now.
-			loaded, generation, revision := w.accountRef.CredentialSnapshot()
-			w.schedulerRef.SyncAccountCredentials(generation, revision, proxy.SchedulerAccounts(loaded))
-			return scores, successful
-		}
+		fetchScores := w.server.ScoreOAuthAccounts
 		// With auto-switch on, the startup coordinator owns the immediate Codex
 		// sweep (shared across overlapping workers through its lock and
 		// snapshot) and the periodic sweep waits one interval. The coordinator
@@ -93,10 +84,7 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 						if err != nil {
 							return err
 						}
-						_, _, revision := w.accountRef.CredentialSnapshot()
-						w.schedulerRef.AdvanceAccountGenerationWithAccounts(
-							generation, revision, proxy.SchedulerAccounts(loaded),
-						)
+						w.schedulerRef.AdvanceAccountGenerationWithAccounts(generation, proxy.SchedulerAccounts(loaded))
 						return nil
 					},
 					SchedulerRef: w.schedulerRef,

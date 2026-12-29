@@ -68,9 +68,6 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 	// anthropic-ratelimit-unified-status=rejected is also unusable, because the
 	// account is depleted (served via overage) and Claude Code hard-blocks the
 	// user on that header even though the request "succeeded".
-	if provider == accounts.ProviderClaude && accountID != "" && response.StatusCode >= 200 && response.StatusCode < 300 {
-		s.noteClaudeProxySuccess(account)
-	}
 	claudeUnusable := provider == accounts.ProviderClaude && accountID != "" &&
 		(claudeAccountUnusableStatus(response.StatusCode) || claudeResponseRejectedForPool(response.Header, poolModel))
 	inspectClaudeCredit := provider == accounts.ProviderClaude && accountID != "" &&
@@ -162,7 +159,7 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 				decoded = decodedUpstreamBody(body, response.Header)
 			}
 			if claudeUnusable && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
-				s.noteClaudeCredentialResponse(account, response.StatusCode, response.Header, decoded, sessionID, path)
+				s.noteClaudeCredentialResponse(account, response.StatusCode, response.Header, decoded)
 			}
 			if claudeUnusable && !claudeControlPlane && response.StatusCode == http.StatusForbidden && persistentAuthorizationDenialJSON(decoded) {
 				s.markPersistentAuthorizationDenial(account)

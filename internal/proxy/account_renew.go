@@ -9,37 +9,19 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// claudeRefreshCandidate skips a previously rejected credential, but accepts
-// a newer in-memory version of the same profile even if the in-flight request
-// still carries the older account snapshot.
-// claudeRefreshCandidate is the account a Claude refresh may go on with, or
-// the cached terminal verdict that stops it before any provider request
-// (upstream #537: a dead grant is never presented again).
-//
-// The verdict is keyed by credential identity. The identity this daemon holds
-// in memory changes only on a reload, a usage-status sweep or a restart, but
-// the profile's store changes whenever another process rotates or re-logs it
-// (PATCHES §34.2, §34.5: Claude Code rotating its own item, an in-place `sr
-// claude addr`, an overlapping worker), and before #537 the next refresh read
-// the store and picked that up. So when every identity in memory is dead, the
-// store is read too (storedClaudeCredential, no provider request): a different
-// identity there that is not itself dead goes on to the refresh, which reads
-// the store again under its lock; the same dead identity keeps the verdict.
+// claudeRefreshCandidate is the login that a Claude renewal may go on with, or why its refresh token is not to be sent again.
+// The one in memory changes only on a reload, a usage sweep or a restart, but the one in the store whenever another process
+// renews it or signs in (PATCHES §34.5). So the store is read before a refusal is believed. Nothing is sent for that.
 func (r *AccountRef) claudeRefreshCandidate(ctx context.Context, account accounts.Account) (accounts.Account, error) {
-	reason, knownDead := r.terminalCredFailure(account)
-	if !knownDead {
+	if current := r.credentialSnapshot(account.Provider, account.ID); current.Token != "" {
+		account = current
+	}
+	reason, refused := r.terminalCredFailure(account)
+	if !refused {
 		return account, nil
 	}
-	current := r.credentialSnapshot(account.Provider, account.ID)
-	if current.Token != "" && current.CredentialIdentity() != account.CredentialIdentity() {
-		currentReason, dead := r.terminalCredFailure(current)
-		if !dead {
-			return current, nil
-		}
-		account, reason = current, currentReason
-	}
 	if stored, ok := r.storedClaudeCredential(ctx, account); ok {
-		if _, dead := r.terminalCredFailure(stored); !dead {
+		if _, refused := r.terminalCredFailure(stored); !refused {
 			return stored, nil
 		}
 	}
@@ -74,34 +56,50 @@ func (r *AccountRef) storedClaudeCredential(ctx context.Context, account account
 	return stored, true
 }
 
+// goesOnServing reports a login whose access token says that it is good for longer than any renewal is early. It serves until
+// then, whatever became of its refresh token.
+func goesOnServing(account accounts.Account) bool {
+	ends, known := accounts.JWTExpiryMillis(account.Token)
+	return known && time.Until(time.UnixMilli(ends)) > 10*time.Minute
+}
+
+// storedCodexLogin is the login that a Codex record holds, whether it can serve or not.
+func storedCodexLogin(stored accounts.StoredCodexAccount) accounts.Account {
+	login := accounts.Account{ID: stored.Email, Provider: stored.ProviderOrDefault(), AuthMode: accounts.AuthModeOAuth}
+	if tokens := stored.Auth.Tokens; tokens != nil {
+		login.Token, login.CredentialVersion = tokens.AccessToken, accountpkg.OAuthCredentialVersion(tokens.AccessToken, tokens.RefreshToken)
+	}
+	return login
+}
+
+// claudeLogin is the login that the store of a Claude profile holds, credential nil where it holds or says none.
+func (r *AccountRef) claudeLogin(ctx context.Context, profile agentclaude.Profile) (login accounts.Account, credential *agentclaude.CredentialInfo) {
+	login = accounts.Account{ID: profile.Name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
+	credential, err := r.claudeStore.ProfileCredential(ctx, profile, "")
+	if err != nil || credential == nil {
+		return login, nil
+	}
+	login.Token, login.CredentialVersion = credential.AccessToken, accountpkg.OAuthCredentialVersion(credential.AccessToken, credential.RefreshToken)
+	return login, credential
+}
+
 // claudeRefusalStoreRead bounds adoptReplacedClaudeCredential's read, which
 // runs on the response path with no request clock of its own.
 const claudeRefusalStoreRead = 5 * time.Second
 
-// adoptReplacedClaudeCredential reads the store of a Claude profile whose
-// in-memory credential the provider just refused. A different credential
-// there, not itself known dead, is one another process wrote since: most
-// often Claude Code on the same profile rotating the chain, which ends the old
-// access token at once. It replaces the refused one in memory, so the refusal
-// marks nothing still served and the next turn goes out on the new token with
-// no refresh of its own (PATCHES §129). Marked instead, the account sat out
-// the hour-long credential mark with a live login in its store. No provider
-// request is made.
-func (r *AccountRef) adoptReplacedClaudeCredential(refused accounts.Account) bool {
-	if r == nil {
-		return false
-	}
+// adoptReplacedClaudeCredential takes the login of a Claude profile from its
+// store when that is another than account's, and reports so. Most often Claude
+// Code on the same profile has renewed it, which ends the old access token at
+// once: the next turn goes out on the new one, with no renewal of its own
+// (PATCHES §129). No provider request is made.
+func (r *AccountRef) adoptReplacedClaudeCredential(account accounts.Account) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), claudeRefusalStoreRead)
 	defer cancel()
-	stored, ok := r.storedClaudeCredential(ctx, refused)
-	if !ok {
-		return false
+	stored, ok := r.storedClaudeCredential(ctx, account)
+	if ok {
+		r.replace(stored)
 	}
-	if _, dead := r.terminalCredFailure(stored); dead {
-		return false
-	}
-	r.replace(stored)
-	return true
+	return ok
 }
 
 // renew is the renewal itself (Refresh).
@@ -118,28 +116,22 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 			return account, err
 		}
 		refreshed, presented, _, err := r.claudeStore.RefreshCredentialDetailsIfExpired(ctx, r.client, profile)
+		if agentclaude.RefreshTokenRefused(err) && presented != nil && presented.AccessToken != "" {
+			// What was refused is what the store held under the lock of the
+			// renewal. Another process may have put it there since account was
+			// read. A failure after the exchange comes with a login that lives.
+			account.Token = presented.AccessToken
+			account.CredentialVersion = accountpkg.OAuthCredentialVersion(presented.AccessToken, presented.RefreshToken)
+		}
 		r.noteCredResult(account, err)
 		if err != nil {
-			// The exchange presented whatever the store held under the
-			// refresh lock, which another process may have changed since
-			// this account was read: a refusal of that grant also goes to
-			// its identity, so claudeRefreshCandidate's store read finds it
-			// dead and does not present it again. Only the provider's own
-			// refusal (invalid_grant, refresh_token_reused) speaks for the
-			// presented grant; a failure after the exchange (the persist)
-			// may come with the rotated credential, which is alive.
-			if agentclaude.RefreshTokenRefused(err) && presented != nil && presented.AccessToken != "" {
-				read := account
-				read.Token = presented.AccessToken
-				read.CredentialVersion = accountpkg.OAuthCredentialVersion(presented.AccessToken, presented.RefreshToken)
-				if read.CredentialIdentity() != account.CredentialIdentity() {
-					r.noteCredResult(read, err)
-				}
-			}
 			return account, err
 		}
 		r.replace(refreshed)
 		return refreshed, nil
+	}
+	if reason, refused := r.terminalCredFailure(account); refused && refusedByProvider(reason) && !goesOnServing(account) {
+		return account, reason
 	}
 	for _, source := range r.oauthSources {
 		if source.Provider() != account.Provider {
@@ -180,20 +172,15 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 func (s Server) refreshAccount(ctx context.Context, account accounts.Account) (accounts.Account, error) {
 	if s.RefreshAccountFn != nil {
 		refreshed, err := s.RefreshAccountFn(ctx, account)
-		if err != nil && ctx.Err() == nil {
-			s.hearLogin(account, err, time.Time{})
+		if refusal, verdict := loginRefusalOf(err); verdict && ctx.Err() == nil {
+			s.refuseLogin(account, refusal)
 		}
 		return refreshed, err
 	}
 	if s.AccountRef == nil {
 		return account, nil
 	}
-	refreshed, err := s.AccountRef.refreshIn(ctx, s.Lifecycle, account)
-	if err == nil && s.SchedulerRef != nil {
-		loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
-		s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
-	}
-	return refreshed, err
+	return s.AccountRef.refreshIn(ctx, s.Lifecycle, account)
 }
 
 // renewedUnder is this machine's account id with the login it has now, when

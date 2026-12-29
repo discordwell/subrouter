@@ -162,8 +162,7 @@ func TestStaleUsageScoresAfterAnAccountReloadRefreshOffTheRequestPath(t *testing
 		// The count, never the accounts: an Account prints its tokens.
 		t.Fatalf("reload = %d accounts, %v; want the one account", len(loaded), err)
 	}
-	_, _, revision := ref.CredentialSnapshot()
-	schedulerRef.AdvanceAccountGenerationWithAccounts(generation, revision, SchedulerAccounts(loaded))
+	schedulerRef.AdvanceAccountGenerationWithAccounts(generation, SchedulerAccounts(loaded))
 	if !schedulerRef.Stale(time.Minute) {
 		t.Fatal("precondition: an account reload leaves the scores stale")
 	}

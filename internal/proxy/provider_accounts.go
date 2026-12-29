@@ -142,11 +142,9 @@ func (s Server) accountListSnapshotContext(ctx context.Context) ([]accounts.Acco
 			// against a concurrent usage refresh.
 			s.AccountRef.InvalidateUsageStatusCache()
 		}
-		loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
+		loaded, generation := s.AccountRef.Snapshot()
 		if reloaded && s.SchedulerRef != nil {
-			s.SchedulerRef.AdvanceAccountGenerationWithAccounts(generation, credentialRevision, SchedulerAccounts(loaded))
-		} else if s.SchedulerRef != nil {
-			s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
+			s.SchedulerRef.AdvanceAccountGenerationWithAccounts(generation, SchedulerAccounts(loaded))
 		}
 		out = append(out, loaded...)
 		return out, generation

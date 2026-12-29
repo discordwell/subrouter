@@ -397,7 +397,7 @@ func (s Server) installAccountMutation(
 	}
 	if reloadErr == nil {
 		if s.SchedulerRef != nil {
-			s.SchedulerRef.AdvanceAccountGeneration(accountGeneration)
+			s.SchedulerRef.AdvanceAccountGenerationWithAccounts(accountGeneration, SchedulerAccounts(loaded))
 		}
 	}
 	closeErr := transactionLock.Close()

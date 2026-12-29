@@ -1632,7 +1632,7 @@ func TestClaudeFailoverSkipsDeadTokenAccount(t *testing.T) {
 			}
 			return a, nil
 		},
-	}
+	}.normalized()
 	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
 		if strings.Contains(req.Header.Get("Authorization"), "tok-fresh") {
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"msg_fresh"}`))}
@@ -2164,6 +2164,7 @@ func TestMarkTTLSelection(t *testing.T) {
 		accounts.Account{ID: "dead@example.com", Provider: accounts.ProviderClaude, Token: "dead-token"},
 		accounts.Account{ID: "invalid@example.com", Provider: accounts.ProviderClaude, Token: "invalid-token"},
 	}}
+	server = server.normalized()
 	resetEpoch := time.Now().Add(48 * time.Hour).Unix()
 	h := http.Header{}
 	h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
@@ -2190,18 +2191,18 @@ func TestMarkTTLSelection(t *testing.T) {
 		t.Fatalf("401 mark until=%v (in %v), want ~1h credential TTL", deadUntil, time.Until(deadUntil))
 	}
 
-	// A renewal that is refused for good: credential TTL. One that reached no
-	// verdict: no mark.
-	hear := func(id, said string) time.Duration {
-		server.hearLogin(accounts.Account{ID: id, Provider: accounts.ProviderClaude, Token: "invalid-token"}, errors.New(said), time.Time{})
-		until, _ := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, id, "")
-		return time.Until(until)
-	}
-	if held := hear("invalid@example.com", "400 Bad Request: invalid_grant"); held < 50*time.Minute {
-		t.Fatalf("a refused renewal is held for %v, want ~1h", held)
-	}
-	if held := hear("blip@example.com", "dial tcp: connection refused"); held > 0 {
-		t.Fatalf("a renewal with no verdict is held for %v", held)
+	// A renewal that is refused for good: until a new sign-in. One that reached
+	// no verdict: not at all.
+	for id, tc := range map[string]struct {
+		said string
+		out  bool
+	}{"invalid@example.com": {"400 Bad Request: invalid_grant", true}, "blip@example.com": {"dial tcp: connection refused", false}} {
+		if refusal, verdict := loginRefusalOf(errors.New(tc.said)); verdict {
+			server.refuseLogin(accounts.Account{ID: id, Provider: accounts.ProviderClaude, Token: "invalid-token"}, refusal)
+		}
+		if _, out := server.SchedulerRef.ExplicitBlockedUntilFor(accounts.ProviderClaude, id, "", time.Now()); out != tc.out {
+			t.Errorf("after %q the account is out: %t", tc.said, out)
+		}
 	}
 }
 

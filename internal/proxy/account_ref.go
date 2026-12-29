@@ -30,7 +30,6 @@ type AccountRef struct {
 	beforeTenantStoredRemovalForTest   func()
 	accounts                           []accounts.Account
 	accountGeneration                  uint64
-	credentialRevision                 uint64
 	diskGeneration                     string
 	store                              accounts.CodexStore
 	claudeStore                        agentclaude.Store
@@ -76,9 +75,6 @@ type AccountRef struct {
 	claudeUsageScopeChecked map[string]struct{}
 	usageWindowsEpoch       uint64
 
-	credFailMu sync.Mutex
-	credFail   map[string]credFailure
-
 	// Saved-reset claims (PATCHES §46): one claim at a time per account of either
 	// provider (resetClaimLocks, guarded by claudeResetMu).
 	claudeResetMu   sync.Mutex
@@ -97,12 +93,8 @@ type AccountRef struct {
 	// this ref (see claudeCostStore), so background sweeps can skip
 	// credentials Anthropic has revoked whether or not Handler ran first.
 	claudeCosts atomic.Pointer[claudeCostStore]
-	// claudeHealthTracker keeps the Claude credential death ledger and
-	// liveness probe schedule (claude_credential_health.go).
-	claudeHealthTracker atomic.Pointer[claudeCredentialHealth]
-	// loginHeard is Server.hearLogin, for what this ref's own reads and
-	// renewals are told.
-	loginHeard atomic.Pointer[func(accounts.Account, error, time.Time)]
+	// loginBook is what is known of the logins that do not work (logins).
+	loginBook atomic.Pointer[loginBook]
 	// pinOnly is this daemon's accounts that take pinned sessions only
 	// (SetPinOnlyAccounts, PATCHES §98).
 	pinOnly atomic.Pointer[map[string]bool]
@@ -455,15 +447,6 @@ func (r *AccountRef) Snapshot() ([]accounts.Account, uint64) {
 	return append([]accounts.Account(nil), r.accounts...), r.accountGeneration
 }
 
-func (r *AccountRef) CredentialSnapshot() ([]accounts.Account, uint64, uint64) {
-	if r == nil {
-		return nil, 0, 0
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return append([]accounts.Account(nil), r.accounts...), r.accountGeneration, r.credentialRevision
-}
-
 func (r *AccountRef) Generation() uint64 {
 	if r == nil {
 		return 0
@@ -502,7 +485,6 @@ func (r *AccountRef) ReloadSnapshot() ([]accounts.Account, uint64, error) {
 	previous := append([]accounts.Account(nil), r.accounts...)
 	r.accounts = append([]accounts.Account(nil), loaded...)
 	r.accountGeneration++
-	r.credentialRevision++
 	r.diskGeneration = diskGeneration
 	generation := r.accountGeneration
 	out := append([]accounts.Account(nil), loaded...)
@@ -520,14 +502,10 @@ func (r *AccountRef) replace(account accounts.Account) {
 		return sameProvider(candidate.Provider, account.Provider)
 	}); i >= 0 {
 		previous = r.accounts[i]
-		if r.accounts[i].CredentialIdentity() != account.CredentialIdentity() {
-			r.credentialRevision++
-			credentialChanged = true
-		}
+		credentialChanged = previous.CredentialIdentity() != account.CredentialIdentity()
 		r.accounts[i] = account
 	} else {
 		r.accounts = append(r.accounts, account)
-		r.credentialRevision++
 	}
 	if credentialChanged {
 		// A normal in-place OAuth refresh rotates the access token (and often

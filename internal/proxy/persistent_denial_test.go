@@ -17,7 +17,7 @@ func persistentDenialServer(t *testing.T) Server {
 	server.AccountRef = NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, server.Accounts, nil)
 	server.Accounts = nil
 	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil }
-	server.accountListSnapshotContext(context.Background())
+	server = server.normalized()
 	if _, err := store.Put("claude", "persistent-denial", "cooked@example.com", ""); err != nil {
 		t.Fatal(err)
 	}

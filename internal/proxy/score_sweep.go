@@ -156,28 +156,6 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 	scored := 0
 	var scoreMu sync.Mutex
 	var wg sync.WaitGroup
-	// The revoked and known-dead skips in the loop below are keyed by the
-	// credential identity held in memory, which another process can have
-	// replaced in the profile's store since (PATCHES §34.5: Claude Code
-	// rotating its own item, an in-place re-login). A skipped account is
-	// never refreshed, so the store is read first (no provider request), and
-	// a different identity there that is neither revoked nor dead is scored
-	// in its place; the refresh then reads it again under its lock. The skip
-	// used to hold such an account out until a reload or a usage-status
-	// sweep.
-	storedReplacement := func(account accounts.Account) (accounts.Account, bool) {
-		stored, ok := s.AccountRef.storedClaudeCredential(sweepCtx, account)
-		if !ok {
-			return account, false
-		}
-		if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), stored); revoked {
-			return account, false
-		}
-		if _, dead := s.AccountRef.terminalCredFailure(stored); dead {
-			return account, false
-		}
-		return stored, true
-	}
 	width := accountFetchConcurrencyFor(len(available))
 	window := newOrderedFetchWindow(width)
 	for _, index := range rotatedIndexes(len(available), s.AccountRef.nextSweepStart(width)) {
@@ -201,37 +179,21 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 					// reset, so it gets a sparse liveness probe that never
 					// touches its score.
 					if account.Provider != accounts.ProviderClaude ||
-						!s.AccountRef.claudeHealth().claimLivenessProbe(account.ID, time.Now()) {
+						!s.AccountRef.logins().mayProbe(account, time.Now()) {
 						continue
 					}
 					livenessOnly = true
 				}
 			}
 		}
-		if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
-			// Refreshing a dead credential would give it a new fingerprint
-			// and silently return it to routing.
-			replacement, replaced := storedReplacement(account)
-			if !replaced {
-				scoreMu.Lock()
-				setZeroScore(scores, scoreByID, schedulerAccountProvider(account.Provider), account.ID)
-				scoreMu.Unlock()
-				continue
+		// Renewing the login of a revoked token would give it a new
+		// fingerprint and silently return it to routing.
+		account, refusal, resting := s.AccountRef.restingLogin(sweepCtx, account)
+		if resting {
+			if s.Logger != nil {
+				s.Logger.Debug("skipping account whose login does not work", "account", account.ID, "kind", refusal.Kind, "error", refusal.cause)
 			}
-			account = replacement
-		}
-		if failure, dead := s.AccountRef.terminalCredFailure(account); dead {
-			replacement, replaced := storedReplacement(account)
-			if !replaced {
-				if s.Logger != nil {
-					s.Logger.Debug("skipping account with known-dead credential", "account", account.ID, "error", failure)
-				}
-				scoreMu.Lock()
-				setZeroScore(scores, scoreByID, schedulerAccountProvider(account.Provider), account.ID)
-				scoreMu.Unlock()
-				continue
-			}
-			account = replacement
+			continue
 		}
 		turn := window.ticket()
 		wg.Add(1)
@@ -268,14 +230,6 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 					setZeroScore(scores, scoreByID, schedulerAccountProvider(account.Provider), account.ID)
 					scoreMu.Unlock()
 				}
-				return
-			}
-			if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), refreshed); revoked {
-				// The revoked overlay already keeps this account out of
-				// routing; probing usage only draws 429s until re-login.
-				scoreMu.Lock()
-				setZeroScore(scores, scoreByID, schedulerAccountProvider(account.Provider), account.ID)
-				scoreMu.Unlock()
 				return
 			}
 			if livenessOnly {

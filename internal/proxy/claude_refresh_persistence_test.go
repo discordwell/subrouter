@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,54 +11,51 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
+// A refresh token is good once. One that the provider refused is never sent again: not after a restart, not by the worker that
+// takes over during an update, and not after an update from a build that kept its marks in files of their own. A new sign-in is
+// asked with at once, and no token is written down.
 func TestDeadClaudeRefreshChainSurvivesDaemonRestart(t *testing.T) {
-	dir := t.TempDir()
-	account := accounts.Account{
-		ID: "account-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-		Token: "sensitive-access-token", CredentialVersion: "sensitive-refresh-version",
-	}
-	first := &AccountRef{claudeStore: agentclaude.Store{Dir: dir}}
-	first.noteCredResult(account, errors.New("Claude OAuth refresh failed: invalid_grant"))
-	marker := first.claudeTerminalRefreshMarkerPath(account)
-	info, err := os.Stat(marker)
-	if err != nil {
-		t.Fatalf("durable rejection was not written: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("marker permissions = %v, want 0600", info.Mode().Perm())
-	}
-	raw, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(raw) != "invalid_grant\n" ||
-		strings.Contains(string(raw), account.Token) || strings.Contains(string(raw), account.CredentialVersion) {
-		t.Fatalf("unsafe persisted error marker %q", raw)
-	}
-
-	// The restarted controller has an empty in-memory failure cache but
-	// must make zero provider refresh calls for the unchanged rejected grant.
-	restarted := &AccountRef{claudeStore: agentclaude.Store{Dir: dir}}
-	if _, blocked := restarted.terminalCredFailure(account); !blocked {
-		t.Fatal("rejected refresh grant became eligible after a daemon restart")
-	}
-	if _, err := restarted.Refresh(context.Background(), account); err == nil ||
-		!strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("refresh did not consult persisted rejection: %v", err)
-	}
-
-	// A successful interactive re-login installs a new chain; its identity
-	// must not inherit a marker from the previous credential generation.
+	account := accounts.Account{ID: "account-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "sensitive-access-token", CredentialVersion: "sensitive-refresh-version"}
 	repaired := account
-	repaired.Token = "repaired-access"
-	repaired.CredentialVersion = "repaired-refresh"
-	if _, blocked := restarted.terminalCredFailure(repaired); blocked {
-		t.Fatal("fresh OAuth grant incorrectly inherits stale failure marker")
-	}
-	if marker == restarted.claudeTerminalRefreshMarkerPath(repaired) {
-		t.Fatal("credential version did not change durable marker identity")
-	}
-	if got, err := filepath.Glob(filepath.Join(dir, "terminal-refresh", "*.status")); err != nil || len(got) != 1 {
-		t.Fatalf("durable markers = %q err=%v, want only one rejected chain", got, err)
+	repaired.Token, repaired.CredentialVersion = "repaired-access", "repaired-refresh"
+	for name, mark := range map[string]func(t *testing.T, dir string, daemon func() *AccountRef){
+		"by this build": func(t *testing.T, dir string, daemon func() *AccountRef) {
+			daemon().noteCredResult(account, errors.New("Claude OAuth refresh failed: 400 Bad Request: invalid_grant"))
+			body, err := os.ReadFile(filepath.Join(dir, accounts.ClaudeCostStateFile))
+			if err != nil || strings.Contains(string(body), "sensitive") {
+				t.Fatalf("on disk is %q, %v", body, err)
+			}
+		},
+		"by a build from before 2026-12-29": func(t *testing.T, dir string, _ func() *AccountRef) {
+			// The name is what 40426984 gave this login.
+			mark := filepath.Join(dir, "terminal-refresh", "efd3163fe6f0f8f5c53e98594654ae5027b6b62915bef9861c273904db47da95.status")
+			if err := errors.Join(os.MkdirAll(filepath.Dir(mark), 0o700), os.WriteFile(mark, []byte("invalid_grant\n"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			daemon := func() *AccountRef {
+				return &AccountRef{store: accounts.CodexStore{Dir: dir}, claudeStore: agentclaude.Store{Dir: dir}}
+			}
+			other := account
+			other.ID = "account-b"
+			daemon().noteCredResult(other, errors.New("invalid_grant")) // so that there is a list, which is read
+			beside := daemon()
+			if _, refused := beside.terminalCredFailure(account); refused {
+				t.Fatal("refused before anybody refused it")
+			}
+			mark(t, dir, daemon)
+			for who, ref := range map[string]*AccountRef{"the worker beside it": beside, "the next one": daemon()} {
+				if _, err := ref.Refresh(t.Context(), account); err == nil || !strings.Contains(err.Error(), "invalid_grant") {
+					t.Errorf("%s would send the token again: %v", who, err)
+				}
+				ref.noteCredResult(account, errors.New("invalid_grant")) // from work that began before the sign-in
+				if _, refused := ref.terminalCredFailure(repaired); refused {
+					t.Errorf("%s holds a new sign-in for refused", who)
+				}
+			}
+		})
 	}
 }
