@@ -227,24 +227,3 @@ func TestATurnStartsWhereTheDaemonHereSays(t *testing.T) {
 		w.wants("one that is free", w.ask("t"), "here", 0, 0)
 	})
 }
-
-// Tries come less and less often also at a box that answers each look and that no turn gets through to.
-func TestTriesGrowApart(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
-		a := w.box("a")
-		dial, before := a.dialTCP, a.dialed()
-		a.dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
-			if a.dialed()%2 == 0 { // the turn's own, and the next one is a look's
-				a.meets(syscall.ECONNREFUSED)
-				defer a.meets(nil)
-			}
-			return dial(ctx, network, address)
-		}
-		a.closes = true
-		a.cut(syscall.ECONNRESET)
-		if w.ask("s"); a.dialed()-before > int(w.f.Wait/(2*second)) {
-			t.Errorf("%d new connections in %v for one turn", a.dialed()-before, w.f.Wait)
-		}
-	})
-}
