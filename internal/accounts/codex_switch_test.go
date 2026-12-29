@@ -79,7 +79,7 @@ func TestCodexGetsTheLoginAsItWasStored(t *testing.T) {
 		t.Errorf("the store lists %+v (%v), want the two accounts", all, err)
 	}
 	got := func(id string) (active map[string]any) {
-		if err := store.SwitchActive(id); err != nil {
+		if _, _, err := store.SwitchActiveStored(id); err != nil {
 			t.Fatal(err)
 		}
 		body, _ := os.ReadFile(DefaultCodexAuthPath())
@@ -110,7 +110,10 @@ func TestARenewalWritesNothingOverASwitch(t *testing.T) {
 	activeCodexAuthWriteWaiting = func() { waits <- struct{}{} }
 	afterActiveCodexAuthSyncRead = func() {
 		afterActiveCodexAuthSyncRead = nil
-		go func() { done <- store.SwitchActive(b.Email) }()
+		go func() {
+			_, _, err := store.SwitchActiveStored(b.Email)
+			done <- err
+		}()
 		// The switch waits for the renewal's write, or it has written b already, and that write is about to go over it.
 		select {
 		case <-waits:
