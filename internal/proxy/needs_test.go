@@ -231,8 +231,8 @@ func TestAPageThatDoesNotComeCallsNoBoxDown(t *testing.T) {
 	}
 	peer.Listener.Close()
 	peer.CloseClientConnections()
-	page() // which has the front look
 	for deadline := time.Now().Add(20 * time.Second); p.forFront().Silence().Began.IsZero() && time.Now().Before(deadline); {
+		page() // which has the front look, or wait for a look that began while the box was there
 		time.Sleep(10 * time.Millisecond)
 	}
 	if view := page(); view.State != relay.Trying {
