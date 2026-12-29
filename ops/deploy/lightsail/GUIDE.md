@@ -6,6 +6,13 @@ A box is a small Linux machine that runs a second subrouter daemon. It stays on 
 
 Run every command from the root of this repository. The examples use a box named `box` in `us-east-1`. Put your own name and region in their place, and the addresses that your run prints. A `bash` block is a command. The `text` block after it is what you should see, with `<...>` where a value differs. An `sh` block is a command too, without a check of its own. If you see something else, stop and read [When a step fails](#when-a-step-fails).
 
+## What has been tried
+
+- **On AWS:** moving a box by hand, twice, on 2026-12-22, with the steps that `resize` takes. The times and loads in this guide are from those two boxes.
+- **Not on AWS yet:** `box.py`. It ran against stand-ins for AWS, which fail each of its calls once, and between two containers with a real systemd, ssh, rsync and daemon. Nobody has followed this guide on AWS from its first step to its last either. Two agents that had never seen the project followed it on the stand-ins.
+
+So look at each `--check` before the command itself. If AWS answers something that this guide does not foresee, stop and tell the person.
+
 ## Rules that hold throughout
 
 - **One login lives on one daemon.** A login's refresh token changes each time it is used, and the old one is dead from then on. Two daemons that hold one login log each other out, and only a person at a browser can repair that. Never copy `/var/lib/subrouter` by hand, and never start a daemon on a machine that `box.py` has moved a box away from.
@@ -138,7 +145,7 @@ it answers
 
 ## 4. Install subrouter on it
 
-Build this repository for the box. Do not install upstream's release, which lacks a guard that this script checks for.
+Build this repository for the box. A build of upstream lacks a guard that the script checks for.
 
 ```bash
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/subrouter-linux ./cmd/subrouter
@@ -260,20 +267,21 @@ For a Codex account, the person signs in on the box directly: `SUBROUTER_CODEX_S
 
 ## 7. Check the whole way
 
-One short turn of the real Claude Code goes through the laptop's daemon to the account on the box:
+Send one short turn of the real Claude Code through the laptop's daemon, and ask where it went:
 
 ```sh
-ops/bin/claude-route accounts
 sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
-~/.claude-route/bin/claude work -p 'Reply with one word: ready' --model haiku --session-id "$sid"
+sr claude proxy -p 'Reply with one word: ready' --model haiku --session-id "$sid"
+sr status "$sid"
+```
+
+Claude answers `ready`, and `sr status` names the account and the machine that has it. A new chat goes to the account whose week is lost first, wherever that is. If yours stayed on the laptop, `sr claude first work` sends new chats to `work` first, everybody's. Send the turn again, and take that back with `sr claude first work --off`. When `sr status` says `box`, the box's record, the laptop's daemon and the login on the box are proven together. The box's own log has the turn too:
+
+```sh
 ssh box-public "sudo journalctl -u subrouter --since '-10 min' --no-pager" | grep 'proxy request' | grep "$sid"
 ```
 
-Claude answers `ready`, and the box's log has a line for that session with `account=work`. The word `work` pins the launch to that account. A pinned launch never moves to another account or to the person's own login, so the two together prove the box's record, the laptop's daemon and the login on the box. If it fails, the laptop's daemon has not been restarted since step 5, or the record is wrong: `sr box` says what it holds and whether the box answers.
-
-`~/.claude-route/bin/claude` is the shim that `claude-route install` makes, in [Get started](../../GETTING-STARTED.md#point-claude-code-and-codex-at-the-pool). Without it you cannot choose the account. `sr claude proxy -p 'Reply with one word: ready' --session-id "$sid"` then proves only that the laptop's daemon serves a turn, and `sr status "$sid"` says from which account.
-
-`sr status` lists the box's accounts as the laptop sees them.
+If no turn gets to the box, `sr box` says what its record holds and whether it answers. `sr status` lists its accounts as the laptop sees them.
 
 Two things the box does only when it is told to. Ask the person, and run on the box what they want:
 
@@ -285,6 +293,22 @@ sudo sr config set claim_resets true        # claim a saved reset when the pool 
 The box is done. Port 22 stays open, and takes only keys. [Close public SSH](README.md#close-public-ssh) says how to close it. For a second box, do steps 2 to 7 again with another name, such as `second`, and other accounts.
 
 With two boxes, a client machine that has no accounts of its own can go straight to the box that holds its session's account. [`subrouter relay`](../../OPERATING.md#give-a-client-machine-both-boxes) does that. It is on trial.
+
+## Update it
+
+A box takes a new build while it serves. It starts the new one beside the old, which ends its answers. A build that does not come up, or that has lost an account, is taken back. For the newest release:
+
+```sh
+ssh box-public 'sudo sr update'
+```
+
+For a build of your own, made as in step 4:
+
+```sh
+sr update --on box-public /tmp/subrouter-linux
+```
+
+It says which build serves now, and which served before. `ssh box-public 'sudo sr update previous'` goes back to that one. Update the laptop and the box soon after each other, since they talk to each other.
 
 ## 8. Measure it
 
@@ -311,7 +335,6 @@ saved. Next: box.py choose box
 
 How to read it:
 
-- **Requests.** A turn that this box passes on to another one counts here too, and once more there.
 - **Processor.** Compare the busiest day with what the plan sustains. While credit is left, the plan goes above that. The credit holds one day of what the plan sustains. At 0% the box slows down to the sustained number. When the load has just grown, the busiest day does not show it yet, and the hours that the credit lasts do.
 - **Held back** counts packets that AWS delayed because the machine was over its network limit. It also counts very short peaks, and it rose on an $84 plan that had far more network than it used. It matters when the busiest hour is near what the plan sustains.
 - **Swapping in** above a few hundred kB/s, or waiting for memory, means that the plan is short of memory.
@@ -513,7 +536,7 @@ These cost time once, and the scripts now handle them:
 
 - An ssh connection that is shared (`ControlMaster`) keeps talking to the old machine after the static address has moved. `box.py` never shares one, and each operation names the machine it is meant for.
 - A machine made from a snapshot starts everything that ran on the old one, with the same logins and the same Tailscale name. The lock keeps both off.
-- nginx may listen on the old private address. The move puts the new one in its files, and in the peers files of your other boxes.
+- nginx may listen on the old private address. The move puts the new one in its files, and in the `config.json` of your other boxes.
 - A stop can wait 10 minutes for a request that hangs. `--wait` bounds it.
 
 ## Rehearse
@@ -526,7 +549,7 @@ python3 ops/deploy/tests/lightsail_world.py run /tmp/rehearsal '<a command of th
 python3 ops/deploy/tests/lightsail_world.py load /tmp/rehearsal box 8
 ```
 
-The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip its restart in step 5, the turns of the real Claude Code in steps 7 and 10, and the commands `sr` and `claude-route`.
+The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip the turns of the real Claude Code in steps 7 and 10.
 
 ## Where the numbers come from
 
