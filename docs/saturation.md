@@ -32,13 +32,6 @@ For a new conversation:
 
 Round-robin wastes capacity when one account is near a 5h or 7d cap. Pure bottleneck-headroom routing also leaves value unused when multiple accounts are healthy but one 5h bucket resets much sooner. Expiry-aware bottleneck routing spends soon-expiring healthy quota first, then falls back to the fullest safe account.
 
-Synthetic tests in `internal/selectacct/saturation_test.go` cover two cases:
-
-- An account near its 7d cap but with plenty of 5h room.
-- An account near its 5h cap but with plenty of 7d room.
-
-In both cases, bottleneck routing accepts all simulated sessions while round-robin rejects work early.
-
 ## Current implementation
 
 Subrouter fetches Codex OAuth account usage on startup by default. Use `--fetch-usage=false` to skip live usage checks and fall back to static account ordering.
