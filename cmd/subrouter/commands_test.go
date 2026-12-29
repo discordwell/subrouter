@@ -97,9 +97,11 @@ func TestTheTableOfCommands(t *testing.T) {
 					t.Errorf("sr help does not name sr %s", c.words)
 				}
 				if c.words != "" && c.words != "codex" && program == "sr" { // Codex explains itself
-					said := page(append(slices.Clone(words), "--help")...)
-					if !strings.Contains(said, c.about) || ran != nil && !c.is(ownFlags) {
-						t.Errorf("sr %s --help runs it, or says\n%s", c.words, said)
+					for _, help := range []string{"--help", "-help"} {
+						said := page(append(slices.Clone(words), help)...)
+						if !strings.Contains(said, c.about) || ran != nil && !c.is(ownFlags) {
+							t.Errorf("sr %s %s runs it, or says\n%s", c.words, help, said)
+						}
 					}
 					for i := range words {
 						offered := completionCandidates(words[:i], "")

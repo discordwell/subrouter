@@ -150,8 +150,8 @@ func providerOf(word string) string {
 	return ""
 }
 
-// asksForHelp is whether a line only wants the command explained: --help or -h among the command's own words, or help right after
-// them. `sr pick --help` used to pick, and `sr daemon stop --help` to stop the daemon. What stands behind --, or belongs to an
+// asksForHelp is whether a line only wants the command explained: --help, -help or -h among the command's own words, or help right
+// after them. `sr pick --help` used to pick, and `sr daemon stop --help` to stop the daemon. What stands behind --, or belongs to an
 // agent, is not read, and Codex prints its own.
 func asksForHelp(c *command, args []string) bool {
 	if len(args) == 0 || c.is(hidden) || c.words == "codex" {
@@ -166,7 +166,7 @@ func asksForHelp(c *command, args []string) bool {
 	if end := slices.Index(args, "--"); end >= 0 {
 		args = args[:end]
 	}
-	return slices.Contains(args, "--help") || slices.Contains(args, "-h")
+	return slices.ContainsFunc(args, func(word string) bool { return word == "--help" || word == "-help" || word == "-h" })
 }
 
 // namesBothProviders refuses a line that names one provider for its command and the other where the account stands. The later word
