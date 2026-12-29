@@ -10,11 +10,16 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
+	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
+	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -283,5 +288,91 @@ func TestQwenAnthropicSchedulingUsesSharedTokenPlanSessionLoad(t *testing.T) {
 	}
 	if candidate.Provider != accounts.ProviderQwenAnthropic {
 		t.Fatalf("transport provider = %q, want Anthropic endpoint", candidate.Provider)
+	}
+}
+
+// On 2026-12-29 a test that had set no addresses sent its key to a real provider, whose address stood in the table. Kimi's
+// and Grok's renewals, Kimi's usage and Qwen's console are asked at addresses of their own, so they hang on the same rule: a
+// provider without an address is asked nothing. With one, each of these acts asks somebody.
+func TestAProviderWithoutAnAddressIsAskedNothing(t *testing.T) {
+	declaresNothing(t)
+	if err := providers.Declare([]providers.Declared{{Name: "acme"}}); err == nil {
+		t.Error("a provider was declared without an address")
+	}
+	type machine struct {
+		ref   *AccountRef
+		turns http.Handler
+		login accounts.Account
+	}
+	type act struct {
+		what string
+		do   func(machine)
+	}
+	set := providers.Set{}
+	for _, p := range providers.Table {
+		acts := []act{{"a reading", func(m machine) { m.ref.UsageStatuses(t.Context()) }}}
+		for _, d := range p.Doors {
+			set[d.Path], set[d.Setting(true)] = mustParseURL(t, d.Key), mustParseURL(t, d.Key)
+			acts = append(acts, act{"a turn at /" + d.Path, func(m machine) {
+				m.turns.ServeHTTP(httptest.NewRecorder(), requestFromHere(http.MethodPost, d.Turns(), strings.NewReader(`{"model":"m","messages":[]}`)))
+			}})
+		}
+		switch p.Name {
+		case accounts.ProviderKimi:
+			acts = append(acts, act{"a reading of a login", func(m machine) { _, _, _, _ = m.ref.fetchAccountUsageLive(t.Context(), m.ref.client, m.login) }})
+			fallthrough
+		case accounts.ProviderGrok:
+			acts = append(acts, act{"a renewal", func(m machine) { _, _ = m.ref.Refresh(t.Context(), m.login) }})
+		}
+		for _, addressed := range []bool{true, false} {
+			for _, act := range acts {
+				var asked []string
+				var mu sync.Mutex
+				nobody := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					asked = append(asked, r.Method+" "+r.URL.String())
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(
+						`{"access_token":"new","refresh_token":"r","expires_in":3600,"token_endpoint":"https://auth.x.ai/token","device_authorization_endpoint":"https://auth.x.ai/device"}`))}, nil
+				})
+				m, dir := machine{}, t.TempDir()
+				store := accounts.CodexStore{Dir: filepath.Join(dir, "codex", "accounts")}
+				kimi := agentkimi.Store{Path: filepath.Join(dir, "none.json"), ManagedDir: filepath.Join(dir, "kimi")}
+				grok := agentgrok.Store{Path: filepath.Join(dir, "grok.json")}
+				key, _, err := store.AddAPIKeyForProvider("work", "a-key", p.Name)
+				soon := time.Now().Add(5 * time.Second) // so the first act that uses the login renews it
+				switch {
+				case err != nil:
+				case p.Name == accounts.ProviderKimi:
+					m.login, err = kimi.SaveManagedCredential("work", agentkimi.CredentialInfo{AccessToken: "old", RefreshToken: "r", OAuthDeviceID: strings.Repeat("a", 32), ExpiresAt: soon})
+				case p.Name == accounts.ProviderGrok:
+					m.login, err = grok.SaveCredential(agentgrok.CredentialInfo{AccessToken: "old", RefreshToken: "r", ExpiresAt: soon})
+				case p.Name == accounts.ProviderQwenToken:
+					err = agentqwen.SaveConsoleCredentialIn(agentqwen.ConsoleRootForStore(store), key.Email, agentqwen.ConsoleCredential{AccessToken: "console"})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if m.ref, err = OpenAccountRefWithSources(t.Context(), store, agentclaude.Store{Dir: filepath.Join(dir, "claude")}, &http.Client{Transport: nobody}, []OAuthAccountSource{kimi, grok}); err != nil {
+					t.Fatal(err)
+				}
+				sessions, err := session.NewStore(filepath.Join(dir, "sessions.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				server := Server{AccountRef: m.ref, Sessions: sessions, Transport: nobody, MaxBodyBytes: 1024}
+				if addressed {
+					server.ProviderUpstreams = set
+				}
+				m.turns = server.Handler()
+				act.do(m)
+				if addressed && len(asked) == 0 {
+					t.Errorf("%s of %s asked nobody although it has an address, so this test shows nothing for it", act.what, p.Name)
+				}
+				if !addressed && len(asked) != 0 {
+					t.Errorf("%s of %s, which has no address, asked %v", act.what, p.Name, asked)
+				}
+			}
+		}
 	}
 }

@@ -155,15 +155,12 @@ func (r *AccountRef) sharedActiveSessions() *ActiveSessions {
 	return r.activeSessions.Load()
 }
 
-// configureAPIKeyUpstreams binds status probes to the same effective
-// endpoints as inference routing. It is called while Handler is assembled,
-// before requests can observe the AccountRef.
-func (r *AccountRef) configureAPIKeyUpstreams(server Server) {
-	if r == nil {
-		return
-	}
+// SetProviderUpstreams gives readings and renewals the addresses that turns go
+// to. A Server does it when it builds its handler, and serve before its first
+// pass can start.
+func (r *AccountRef) SetProviderUpstreams(set providers.Set) {
 	r.mu.Lock()
-	r.providerUpstreams = server.ProviderUpstreams
+	r.providerUpstreams = set
 	r.mu.Unlock()
 }
 
@@ -178,6 +175,28 @@ func (r *AccountRef) apiKeyUpstream(provider accounts.Provider) string {
 		return at.String()
 	}
 	return ""
+}
+
+// asks is the client with which a provider of the table is asked about its keys
+// and logins. Those pages have addresses of their own, so where nobody set one
+// for the provider itself, the client reaches nobody.
+func (r *AccountRef) asks(provider accounts.Provider, client *http.Client) *http.Client {
+	_, door, ok := providers.Find(provider)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if ok && door.Address(r.providerUpstreams, true) == nil {
+		return &http.Client{Transport: noAddress(door.Path)}
+	}
+	return client
+}
+
+type noAddress string
+
+func (n noAddress) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	return nil, fmt.Errorf("no address is set for /%s, so nothing is asked", string(n))
 }
 
 // OAuthAccountSource is one provider's OAuth credential store. Claude and

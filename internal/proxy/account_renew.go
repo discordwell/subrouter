@@ -137,7 +137,7 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 		if source.Provider() != account.Provider {
 			continue
 		}
-		refreshed, err := source.RefreshAccount(ctx, r.client, account)
+		refreshed, err := source.RefreshAccount(ctx, r.asks(source.Provider(), r.client), account)
 		r.noteCredResult(account, err)
 		if err != nil {
 			return account, err

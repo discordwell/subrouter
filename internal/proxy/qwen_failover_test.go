@@ -406,7 +406,7 @@ func TestKimiAPIKeysFailOverOnAuthoritativeQuotaAndCommitStickyAccount(t *testin
 		switch request.Header.Get("Authorization") {
 		case "Bearer primary-key":
 			attempts = append(attempts, "primary")
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = io.WriteString(w, `{"error":{"message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends."}}`)
 		case "Bearer secondary-key":
 			attempts = append(attempts, "secondary")

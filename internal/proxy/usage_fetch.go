@@ -51,7 +51,7 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 				return nil, nil, true, fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
 			}
 			started := time.Now()
-			plan, windows, err := usageSource.FetchUsage(ctx, client, account)
+			plan, windows, err := usageSource.FetchUsage(ctx, r.asks(source.Provider(), client), account)
 			r.hearLogin(account, err, started)
 			if err == nil {
 				r.keepUsageBeside(account, usageBeside{at: started, plan: plan})

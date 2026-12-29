@@ -52,6 +52,7 @@ func (w *worker) openAccounts() (err error) {
 		if err != nil {
 			return err
 		}
+		w.accountRef.SetProviderUpstreams(w.providerUpstreams)
 		// PATCHES §46: if the sweep's usage read ever comes back without the
 		// saved-reset block, read it with Claude Code's own query, at most
 		// hourly per account; nothing extra is sent while the sweep's read
