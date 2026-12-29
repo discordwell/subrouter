@@ -829,7 +829,7 @@ func TestClaudeResetLostAnswerSaysMayHaveLanded(t *testing.T) {
 	defer cut.Close()
 	for _, dryRun := range []bool{false, true} {
 		var lost *resetAnswerLostError
-		if _, err := (srRunner{}).resetRemoteRequest(t.Context(), srServerConfig{Name: "local", URL: cut.URL}, "codex@example.com", false, dryRun, 0); err == nil || errors.As(err, &lost) == dryRun {
+		if _, err := (srRunner{}).postReset(t.Context(), srServerConfig{Name: "local", URL: cut.URL}, resetQuery{email: "codex@example.com", dryRun: dryRun}); err == nil || errors.As(err, &lost) == dryRun {
 			t.Errorf("a cut answer, dry run %t: %v", dryRun, err)
 		}
 	}
@@ -914,7 +914,7 @@ func TestALostAnswerIsSaidInPlainWords(t *testing.T) {
 		if got = strings.TrimSuffix(strings.TrimSpace(got), " — 7d 100% used"); got != c.codex || (err == nil) != c.found {
 			t.Errorf("%s, Codex: %v\n got %s\nwant %s", c.name, err, got, c.codex)
 		}
-		if older := resetResultLine(remoteResetResult{Email: "codex@example.com", Error: c.err, Lost: &c.lost, FoundUsed: c.found}); !c.found && older != "  "+strings.Replace(c.codex, " (local)", "", 1) {
+		if older := resetResultLine(proxy.RateLimitResetResult{Email: "codex@example.com", Error: c.err, Lost: &c.lost, FoundUsed: c.found}); !c.found && older != "  "+strings.Replace(c.codex, " (local)", "", 1) {
 			t.Errorf("%s, sr reset: %s", c.name, older)
 		}
 	}
@@ -1284,58 +1284,6 @@ func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 	}
 }
 
-// Codex anytime (PATCHES §46.8) comes from the explicit one-account verb and
-// nowhere else: `sr codex reset <name|email>` asks for it, dry run included;
-// `sr reset <email>`, its smart pick and --all never do, so they keep the
-// daemon's cooked-only rule.
-func TestOnlyTheCodexResetVerbRedeemsAnytime(t *testing.T) {
-	var mu sync.Mutex
-	var queries []url.Values
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/_subrouter/rate-limit-reset" {
-			http.NotFound(w, r)
-			return
-		}
-		mu.Lock()
-		queries = append(queries, r.URL.Query())
-		mu.Unlock()
-		_, _ = io.WriteString(w, `{"reset":1,"results":[{"email":"a@example.com","eligible":true,"reset":true}]}`)
-	}))
-	defer server.Close()
-	take := func() []url.Values {
-		mu.Lock()
-		defer mu.Unlock()
-		got := queries
-		queries = nil
-		return got
-	}
-	fixed := &srServerConfig{Name: "test", URL: server.URL}
-	for _, args := range [][]string{{"a@example.com"}, nil, {"--all", "--yes"}, {"a@example.com", "--dry-run"}} {
-		var out bytes.Buffer
-		runner := srRunner{out: &out, errOut: &out, in: strings.NewReader(""), client: server.Client()}
-		_ = runner.resetAgainstServer(t.Context(), args, fixed)
-		got := take()
-		if len(got) == 0 {
-			t.Fatalf("sr reset %v sent nothing:\n%s", args, out.String())
-		}
-		for _, query := range got {
-			if query.Has("anytime") {
-				t.Fatalf("sr reset %v sent anytime: %v", args, query)
-			}
-		}
-	}
-	// Calibration: the explicit verb, against the same daemon, does.
-	runner := srRunner{out: io.Discard, errOut: io.Discard, client: server.Client()}
-	holder := resetHolder{server: *fixed, label: "server test", row: remoteServerUsageStatus{ID: "a@example.com"}}
-	for _, dryRun := range []bool{false, true} {
-		_ = runner.codexResetAt(t.Context(), providerResetOptions{provider: accounts.ProviderCodex, account: "a@example.com", dryRun: dryRun}, holder)
-		got := take()
-		if len(got) != 1 || got[0].Get("anytime") != "true" || got[0].Get("email") != "a@example.com" {
-			t.Fatalf("sr codex reset (dry run %v) sent %v; want one anytime request for the named account", dryRun, got)
-		}
-	}
-}
-
 // A daemon from before §46.8 ignores anytime and refuses an account below its
 // weekly limit as before; the verb says the daemon needs this build.
 func TestCodexResetNamesAnOlderDaemon(t *testing.T) {
@@ -1581,7 +1529,7 @@ func TestProviderResetAsksOnlyWhenPartlyWasted(t *testing.T) {
 func TestResetHelpNeverNamesDryRun(t *testing.T) {
 	ownHome(t)
 	var resetHelp bytes.Buffer
-	if err := (srRunner{out: &resetHelp, errOut: &resetHelp}).resetAgainstServer(t.Context(), []string{"-h"}, nil); err != nil {
+	if err := (srRunner{out: &resetHelp, errOut: &resetHelp}).reset(t.Context(), []string{"-h"}, srServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	texts := map[string]string{

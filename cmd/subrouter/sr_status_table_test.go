@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -239,5 +240,24 @@ func TestStatusJSONOfTheTableFixtureIsUnchanged(t *testing.T) {
 	}
 	if out.String() != string(want) {
 		t.Fatalf("sr status --json changed.\n--- want\n%s--- got\n%s", want, out.String())
+	}
+}
+
+// A seat that is paid by use has one meter, its workspace's spend cap, and OpenAI may say "reached" with no figures. What
+// internal/accounts makes of that has to read as a spent account here, or a switch goes to it.
+func TestASpendCapWithoutFiguresIsSpent(t *testing.T) {
+	openAI := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return srJSONResponse(req, http.StatusOK, `{"plan_type":"self_serve_business_usage_based","rate_limit":null,"spend_control":{"reached":true,"individual_limit":null}}`), nil
+	})}
+	read, err := accounts.FetchCodexUsageDetails(t.Context(), openAI, accounts.Account{ID: "capped@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{ID: "capped@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Windows: read.Windows}})[0]
+	if err := ensureUsageRowSwitchable("sr", row); err == nil || !strings.Contains(err.Error(), "spend cap reached") {
+		t.Errorf("a switch to it is refused with %v, want the spend cap", err)
+	}
+	if state := srStatusAccountState(row); state != srStatusStateCooked {
+		t.Errorf("its state is %s, want %s", state, srStatusStateCooked)
 	}
 }

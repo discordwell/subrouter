@@ -54,7 +54,7 @@ func (r srRunner) stats(ctx context.Context, args []string) error {
 		if len(found) == 0 {
 			return askedWrongly(fmt.Errorf("the ledger has no account %s. It has %s", named[0], strings.Join(all, ", ")))
 		}
-		if len(found) > 1 && !strings.EqualFold(found[0], found[1]) { // one name at two providers is one answer
+		if slices.ContainsFunc(found, func(name string) bool { return !strings.EqualFold(name, found[0]) }) { // one name at two providers is one answer
 			return askedWrongly(fmt.Errorf("%d accounts match %s: %s", len(found), named[0], strings.Join(found, ", ")))
 		}
 		report = ledger.ReportOf(page, func(name string) bool { return slices.Contains(found, name) })

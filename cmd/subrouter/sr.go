@@ -475,6 +475,7 @@ func (r srRunner) helpText() string {
 func (r srRunner) run(ctx context.Context, args []string) error {
 	// runForProgram has folded already; `cx` reaches here without it. The fold
 	// is idempotent.
+	codexSaid := slices.ContainsFunc(args[:min(2, len(args))], func(word string) bool { return providerOf(word) == "codex" })
 	args, err := foldAccountGrammar(r.programOrSubrouter(), args)
 	if err != nil {
 		return err
@@ -558,54 +559,29 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	if len(args) == 0 {
-		return r.defaultInteractive(ctx, srSwitchOptions{})
-	}
-	if args[0] == "key-credit" || args[0] == "key-credits" {
+	if len(args) > 0 && (args[0] == "key-credit" || args[0] == "key-credits") {
 		return r.keyCredit(ctx, args[1:])
 	}
-	var source broker.CredentialSource
-	// A named server in the environment is an explicit, one-command target.
-	// Honor it before the persisted credential source so wrappers such as
-	// `SUBROUTER_CODEX_SERVER=gcp-staging sr add` upload directly to that
-	// server even when this machine normally uses the team vault.
-	// Upstream's explicitServerTarget resolver (SUBROUTER_SERVER first, #380)
-	// is not taken: PATCHES 29.5 keeps SUBROUTER_CODEX_SERVER as the one
-	// spelling, and selectedRemoteServer untouched.
-	if target := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_SERVER")); target != "" && shouldRouteSRCommand(args[0]) {
-		if strings.EqualFold(target, "local") {
-			source = broker.CredentialSourceLocal
-		} else if handled, err := r.runSelectedRemoteAccountCommand(ctx, args); handled {
+	// The environment names the machine for this one command, before the storage that this machine is set to: a box takes what it
+	// can do, and "local" keeps every command here.
+	if len(args) > 0 && explicitServerTarget() != "" && !explicitLocalServerTarget() && shouldRouteSRCommand(args[0]) {
+		if handled, err := r.runSelectedRemoteAccountCommand(ctx, args); handled {
 			return err
 		}
-	} else if strings.EqualFold(target, "local") && args[0] == "status" {
-		// status is never routed (it renders this machine and every server),
-		// but an explicit local override must still keep it off team or hosted
-		// storage's own view, as it does bare sr (defaultInteractive) and
-		// argless sr switch -- upstream #397's rule, in this fork's spelling.
-		// A named server is not honoured here: status already shows it.
-		source = broker.CredentialSourceLocal
 	}
-	if source == "" {
+	if !explicitLocalServerTarget() {
 		config, err := cloudModeConfig()
 		if err != nil {
 			return fmt.Errorf("load credential storage: %w", err)
 		}
-		source = config.EffectiveCredentialSource()
-	}
-	if source == broker.CredentialSourceTeam || source == broker.CredentialSourceHosted {
-		if handled, err := r.runTeamCredentialCommand(ctx, args); handled {
-			return err
+		if source := config.EffectiveCredentialSource(); source == broker.CredentialSourceTeam || source == broker.CredentialSourceHosted {
+			if handled, err := r.runTeamCredentialCommand(ctx, args); handled {
+				return err
+			}
 		}
 	}
-	// Upstream's `&& !explicitLocalStateAuthority()` (977e933) is not taken
-	// here: it belongs to the skipped serving-store routing, and SUBROUTER_STATE_DIR
-	// is this fork's isolation knob (tests, docker) -- it must not
-	// silently turn a keyed Legacy machine's `sr add` into a local add.
-	if source == broker.CredentialSourceLegacy && shouldRouteSRCommand(args[0]) {
-		if handled, err := r.runSelectedRemoteAccountCommand(ctx, args); handled {
-			return err
-		}
+	if len(args) == 0 {
+		return r.defaultInteractive(ctx, srSwitchOptions{})
 	}
 	switch args[0] {
 	case "add":
@@ -647,7 +623,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return r.remove(ctx, name)
+		return r.remove(ctx, name, codexSaid)
 	case "status":
 		opts, err := r.parseStatusArgs(args[1:])
 		if err != nil {
@@ -665,7 +641,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	case "pick":
 		return r.pick(ctx, srSwitchOptions{})
 	case "reset":
-		return r.reset(ctx, args[1:])
+		return r.reset(ctx, args[1:], localDaemon())
 	case "usage":
 		days := 30
 		if len(args) > 1 {
@@ -819,6 +795,9 @@ func (r srRunner) runTeamCredentialCommand(
 	ctx context.Context,
 	args []string,
 ) (bool, error) {
+	if len(args) == 0 {
+		return true, r.cloudStatus(ctx)
+	}
 	switch args[0] {
 	case "list", "ls":
 		showIDs, err := r.accountListIDs(args[1:])
@@ -959,7 +938,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 	case "pick":
 		return r.pickRemoteAccount(ctx, server)
 	case "reset":
-		return r.resetAgainstServer(ctx, args[1:], &server)
+		return r.reset(ctx, args[1:], server)
 	case "qwen":
 		return r.qwenRemote(ctx, server, args[1:])
 	case "kimi":
@@ -1560,17 +1539,6 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	case opts.account != "":
 		return r.statusOne(ctx, opts.account, opts.json)
 	}
-	config, err := cloudModeConfig()
-	if err != nil {
-		return err
-	}
-	switch config.EffectiveCredentialSource() {
-	case broker.CredentialSourceTeam:
-		if opts.json {
-			return r.cloudStatusJSON(ctx)
-		}
-		return r.cloudStatus(ctx)
-	}
 	// The accounts of this machine first, then each box. The credential source
 	// has no bearing on which accounts exist, so a machine that is set to a
 	// server shows its own accounts too: its daemon spans both.
@@ -1682,24 +1650,6 @@ func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {
 }
 
 func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) error {
-	config, err := cloudModeConfig()
-	if err != nil {
-		return err
-	}
-	switch config.EffectiveCredentialSource() {
-	case broker.CredentialSourceTeam:
-		return r.cloudStatus(ctx)
-	case broker.CredentialSourceHosted:
-		// Hosted cmux storage answers bare `sr` with its usage dashboard, as
-		// team storage does above and as `sr status` already does through
-		// runTeamCredentialCommand (upstream #397). SUBROUTER_CODEX_SERVER=local
-		// keeps it on this machine's accounts. Upstream's explicitLocalServerTarget
-		// also reads SUBROUTER_SERVER, the resolver this fork did not take
-		// (PATCHES 29.5), so the check here is the one run() makes.
-		if !strings.EqualFold(strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_SERVER")), "local") {
-			return r.cloudStatus(ctx)
-		}
-	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
 	if err != nil {
@@ -1922,10 +1872,12 @@ func (r srRunner) reportCodexGUIRestart(ctx context.Context) error {
 	return nil
 }
 
-func (r srRunner) remove(ctx context.Context, selector string) error {
+// remove takes the one account of that name out, whichever vendor's it is. The Grok subscription may have the address of a Codex
+// account: codexSaid, as in `sr codex remove`, keeps it out of the question.
+func (r srRunner) remove(ctx context.Context, selector string, codexSaid bool) error {
 	selector = strings.TrimSpace(selector)
-	removeGrok := selector == "grok-subscription"
-	if !removeGrok {
+	removeGrok := selector == "grok-subscription" && !codexSaid
+	if !removeGrok && !codexSaid {
 		grokAccounts, listErr := r.grokStore().ListAccounts(ctx)
 		if listErr == nil {
 			for _, candidate := range grokAccounts {
@@ -1943,7 +1895,8 @@ func (r srRunner) remove(ctx context.Context, selector string) error {
 			if stored, storedOK, storedErr := r.store.FindStoredByName(selector); storedErr != nil {
 				return storedErr
 			} else if storedOK {
-				return fmt.Errorf("account selector %q matches both %s and the Grok subscription; use the exact account ID or 'grok-subscription'", selector, stored.Email)
+				return fmt.Errorf("%q matches both %s and the Grok subscription; nothing was removed. Use '%[3]s codex remove %[1]s' or '%[3]s remove grok-subscription'",
+					selector, stored.Email, r.programOrSubrouter())
 			}
 		}
 		var removed baseaccount.Account
@@ -2199,34 +2152,46 @@ func (r srRunner) usage(ctx context.Context, days int) error {
 	}
 
 	fmt.Fprintf(r.out, "Fetching %d-day usage for %d API-key account(s)...\n\n", days, len(apiAccounts))
-	active, _ := r.store.DetectActiveAccount()
-	rows := make([]srUsageRow, len(apiAccounts))
+	spent, failed := make([]accounts.APIKeyUsageSnapshot, len(apiAccounts)), make([]error, len(apiAccounts))
 	var wg sync.WaitGroup
 	for i, account := range apiAccounts {
-		i, account := i, account
-		rows[i] = srUsageRow{email: account.Email, active: account.Email == active, planType: "api key", authMode: accounts.AuthModeAPIKey}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			admin, ok, err := r.store.PickAdminKeyFor(account)
 			if err != nil || !ok {
-				rows[i].err = fmt.Errorf("no admin key linked")
+				failed[i] = errors.New("no admin key linked")
 				return
 			}
-			started := time.Now()
-			snapshot, err := accounts.FetchAPIKeyUsageSnapshot(ctx, r.client, admin, account, days)
-			if err != nil {
-				rows[i].err = err
-				fmt.Fprintf(r.out, "  %s via %s: failed (%s)\n", account.APIKeyLabel(), admin.Label, time.Since(started).Round(time.Second))
-				return
+			if spent[i], err = accounts.FetchAPIKeyUsageSnapshot(ctx, r.client, admin, account, days); err != nil {
+				failed[i] = fmt.Errorf("with the admin key %s: %w", admin.Label, err)
 			}
-			rows[i].apiKeySpend = &snapshot
-			fmt.Fprintf(r.out, "  %s via %s: ok (%s)\n", account.APIKeyLabel(), admin.Label, time.Since(started).Round(time.Second))
-		}()
+		})
 	}
 	wg.Wait()
-	rankUsageRows(rows)
-	displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
+	table := figureTable{rows: [][]string{{"key", "today", "last 7d", fmt.Sprintf("last %dd", days), "tokens", "most on"}}}
+	for i, account := range apiAccounts {
+		if failed[i] != nil {
+			continue
+		}
+		today, week, most := fmtUSD(spent[i].TodayUSD), "", ""
+		if spent[i].TodayCostEstimated {
+			today = "~" + today
+		}
+		if days > 7 {
+			week = fmtUSD(spent[i].WeekUSD)
+		}
+		if spent[i].TopModel != nil {
+			most = spent[i].TopModel.Model
+		}
+		table.rows = append(table.rows, []string{account.APIKeyLabel(), today, week, fmtUSD(spent[i].MonthUSD), tokenFigure(spent[i].MonthTokens), most})
+	}
+	if len(table.rows) > 1 {
+		table.print(r.out)
+	}
+	for i, err := range failed {
+		if err != nil {
+			fmt.Fprintf(r.out, "%s: %v\n", apiAccounts[i].APIKeyLabel(), err)
+		}
+	}
 	return nil
 }
 
@@ -2821,7 +2786,17 @@ func usageRowErrorHint(row srUsageRow, program string) string {
 	case provider == accounts.ProviderCodex:
 		return " (" + codexUsageRowRepair(row, program) + ")"
 	}
-	return " (re-add with: " + providerReaddCommand(usageProvider(row)) + ")"
+	command, place := program+" add "+string(usageProvider(row)), serverRowRepairPlace(row)
+	switch {
+	case usageProvider(row) == accounts.ProviderKimi:
+		command += " " + strings.TrimPrefix(cmp.Or(row.accountID, row.email), "kimi-subscription:")
+		if row.box != "" {
+			command = "SUBROUTER_SERVER=" + row.box + " " + command
+		}
+	case row.box != "": // a login of Grok cannot be sent to a box
+		place = " on " + row.box
+	}
+	return " (re-add" + place + " with: " + command + ")"
 }
 
 // codexUsageRowRepair names the command that gives one Codex row a working
@@ -2879,13 +2854,6 @@ func claudeUsageRowRepair(row srUsageRow) string {
 	name := cmp.Or(row.claudeProfile, row.serverClaudeProfile, "<name>")
 	verb, command := proxy.ClaudeRepair(name, row.box, row.err)
 	return verb + " with: " + command
-}
-
-func providerReaddCommand(provider accounts.Provider) string {
-	switch provider {
-	default:
-		return "sr add"
-	}
 }
 
 func authErrorNeedsReadd(err error) bool {
@@ -4042,16 +4010,18 @@ func exitError(err error) int {
 func windowLabel(window accounts.UsageWindow) string {
 	name := window.Name
 	switch name {
-	case "primary":
-		if window.LimitWindowSeconds >= 3600 {
-			return fmt.Sprintf("%dh limit", int((window.LimitWindowSeconds+1800)/3600))
+	case "primary", "secondary": // Codex sends a week in either
+		switch seconds := window.LimitWindowSeconds; {
+		case seconds >= 86400:
+			return fmt.Sprintf("%dd limit", (seconds+43200)/86400)
+		case seconds >= 3600:
+			return fmt.Sprintf("%dh limit", (seconds+1800)/3600)
+		case seconds > 0:
+			return fmt.Sprintf("%dm limit", (seconds+30)/60)
+		case name == "secondary":
+			return "Weekly limit"
 		}
-		return fmt.Sprintf("%dm limit", int((window.LimitWindowSeconds+30)/60))
-	case "secondary":
-		if window.LimitWindowSeconds >= 86400 {
-			return fmt.Sprintf("%dd limit", int((window.LimitWindowSeconds+43200)/86400))
-		}
-		return "Weekly limit"
+		return "5h limit"
 	}
 	if strings.HasSuffix(name, "/primary") {
 		return strings.TrimSuffix(name, "/primary")

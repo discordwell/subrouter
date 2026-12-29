@@ -363,7 +363,7 @@ func TestGrokRemovePublishesAccountGeneration(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	runner := srRunner{store: store, out: &out, grok: fake}
-	if err := runner.remove(t.Context(), "grok-subscription"); err != nil {
+	if err := runner.remove(t.Context(), "grok-subscription", false); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.removed {
@@ -386,7 +386,7 @@ func TestGrokRemoveAcceptsDisplayedEmail(t *testing.T) {
 		Label: "Grok (shown@example.com)",
 	}}
 	runner := srRunner{store: store, out: io.Discard, grok: fake}
-	if err := runner.remove(t.Context(), "shown@example.com"); err != nil {
+	if err := runner.remove(t.Context(), "shown@example.com", false); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.removed {
@@ -408,7 +408,7 @@ func TestGrokRemoveRejectsEmailSharedWithStoredAccount(t *testing.T) {
 		AuthMode: baseaccount.AuthModeOAuth, Email: "shared@example.com",
 	}}
 	runner := srRunner{store: store, out: io.Discard, grok: fake}
-	err := runner.remove(t.Context(), "shared@example.com")
+	err := runner.remove(t.Context(), "shared@example.com", false)
 	if err == nil || !strings.Contains(err.Error(), "matches both") || !strings.Contains(err.Error(), "grok-subscription") {
 		t.Fatalf("ambiguous removal error = %v", err)
 	}
@@ -508,7 +508,7 @@ func TestGenericRemoveStillRemovesKimiAPIKeyAccounts(t *testing.T) {
 	}
 	var out bytes.Buffer
 	runner := srRunner{store: store, out: &out}
-	if err := runner.remove(t.Context(), apiKey.Email); err != nil {
+	if err := runner.remove(t.Context(), apiKey.Email, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := store.FindStored(apiKey.Email); err != nil || ok {
@@ -1139,7 +1139,7 @@ func TestSRQwenRemovalKeepsAccountWhenConsoleCredentialCannotBeRemoved(t *testin
 	}
 
 	runner := srRunner{store: store, out: io.Discard, errOut: io.Discard}
-	err = runner.remove(t.Context(), account.Email)
+	err = runner.remove(t.Context(), account.Email, false)
 	if err == nil || !strings.Contains(err.Error(), "account remains and removal can be retried") {
 		t.Fatalf("remove error = %v, want retryable console-cleanup failure", err)
 	}
@@ -1153,7 +1153,7 @@ func TestSRQwenRemovalKeepsAccountWhenConsoleCredentialCannotBeRemoved(t *testin
 	if err := os.Remove(consoleDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.remove(t.Context(), account.Email); err != nil {
+	if err := runner.remove(t.Context(), account.Email, false); err != nil {
 		t.Fatalf("retry removal: %v", err)
 	}
 	if _, ok, findErr := store.FindStored(account.Email); findErr != nil || ok {
@@ -1190,6 +1190,27 @@ func TestQwenRemovalRetriesAfterAccountDeleteFailsPostConsoleCleanup(t *testing.
 	}
 	if got := strings.Join(calls, ","); got != "console,account,console,account" {
 		t.Fatalf("retry order = %s", got)
+	}
+}
+
+// `sr usage` says what each API key cost, which is what README and the help promise of it. It fetched the sums and printed none.
+func TestUsageSaysWhatAKeyCost(t *testing.T) {
+	sandboxHostConfig(t)
+	store := accounts.DefaultCodexStore()
+	if err := errors.Join(store.SaveStored(accounts.StoredCodexAccount{Email: "apikey:work", AddedAt: "2026-01-01T00:00:00Z", Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}}),
+		store.SaveAdminKey(accounts.AdminKeyEntry{Label: "main", Key: "sk-admin-test"})); err != nil {
+		t.Fatal(err)
+	}
+	openAI := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := `{"data":[]}`
+		if strings.HasSuffix(req.URL.Path, "/costs") {
+			body = fmt.Sprintf(`{"data":[{"start_time":%d,"results":[{"amount":{"value":123.45,"currency":"usd"}}]}]}`, time.Now().UTC().Truncate(24*time.Hour).Unix())
+		}
+		return srJSONResponse(req, http.StatusOK, body), nil
+	})}
+	var out bytes.Buffer
+	if err := (srRunner{program: "sr", store: store, out: &out, errOut: &out, client: openAI}).run(t.Context(), []string{"usage"}); err != nil || !strings.Contains(out.String(), "$123.45") {
+		t.Errorf("sr usage: %v, without the sum\n%s", err, out.String())
 	}
 }
 
@@ -4017,6 +4038,8 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 			authMode: accounts.AuthModeOAuth,
 			err:      errors.New("usage fetch failed: connection refused"),
 		},
+		{email: "kimi-subscription:work", provider: accounts.ProviderKimi, authMode: accounts.AuthModeOAuth, err: errors.New("401 Unauthorized")},
+		{email: "grok-subscription", provider: accounts.ProviderGrok, authMode: accounts.AuthModeOAuth, err: errors.New("401 Unauthorized")},
 	}, serverRows...), false)
 	text := out.String()
 	// A Codex row names the isolated add pinned to its login (PATCHES §136);
@@ -4033,6 +4056,8 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 		"user@corp.example [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth with: sr claude addr chip-5)",
 		"(re-add with: sr claude add old-token && sr claude push old-token box)",
 		"(re-add with: SUBROUTER_CODEX_SERVER=box sr codex add tin@example.com)",
+		"(re-add with: sr add kimi work)", // the bare `sr add` offers Codex and Claude alone
+		"(re-add with: sr add grok)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("claude footnote missing %q:\n%s", want, text)

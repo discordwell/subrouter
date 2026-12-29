@@ -106,8 +106,12 @@ type srStatusAccountJSON struct {
 	// omitted when there is none or nobody can say.
 	ResetUsableNow    *bool  `json:"reset_usable_now,omitempty"`
 	ResetNotUsableWhy string `json:"reset_not_usable_why,omitempty"`
-	// On is the machine that has it, on the page of one account.
-	On string `json:"on,omitempty"`
+	// The page of one account alone has these: the machine that has it, its saved resets, the last decision on using one, and
+	// what it spent.
+	On         string                   `json:"on,omitempty"`
+	Resets     []accounts.HeldReset     `json:"resets,omitempty"`
+	LastClaim  *proxy.AutoResetDecision `json:"last_claim,omitempty"`
+	Tokenomics proxy.AccountTokenomics  `json:"tokenomics,omitempty"`
 }
 
 type srStatusSummaryJSON struct {

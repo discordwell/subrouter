@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/broker"
 )
 
 // files is what this machine has on disk, by path, without what the stubs
@@ -73,6 +74,10 @@ func TestNoCommandForABoxThatCannotBeAskedIsDoneHere(t *testing.T) {
 	}
 	for _, setting := range []string{"SUBROUTER_CODEX_SERVER", "SUBROUTER_SERVER"} {
 		m := losesItsBox(t)
+		// The storage that somebody chose for this machine does not outweigh the machine named for one command.
+		if err := broker.SaveConfig(os.Getenv("SUBROUTER_CLOUD_CONFIG"), broker.Config{Version: 1, BaseURL: "https://cmux.com", CredentialSource: broker.CredentialSourceLocal}); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv(setting, "gone")
 		for _, command := range commands {
 			m.requireRefusedWithNothingDone([]string{`there is no box "gone"`}, strings.Fields(command)...)

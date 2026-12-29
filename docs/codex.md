@@ -244,13 +244,15 @@ either names its target or previews first.
   and a credit spent on it is lost. A usage-based seat's `spend` window (its
   workspace spend cap, which `rate_limit: null` seats publish instead) reads
   cooked in `sr status` and `sr switch` when full, as does its `spend/reached`
-  hard stop on its own, but never makes a reset candidate: the server and local
-  reset paths judge the rate limit alone, and `--gto` skips a seat cooked on its
-  spend cap and says so. No credit lifts a spend cap.
-- `sr reset` with no target asks the server to pick (`best=true`): an expiring
+  hard stop on its own, but never makes a reset candidate: the daemon judges the
+  rate limit alone, and `--gto` skips a seat cooked on its spend cap and says so.
+  No credit lifts a spend cap.
+- The daemon that holds the account redeems, never the command: this machine's,
+  or a box's where the environment names one. So a claim that the daemon makes by
+  itself at that moment does not use a second credit, and each claim is recorded.
+- `sr reset` with no target has the daemon pick (`best=true`): an expiring
   credit on an account stuck at least 6h first, then the longest natural weekly
-  wait. An older server that does not know `best=true` gets the client-side
-  pick instead.
+  wait.
 - `sr reset <email>` resets that account. Flags work on either side of the
   email.
 - `sr reset --all` lists what it would redeem, with each account's weekly wait
@@ -258,12 +260,9 @@ either names its target or previews first.
   pass `--yes` to confirm from a script. It then redeems exactly the listed
   accounts, one request per account.
 - `--min-wait D` (e.g. `1d`, `12h`) with no target, `--all` or `--candidates`
-  skips accounts whose weekly window resets on its own within `D`. A server
-  that does not report weekly waits is refused rather than trusted.
+  skips accounts whose weekly window resets on its own within `D`.
 - `--candidates` lists what `--all` would redeem, without redeeming.
-- `--local` uses the tokens on this machine. When `sr` has already routed `reset`
-  to a box it is refused; `SUBROUTER_CODEX_SERVER=local sr reset`
-  is the spelling that reaches the local store there.
+- `--local` is this machine's accounts, also when the environment names a box.
 - The command exits non-zero when any redemption fails.
 
 ## Other machines

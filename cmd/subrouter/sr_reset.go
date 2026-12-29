@@ -6,13 +6,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,20 +24,10 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// reset implements `subrouter reset`: redeem a ChatGPT Pro rate-limit reset
-// credit so a cooked account becomes usable again without waiting out the 7d
-// window. With no arguments it targets the single best candidate (cooked, has a
-// credit, longest natural reset remaining). --all sweeps every eligible
-// account. <email> targets one account. --dry-run lists candidates without
-// consuming a credit.
-func (r srRunner) reset(ctx context.Context, args []string) error {
-	return r.resetAgainstServer(ctx, args, nil)
-}
-
-// resetAgainstServer keeps a command already routed through the serving API
-// bound to that exact daemon. Resolving the box again here could send
-// a one-time reset credit to a stale remote or the CLI's unrelated disk store.
-func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedServer *srServerConfig) error {
+// reset implements `sr reset`: it uses a saved Codex reset on an account whose week is spent. server is the daemon that holds the
+// accounts, and the daemon alone redeems: it knows which claim is under way, keeps a record of each, and serves the account again
+// at once.
+func (r srRunner) reset(ctx context.Context, args []string, server srServerConfig) error {
 	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	flags.Usage = func() {
@@ -54,8 +45,7 @@ func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedSe
 		fmt.Fprintln(r.errOut, "         skips (longest first). Accounts blocked only by the 5h window never qualify.")
 		fmt.Fprintln(r.errOut, "  -n N:  with --gto, redeem the top N ranked accounts (default 1).")
 		fmt.Fprintln(r.errOut, "  --list: show every account's available reset credits with expiry (no redeem).")
-		fmt.Fprintln(r.errOut, "  --local: use tokens stored on this machine. When sr has already routed reset")
-		fmt.Fprintln(r.errOut, "         to a box, use SUBROUTER_CODEX_SERVER=local instead.")
+		fmt.Fprintln(r.errOut, "  --local: this machine's accounts, also when the environment names a box.")
 	}
 	all := flags.Bool("all", false, "reset every cooked account that has an available credit")
 	gto := flags.Bool("gto", false, "reset weekly-cooked account(s) ranked by the weekly wait a credit skips; never 5h-only cooks")
@@ -65,7 +55,7 @@ func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedSe
 	yes := flags.Bool("yes", false, "with --all, redeem without asking for confirmation")
 	listCandidates := flags.Bool("candidates", false, "list reset candidates by weekly wait and credit expiry (no redeem)")
 	minWaitRaw := flags.String("min-wait", "", "skip accounts whose weekly window resets on its own within this long, e.g. 1d or 12h")
-	local := flags.Bool("local", false, "use tokens stored on this machine even when a server is configured")
+	local := flags.Bool("local", false, "this machine's accounts, also when the environment names a box")
 	positional, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
 		if err == flag.ErrHelp {
@@ -99,63 +89,36 @@ func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedSe
 	if minWait > 0 && (email != "" || *gto || *list) {
 		return fmt.Errorf("--min-wait applies to the default pick, --all, and --candidates")
 	}
-	// sr routes reset to a named box before this runs (shouldRouteSRCommand),
-	// and a routed command stays bound to that daemon (see above), so --local
-	// cannot un-route it here. Name the spelling that does: the environment
-	// override is read before routing, and §22 documents it.
-	if *local && fixedServer != nil {
-		return fmt.Errorf("--local cannot be used when this command is bound to a running server; run SUBROUTER_CODEX_SERVER=local %s reset instead", r.programOrSubrouter())
-	}
 	if !*gto && *count != 1 {
 		return fmt.Errorf("-n only applies with --gto")
 	}
 	if *gto && *count < 1 {
 		return fmt.Errorf("-n must be at least 1")
 	}
+	if *local {
+		server = localDaemon()
+	}
 
-	var server srServerConfig
-	ok := false
-	if fixedServer != nil {
-		server = *fixedServer
-		ok = true
-	} else if !*local {
-		server, ok, err = r.selectedRemoteServer()
-		if err != nil {
-			return err
-		}
+	switch {
+	case *list:
+		return r.resetList(ctx, server)
+	case *gto:
+		return r.resetGTO(ctx, server, *count, *dryRun)
+	case *listCandidates, *all && !*dryRun:
+		return r.resetAll(ctx, server, minWait, *listCandidates, *yes)
 	}
-	if *list {
-		if ok {
-			return r.resetListRemote(ctx, server)
-		}
-		return r.resetListLocal(ctx)
+	answer, err := r.askReset(ctx, server, resetQuery{email: email, all: *all, dryRun: *dryRun, minWait: minWait})
+	if err != nil {
+		return err
 	}
-	if *gto {
-		if ok {
-			return r.resetRemoteGTO(ctx, server, *count, *dryRun)
+	if len(answer.Results) == 0 && !*dryRun {
+		if minWait > 0 {
+			return fmt.Errorf("no cooked account with a reset credit waits at least %s", formatDuration(minWait))
 		}
-		return r.resetLocalGTO(ctx, *count, *dryRun)
+		return errors.New("no cooked account has a rate-limit reset credit available")
 	}
-	if *listCandidates {
-		if ok {
-			return r.resetRemoteCandidates(ctx, server, minWait)
-		}
-		return r.resetLocal(ctx, "", true, true, minWait, nil)
-	}
-	var confirm func(int) error
-	if *all && !*dryRun {
-		confirm = func(int) error { return nil }
-		if !*yes {
-			confirm = r.confirmResetAll
-		}
-	}
-	if ok {
-		if *all && !*dryRun {
-			return r.resetRemoteAllConfirmed(ctx, server, minWait, confirm)
-		}
-		return r.resetRemote(ctx, server, email, *all, *dryRun, minWait)
-	}
-	return r.resetLocal(ctx, email, *all, *dryRun, minWait, confirm)
+	printResetResults(r.out, answer.DryRun, answer.Reset, answer.Results)
+	return resetFailuresError(answer.Results)
 }
 
 // parseWaitDuration parses a --min-wait value. It accepts Go durations plus
@@ -185,22 +148,6 @@ func parseWaitDuration(raw string) (int64, error) {
 	return days*24*60*60 + int64(rest/time.Second), nil
 }
 
-// confirmResetAll asks before --all spends n credits. Without an interactive
-// input it refuses, so a script has to opt in with --yes.
-func (r srRunner) confirmResetAll(n int) error {
-	if !inputIsInteractive(r.in) {
-		return fmt.Errorf("--all would redeem %d reset credit(s); re-run with --yes to confirm", n)
-	}
-	answer, err := promptLine(r.out, bufio.NewReader(r.in), fmt.Sprintf("Redeem %d reset credit(s)? [y/N]: ", n))
-	if err != nil {
-		return err
-	}
-	if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
-		return fmt.Errorf("aborted; no credits redeemed")
-	}
-	return nil
-}
-
 // inputIsInteractive reports whether in can answer a prompt: a terminal,
 // or a non-file reader supplied by a caller (tests). A pipe or /dev/null
 // cannot, so scripts must pass --yes.
@@ -214,78 +161,60 @@ func inputIsInteractive(in io.Reader) bool {
 	return true
 }
 
-// resetRemoteAllConfirmed previews --all as a dry run, confirms, then redeems
-// exactly the previewed accounts one at a time. Redeeming by email rather
-// than re-sending all=true means an older server that ignores min_wait can
-// never spend more than the user was shown.
-func (r srRunner) resetRemoteAllConfirmed(ctx context.Context, server srServerConfig, minWait int64, confirm func(int) error) error {
-	preview, err := r.resetRemoteRequest(ctx, server, "", true, true, minWait)
+// resetAll shows what the daemon would redeem, and redeems exactly the accounts that it showed, one at a time, once somebody has said
+// yes. A script says it with --yes.
+func (r srRunner) resetAll(ctx context.Context, server srServerConfig, minWait int64, listOnly, yes bool) error {
+	preview, err := r.askReset(ctx, server, resetQuery{all: true, dryRun: true, minWait: minWait})
 	if err != nil {
 		return err
-	}
-	if err := requireReportedWaits(server, minWait, preview.Results); err != nil {
-		return err
-	}
-	var targets []string
-	for _, res := range preview.Results {
-		if !res.Eligible || res.Error != "" {
-			continue
-		}
-		targets = append(targets, res.Email)
 	}
 	printResetCandidates(r.out, time.Now(), preview.Results)
-	if len(targets) == 0 {
+	targets := slices.DeleteFunc(preview.Results, func(res proxy.RateLimitResetResult) bool { return !res.Eligible || res.Error != "" })
+	if listOnly || len(targets) == 0 {
 		return nil
 	}
-	if err := confirm(len(targets)); err != nil {
-		return err
-	}
-	results := make([]remoteResetResult, 0, len(targets))
-	reset := 0
-	for _, email := range targets {
-		payload, err := r.resetRemoteRequest(ctx, server, email, false, false, 0)
-		if err != nil {
-			results = append(results, remoteResetResult{Email: email, Error: err.Error()})
-			continue
+	if !yes {
+		if !inputIsInteractive(r.in) {
+			return fmt.Errorf("--all would redeem %d reset credit(s); re-run with --yes to confirm", len(targets))
 		}
-		reset += payload.Reset
-		results = append(results, payload.Results...)
+		answer, err := promptLine(r.out, bufio.NewReader(r.in), fmt.Sprintf("Redeem %d reset credit(s)? [y/N]: ", len(targets)))
+		if err != nil {
+			return err
+		}
+		if a := strings.ToLower(answer); a != "y" && a != "yes" {
+			return errors.New("aborted; no credits redeemed")
+		}
+	}
+	names := make([]string, len(targets))
+	for i, target := range targets {
+		names[i] = target.Email
+	}
+	return r.resetEach(ctx, server, names, names)
+}
+
+// resetEach redeems the accounts one after the other and prints them by their names.
+func (r srRunner) resetEach(ctx context.Context, server srServerConfig, ids, names []string) error {
+	var results []proxy.RateLimitResetResult
+	reset := 0
+	for i, id := range ids {
+		answer, err := r.askReset(ctx, server, resetQuery{email: id})
+		if err != nil {
+			answer.Results = []proxy.RateLimitResetResult{{Error: err.Error()}}
+		}
+		for _, result := range answer.Results {
+			result.Email = names[i]
+			results = append(results, result)
+		}
+		reset += answer.Reset
 	}
 	printResetResults(r.out, false, reset, results)
-	return nil
-}
-
-// requireReportedWaits refuses to act on a --min-wait sweep whose server
-// did not report weekly waits: such a server ignored min_wait_seconds.
-func requireReportedWaits(server srServerConfig, minWait int64, results []remoteResetResult) error {
-	if minWait <= 0 {
-		return nil
-	}
-	for _, res := range results {
-		if res.Eligible && res.Error == "" && res.WeeklyWaitSeconds == 0 {
-			return fmt.Errorf("server %s does not report weekly waits, so --min-wait cannot be applied; upgrade it or drop --min-wait", server.Name)
-		}
-	}
-	return nil
-}
-
-// resetRemoteCandidates lists what --all would redeem, without redeeming.
-func (r srRunner) resetRemoteCandidates(ctx context.Context, server srServerConfig, minWait int64) error {
-	payload, err := r.resetRemoteRequest(ctx, server, "", true, true, minWait)
-	if err != nil {
-		return err
-	}
-	if err := requireReportedWaits(server, minWait, payload.Results); err != nil {
-		return err
-	}
-	printResetCandidates(r.out, time.Now(), payload.Results)
-	return nil
+	return resetFailuresError(results)
 }
 
 // printResetCandidates prints sweep candidates longest wait first with their
 // soonest credit expiry, followed by any accounts the sweep could not read.
-func printResetCandidates(out io.Writer, now time.Time, results []remoteResetResult) {
-	var eligible, failed []remoteResetResult
+func printResetCandidates(out io.Writer, now time.Time, results []proxy.RateLimitResetResult) {
+	var eligible, failed []proxy.RateLimitResetResult
 	for _, res := range results {
 		if res.Eligible && res.Error == "" {
 			eligible = append(eligible, res)
@@ -314,128 +243,53 @@ func printResetCandidates(out io.Writer, now time.Time, results []remoteResetRes
 	}
 }
 
-// resetRemote talks to the team server, which holds the OAuth tokens and runs
-// the actual consume call against the wham API.
-func (r srRunner) resetRemote(ctx context.Context, server srServerConfig, email string, all, dryRun bool, minWait int64) error {
-	// No explicit target: pick the single smartest candidate from live usage so
-	// the user does not have to know which account has the worst 7d window.
-	if !all && email == "" {
-		// Let the server pick: it applies its own eligibility rule, so the
-		// account it chooses is never one it would then refuse.
-		if minWait > 0 {
-			return r.resetRemoteBestWithMinWait(ctx, server, dryRun, minWait)
-		}
-		payload, err := r.resetRemoteRequest(ctx, server, "", false, dryRun, minWait)
-		if err == nil {
-			if len(payload.Results) == 0 && !dryRun {
-				return fmt.Errorf("no cooked account has a rate-limit reset credit available")
-			}
-			printResetResults(r.out, payload.DryRun, payload.Reset, payload.Results)
-			// #380's exit rule applies to the server's pick as much as to a
-			// named account: a pick whose redemption failed un-cooked nothing
-			// and must not exit 0 (upstream #402 made the same change).
-			return resetFailuresError(payload.Results)
-		}
-		if !serverLacksBestReset(err) {
-			return err
-		}
-		// Older servers accept only email or all=true; pick client-side.
-		candidate, err := r.pickSmartResetCandidateRemote(ctx, server, 0)
-		if err != nil {
-			return err
-		}
-		if candidate == "" {
-			if dryRun {
-				printResetResults(r.out, true, 0, nil)
-				return nil
-			}
-			return fmt.Errorf("no cooked account has a rate-limit reset credit available")
-		}
-		email = candidate
-	}
-
-	target := email
-	if all {
-		target = ""
-	}
-	return r.resetRemoteSweep(ctx, server, target, all, dryRun, minWait)
+// resetAnswer is a daemon's answer to a resetQuery.
+type resetAnswer struct {
+	Reset   int                          `json:"reset"`
+	DryRun  bool                         `json:"dry_run"`
+	Results []proxy.RateLimitResetResult `json:"results"`
 }
 
-// resetRemoteBestWithMinWait resolves the default pick as a dry run first
-// and redeems the chosen account by email only after checking its reported
-// wait itself. A server that ignores min_wait_seconds, or predates best=true,
-// can then never spend a credit on an account --min-wait excludes.
-func (r srRunner) resetRemoteBestWithMinWait(ctx context.Context, server srServerConfig, dryRun bool, minWait int64) error {
-	var pick string
-	preview, err := r.resetRemoteRequest(ctx, server, "", false, true, minWait)
-	switch {
-	case err == nil:
-		for _, res := range preview.Results {
-			if !res.Eligible || res.Error != "" {
-				continue
-			}
-			if res.WeeklyWaitSeconds == 0 {
-				return fmt.Errorf("server %s does not report weekly waits, so --min-wait cannot be applied; upgrade it or drop --min-wait", server.Name)
-			}
-			if res.WeeklyWaitSeconds >= minWait {
-				pick = res.Email
-			}
-			break
-		}
-	case serverLacksBestReset(err):
-		if pick, err = r.pickSmartResetCandidateRemote(ctx, server, minWait); err != nil {
-			return err
-		}
-	default:
-		return err
-	}
-	if pick == "" {
-		if dryRun {
-			printResetResults(r.out, true, 0, nil)
-			return nil
-		}
-		return fmt.Errorf("no cooked account with a reset credit waits at least %s", formatDuration(minWait))
-	}
-	return r.resetRemoteSweep(ctx, server, pick, false, dryRun, 0)
-}
-
-// serverLacksBestReset reports the error an older server returns for a
-// reset request that names neither an email nor all=true.
-func serverLacksBestReset(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "email or all=true is required")
-}
-
-// remoteResetPayload mirrors the server's /_subrouter/rate-limit-reset JSON.
-type remoteResetPayload struct {
-	Reset   int                 `json:"reset"`
-	DryRun  bool                `json:"dry_run"`
-	Results []remoteResetResult `json:"results"`
-}
-
-// resetRemoteQuery is one rate-limit-reset request: one account (email),
-// every cooked one (all), or with neither the server's smart pick.
-type resetRemoteQuery struct {
+// resetQuery is one rate-limit-reset request: one account (email),
+// every cooked one (all), or with neither the daemon's own pick.
+type resetQuery struct {
 	email   string
 	all     bool
 	dryRun  bool
 	minWait int64
 	// anytime redeems the named account whether or not it is at its weekly
-	// limit (PATCHES §46.8). Only `sr codex reset <name|email>` sets it; the
-	// daemon refuses it beside all or the smart pick.
+	// limit. Only `sr codex reset <name|email>` sets it; the
+	// daemon refuses it beside all or its own pick.
 	anytime bool
-	// seen is the row that the command goes by (PATCHES §170.6).
+	// seen is the row that the command goes by.
 	seen *proxy.SeenReset
 }
 
-// resetRemoteRequest performs one reset call against the server and returns the
-// decoded payload without printing, so callers (sweep, GTO) can aggregate. It
-// never redeems anytime: `sr reset` keeps the cooked-only rule.
-func (r srRunner) resetRemoteRequest(ctx context.Context, server srServerConfig, email string, all, dryRun bool, minWait int64) (remoteResetPayload, error) {
-	return r.resetRemoteQuery(ctx, server, resetRemoteQuery{email: email, all: all, dryRun: dryRun, minWait: minWait})
+// askReset is postReset for `sr reset`, with what a person can do when no answer came.
+func (r srRunner) askReset(ctx context.Context, server srServerConfig, query resetQuery) (resetAnswer, error) {
+	answer, err := r.postReset(ctx, server, query)
+	var lost *resetAnswerLostError
+	switch {
+	case errors.As(err, &lost):
+		err = answerLost(fmt.Errorf("may have landed: the redeem's answer was lost (%w); %s", lost, resetLandedCheck))
+	case err != nil:
+		err = r.silentHere(server, err)
+	}
+	return answer, err
 }
 
-// resetRemoteQuery is resetRemoteRequest for any query.
-func (r srRunner) resetRemoteQuery(ctx context.Context, server srServerConfig, query resetRemoteQuery) (remoteResetPayload, error) {
+// silentHere is err, or what to do when it is that no daemon answers on this machine.
+func (r srRunner) silentHere(server srServerConfig, err error) error {
+	if server.box != nil || server.TenantKey != "" || !nothingListens(err) {
+		return err
+	}
+	if _, denied := findControlSock(); denied != nil {
+		err = denied
+	}
+	return r.noDaemonPage(err)
+}
+
+func (r srRunner) postReset(ctx context.Context, server srServerConfig, query resetQuery) (resetAnswer, error) {
 	q := url.Values{}
 	if query.all {
 		q.Set("all", "true")
@@ -461,7 +315,7 @@ func (r srRunner) resetRemoteQuery(ctx context.Context, server srServerConfig, q
 		timeout: 60 * time.Second,
 	}
 	if query.email != "" && !query.dryRun {
-		// The daemon may wait out OpenAI's 429s (PATCHES §170.2).
+		// The daemon may wait out OpenAI's 429s.
 		call.timeout = proxy.CodexRedeemBudget + time.Minute
 		call.clientTimeout = call.timeout
 	}
@@ -471,48 +325,34 @@ func (r srRunner) resetRemoteQuery(ctx context.Context, server srServerConfig, q
 	}
 	res, err := r.doServerAdmin(ctx, server, call)
 	if err != nil {
-		redacted := redactServerRequestError(err, server)
 		if !query.dryRun && !resetRequestNeverSent(err) {
-			// Same message; the type lets `sr codex reset` say it may
-			// have landed (PATCHES §46.7).
-			return remoteResetPayload{}, &resetAnswerLostError{err: redacted}
+			// Same message; the type says that it may have landed.
+			return resetAnswer{}, &resetAnswerLostError{err: err}
 		}
-		return remoteResetPayload{}, redacted
+		return resetAnswer{}, err
 	}
 	defer res.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		if len(body) == 0 {
-			return remoteResetPayload{}, fmt.Errorf("rate-limit reset failed: %s", res.Status)
+			return resetAnswer{}, fmt.Errorf("rate-limit reset failed: %s", res.Status)
 		}
-		return remoteResetPayload{}, fmt.Errorf("rate-limit reset failed: %s\n%s", res.Status, bytes.TrimSpace(body))
+		return resetAnswer{}, fmt.Errorf("rate-limit reset failed: %s\n%s", res.Status, bytes.TrimSpace(body))
 	}
-	var payload remoteResetPayload
-	if err := cmp.Or(readErr, json.Unmarshal(body, &payload)); err != nil {
+	var answer resetAnswer
+	if err := cmp.Or(readErr, json.Unmarshal(body, &answer)); err != nil {
 		err = fmt.Errorf("decode reset response: %w", err)
 		if !query.dryRun { // it was answered with success, and then cut
 			err = &resetAnswerLostError{err: err}
 		}
-		return remoteResetPayload{}, err
+		return resetAnswer{}, err
 	}
-	return payload, nil
-}
-
-func (r srRunner) resetRemoteSweep(ctx context.Context, server srServerConfig, email string, all, dryRun bool, minWait int64) error {
-	payload, err := r.resetRemoteRequest(ctx, server, email, all, dryRun, minWait)
-	if err != nil {
-		return err
-	}
-	if err := requireReportedWaits(server, minWait, payload.Results); err != nil {
-		return err
-	}
-	printResetResults(r.out, payload.DryRun, payload.Reset, payload.Results)
-	return resetFailuresError(payload.Results)
+	return answer, nil
 }
 
 // resetFailuresError turns per-account redemption failures into a non-zero
 // exit. The results are already printed; this only reports how many failed.
-func resetFailuresError(results []remoteResetResult) error {
+func resetFailuresError(results []proxy.RateLimitResetResult) error {
 	failed := 0
 	for _, res := range results {
 		if res.Error != "" {
@@ -525,218 +365,9 @@ func resetFailuresError(results []remoteResetResult) error {
 	return fmt.Errorf("%d of %d rate-limit reset(s) failed", failed, len(results))
 }
 
-// resetFetchFailures collects usage-fetch errors from a local sweep so they
-// are printed instead of silently dropped, and fail the command when no
-// account could be checked at all.
-type resetFetchFailures struct {
-	attempted int
-	failed    int
-}
-
-func (f *resetFetchFailures) record(errOut io.Writer, email string, err error) {
-	f.attempted++
-	if err == nil {
-		return
-	}
-	f.failed++
-	fmt.Fprintf(errOut, "warning: %s: usage fetch failed: %v\n", email, err)
-}
-
-func (f resetFetchFailures) err() error {
-	if f.attempted > 0 && f.failed == f.attempted {
-		return fmt.Errorf("usage fetch failed for all %d account(s); nothing could be checked for a reset", f.attempted)
-	}
-	return nil
-}
-
-// pickSmartResetCandidateRemote fetches live usage from the server and returns
-// the email of the single best reset candidate: cooked on the 7d window, with a
-// credit available, and the longest weekly wait (accounts.WeeklyResetWait), the
-// wait a credit skips. An unknown wait counts as 0: it sorts last and --min-wait
-// drops it, matching the server. Returns "" when nothing is eligible.
-func (r srRunner) pickSmartResetCandidateRemote(ctx context.Context, server srServerConfig, minWait int64) (string, error) {
-	statuses, _, err := r.fetchServerUsageStatuses(ctx, server)
-	if err != nil {
-		return "", err
-	}
-	rows := usageRowsFromServerUsageStatuses(statuses)
-	// Rows come back in display order. Re-rank first so a tie in weekly wait
-	// goes to the ranking, not to account names.
-	sortUsageRowsWithinHeadings(rows, usageRowRankLess)
-	type cand struct {
-		email      string
-		resetAfter int64
-	}
-	candidates := make([]cand, 0, len(rows))
-	for _, row := range rows {
-		if row.authMode != accounts.AuthModeOAuth || row.provider != accounts.ProviderCodex {
-			continue
-		}
-		if !row.cooked {
-			continue
-		}
-		if row.complimentaryReset == nil || !row.complimentaryReset.Available {
-			continue
-		}
-		resetAfter := accounts.WeeklyResetWait(row.windows)
-		if resetAfter < minWait {
-			continue
-		}
-		candidates = append(candidates, cand{email: row.email, resetAfter: resetAfter})
-	}
-	if len(candidates) == 0 {
-		return "", nil
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return candidates[i].resetAfter > candidates[j].resetAfter
-	})
-	return candidates[0].email, nil
-}
-
-// resetLocal runs the redeem directly against the wham API using the locally
-// stored OAuth token (no server). minWait drops accounts that recover on their
-// own sooner; confirm, when set, is asked before redeeming.
-func (r srRunner) resetLocal(ctx context.Context, email string, all, dryRun bool, minWait int64, confirm func(int) error) error {
-	storedAccounts, err := r.store.ListStored()
-	if err != nil {
-		return err
-	}
-	if email != "" {
-		named, ok, err := r.store.FindStoredByName(email)
-		if err != nil {
-			return err
-		}
-		if storedAccounts = nil; ok {
-			storedAccounts = []accounts.StoredCodexAccount{named}
-		}
-	}
-	// Build candidates with a live usage fetch so local mode shares the same
-	// eligibility rules as the server path.
-	type cand struct {
-		account accounts.Account
-		before  []accounts.UsageWindow
-	}
-	candidates := make([]cand, 0, len(storedAccounts))
-	var fetches resetFetchFailures
-	for _, stored := range storedAccounts {
-		if stored.IsAPIKey() {
-			continue
-		}
-		account, ok := stored.Account(stored.SourcePath(r.store))
-		if !ok || account.Token == "" {
-			continue
-		}
-		details, err := accounts.FetchCodexUsageDetails(ctx, r.client, account)
-		if err != nil && email != "" {
-			return fmt.Errorf("%s: %w", stored.Email, err)
-		}
-		fetches.record(r.errOut, stored.Email, err)
-		if err != nil {
-			continue
-		}
-		if !localRateLimitCooked(details) || !localRateLimitHasCredit(details) {
-			if email != "" {
-				return fmt.Errorf("%s is not eligible for a reset (cooked=%v, credit=%v)", stored.Email, localRateLimitCooked(details), localRateLimitHasCredit(details))
-			}
-			continue
-		}
-		if email == "" && accounts.WeeklyResetWait(details.Windows) < minWait {
-			continue
-		}
-		candidates = append(candidates, cand{account: account, before: details.Windows})
-	}
-	if email != "" && len(candidates) == 0 {
-		return fmt.Errorf("account %s not found or not eligible", email)
-	}
-	if err := fetches.err(); err != nil {
-		return err
-	}
-	if !all && email == "" && len(candidates) > 0 {
-		// Single best candidate by longest weekly wait.
-		sort.Slice(candidates, func(i, j int) bool {
-			return accounts.WeeklyResetWait(candidates[i].before) > accounts.WeeklyResetWait(candidates[j].before)
-		})
-		candidates = candidates[:1]
-	}
-
-	if !dryRun && confirm != nil && len(candidates) > 0 {
-		preview := make([]remoteResetResult, 0, len(candidates))
-		for _, c := range candidates {
-			preview = append(preview, remoteResetResult{Email: c.account.Email, Eligible: true, WeeklyWaitSeconds: accounts.WeeklyResetWait(c.before)})
-		}
-		printResetCandidates(r.out, time.Now(), preview)
-		if err := confirm(len(candidates)); err != nil {
-			return err
-		}
-	}
-	results := make([]remoteResetResult, 0, len(candidates))
-	reset := 0
-	for _, c := range candidates {
-		res := remoteResetResult{Email: c.account.Email, Eligible: true, WindowsBefore: c.before, DryRun: dryRun}
-		if dryRun {
-			results = append(results, res)
-			continue
-		}
-		credit, err := accounts.RedeemRateLimitReset(ctx, r.client, c.account)
-		if err != nil {
-			res.Error = err.Error()
-			results = append(results, res)
-			continue
-		}
-		res.Credit = &credit
-		res.Reset = true
-		if after, err := accounts.FetchCodexUsageDetails(ctx, r.client, c.account); err == nil {
-			res.WindowsAfter = after.Windows
-		}
-		results = append(results, res)
-		if res.Reset {
-			reset++
-		}
-	}
-	printResetResults(r.out, dryRun, reset, results)
-	return resetFailuresError(results)
-}
-
-func localRateLimitCooked(details accounts.CodexUsageDetails) bool {
-	return accounts.WeeklyLimitCooked(details)
-}
-
-func localRateLimitHasCredit(details accounts.CodexUsageDetails) bool {
-	return details.ComplimentaryReset != nil && details.ComplimentaryReset.Available
-}
-
-// remoteResetResult mirrors the server's RateLimitResetResult JSON.
-type remoteResetResult struct {
-	Email         string                         `json:"email"`
-	Eligible      bool                           `json:"eligible"`
-	Reset         bool                           `json:"reset"`
-	DryRun        bool                           `json:"dry_run,omitempty"`
-	Credit        *accounts.RateLimitResetCredit `json:"credit,omitempty"`
-	WindowsBefore []accounts.UsageWindow         `json:"windows_before,omitempty"`
-	WindowsAfter  []accounts.UsageWindow         `json:"windows_after,omitempty"`
-	// WeeklyWaitSeconds and CreditExpiresAt come from newer servers only.
-	WeeklyWaitSeconds int64  `json:"weekly_wait_seconds,omitempty"`
-	CreditExpiresAt   string `json:"credit_expires_at,omitempty"`
-	// EarlyUse: an anytime redeem of an account below its weekly limit
-	// (PATCHES §46.8).
-	EarlyUse bool   `json:"early_use,omitempty"`
-	Error    string `json:"error,omitempty"`
-	// Lost is a redeem whose answer got lost, and FoundUsed that a reading after it
-	// shows the credit used (PATCHES §170.5).
-	Lost      *proxy.LostClaim `json:"lost,omitempty"`
-	FoundUsed bool             `json:"found_used,omitempty"`
-	// Display names the account for people when the caller knows it; Email
-	// holds the server's stable account ID.
-	Display string `json:"-"`
-}
-
-func printResetResults(out io.Writer, dryRun bool, resetCount int, results []remoteResetResult) {
+func printResetResults(out io.Writer, dryRun bool, resetCount int, results []proxy.RateLimitResetResult) {
 	if len(results) == 0 {
-		if dryRun {
-			fmt.Fprintln(out, "No accounts are eligible for a rate-limit reset.")
-		} else {
-			fmt.Fprintln(out, "No rate-limit resets performed (no eligible accounts).")
-		}
+		fmt.Fprintln(out, "No accounts are eligible for a rate-limit reset.")
 		return
 	}
 	verb := "Reset"
@@ -749,14 +380,9 @@ func printResetResults(out io.Writer, dryRun bool, resetCount int, results []rem
 	}
 }
 
-func resetResultLine(res remoteResetResult) string {
+func resetResultLine(res proxy.RateLimitResetResult) string {
 	var b strings.Builder
-	b.WriteString("  ")
-	if res.Display != "" {
-		b.WriteString(res.Display)
-	} else {
-		b.WriteString(res.Email)
-	}
+	b.WriteString("  " + res.Email)
 	switch {
 	case res.Lost != nil && !res.FoundUsed:
 		b.WriteString(": " + lostClaimLine(*res.Lost, false, "reset credit", "", orPlaceholder(res.Lost.Why, res.Error)))
@@ -795,4 +421,203 @@ func longUsageSummary(windows []accounts.UsageWindow) string {
 		return fmt.Sprintf("%g%%", w.UsedPercent)
 	}
 	return "?"
+}
+
+// formatExpiryFromNow renders how long until expiry relative to now.
+func formatExpiryFromNow(expiry, now time.Time) string {
+	d := expiry.Sub(now)
+	if d <= 0 {
+		return "expired"
+	}
+	return "expires in " + formatDuration(int64(d/time.Second))
+}
+
+// resetList is every account's saved resets with the soonest end, as the daemon reads them at OpenAI.
+func (r srRunner) resetList(ctx context.Context, server srServerConfig) error {
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:  http.MethodGet,
+		path:    "/_subrouter/reset-credits",
+		timeout: 60 * time.Second,
+	})
+	if err != nil {
+		return r.silentHere(server, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Errorf("reset-credits failed: %s", res.Status)
+	}
+	var page struct {
+		Accounts []proxy.ResetCreditsAccount `json:"accounts"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&page); err != nil {
+		return fmt.Errorf("decode reset-credits response: %w", err)
+	}
+	now, total, withCredits := time.Now(), 0, 0
+	for _, account := range page.Accounts {
+		total += account.Count
+		switch soonest := soonestCreditExpiry(account.Credits); {
+		case account.Error != "":
+			fmt.Fprintf(r.out, "  %-28s error: %s\n", account.Email, account.Error)
+			continue
+		case account.Count == 0:
+			continue
+		case soonest.IsZero():
+			fmt.Fprintf(r.out, "  %-28s %d credit(s), no expiry reported\n", account.Email, account.Count)
+		default:
+			fmt.Fprintf(r.out, "  %-28s %d credit(s), soonest %s\n", account.Email, account.Count, formatExpiryFromNow(soonest, now))
+		}
+		withCredits++
+	}
+	fmt.Fprintf(r.out, "%d reset credit(s) across %d account(s).\n", total, withCredits)
+	return nil
+}
+
+// soonestCreditExpiry is the earliest end of some credits, zero when none says one.
+func soonestCreditExpiry(credits []accounts.RateLimitResetCredit) (soonest time.Time) {
+	for _, credit := range credits {
+		if at, err := time.Parse(time.RFC3339, credit.ExpiresAt); err == nil && (soonest.IsZero() || at.Before(soonest)) {
+			soonest = at
+		}
+	}
+	return soonest
+}
+
+// A redeemed credit restarts the account's weekly window, so every later
+// reset arrives sooner by the wait it skips: a credit is worth
+// weeklyWait/7d of a window. It does nothing for a short (5h) window, and
+// spending it on an account whose weekly window is not full throws away
+// what is left of that window.
+const (
+	gtoWeekSeconds int64 = 7 * 24 * 60 * 60
+	// gtoResetLowValueWait: below it a credit buys under 4% of a window.
+	gtoResetLowValueWait int64 = 6 * 60 * 60
+	// gtoResetGoodWait: the account cooked early in its window, the most a
+	// credit is usually worth.
+	gtoResetGoodWait int64 = 4 * 24 * 60 * 60
+)
+
+// gtoResetCandidate is one weekly-cooked account that still holds a credit.
+type gtoResetCandidate struct {
+	// id selects the account; name names it for people.
+	id, name          string
+	weeklyWaitSeconds int64
+	creditsRemaining  int
+}
+
+// percent is the share of a weekly window that the credit buys.
+func (c gtoResetCandidate) percent() int {
+	return int(100*float64(min(c.weeklyWaitSeconds, gtoWeekSeconds))/float64(gtoWeekSeconds) + 0.5)
+}
+
+// complimentaryResetRemaining reports how many reset credits an account holds,
+// treating an available-but-uncounted credit as one.
+func complimentaryResetRemaining(info *accounts.ComplimentaryResetInfo) int {
+	if info == nil || !info.Available {
+		return 0
+	}
+	if info.Remaining != nil {
+		return *info.Remaining
+	}
+	return 1
+}
+
+// gtoResetCandidates ranks weekly-cooked, credit-holding Codex accounts by
+// what a credit is worth on each (the longest weekly wait first) and reports
+// how many Codex accounts are usable now. Accounts blocked only by the 5h
+// window are neither: a credit would restart their weekly window and waste
+// what is left of it. It also names the credit-holding accounts it passed
+// over because they are cooked on a spend cap, so the caller can say why.
+func gtoResetCandidates(rows []srUsageRow) (usableNow int, candidates []gtoResetCandidate, spendCapped []string) {
+	for _, row := range rows {
+		if row.err != nil || usageProvider(row) != accounts.ProviderCodex || row.authMode != accounts.AuthModeOAuth {
+			continue
+		}
+		if !row.cooked {
+			if !row.tempCooked {
+				usableNow++
+			}
+			continue
+		}
+		credits := complimentaryResetRemaining(row.complimentaryReset)
+		if credits <= 0 {
+			continue
+		}
+		// A usage-based seat cooked on its spend cap is not a candidate: the
+		// credit resets rate limits, and the seat has none.
+		if window, cooked := accounts.WeeklyCookedWindow(row.windows); cooked && accounts.IsSpendWindow(window) {
+			spendCapped = append(spendCapped, displayUsageAccountName(row))
+			continue
+		}
+		candidates = append(candidates, gtoResetCandidate{
+			id:                row.email,
+			name:              displayUsageAccountName(row),
+			weeklyWaitSeconds: accounts.WeeklyResetWait(row.windows),
+			creditsRemaining:  credits,
+		})
+	}
+	slices.SortStableFunc(candidates, func(a, b gtoResetCandidate) int {
+		return cmp.Or(cmp.Compare(b.weeklyWaitSeconds, a.weeklyWaitSeconds), cmp.Compare(a.id, b.id))
+	})
+	return usableNow, candidates, spendCapped
+}
+
+// gtoVerdict turns the best candidate's weekly wait into one line. It never blocks the reset.
+func gtoVerdict(usableNow int, candidates []gtoResetCandidate) string {
+	if len(candidates) == 0 {
+		return "No weekly-cooked Codex account holds a reset credit that can un-cook it."
+	}
+	usable := ""
+	if usableNow > 0 {
+		usable = fmt.Sprintf(" %d Codex account(s) are still usable.", usableNow)
+	}
+	wait, percent := candidates[0].weeklyWaitSeconds, candidates[0].percent()
+	switch {
+	case wait <= 0:
+		return "UNKNOWN VALUE: the best candidate reports no weekly reset time." + usable
+	case wait < gtoResetLowValueWait:
+		return fmt.Sprintf("LOW VALUE: the best candidate's weekly window resets on its own in %s; a credit buys %d%% of a window.%s", formatDuration(wait), percent, usable)
+	case wait < gtoResetGoodWait:
+		return fmt.Sprintf("FAIR VALUE: a credit buys %d%% of a window (weekly resets in %s).%s", percent, formatDuration(wait), usable)
+	}
+	return fmt.Sprintf("GOOD VALUE: a credit buys %d%% of a window (weekly resets in %s).%s", percent, formatDuration(wait), usable)
+}
+
+// resetGTO redeems the n accounts on which a credit is worth the most, after a line that says how much that is.
+func (r srRunner) resetGTO(ctx context.Context, server srServerConfig, n int, dryRun bool) error {
+	statuses, available, err := r.fetchServerUsageStatuses(ctx, server)
+	if err != nil {
+		return r.silentHere(server, err)
+	}
+	if !available {
+		return fmt.Errorf("server %s does not expose usage-status; cannot compute --gto selection", server.Name)
+	}
+	usableNow, candidates, spendCapped := gtoResetCandidates(usageRowsFromServerUsageStatuses(statuses))
+	for _, name := range spendCapped {
+		fmt.Fprintf(r.out, "Skipped %s: cooked on its spend cap, which a rate-limit reset credit does not lift.\n", name)
+	}
+	fmt.Fprintln(r.out, gtoVerdict(usableNow, candidates))
+	top := candidates[:min(n, len(candidates))]
+	switch {
+	case dryRun && len(top) > 0:
+		fmt.Fprintf(r.out, "Top %d of %d reset candidate(s):\n", len(top), len(candidates))
+		for i, c := range top {
+			wait := "weekly reset time unknown"
+			if c.weeklyWaitSeconds > 0 {
+				wait = "weekly resets in " + formatDuration(c.weeklyWaitSeconds)
+			}
+			fmt.Fprintf(r.out, "  %d. %s: %s, credit buys %d%% of a window, %d credit(s) left\n", i+1, c.name, wait, c.percent(), c.creditsRemaining)
+		}
+		return nil
+	case dryRun:
+		return nil
+	case len(top) == 0 && len(spendCapped) > 0:
+		return fmt.Errorf("no cooked Codex account has a rate-limit reset credit available that can un-cook it (%d skipped: cooked on a spend cap)", len(spendCapped))
+	case len(top) == 0:
+		return errors.New("no cooked Codex account has a rate-limit reset credit available")
+	}
+	ids, names := make([]string, len(top)), make([]string, len(top))
+	for i, c := range top {
+		ids[i], names[i] = c.id, c.name
+	}
+	return r.resetEach(ctx, server, ids, names)
 }

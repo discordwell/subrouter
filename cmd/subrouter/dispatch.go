@@ -22,6 +22,7 @@ func runForProgram(program string, args []string) error {
 	// login|logout` are deliberately NOT folded: they reach the real Codex CLI
 	// against ~/.codex -- the human's own login under upstream's isolated-Codex
 	// model, never a pooled account (owner decision 1).
+	typed := args
 	args, err := foldAccountGrammar(program, args)
 	if err != nil {
 		return err
@@ -72,7 +73,7 @@ func runForProgram(program string, args []string) error {
 	}
 	if program == "sr" &&
 		(isDirectSRCommand(args[0]) || strings.Contains(args[0], "@")) {
-		return srForProgram(program, args)
+		return srForProgram(program, typed) // srRunner.run folds too, and `sr codex remove` tells it which login is meant
 	}
 
 	switch args[0] {

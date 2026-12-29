@@ -32,6 +32,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -1298,9 +1299,17 @@ func TestGrammarCodexRemoveIsTheBareRemove(t *testing.T) {
 			m := newGrammarMachine(t)
 			m.plantCodexAccount("alice@example.com")
 			m.plantCodexAccount("bob@example.com")
+			// The Grok login has the same address, and the word says that it is not meant.
+			grok := agentgrok.DefaultStore()
+			if _, err := grok.SaveCredential(agentgrok.CredentialInfo{AccessToken: "a", RefreshToken: "r", Email: "alice@example.com", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
 			out, err := m.run("sr", args...)
 			if err != nil || !strings.Contains(out, "Removed account: alice@example.com") {
 				t.Fatalf("%v\n%s", err, out)
+			}
+			if _, still, err := grok.ReadLocalCredential(time.Now()); err != nil || !still {
+				t.Fatalf("the Grok login went too: %v", err)
 			}
 			if m.holdsCodexAccount("alice@example.com") || !m.holdsCodexAccount("bob@example.com") {
 				t.Fatal("removed the wrong account")

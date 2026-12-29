@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // claudePickerTier orders the launch picker: accounts that can start a
@@ -131,7 +132,7 @@ func claudeRowBrokenReason(row srUsageRow) string {
 		// provider-wide `sr add`.
 		return "needs re-login (refresh token invalid or expired); " + claudeUsageRowRepair(row)
 	}
-	return "needs re-login (refresh token invalid or expired); re-add with: " + providerReaddCommand(usageProvider(row))
+	return "needs re-login (refresh token invalid or expired); re-add with: " + proxy.CodexRepair("sr", codexRowLoginEmail(row), row.box)
 }
 
 func claudePickerTierFor(row srUsageRow, hasRow bool) claudePickerTier {
