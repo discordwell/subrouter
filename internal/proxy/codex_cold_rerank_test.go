@@ -70,21 +70,13 @@ func healthyButOutrankedCodexScore() selectacct.Score {
 	}
 }
 
-func assertCodexSessionMovesToCool(t *testing.T, server Server, store *session.Store, why string) {
-	t.Helper()
-	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := store.Get("codex", "s1"); account.ID != "cool" || got.AccountID != "cool" {
-		t.Fatalf("%s: account = %q, pin = %q, want cool", why, account.ID, got.AccountID)
-	}
-}
-
 func TestColdCodexSessionOnAHealthyAccountReRanksOntoABetterLocalOne(t *testing.T) {
 	server, active, store := hotCodexFixture(t, healthyButOutrankedCodexScore())
 	markCodexIdle(active, "s1", warmSessionIdleTTL+time.Minute)
-	assertCodexSessionMovesToCool(t, server, store, "cold, own account healthy but outranked")
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderCodex, "codex", "s1", codexResponsesRequest())
+	if lives, _ := store.Get("codex", "s1"); err != nil || account.ID != "cool" || lives.AccountID != "cool" {
+		t.Fatalf("the turn goes to %q and the chat lives on %q (%v), want cool", account.ID, lives.AccountID, err)
+	}
 }
 
 func TestColdCodexSessionOnTheBestLocalAccountIsRankedAgainstThePeers(t *testing.T) {
