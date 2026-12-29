@@ -80,7 +80,6 @@ type fakeBox struct {
 	asked   int                     // whether it has a turn
 	late    int                     // turns that came after a "no"
 	at      At
-	closes  bool         // it keeps no connection open after a look
 	slowly  atomic.Int64 // how long it takes to answer a look
 	packs   string       // how a body may come to its build
 	deaf    atomic.Int64 // so many questions about a turn get no answer
@@ -347,9 +346,6 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 		time.Sleep(time.Duration(b.slowly.Load()))
-		if b.closes {
-			rw.Header().Set("Connection", "close")
-		}
 		return
 	}
 	if turns, number := b.turnsOf.Load(), r.Header.Get(NumberHeader); turns != nil && b.Here == nil {
