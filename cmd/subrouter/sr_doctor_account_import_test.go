@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 func TestDoctorFailsWhenServerRejectsImportCredential(t *testing.T) {
@@ -59,5 +61,19 @@ func TestDoctorSaysWhatAgentsHereNeedAmongTenants(t *testing.T) {
 	}
 	if !names() {
 		t.Error("after the first tenant doctor does not name the command that gives agents a token")
+	}
+}
+
+// Two copies of the program, of which an update changes one, were seen by nobody until a command failed.
+func TestDoctorNamesTwoBuildsOnlyWhenThereAreTwo(t *testing.T) {
+	isolateCloudConfig(t)
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, http.StatusOK).URL+"/v1")
+	for daemon, named := range map[string]bool{buildversion.Version(): false, "": false, "0.0.1-other": true} {
+		daemonSays(t, proxy.SettingsReport{Settings: config.Default(), Version: daemon, Program: "/opt/subrouter"}, true, nil)
+		var out bytes.Buffer
+		_ = runDoctorWith(t.Context(), &fakeController{present: true}, nil, emptyStore(t), &out)
+		if strings.Contains(out.String(), "the daemon runs 0.0.1-other (/opt/subrouter)") != named || strings.Contains(out.String(), "warn  version") != named {
+			t.Errorf("the daemon is %q:\n%s", daemon, out.String())
+		}
 	}
 }
