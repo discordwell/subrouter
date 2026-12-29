@@ -837,6 +837,7 @@ func TestOneWorld(t *testing.T) {
 		if err := l.close(); err != nil {
 			t.Errorf("a worker did not leave as it should: %v", err)
 		}
+		l.loginsStay()
 		turns := 0
 		for _, n := range l.turns {
 			turns += n

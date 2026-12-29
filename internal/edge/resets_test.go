@@ -30,6 +30,8 @@ type fate struct {
 	meanwhile func(*Machine) // once the chats have run for a minute
 }
 
+const unasked = "nothing is spent unasked"
+
 // fates plays each on a machine of its own, one after the other, and says what the providers' books hold in the end.
 func (s *Stage) fates(all []fate) {
 	made := time.Now()
@@ -116,7 +118,11 @@ func (s *Stage) fate(n int, f fate) string {
 		}
 	}
 	if got := strings.Join(uses, " "); got != f.uses {
-		s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not %s: %s", f.words, got, f.uses, f.why)
+		promise := resetOnceNeverLapses
+		if f.why == unasked {
+			promise = nothingSpentUnasked
+		}
+		s.judge.broke(promise, "%s: used %s, and not %s: %s", f.words, got, f.uses, f.why)
 	}
 	if len(when) == 0 {
 		when = []string{"nothing used"}
@@ -258,10 +264,6 @@ var resets = []Scenario{
 			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a23"}, pin: "a", pace: 5, lasts: 5},
 			{words: "it is used up, and nobody says when the reset ends", uses: "1", hold: only(one(100, endless("week_reset"))), pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "1", hold: only(codexOne(100, endless("credit"))), model: gpt, pace: 5, lasts: 5},
-			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
-			{words: "it is used up on a machine that only says what it would do", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=shadow"}, pace: 5, lasts: 5},
-			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
-			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "it is used up 20 hours before it rolls, the reset ends 61 hours after that, and little is used", uses: "0", why: "then there are two days to use the whole thing and not half a day (2026-12-21)", hold: only(one(22, reset("week_reset", 83))), pace: 2, lasts: 6},
 			{words: "Codex, and of its two credits the one that is named last ends first", uses: "0 1", hold: only(codexOne(100, reset("lasts", 600), reset("ends", 48))), model: gpt, pace: 5, lasts: 4},
 		})
@@ -291,9 +293,6 @@ var resets = []Scenario{
 			{words: "Codex, and more is used than time has gone by", uses: "1", hold: only(at(70, 100, true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5},
 			{words: "Codex, and less is used than time has gone by", uses: "0", why: "a credit on an account behind its pace is let go (PATCHES 142)", hold: only(at(10, 20, true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5},
 			{words: "on an account that is kept for pinned sessions", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(at(30, 100, false, reset("week_reset", 4))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a11"}, idle: true, lasts: 5},
-			{words: "on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(at(30, 100, false, reset("week_reset", 4))), env: []string{"SUBROUTER_AUTO_RESET=0"}, idle: true, lasts: 5},
-			{words: "on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(at(30, 100, false, reset("week_reset", 4))), env: []string{"SUBROUTER_AUTO_RESET="}, idle: true, lasts: 5},
-			{words: "Codex, on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(at(70, 100, true, reset("credit", 4))), env: []string{"SUBROUTER_AUTO_RESET="}, idle: true, lasts: 5},
 			{words: "its login has ended", uses: "0", hold: only(at(30, 100, false, reset("week_reset", 4))), idle: true, lasts: 5, meanwhile: func(m *Machine) { m.lab.set(m.accounts()[0].Name, func(a *Account) { a.Dead = true }) }},
 			{words: "somebody uses it in Claude itself, two hours before", uses: "1", why: "it is gone", hold: only(at(30, 100, false, reset("week_reset", 4))), pace: 0.6, lasts: 5, meanwhile: func(m *Machine) {
 				time.Sleep(2 * time.Hour)
@@ -331,6 +330,24 @@ var resets = []Scenario{
 				return
 			}(), pace: 0.6, lasts: 5},
 		})
+	}},
+	{"no-reset-is-used-unasked", virtual, func(s *Stage) {
+		// Each would be used at once by a machine that somebody has told to use them: for a week that is used up, or in its last hour.
+		var all []fate
+		for _, setting := range []struct{ words, value string }{{"nobody has told the machine to use resets", ""}, {"it may not use resets", "0"}} {
+			for _, codex := range []bool{false, true} {
+				a, b := one(100, reset("reset_0", 60)), one(100, reset("reset_0", 1.2))
+				a.Codex, b.Codex, b.Week = codex, codex, 70
+				words, model := setting.words, opus
+				if codex {
+					words, model = "Codex, and "+words, gpt
+				}
+				env := []string{"SUBROUTER_AUTO_RESET=" + setting.value}
+				all = append(all, fate{words: words + ": the week is used up", uses: "0", why: unasked, hold: only(a), env: env, model: model, pace: 15, lasts: 1.2},
+					fate{words: words + ": the last hour of a reset", uses: "0", why: unasked, hold: only(b), env: env, idle: true, lasts: 1.5})
+			}
+		}
+		s.fates(all)
 	}},
 	{"what-a-claim-is-answered", long, func(s *Stage) {
 		var all []fate

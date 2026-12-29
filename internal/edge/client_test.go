@@ -93,6 +93,7 @@ type Chat struct {
 	heard      map[int32]bool // the machines that had a turn of it: those that it ran on, and those that answered
 	busy       int            // its turns that are under way
 	gone       bool           // its agent has just closed its socket itself
+	plain      bool           // its agent asks the provider itself, so nothing that is for subrouter goes along
 	wrong      time.Time      // when the daemon last named another account for it
 }
 
@@ -173,13 +174,15 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	}
 	req, _ := http.NewRequestWithContext(waits, "POST", c.url+path, strings.NewReader(sent))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Agent", agent)
-	if c.name != "" {
-		req.Header.Set("X-Subrouter-Session", cmp.Or(c.session, c.name))
-	}
 	req.Header.Set("Anthropic-Version", "2023-06-01")
-	req.Header.Set("X-Subrouter-Made-Up", "1") // no list of names can know this one
-	req.Header.Set("X-User-Email", "somebody@example.com")
+	if !c.plain {
+		req.Header.Set("X-Subrouter-Agent", agent)
+		if c.name != "" {
+			req.Header.Set("X-Subrouter-Session", cmp.Or(c.session, c.name))
+		}
+		req.Header.Set("X-Subrouter-Made-Up", "1") // no list of names can know this one
+		req.Header.Set("X-User-Email", "somebody@example.com")
+	}
 	if c.pin != "" {
 		req.Header.Set("X-Subrouter-Account-ID", c.pin)
 	}
