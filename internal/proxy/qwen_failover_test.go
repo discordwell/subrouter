@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -31,7 +33,7 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 		has     string // the accounts, a login (l) or a key (k) each. The chat lives on the first
 		door    string // where the client asks
 		says    string // what the first account answers. The others serve
-		next    string // what the second one answers, if not that
+		next    string // what the second one answers, if not that. "breaks off": half of an answer
 		asks    string // the account that the client names
 		moved   bool   // while the answer comes, somebody gives the chat another place
 		asked   string // who was asked, and where
@@ -49,6 +51,7 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 		{name: "too many turns at once", of: "kimi", has: "l1 l2", door: "/kimi/v1/messages", says: many, asked: "l1/key/v1/messages l2/key/v1/messages", lives: "l2", then: "/kimi/v1/messages", by: "l1"},
 		{name: "Kimi has no room for anybody", of: "kimi", has: "l1 l2", door: "/kimi/v1/messages", says: full, asked: "l1/key/v1/messages l1/key/v1/messages l1/key/v1/messages", lives: "l1", refused: true},
 		{name: "the next one fails", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, next: fails, asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k1", refused: true},
+		{name: "the next one breaks off", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, next: "breaks off", asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k1"},
 		{name: "the client names its account", of: "qwen-token", has: "k1 k2", door: "/qwen-token" + chat, says: spent, asks: "k1", asked: "k1/key/v1/chat/completions", lives: "k1", refused: true},
 		{name: "the chat has got another place", of: "qwen-token", has: "k1 k2 k3", door: "/qwen-token" + chat, says: spent, moved: true, asked: "k1/key/v1/chat/completions k2/key/v1/chat/completions", lives: "k3"},
 		{name: "two doors, and one count of chats", of: "qwen-token", has: "k1 k2", door: "/qwen-anthropic/v1/messages", asked: "k1/key/v1/messages", lives: "k1", then: "/qwen-token" + chat, by: "k2"},
@@ -67,6 +70,11 @@ func TestTheNextAccountOfAProviderTakesTheTurn(t *testing.T) {
 						asked = append(asked, who+r.URL.Path+"(cli)")
 					} else {
 						asked = append(asked, who+r.URL.Path)
+					}
+					if who == has[1] && row.next == "breaks off" {
+						half := paidAnswer(200, "application/json", nil)
+						half.Body = io.NopCloser(io.MultiReader(strings.NewReader(`{"id":"ser`), iotest.ErrReader(io.ErrUnexpectedEOF)))
+						return half, nil
 					}
 					if status, words, refuses := strings.Cut(map[string]string{has[0]: row.says, has[1]: row.next}[who], " "); refuses {
 						code, _ := strconv.Atoi(status)
