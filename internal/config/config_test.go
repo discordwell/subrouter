@@ -387,7 +387,7 @@ func TestSetChangesOneSettingAndRefusesWhatWouldNotCount(t *testing.T) {
 		}
 	}
 	before := settings
-	for key, bad := range map[string]string{"turns": "0", "listen": "here", "claim_resets": "maybe", "colour": "blue", "accounts.me.keep": "2",
+	for key, bad := range map[string]string{"turns": "0", "listen": "here", "claim_resets": "maybe", "spare_scarce_models": "yes", "colour": "blue", "accounts.me.keep": "2",
 		"accounts.me.colour": "blue", "accounts": "{}", "tailscale_access": "all", "boxes": "[]", "memory": "much", "listen.port": "1"} {
 		if err := Set(&settings, key, &bad); err == nil || !reflect.DeepEqual(settings, before) {
 			t.Errorf("%s %s: error %v, now %+v", key, bad, err, settings)

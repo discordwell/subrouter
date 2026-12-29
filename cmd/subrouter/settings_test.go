@@ -138,6 +138,8 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 			runs: func(*worker) any { mode, nearEmpty := proxy.AutoReset(); return fmt.Sprint(mode, " ", nearEmpty) }},
 		{key: "start_codex_weeks", file: `{"start_codex_weeks":true}`, want: true,
 			runs: func(*worker) any { return proxy.SelfStartWeek() }},
+		{key: "spare_scarce_models", file: `{"spare_scarce_models":"off"}`, want: "off",
+			runs: func(w *worker) any { return w.server.SpareScarceModels }},
 		{key: "memory", file: `{"memory":"2500MiB"}`, want: config.Size(2500 << 20),
 			runs: func(*worker) any { return config.Size(debug.SetMemoryLimit(-1)) }},
 		{key: "turns", file: `{"turns":12}`, want: 12, runs: func(w *worker) any { return w.settings.Turns }},
