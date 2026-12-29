@@ -388,7 +388,7 @@ func (s Server) forTenant(dir string) Server {
 		Transport:         s.Transport, ForwardSessionHeaders: s.ForwardSessionHeaders, CodexOverloadFailover: s.CodexOverloadFailover,
 
 		MaxBodyBytes: s.MaxBodyBytes, bodies: s.bodies, UsageScoreTTL: s.UsageScoreTTL, ClientRetryAfterMax: s.ClientRetryAfterMax,
-		RequireSessionLease: s.RequireSessionLease, Lifecycle: s.Lifecycle, MachinePolicy: s.MachinePolicy,
+		RequireSessionLease: s.RequireSessionLease, Lifecycle: s.Lifecycle, MachinePolicy: s.MachinePolicy.forTenant(dir),
 
 		Logger: s.Logger, StreamDrops: s.StreamDrops, Traffic: s.Traffic, ErrorEvents: s.ErrorEvents,
 

@@ -195,7 +195,10 @@ func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input
 		without:              tried,
 		preferredAccountID:   input.PreferAccountID,
 		placement:            placement,
+		loan:                 true,
 	}
+	machine := borrowerAddress(r)
+	turn.RemoteAddr = machine
 	for {
 		account, _, _, err := s.accountForSessionProviderWithOptions(provider, input.AgentType, input.SessionID, turn, options)
 		if err != nil {
@@ -205,6 +208,9 @@ func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input
 			// One whose refusal is over may still read as spent, for as long as its usage can not be read.
 			again, ok := s.claimRecoveryProbeCandidate(r.Context(), provider, poolModel, tried)
 			if !ok {
+				return accounts.Account{}, err
+			}
+			if err := s.share(again, machine, true); err != nil {
 				return accounts.Account{}, err
 			}
 			_, err = s.Sessions.Put(input.AgentType, input.SessionID, again.ID, input.UserEmail)
@@ -219,11 +225,21 @@ func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input
 		case strings.TrimSpace(renewed.Token) == "":
 			s.markAccountExhaustedCredentialForAccount(renewed)
 		default:
-			if _, out := s.outUntil(renewed, poolModel, time.Now()); !out {
+			if _, out := s.outUntil(renewed, poolModel, time.Now()); !out && s.share(renewed, machine, true) == nil {
 				return renewed, nil
 			}
 		}
 	}
+}
+
+// borrowerAddress is where a borrower calls from, which is where the provider sees it. Where a web server on this machine brings
+// the request, it is the last address that the web server names: a borrower can write only those before.
+func borrowerAddress(r *http.Request) string {
+	if named := r.Header.Values("X-Forwarded-For"); len(named) > 0 && isLoopbackRemote(r.RemoteAddr) {
+		last := named[len(named)-1]
+		return cmp.Or(strings.TrimSpace(last[strings.LastIndex(last, ",")+1:]), clientRemoteIP(r))
+	}
+	return clientRemoteIP(r)
 }
 
 // lendsAgainAt is when it is worth asking again after err: at once if a renewal only did not get through, else when the first of

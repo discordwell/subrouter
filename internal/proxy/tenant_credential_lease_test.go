@@ -35,6 +35,12 @@ func apiKey(id string, provider accounts.Provider) accounts.Account {
 // lender is a server that lends these accounts, and a client of another daemon that borrows from it.
 func lender(t *testing.T, items ...accounts.Account) (*Server, *broker.Client) {
 	t.Helper()
+	server := lends(t, items...)
+	return server, borrowerOf(t, server)
+}
+
+func lends(t *testing.T, items ...accounts.Account) *Server {
+	t.Helper()
 	var scores []selectacct.Score
 	for _, item := range items {
 		scores = append(scores, selectacct.Score{AccountID: item.ID, Provider: schedulerAccountProvider(item.Provider), Headroom: 1, ShortHeadroom: 1})
@@ -43,7 +49,7 @@ func lender(t *testing.T, items ...accounts.Account) (*Server, *broker.Client) {
 		Accounts: items, Sessions: newSessionStore(t), SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
 		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil },
 	}.normalized()
-	return &server, borrowerOf(t, &server)
+	return &server
 }
 
 func borrowerOf(t *testing.T, server *Server) *broker.Client {
