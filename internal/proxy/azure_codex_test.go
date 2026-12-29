@@ -212,6 +212,7 @@ func TestAChatOfASpentPoolGoesOnAtAzure(t *testing.T) {
 			t.Errorf("%s: asked %v, want Azure alone, and with the same cache key", when, keys(calls))
 		}
 	}
+	stage.turn(t, "/responses", strings.Replace(azureTurn, `"s"`, `"another"`, 1)) // which goes there beside it
 	stays("the next turn", stage)
 	stays("after a restart", newAzureStage(t, 2, fromPool, fromAzure, keepsPins))
 
@@ -264,7 +265,7 @@ func TestWhoAnswersWhenThePoolFails(t *testing.T) {
 		{name: "twelve accounts are spent", accounts: 12, pool: poolSpent, asked: azureCodexPoolRetryBudget + 1, paid: true},
 		{name: "it has no account", pool: fromPool, paid: true},
 		{name: "it fails with a 500", accounts: 1, pool: saying(http.StatusInternalServerError, "application/json", `{}`), asked: 1, paid: true},
-		{name: "the model has no room", accounts: 1, pool: opens(created, failed("server_is_overloaded")), asked: 1, paid: true},
+		{name: "the model has no room, and the stream ends with that", accounts: 1, pool: saying(http.StatusOK, "text/event-stream", "data: "+failed("server_is_overloaded")+"\n"), asked: 1, paid: true},
 		{name: "a failure that nobody knows", accounts: 1, pool: opens(created, failed("quantum_flux_disruption")), asked: 1, paid: true},
 		{name: "a chat that is too long", accounts: 1, pool: opens(failed("context_length_exceeded")), asked: 1},
 		{name: "the same, in words alone", accounts: 1, pool: opens(`{"type":"response.failed","response":{"error":{"message":"Your input exceeds the context window of this model."}}}`), asked: 1},
