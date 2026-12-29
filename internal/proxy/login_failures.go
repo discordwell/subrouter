@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,8 +176,9 @@ func (b *loginBook) remember(event string, account accounts.Account, about login
 		about.FirstSeen, b.served[account.ID], about.session, about.path})
 }
 
-// hadTurn takes in a turn that a login which nobody refused had. What is still kept of the account's login before that is over.
-func (b *loginBook) hadTurn(account accounts.Account) {
+// hadTurn takes in a turn that a login which nobody refused had. What is still kept of the account's login before that is over, unless
+// that is the one it has, and the turn was sent with an older one. loaded is the accounts with the logins that they have.
+func (b *loginBook) hadTurn(account accounts.Account, loaded func() []accounts.Account) {
 	if b == nil || account.ID == "" || accountProviderOrCodex(account) != accounts.ProviderClaude {
 		return
 	}
@@ -187,7 +189,9 @@ func (b *loginBook) hadTurn(account accounts.Account) {
 	b.served[account.ID] = time.Now().UTC()
 	b.mu.Unlock()
 	before, ended := b.kept.refusals()[account.ID]
-	if !ended || before.Login == loginFingerprint(account.CredentialIdentity()) {
+	if !ended || slices.ContainsFunc(loaded(), func(has accounts.Account) bool {
+		return loginAccount(has) == account.ID && loginFingerprint(has.CredentialIdentity()) == before.Login
+	}) {
 		return
 	}
 	go func() { // the turn does not wait for the disk
@@ -422,7 +426,7 @@ func (s Server) refuseLogin(account accounts.Account, refusal loginRefusal) {
 func (s Server) turnServed(account accounts.Account, asked time.Time, path string, response *http.Response) {
 	book := s.logins()
 	if _, refused := book.of(account); !refused {
-		book.hadTurn(account)
+		book.hadTurn(account, s.loaded)
 	} else if !(claudeMessagesPath(path) && claudeStreamRefusal(response) != "") {
 		book.works(account, asked, byTurn)
 	}
