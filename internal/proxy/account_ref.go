@@ -52,6 +52,7 @@ type AccountRef struct {
 	// behind the sweep; readers with none wait on it instead of starting a
 	// second (UsageStatusesAvailable).
 	usageStatusSweep *usageStatusSweep
+	usageBehind      chan struct{} // closed when the reading of readBehind is over, nil without one
 	// usageStatusEpoch counts invalidations. A sweep that started before an
 	// invalidation must not publish over it: its rows may predate the change
 	// that invalidated them.

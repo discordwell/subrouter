@@ -716,7 +716,7 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		return h.Session != "" && (hereFor < 0 || h.Idle-h.took <= hereFor || slices.Index(sessions, h.Session) < len(sessions)-1)
 	}
 	began := time.Now()
-	heard := s.askBoxes(r.Context(), waitsUntil(r), ask, question, func() bool {
+	heard := s.askBoxes(r.Context(), 0, waitsUntil(r), ask, question, func() bool {
 		return knows || side || hereFor >= 0 || s.hasRoom(r.Context(), question)
 	}, itsBox)
 	for _, h := range heard {
@@ -740,8 +740,9 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		writeResponse(w, goTo(r, p.forFront().Pin, reason, h.Account))
 		return true
 	}
+	turn.waited = time.Since(began)
 	if !knows && !side {
-		turn.heard, turn.heardModel, turn.waited = heard, model, time.Since(began)
+		turn.heard, turn.heardModel = heard, model
 	}
 	return false
 }

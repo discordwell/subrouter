@@ -73,10 +73,15 @@ func newRemotePoolTurn(ctx context.Context) *remotePoolTurn {
 	return t
 }
 
-// forget has the peer asked anew before the next choice: what it offered no longer holds.
-func (t *remotePoolTurn) forget(p *RemotePool) {
+// doubt has the peer asked anew before the next choice, if there is time. One that refused an
+// account may still have what else it offered. One that fell silent has nothing.
+func (t *remotePoolTurn) doubt(p *RemotePool, silent bool) {
 	for model, heard := range t.heard {
-		t.heard[model] = slices.DeleteFunc(slices.Clone(heard), func(h heardBox) bool { return h.peer == p })
+		heard = slices.Clone(heard)
+		for i := range heard {
+			heard[i].old = heard[i].old || heard[i].peer == p
+		}
+		t.heard[model] = slices.DeleteFunc(heard, func(h heardBox) bool { return silent && h.peer == p })
 	}
 }
 
@@ -438,7 +443,7 @@ func (s Server) attemptCandidate(r *http.Request, agentType, sessionID, path, ra
 
 // bookFailedAttempt records a failed attempt on the turn, and logs a refusal.
 func (s Server) bookFailedAttempt(p *RemotePool, target string, out handing, turn *remotePoolTurn, agentType, sessionID string) {
-	turn.forget(p)
+	turn.doubt(p, out.silent)
 	if out.silent && p.forFront().Back() != nil && time.Now().Before(turn.until) {
 		return // it has fallen silent since it answered, and is waited for as before that
 	}

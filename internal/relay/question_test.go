@@ -30,7 +30,7 @@ func TestAQuestionWaitsForASlowBoxAndNotForASilentOne(t *testing.T) {
 		"one that takes 40 seconds":                         {says: answers(40 * second), low: 40 * second, high: 40 * second},
 		"one that new connections do not reach":             {says: answers(0), before: func(b *fakeBox) { b.meets(syscall.ECONNREFUSED) }},
 		"one that is slow and that new ones do not reach":   {says: answers(20 * second), before: func(b *fakeBox) { b.meets(errSilent) }, low: 20 * second, high: 20 * second},
-		"one whose open connections are dead":               {says: answers(0), before: func(b *fakeBox) { b.cut(nil) }, low: askAnew, high: askAnew},
+		"one whose open connections are dead":               {says: answers(0), before: func(b *fakeBox) { b.cut(nil) }, low: askBeside, high: askBeside},
 		"one that refuses every connection":                 {says: answers(0), before: func(b *fakeBox) { b.away(syscall.ECONNREFUSED) }, silent: true, high: second},
 		"one that is off":                                   {says: answers(0), before: func(b *fakeBox) { b.away(errSilent) }, silent: true, low: quietAfter, high: 15 * second},
 		"one that takes connections and never says a word":  {says: answers(0), before: func(b *fakeBox) { b.away(errTakes) }, silent: true, low: quietAfter, high: 15 * second},

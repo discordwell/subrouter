@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -125,6 +126,44 @@ func (s Server) readUsage(ctx context.Context, read func(context.Context) ([]Acc
 		s.updateSchedulerFromUsageStatusesAtScoreRevision(ctx, statuses, scoreRevision)
 	}
 	return statuses, ok
+}
+
+// readBehind is readUsage for whoever does not wait until it is over, which is when the channel
+// closes. ago is how old the last reading is, and only one older than that is repeated: else
+// the channel is nil. All who ask meanwhile share one. The process waits for it before it ends,
+// since it may renew a login.
+func (s Server) readBehind(older time.Duration) (ago time.Duration, read <-chan struct{}) {
+	ref := s.AccountRef
+	ref.usageStatusMu.Lock()
+	defer ref.usageStatusMu.Unlock()
+	if ago = time.Since(ref.usageStatusAt); ref.usageBehind != nil {
+		return ago, ref.usageBehind
+	}
+	if ago < older {
+		return ago, nil
+	}
+	over, running := make(chan struct{}), ref.usageStatusSweep
+	if !s.Lifecycle.StartBackground(func() {
+		defer func() {
+			if failed := recover(); failed != nil && s.Logger != nil {
+				s.Logger.Error("reading the accounts of this machine panicked", "panic", fmt.Sprint(failed))
+			}
+			ref.usageStatusMu.Lock()
+			ref.usageBehind = nil
+			ref.usageStatusMu.Unlock()
+			close(over)
+		}()
+		if running != nil {
+			<-running.done
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), usageSweepTimeout)
+		defer cancel()
+		s.readUsage(ctx, ref.UsageStatusesAvailable)
+	}) {
+		return ago, nil
+	}
+	ref.usageBehind = over
+	return ago, over
 }
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.
