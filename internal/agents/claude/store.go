@@ -2698,40 +2698,6 @@ func FetchUsage(ctx context.Context, client *http.Client, accessToken string) (*
 	return &usage, nil
 }
 
-// FetchFableUsageWindows probes the Messages API because Anthropic's OAuth
-// usage endpoint often omits the hidden Fable/OAuth-app weekly bucket. The
-// response headers are the authoritative source for that bucket.
-func FetchFableUsageWindows(ctx context.Context, client *http.Client, accessToken string) ([]accounts.UsageWindow, error) {
-	if accessToken == "" {
-		return nil, nil
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	// The probe must look like Claude Code: Anthropic rejects subscription
-	// OAuth Messages calls that lack the Claude Code system prompt, beta tag,
-	// and client identity with a headerless 429 rate_limit_error regardless of
-	// quota (observed live 2026-07-04: a fresh Max 20x account with 0.0
-	// utilization 429'd the bare probe but answered 200 with unified headers,
-	// including 7d_oi, once the request carried the Claude Code shape).
-	result, err := FableProbe(ctx, client, accessToken)
-	if err != nil {
-		return nil, err
-	}
-	if len(result.Windows) > 0 {
-		return result.Windows, nil
-	}
-	// A headerless 429 is a transient burst or bot-shape rejection, never an
-	// authoritative quota signal (the taxonomy that governs the proxy's own
-	// exhaustion marking). Synthesizing 100% here falsely cooked every
-	// account's fable pool and pushed all Fable traffic to Bedrock/API key.
-	// Return no windows so the caller keeps the last known state.
-	if result.Failure != nil {
-		return nil, result.Failure
-	}
-	return nil, nil
-}
-
 // FableProbeResult is one Messages probe answer. Failure is set for a 401,
 // and for a 403 whose body is a credential death (see
 // ClassifyCredentialDeath); other statuses keep the probe's historical

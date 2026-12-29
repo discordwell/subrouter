@@ -439,8 +439,9 @@ func (s Server) noteClaudeProxySuccess(account accounts.Account) {
 }
 
 // claudeFableProbe runs the Messages probe for a Claude OAuth account and
-// records what it proves: a credential death, or a live credential. It
-// returns what agentclaude.FetchFableUsageWindows returns.
+// records what it proves: a credential death, or a live credential. An answer
+// without limits is an error or nothing, never a used-up meter: a bare 429 is a
+// burst, or a probe that does not look like Claude Code.
 //
 // A setup token cannot read the usage endpoint. When its plan has no Fable
 // either, the probe says nothing about the rest of the plan, and the account

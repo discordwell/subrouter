@@ -54,10 +54,6 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 			return windows, nil, true, err
 		}
 	}
-	if account.Provider == accounts.ProviderClaude {
-		windows, reset, err := fetchClaudeUsageLive(ctx, client, account)
-		return windows, reset, true, err
-	}
 	if account.AuthMode == accounts.AuthModeOAuth && (account.Provider == "" || account.Provider == accounts.ProviderCodex) {
 		details, _, err := r.fetchCodexUsageDetails(ctx, client, account)
 		return details.Windows, nil, true, err
@@ -83,7 +79,7 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 //     the supplemental cache younger than that, so the probe is still saved.
 //
 // The null-means-unused Fable window (agentclaude.WithUnusedFableWindow) is
-// appended, as fetchClaudeUsageLive does, after the probe has had its chance.
+// appended after the probe has had its chance.
 func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, error) {
 	var usage *agentclaude.UsageResponse
 	var err error
@@ -237,52 +233,10 @@ func (s Server) fetchAccountUsageWindows(ctx context.Context, client *http.Clien
 }
 
 func fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
-	if account.Provider == accounts.ProviderClaude {
-		windows, _, err := fetchClaudeUsageLive(ctx, client, account)
-		return windows, err
-	}
 	if account.Provider != "" && account.Provider != accounts.ProviderCodex {
 		return nil, fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
 	}
 	return accounts.FetchCodexUsage(ctx, client, account)
-}
-
-// fetchClaudeUsageLive reads one Claude account's windows, and the saved
-// reset the same usage answer carries (nil when it carried none).
-func fetchClaudeUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, error) {
-	usage, err := agentclaude.FetchUsage(ctx, client, account.Token)
-	var throttle *agentclaude.UsageThrottleError
-	if errors.As(err, &throttle) {
-		// The quota endpoint explicitly asked us to stop. Do not
-		// immediately send a synthetic Messages probe as fallback:
-		// that doubles traffic at precisely the worst moment (#535).
-		return nil, nil, err
-	}
-	windows := claudeUsageWindows(usage)
-	warnFableMetersDisagree(account.ID, usage)
-	var reset *agentclaude.ResetStatus
-	if err == nil {
-		// A malformed block is not read, never "none": reset stays nil.
-		if status, statusErr := usage.ResetStatus(); statusErr == nil {
-			reset = status
-		}
-	}
-	if !usageWindowNamed(windows, agentclaude.FableWindowName) {
-		if fableWindows, probeErr := agentclaude.FetchFableUsageWindows(ctx, client, account.Token); probeErr == nil && len(fableWindows) > 0 {
-			if err == nil || fableProbeHasPrimaryWindows(fableWindows) {
-				windows = mergeUsageWindows(windows, fableWindows)
-			}
-		} else if err != nil {
-			if probeErr != nil {
-				return nil, nil, probeErr
-			}
-			return nil, nil, err
-		}
-	}
-	if err != nil && len(windows) == 0 {
-		return nil, nil, err
-	}
-	return agentclaude.WithUnusedFableWindow(windows), reset, nil
 }
 
 func fableProbeHasPrimaryWindows(windows []accounts.UsageWindow) bool {

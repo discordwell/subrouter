@@ -414,7 +414,7 @@ func TestUsageReadSurvivesDriftedLimitsRows(t *testing.T) {
 // 2026-07-04 on a fresh Max 20x account). The probe must carry the Claude Code
 // system prompt, beta tag, and client identity, or every account's fable pool
 // reads as exhausted.
-func TestFetchFableUsageWindowsSendsClaudeCodeShape(t *testing.T) {
+func TestFableProbeSendsClaudeCodeShape(t *testing.T) {
 	var gotBody string
 	var gotBeta, gotUA, gotXApp string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -433,7 +433,7 @@ func TestFetchFableUsageWindowsSendsClaudeCodeShape(t *testing.T) {
 	messagesURL = server.URL + "/v1/messages"
 	defer func() { messagesURL = restore }()
 
-	windows, err := FetchFableUsageWindows(context.Background(), server.Client(), "tok")
+	probe, err := FableProbe(context.Background(), server.Client(), "tok")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,37 +446,8 @@ func TestFetchFableUsageWindowsSendsClaudeCodeShape(t *testing.T) {
 	if !strings.Contains(gotUA, "claude-cli") || gotXApp != "cli" {
 		t.Fatalf("probe client identity = UA %q x-app %q, want claude-cli/cli", gotUA, gotXApp)
 	}
-	if len(windows) != 1 || windows[0].Feature != FableFeature || windows[0].UsedPercent != 0 {
+	if windows := probe.Windows; len(windows) != 1 || windows[0].Feature != FableFeature || windows[0].UsedPercent != 0 {
 		t.Fatalf("windows = %+v, want one fresh fable window", windows)
-	}
-}
-
-func TestFetchFableUsageWindowsIncludesModelBuckets(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.81")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d_opus-Status", "rejected")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d_opus-Utilization", "1.0")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"type":"message"}`))
-	}))
-	defer server.Close()
-	restore := messagesURL
-	messagesURL = server.URL + "/v1/messages"
-	defer func() { messagesURL = restore }()
-
-	windows, err := FetchFableUsageWindows(context.Background(), server.Client(), "tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	for _, window := range windows {
-		if window.Name == "opus-weekly" && window.UsedPercent == 100 {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("windows = %+v, want exhausted opus-weekly bucket", windows)
 	}
 }
 
@@ -509,6 +480,12 @@ func TestFableUtilizationHeadersAcceptFractionAndPercent(t *testing.T) {
 		if len(got) != 1 || got[0].UsedPercent != want {
 			t.Fatalf("utilization %q = %+v, want %.0f%%", raw, got, want)
 		}
+	}
+	header := http.Header{}
+	header.Set("Anthropic-Ratelimit-Unified-7d_opus-Status", "rejected")
+	header.Set("Anthropic-Ratelimit-Unified-7d_opus-Utilization", "1.0")
+	if got := usageWindowsFromFableHeaders(header, time.Now()); len(got) != 1 || got[0].Name != "opus-weekly" || got[0].UsedPercent != 100 {
+		t.Fatalf("a used-up Opus week reads as %+v", got)
 	}
 }
 
