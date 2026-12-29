@@ -139,7 +139,7 @@ func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
 func TestRecordsThatShareALabelAreToldApartByWorkspace(t *testing.T) {
 	m := newCodexServingMachine(t)
 	for _, key := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
-		if _, _, err := m.store.RemoveStored(key); err != nil {
+		if _, _, err := m.store.RemoveStoredKey(key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -384,7 +384,7 @@ func TestStoreErrorsInTheIsolationCommandsNameTheAccount(t *testing.T) {
 		frank := saveOwnerKeyedCodexRecord(t, store, "frank@example.com", "acct-f", "")
 		fake := &recordingSRCommandRunner{loginAuth: freshLogin("frank@example.com", "acct-f"), onLogin: func([]string) {
 			// Removed while its login is in the browser.
-			if _, _, err := store.RemoveStored(frank.Email); err != nil {
+			if _, _, err := store.RemoveStoredKey(frank.Email); err != nil {
 				t.Error(err)
 			}
 		}}
@@ -537,7 +537,7 @@ func TestOnlyAndTheStoreReadANameAlike(t *testing.T) {
 func TestSharedLabelRowsCarryTheWorkspaceInStatusAndList(t *testing.T) {
 	m := newCodexServingMachine(t)
 	for _, key := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
-		if _, _, err := m.store.RemoveStored(key); err != nil {
+		if _, _, err := m.store.RemoveStoredKey(key); err != nil {
 			t.Fatal(err)
 		}
 	}

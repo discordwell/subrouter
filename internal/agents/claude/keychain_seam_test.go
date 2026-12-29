@@ -388,27 +388,3 @@ func TestImportClearsTheKeychainItemUnderAnAliasedLegacySpelling(t *testing.T) {
 		t.Fatalf("a keychain item under the legacy spelling shadowed the import: %+v", credential)
 	}
 }
-
-// Removal fingerprints the credential it is about to delete. A vault that
-// cannot be asked is "unknown", never "absent", or a locked keychain would let
-// removal commit against a credential it never saw. Upstream pins this with a
-// darwin-only PATH shim; the seam runs it everywhere.
-func TestProfileRemovalSnapshotDistinguishesKeychainFailureFromAbsence(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	store := Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-
-	snapshot, found, err := store.SnapshotProfileRemovalContext(t.Context(), "work")
-	if err != nil || !found || snapshot.CredentialVersion == "" {
-		t.Fatalf("absent keychain item: found %v snapshot %+v err %v", found, snapshot, err)
-	}
-
-	kc.readErr = errors.New("keychain is locked")
-	_, found, err = store.SnapshotProfileRemovalContext(t.Context(), "work")
-	if err == nil || found || !strings.Contains(err.Error(), "read Claude credential from keychain") {
-		t.Fatalf("operational keychain failure: found %v err %v", found, err)
-	}
-}

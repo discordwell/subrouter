@@ -162,7 +162,7 @@ func TestSRStatusNamesEachCodexAccountTheDaemonDoesNotServe(t *testing.T) {
 // typed.
 func TestSRStatusNotServingLinesFollowTheRecordAndTheProgram(t *testing.T) {
 	m := newCodexServingMachine(t)
-	if _, _, err := m.store.RemoveStored("carol@example.com"); err != nil {
+	if _, _, err := m.store.RemoveStoredKey("carol@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	// ~/.codex now holds alice's own pool chain: a switch of an older build,

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -26,18 +25,16 @@ type AccountRef struct {
 	installMu     sync.Mutex
 	// publishGenerationForTest is immutable after AccountRef construction.
 	// Production constructors leave it nil and always use the durable publisher.
-	publishGenerationForTest           func(string) error
-	afterTenantStoredRevalidateForTest func()
-	beforeTenantStoredRemovalForTest   func()
-	accounts                           []accounts.Account
-	accountGeneration                  uint64
-	diskGeneration                     string
-	store                              accounts.CodexStore
-	claudeStore                        agentclaude.Store
-	oauthSources                       []OAuthAccountSource
-	client                             *http.Client
-	qwenConsoleRoot                    string
-	providerUpstreams                  providers.Set
+	publishGenerationForTest func(string) error
+	accounts                 []accounts.Account
+	accountGeneration        uint64
+	diskGeneration           string
+	store                    accounts.CodexStore
+	claudeStore              agentclaude.Store
+	oauthSources             []OAuthAccountSource
+	client                   *http.Client
+	qwenConsoleRoot          string
+	providerUpstreams        providers.Set
 
 	renewalsMu sync.Mutex
 	renewals   map[string]*renewal
@@ -347,36 +344,14 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 		return nil, err
 	}
 	defer transactionLock.Close()
-	_, rollbackErr := reconcileCompletedAccountRollback(ctx, store, advanceAccountDiskGeneration)
-	if rollbackErr != nil && !errors.Is(rollbackErr, errAccountRollbackIncomplete) {
-		return nil, rollbackErr
+	clearOldRemovals(store, agentqwen.ConsoleRootForStore(store))
+	if err := claudeStore.SettleProfiles(ctx); err != nil && claudeStore.ProfileListError() == nil {
+		slog.Warn("the list of Claude logins and its copy could not be brought in line", "error", err)
 	}
-	if rollbackErr == nil {
-		if err := claudeStore.SettleProfiles(ctx); err != nil && claudeStore.ProfileListError() == nil {
-			slog.Warn("the list of Claude logins and its copy could not be brought in line", "error", err)
-		}
-		qwenRoot := agentqwen.ConsoleRootForStore(store)
-		if err := agentqwen.ReconcileConsoleCredentialRemovalsIn(qwenRoot, func(accountID string) (bool, error) {
-			_, found, err := store.FindStored(accountID)
-			return found, err
-		}); err != nil {
-			slog.Warn("the removal of a Qwen console login was cut short and stays unfinished", "removal", err)
-		}
-	}
-	rollbackActive := rollbackErr != nil
-	if !rollbackActive {
-		recoverPendingCodexAttestations(store)
-	}
-	rollbackActive, err = accountRollbackActive(store.StoreDir())
+	recoverPendingCodexAttestations(store)
+	loaded, err := loadAccountRefAccounts(store, claudeStore, configuredSources)
 	if err != nil {
 		return nil, err
-	}
-	var loaded []accounts.Account
-	if !rollbackActive {
-		loaded, err = loadAccountRefAccounts(store, claudeStore, configuredSources)
-		if err != nil {
-			return nil, err
-		}
 	}
 	diskGeneration, err := readAccountDiskGeneration(store.StoreDir())
 	if err != nil {
@@ -483,17 +458,10 @@ func (r *AccountRef) ReloadSnapshot() ([]accounts.Account, uint64, error) {
 	if r == nil {
 		return nil, 0, nil
 	}
-	rollbackActive, err := accountRollbackActive(r.store.StoreDir())
+	known, _ := r.Snapshot()
+	loaded, err := loadAccountRefAccountsKeeping(r.store, r.claudeStore, r.oauthSources, known)
 	if err != nil {
 		return nil, 0, err
-	}
-	var loaded []accounts.Account
-	if !rollbackActive {
-		previous, _ := r.Snapshot()
-		loaded, err = loadAccountRefAccountsKeeping(r.store, r.claudeStore, r.oauthSources, previous)
-		if err != nil {
-			return nil, 0, err
-		}
 	}
 	diskGeneration, err := readAccountDiskGeneration(r.store.StoreDir())
 	if err != nil {

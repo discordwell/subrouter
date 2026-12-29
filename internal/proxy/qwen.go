@@ -82,9 +82,6 @@ func saveQwenConsoleCredentialMutation(
 		return err
 	}
 	defer func() { err = errors.Join(err, transactionLock.Close()) }()
-	if _, err := reconcileCompletedAccountRollback(ctx, ref.store, advanceAccountDiskGeneration); err != nil {
-		return err
-	}
 	stored, found, err := ref.store.FindStored(accountID)
 	if err != nil {
 		return err
@@ -95,5 +92,5 @@ func saveQwenConsoleCredentialMutation(
 	if err := ref.advanceDiskGeneration(); err != nil {
 		return err
 	}
-	return restoreTenantQwenConsoleDurably(ref.qwenRoot(), accountID, credential, syncAccountStateDir)
+	return agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), accountID, credential)
 }

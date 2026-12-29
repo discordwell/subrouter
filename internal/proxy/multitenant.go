@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
-	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/stackauth"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/selectacct"
@@ -274,15 +272,6 @@ var tenantRoutes = []tenantRoute{
 	{method: http.MethodGet, path: "/_subrouter/accounts", right: eitherRight},
 	{method: http.MethodPost, path: "/_subrouter/accounts", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
 		handleTenantAccountUpload(t.server, w, r)
-	}},
-	{method: http.MethodPost, path: "/_subrouter/accounts/migration/stage", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
-		handleTenantMigrationStage(t.server, w, r)
-	}},
-	{method: http.MethodPost, path: "/_subrouter/accounts/migration/activate", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
-		handleTenantMigrationActivate(t.server, w, r)
-	}},
-	{method: http.MethodPost, path: "/_subrouter/accounts/migration/rollback", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
-		handleTenantMigrationRollback(t.server, w, r)
 	}},
 	{method: http.MethodDelete, path: "/_subrouter/accounts/", right: tenant.CapabilityManageAccounts, serve: func(t *tenantSite, w http.ResponseWriter, r *http.Request) {
 		handleTenantAccountDelete(t.server, w, r)
@@ -916,141 +905,6 @@ type tenantAccountUpload struct {
 	ClaudeAIOAuth *agentclaude.CredentialInfo `json:"claudeAiOauth"`
 }
 
-type tenantMigrationStageInput struct {
-	MigrationID string                `json:"migrationId"`
-	Accounts    []tenantAccountUpload `json:"accounts"`
-}
-
-type tenantMigrationBatchInput struct {
-	MigrationID string   `json:"migrationId"`
-	AccountIDs  []string `json:"accountIds,omitempty"`
-}
-
-func handleTenantMigrationStage(server *Server, w http.ResponseWriter, r *http.Request) {
-	if server.AccountRef == nil {
-		http.Error(w, "tenant account store unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	var input tenantMigrationStageInput
-	if !decodeTenantMigrationJSON(server, w, r, &input) {
-		return
-	}
-	if len(input.Accounts) == 0 || len(input.Accounts) > 16 {
-		http.Error(w, "migration account count is invalid", http.StatusBadRequest)
-		return
-	}
-	staged := make([]accounts.StoredCodexAccount, 0, len(input.Accounts))
-	ids := make([]string, 0, len(input.Accounts))
-	for _, upload := range input.Accounts {
-		account, err := storedTenantMigrationAccount(upload)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		staged = append(staged, account)
-		ids = append(ids, account.Email)
-	}
-	if err := server.AccountRef.store.StageMigrationBatch(strings.TrimSpace(input.MigrationID), staged); err != nil {
-		http.Error(w, "stage migration accounts", http.StatusConflict)
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true, "accountIds": ids})
-}
-
-func handleTenantMigrationActivate(server *Server, w http.ResponseWriter, r *http.Request) {
-	if server.AccountRef == nil {
-		http.Error(w, "tenant account store unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	var input tenantMigrationBatchInput
-	if !decodeTenantMigrationJSON(server, w, r, &input) {
-		return
-	}
-	batchID := strings.TrimSpace(input.MigrationID)
-	if err := server.AccountRef.store.ActivateMigrationBatch(batchID, input.AccountIDs); err != nil {
-		http.Error(w, "activate migration accounts", http.StatusConflict)
-		return
-	}
-	if _, _, err := server.reloadAccounts(r.Context()); err != nil {
-		_ = server.AccountRef.store.RollbackMigrationBatch(batchID)
-		_, _, _ = server.reloadAccounts(r.Context())
-		http.Error(w, "activate migration accounts", http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true, "activated": input.AccountIDs})
-}
-
-func handleTenantMigrationRollback(server *Server, w http.ResponseWriter, r *http.Request) {
-	if server.AccountRef == nil {
-		http.Error(w, "tenant account store unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	var input tenantMigrationBatchInput
-	if !decodeTenantMigrationJSON(server, w, r, &input) {
-		return
-	}
-	if err := server.AccountRef.store.RollbackMigrationBatch(strings.TrimSpace(input.MigrationID)); err != nil {
-		http.Error(w, "rollback migration accounts", http.StatusInternalServerError)
-		return
-	}
-	if _, _, err := server.reloadAccounts(r.Context()); err != nil {
-		http.Error(w, "rollback migration accounts", http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true, "rolledBack": true})
-}
-
-func decodeTenantMigrationJSON(server *Server, w http.ResponseWriter, r *http.Request, output any) bool {
-	bodyLimit := server.MaxBodyBytes
-	if bodyLimit <= 0 {
-		bodyLimit = 1 << 20
-	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, bodyLimit))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(output); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return false
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return false
-	}
-	return true
-}
-
-func storedTenantMigrationAccount(input tenantAccountUpload) (accounts.StoredCodexAccount, error) {
-	input.Provider = strings.ToLower(strings.TrimSpace(input.Provider))
-	input.AccountID = strings.TrimSpace(input.AccountID)
-	input.Label = strings.TrimSpace(input.Label)
-	if !validTenantAccountText(input.Label) {
-		return accounts.StoredCodexAccount{}, errors.New("account label is invalid")
-	}
-	if !validTenantAccountText(input.AccountID) {
-		return accounts.StoredCodexAccount{}, errors.New("account id is invalid")
-	}
-	switch input.Provider {
-	case "codex":
-		// OAuth refresh-token ownership cannot be transferred atomically with a
-		// migration batch. Accept it only through the individual upload endpoint,
-		// which rotates the chain before publishing the account.
-		return accounts.StoredCodexAccount{}, errors.New("Codex OAuth migration requires individual server-attested account upload")
-	case "openai-apikey", "anthropic-apikey":
-		if strings.TrimSpace(input.APIKey) == "" {
-			return accounts.StoredCodexAccount{}, errors.New("API key is required")
-		}
-		provider := accounts.ProviderCodex
-		if input.Provider == "anthropic-apikey" {
-			provider = accounts.ProviderClaude
-		}
-		return accounts.StoredCodexAccount{
-			Email: input.AccountID, Label: input.Label, Provider: provider,
-			Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: strings.TrimSpace(input.APIKey)},
-		}, nil
-	default:
-		return accounts.StoredCodexAccount{}, errors.New("unsupported migration provider")
-	}
-}
-
 func handleTenantAccountUpload(server *Server, w http.ResponseWriter, r *http.Request) {
 	if server.AccountRef == nil {
 		http.Error(w, "tenant account store unavailable", http.StatusServiceUnavailable)
@@ -1296,12 +1150,15 @@ func handleTenantAccountDelete(server *Server, w http.ResponseWriter, r *http.Re
 		http.NotFound(w, r)
 		return
 	}
-	removed, removeErr := removeTenantAccounts(r.Context(), server.AccountRef, id)
-	if !removed {
-		if removeErr != nil {
-			http.Error(w, "remove account", http.StatusInternalServerError)
-			return
-		}
+	removed, err := server.AccountRef.removeAccount(r.Context(), id, "")
+	switch {
+	case errors.Is(err, accounts.ErrAmbiguousStoredName):
+		http.Error(w, "more than one account has that name; name one by its id", http.StatusConflict)
+		return
+	case err != nil:
+		http.Error(w, "remove account", http.StatusInternalServerError)
+		return
+	case len(removed.from) == 0:
 		http.Error(w, "account not found", http.StatusNotFound)
 		return
 	}
@@ -1309,273 +1166,8 @@ func handleTenantAccountDelete(server *Server, w http.ResponseWriter, r *http.Re
 		http.Error(w, "account removed but reload failed", http.StatusInternalServerError)
 		return
 	}
-	if removeErr != nil {
-		http.Error(w, "account removed but credential cleanup failed", http.StatusInternalServerError)
-		return
-	}
+	server.AccountRef.InvalidateUsageStatusCache()
 	writeJSON(w, map[string]bool{"ok": true})
-}
-
-// removeTenantAccounts snapshots the exact requested identities before joining
-// the canonical installMu -> cross-process account transaction. It then
-// revalidates those identities under the transaction, publishes a generation,
-// and only then mutates durable credentials. A sibling worker that observes
-// the generation blocks on the transaction until every deletion and provider
-// cleanup has either committed or rolled back.
-func removeTenantAccounts(ctx context.Context, ref *AccountRef, id string) (removed bool, err error) {
-	expectedStored, expectedStoredFound, err := ref.store.FindStored(id)
-	if err != nil {
-		return false, err
-	}
-	expectedClaude, expectedClaudeFound, err := snapshotTenantClaudeProfile(ctx, ref, id)
-	if err != nil {
-		return false, err
-	}
-	var expectedQwenConsole tenantQwenConsoleVersion
-	if expectedStoredFound && expectedStored.ProviderOrDefault() == accounts.ProviderQwenToken {
-		expectedQwenConsole, err = readTenantQwenConsoleVersion(ref, expectedStored.Email)
-		if err != nil {
-			return false, err
-		}
-	}
-	if !expectedStoredFound && !expectedClaudeFound {
-		return false, nil
-	}
-
-	if err := lockMutexContext(ctx, &ref.installMu); err != nil {
-		return false, err
-	}
-	defer ref.installMu.Unlock()
-	transactionLock, err := lockAccountImportTransaction(ctx, ref.store.StoreDir())
-	if err != nil {
-		return false, err
-	}
-	defer func() { err = errors.Join(err, transactionLock.Close()) }()
-	if _, err := reconcileCompletedAccountRollback(ctx, ref.store, advanceAccountDiskGeneration); err != nil {
-		return false, err
-	}
-	var stored accounts.StoredCodexAccount
-	if expectedStoredFound {
-		var found bool
-		stored, found, err = ref.store.FindStored(expectedStored.Email)
-		if err != nil {
-			return false, err
-		}
-		if !found || stored.Email != expectedStored.Email ||
-			storedAccountMutationVersion(stored) != storedAccountMutationVersion(expectedStored) {
-			return false, errors.New("stored account changed during removal")
-		}
-		if stored.ProviderOrDefault() == accounts.ProviderQwenToken {
-			currentConsole, err := readTenantQwenConsoleVersion(ref, stored.Email)
-			if err != nil {
-				return false, err
-			}
-			if currentConsole != expectedQwenConsole {
-				return false, errors.New("Qwen console credential changed during removal")
-			}
-		}
-	}
-	if expectedClaudeFound {
-		current, found, err := snapshotTenantClaudeProfile(ctx, ref, id)
-		if err != nil {
-			return false, err
-		}
-		if !found || current != expectedClaude {
-			return false, errors.New("Claude profile changed during removal")
-		}
-	}
-	published := false
-	if expectedClaudeFound && expectedStoredFound {
-		storedLease, leaseErr := ref.store.AcquireStoredAccountLease(expectedStored.Email)
-		if leaseErr != nil {
-			return false, leaseErr
-		}
-		defer func() { err = errors.Join(err, storedLease.Close()) }()
-		var found bool
-		stored, found, err = storedLease.FindExact()
-		if err != nil {
-			return false, err
-		}
-		if !found || stored.Email != expectedStored.Email ||
-			storedAccountMutationVersion(stored) != storedAccountMutationVersion(expectedStored) {
-			return false, errors.New("stored account changed during removal")
-		}
-		if stored.ProviderOrDefault() == accounts.ProviderQwenToken {
-			currentConsole, readErr := readTenantQwenConsoleVersion(ref, stored.Email)
-			if readErr != nil {
-				return false, readErr
-			}
-			if currentConsole != expectedQwenConsole {
-				return false, errors.New("Qwen console credential changed during removal")
-			}
-		}
-		if ref.afterTenantStoredRevalidateForTest != nil {
-			ref.afterTenantStoredRevalidateForTest()
-		}
-		removed, removeErr := removeJournaledTenantAccountLocked(
-			ctx, ref.store.StoreDir(), id, ref.claudeStore, expectedClaude, stored,
-			storedLease, ref.store.Dir, expectedQwenConsole, ref.qwenRoot(),
-			func() error {
-				if err := ref.advanceDiskGeneration(); err != nil {
-					return err
-				}
-				published = true
-				return nil
-			},
-			ref.beforeTenantStoredRemovalForTest,
-		)
-		if removeErr != nil {
-			if _, journalActive, _ := readAccountRollbackJournal(ref.store.StoreDir()); journalActive {
-				ref.evictSnapshotForAccountRollbackLocked()
-			}
-		}
-		return removed, removeErr
-	}
-	if expectedClaudeFound {
-		claudeRemoved, removeErr := removeJournaledClaudeProfileLocked(
-			ctx, ref.store.StoreDir(), id, ref.claudeStore, expectedClaude,
-			func() error {
-				if err := ref.advanceDiskGeneration(); err != nil {
-					return err
-				}
-				published = true
-				return nil
-			},
-		)
-		removed = removed || claudeRemoved
-		if removeErr != nil {
-			if _, journalActive, _ := readAccountRollbackJournal(ref.store.StoreDir()); journalActive {
-				ref.evictSnapshotForAccountRollbackLocked()
-			}
-			return removed, removeErr
-		}
-	}
-	if expectedStoredFound {
-		if !published {
-			if err := ref.advanceDiskGeneration(); err != nil {
-				return removed, err
-			}
-		}
-		if ref.beforeTenantStoredRemovalForTest != nil {
-			ref.beforeTenantStoredRemovalForTest()
-		}
-		var storedRemoved bool
-		var removeErr error
-		if stored.ProviderOrDefault() == accounts.ProviderQwenToken {
-			storedRemoved, removeErr = removeTenantQwenAccountLocked(ref, stored, expectedQwenConsole)
-		} else {
-			storedRemoved, removeErr = removeTenantStoredAccountLocked(ref, stored)
-		}
-		removed = removed || storedRemoved
-		if removeErr != nil {
-			return removed, removeErr
-		}
-	}
-	return removed, nil
-}
-
-func snapshotTenantClaudeProfile(ctx context.Context, ref *AccountRef, id string) (agentclaude.ProfileRemovalSnapshot, bool, error) {
-	// Stored-only selectors such as "apikey:work" cannot name a Claude profile.
-	// Treat them as having no Claude component instead of failing the deletion.
-	if agentclaude.ValidateProfileNameAllowEmail(id) != nil {
-		return agentclaude.ProfileRemovalSnapshot{}, false, nil
-	}
-	return ref.claudeStore.SnapshotProfileRemovalContext(ctx, id)
-}
-
-func storedAccountMutationVersion(stored accounts.StoredCodexAccount) [sha256.Size]byte {
-	body, _ := json.Marshal(stored)
-	return sha256.Sum256(body)
-}
-
-type tenantQwenConsoleVersion struct {
-	Found   bool
-	Version string
-}
-
-var syncTenantStoredAccountDir = syncAccountStateDir
-
-func readTenantQwenConsoleVersion(ref *AccountRef, id string) (tenantQwenConsoleVersion, error) {
-	found, version, err := agentqwen.ConsoleCredentialVersionIn(ref.qwenRoot(), id)
-	return tenantQwenConsoleVersion{Found: found, Version: version}, err
-}
-
-func removeTenantStoredAccountLocked(ref *AccountRef, expected accounts.StoredCodexAccount) (bool, error) {
-	_, removed, err := ref.store.RemoveStoredExactDurable(expected, syncTenantStoredAccountDir)
-	return removed, err
-}
-
-func removeTenantQwenAccountLocked(
-	ref *AccountRef,
-	stored accounts.StoredCodexAccount,
-	expectedConsole tenantQwenConsoleVersion,
-) (bool, error) {
-	return agentqwen.RemoveConsoleCredentialExactIn(
-		ref.qwenRoot(), stored.Email, expectedConsole.Found, expectedConsole.Version,
-		func() (bool, error) { return removeTenantStoredAccountLocked(ref, stored) },
-	)
-}
-
-func restoreTenantQwenConsoleDurably(
-	root, accountID string,
-	credential agentqwen.ConsoleCredential,
-	syncDir func(string) error,
-) error {
-	if err := agentqwen.SaveConsoleCredentialIn(root, accountID, credential); err != nil {
-		return err
-	}
-	consoleDir := agentqwen.ConsoleConfigDirIn(root, accountID)
-	if err := syncTenantQwenConsoleFiles(consoleDir); err != nil {
-		return err
-	}
-	return errors.Join(syncDir(consoleDir), syncDir(filepath.Dir(consoleDir)))
-}
-
-func syncTenantQwenConsoleFiles(consoleDir string) error {
-	for _, name := range []string{"config.json", "metadata.json"} {
-		file, err := os.Open(filepath.Join(consoleDir, name))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := file.Sync(); err != nil {
-			_ = file.Close()
-			return err
-		}
-		if err := file.Close(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func removeTenantQwenAccountWithOps(
-	hasConsole bool,
-	removeConsole func() error,
-	removeAccount func() (bool, error),
-	restoreConsole func() error,
-) (bool, error) {
-	// Remove the separately stored console bearer first. A crash can now leave
-	// a model account without usage metadata, but never an orphaned console
-	// secret after the account itself has disappeared.
-	if hasConsole {
-		if err := removeConsole(); err != nil {
-			return false, err
-		}
-	}
-	removed, removeErr := removeAccount()
-	if removeErr == nil && removed {
-		return true, nil
-	}
-	if removeErr == nil {
-		removeErr = errors.New("Qwen account disappeared during removal")
-	}
-	if hasConsole {
-		removeErr = errors.Join(removeErr, restoreConsole())
-	}
-	return removed, removeErr
 }
 
 func (m *MultiTenant) reloadTenantAccounts(ctx context.Context) {

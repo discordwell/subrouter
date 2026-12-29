@@ -105,7 +105,7 @@ func codexIsolationTargetsReadOnlyWithAllowlist(
 	store accounts.CodexStore,
 	allowShared map[string]struct{},
 ) ([]codexNotServing, int, error) {
-	return codexIsolationTargetsFromListWithAllowlist(store, store.ListStoredReadOnly, allowShared)
+	return codexIsolationTargetsFromListWithAllowlist(store, store.ListStored, allowShared)
 }
 
 func codexIsolationTargetsFromList(
@@ -1108,7 +1108,6 @@ func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error
 			enrolled.Auth = auth
 			enrolled.Auth.RefreshFailure = nil
 			enrolled.OAuthCredentialOrigin = accounts.CodexOAuthOriginIsolatedServerLogin
-			enrolled.MigrationBatchID = ""
 			enrolled.Breadcrumbs = nil
 			if err := candidateStore.SaveStored(enrolled); err != nil {
 				return false, err

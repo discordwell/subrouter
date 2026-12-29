@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -121,13 +123,8 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// provider scopes the removal to one store: "claude" the profile registry
 	// alone, "codex" the stored-credential store alone and only a Codex account
-	// (an OAuth login or an OpenAI API key) the whole name finds
-	// (accounts.FindStoredByName). Another provider's key in that store is not
-	// reached: this route removes only the stored record, and a Qwen Token
-	// key's console credential would be left behind. Without provider both
-	// stores are tried and the Codex match stays the loose one (FindStored), as
-	// before, so `sr claude remove work --server` from an older client can
-	// still take a Codex record whose email contains "work".
+	// (an OAuth login or an OpenAI API key). Without provider both are tried.
+	// Either way the name has to be a whole one (accounts.FindStoredByName).
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 	if provider != "" && provider != "codex" && provider != "claude" {
 		http.Error(w, "provider must be codex or claude", http.StatusBadRequest)
@@ -145,58 +142,7 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "with provider, confirm must be the provider, a colon and the account id", http.StatusBadRequest)
 		return
 	}
-	removeCodex := s.AccountRef.store.RemoveStored
-	// heldAs is what a provider=codex removal found under the name instead of
-	// a Codex account: another provider's key, or a Claude profile.
-	var heldAs []string
-	if provider == "codex" {
-		removeCodex = func(name string) (accounts.StoredCodexAccount, bool, error) {
-			account, ok, err := s.AccountRef.store.FindStoredByName(name)
-			if ok && account.ProviderOrDefault() != accounts.ProviderCodex {
-				heldAs = append(heldAs, string(account.ProviderOrDefault()))
-			}
-			if err != nil || !ok || account.ProviderOrDefault() != accounts.ProviderCodex {
-				return accounts.StoredCodexAccount{}, false, err
-			}
-			return s.AccountRef.store.RemoveStoredKey(account.Email)
-		}
-	}
-
-	// A removal is a credential mutation like an import, so it takes the same
-	// path upstream's mutation sites do: the in-process install lock, then the
-	// cross-process account transaction, publishing the new disk generation
-	// before the first durable change. Without the publication a worker that
-	// reloads on generation change (the supervisor model) keeps routing to the
-	// removed account until something else bumps the generation.
-	removedFrom := []string{}
-	codexLabel := ""
-	mutate := func() (bool, error) {
-		if provider != "claude" {
-			if account, ok, err := removeCodex(id); err != nil {
-				return len(removedFrom) > 0, err
-			} else if ok {
-				removedFrom = append(removedFrom, "codex")
-				codexLabel = account.DisplayName()
-			}
-		}
-		if provider == "codex" {
-			return len(removedFrom) > 0, nil
-		}
-		ok, err := s.AccountRef.claudeStore.RemoveProfile(id)
-		if ok {
-			removedFrom = append(removedFrom, "claude")
-		}
-		return len(removedFrom) > 0, err
-	}
-	if err := lockMutexContext(r.Context(), &s.AccountRef.installMu); err != nil {
-		http.Error(w, "remove account", http.StatusServiceUnavailable)
-		return
-	}
-	removeErr := publishAccountDiskMutation(r.Context(), s.AccountRef.store, func(string) error {
-		return s.AccountRef.advanceDiskGeneration()
-	}, mutate)
-	// Released before reloadAccounts, which takes installMu itself.
-	s.AccountRef.installMu.Unlock()
+	removed, removeErr := s.AccountRef.removeAccount(r.Context(), id, provider)
 	if errors.Is(removeErr, accounts.ErrAmbiguousStoredName) {
 		// The matches are not named: the import token may delete but must
 		// not enumerate. Each record's stored key still selects it alone.
@@ -207,20 +153,24 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "remove account", http.StatusInternalServerError)
 		return
 	}
-	if len(removedFrom) == 0 && provider == "codex" {
+	if len(removed.from) == 0 && provider == "codex" {
 		// What the name is held as instead, so the client can name the command
 		// that removes it. Only the kind of what answers to the name the caller
 		// gave, never another record's name: the import token still cannot
 		// enumerate.
+		heldAs := []string{}
+		if removed.otherProvider != "" {
+			heldAs = append(heldAs, string(removed.otherProvider))
+		}
 		if _, ok := s.AccountRef.claudeStore.FindProfile(id); ok {
 			heldAs = append(heldAs, "claude")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": "account not found", "held_as": append([]string{}, heldAs...)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "account not found", "held_as": heldAs})
 		return
 	}
-	if len(removedFrom) == 0 {
+	if len(removed.from) == 0 {
 		http.Error(w, "account not found", http.StatusNotFound)
 		return
 	}
@@ -232,13 +182,66 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	// up to usageStatusCacheTTL; the generation bump also stops a sweep that
 	// started before the removal from publishing it back.
 	s.AccountRef.InvalidateUsageStatusCache()
-	reply := map[string]any{"ok": true, "account": id, "removed_from": removedFrom}
-	if codexLabel != "" {
+	reply := map[string]any{"ok": true, "account": id, "removed_from": removed.from}
+	if removed.label != "" {
 		// The removed Codex record by the name views print, so a client that
 		// named it by its stored key never has to print the key.
-		reply["codex_label"] = codexLabel
+		reply["codex_label"] = removed.label
 	}
 	writeJSON(w, reply)
+}
+
+// removedAccount is what removeAccount took away.
+type removedAccount struct {
+	from  []string // "codex" for a stored record, "claude" for a profile
+	label string   // of the stored record, as views print it
+	// otherProvider is whose record has the name when only a Codex one was asked for.
+	otherProvider accounts.Provider
+}
+
+// removeAccount deletes the account of that whole name, the operator's or a tenant's: "codex" a stored Codex record alone, "claude"
+// a Claude profile alone, "" every record and profile that has it. The secrets go first and the name last. So a removal that was
+// cut short leaves the account on the page, and the next one deletes the rest. Whoever adds or repairs a login waits for the same
+// lock, before the look as after it.
+func (r *AccountRef) removeAccount(ctx context.Context, name, only string) (removed removedAccount, err error) {
+	if err := lockMutexContext(ctx, &r.installMu); err != nil {
+		return removed, err
+	}
+	defer r.installMu.Unlock()
+	remove := func() (bool, error) {
+		if only != "claude" {
+			account, found, err := r.store.FindStoredByName(name)
+			if err != nil {
+				return false, err
+			}
+			switch provider := account.ProviderOrDefault(); {
+			case !found:
+			case only == "codex" && provider != accounts.ProviderCodex:
+				removed.otherProvider = provider
+			default:
+				if provider == accounts.ProviderQwenToken { // its sign-in at Alibaba lies beside it
+					if err := agentqwen.RemoveConsoleCredentialIn(r.qwenRoot(), account.Email); err != nil {
+						return false, err
+					}
+				}
+				if _, gone, err := r.store.RemoveStoredKey(account.Email); err != nil {
+					return false, err
+				} else if gone {
+					removed.from, removed.label = append(removed.from, "codex"), account.DisplayName()
+				}
+			}
+		}
+		if only != "codex" && agentclaude.ValidateProfileNameAllowEmail(name) == nil {
+			gone, err := r.claudeStore.RemoveProfile(name)
+			if gone {
+				removed.from = append(removed.from, "claude")
+			}
+			return len(removed.from) > 0, err
+		}
+		return len(removed.from) > 0, nil
+	}
+	err = publishAccountDiskMutation(ctx, r.store, func(string) error { return r.advanceDiskGeneration() }, remove)
+	return removed, err
 }
 
 func (s Server) reloadAccounts(ctx context.Context) (accountCount int, scoredCount int, err error) {
@@ -252,10 +255,6 @@ func (s Server) reloadAccounts(ctx context.Context) (accountCount int, scoredCou
 	transactionLock, err := lockAccountImportTransaction(ctx, s.AccountRef.store.StoreDir())
 	if err != nil {
 		return 0, 0, err
-	}
-	if _, rollbackErr := reconcileCompletedAccountRollback(ctx, s.AccountRef.store, advanceAccountDiskGeneration); rollbackErr != nil && !errors.Is(rollbackErr, errAccountRollbackIncomplete) {
-		_ = transactionLock.Close()
-		return 0, 0, rollbackErr
 	}
 	loaded, accountGeneration, err := s.AccountRef.ReloadSnapshot()
 	if err != nil {

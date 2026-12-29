@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -225,8 +224,6 @@ func marshalDeltaOps(ops []deltaOp) []any {
 	}
 	return out
 }
-
-var errDeltaBaseMissing = errors.New("delta base is not in this segment")
 
 // applyDelta rebuilds a body from its base and the decoded ops value.
 func applyDelta(base []byte, opsValue any) ([]byte, error) {

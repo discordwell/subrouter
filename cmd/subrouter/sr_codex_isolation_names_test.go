@@ -150,7 +150,7 @@ func TestCodexIsolationCheckNamesEachAccountItFailsOn(t *testing.T) {
 	}
 
 	for _, record := range []accounts.StoredCodexAccount{alice, bob} {
-		if _, _, err := store.RemoveStored(record.Email); err != nil {
+		if _, _, err := store.RemoveStoredKey(record.Email); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -418,7 +418,7 @@ func TestCodexEnrollIsolatedOnlyTakesTheLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enroll --only Bob@Example.com: %v\n%s", err, text)
 	}
-	stored, err := rawCodexStoreForStateRoot(candidateRoot).ListStoredReadOnly()
+	stored, err := rawCodexStoreForStateRoot(candidateRoot).ListStored()
 	if err != nil || len(stored) != 1 || stored[0].Email != bob.Email {
 		t.Fatalf("candidate accounts = %d, err=%v; want bob alone", len(stored), err)
 	}

@@ -72,7 +72,7 @@ func TestARenewedCodexLoginOutlivesAFolderThatTakesNothing(t *testing.T) {
 			if err != nil || served.Auth.Tokens.RefreshToken != "refresh-gen-1" {
 				t.Fatalf("the turn that renewed goes out with %q (%v)", served.Auth.Tokens.RefreshToken, err)
 			}
-			listed, err := store.ListStoredReadOnly()
+			listed, err := store.ListStored()
 			if err != nil || len(listed) != 1 || listed[0].Auth.Tokens.RefreshToken != "refresh-gen-1" {
 				t.Fatalf("a reader sees %+v (%v), and the provider has spent that login", listed, err)
 			}
@@ -114,7 +114,7 @@ func TestAnAttestedCodexLoginOutlivesAFolderThatTakesNothing(t *testing.T) {
 	if _, err := store.AttestStoredLegacyOAuth(context.Background(), client, email); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := store.ListStoredReadOnly()
+	listed, err := store.ListStored()
 	if err != nil || len(listed) != 1 || listed[0].Auth.Tokens.RefreshToken != "refresh-gen-1" || listed[0].OAuthCredentialOrigin != CodexOAuthOriginServerAttested {
 		t.Fatalf("a reader sees %+v (%v), and the provider has spent that login", listed, err)
 	}

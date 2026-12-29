@@ -221,7 +221,7 @@ func completionAccountNames(provider accounts.Provider) []string {
 		for _, profile := range agentclaude.DefaultStoreForReadOnlyInspection().ListProfiles() {
 			names = append(names, profile.Name)
 		}
-	} else if stored, err := accounts.DefaultCodexStoreForReadOnlyInspection().ListStoredReadOnly(); err == nil {
+	} else if stored, err := accounts.DefaultCodexStoreForReadOnlyInspection().ListStored(); err == nil {
 		for _, account := range stored {
 			if account.ProviderOrDefault() == accounts.ProviderCodex && !account.IsAPIKey() {
 				names = append(names, account.LoginEmail())
