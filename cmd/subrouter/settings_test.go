@@ -574,7 +574,7 @@ func TestUpstreamsFlagUsesSavedResetsUntilConfigJSONDecides(t *testing.T) {
 		is := func(when string, uses proxy.AutoResetMode, named bool) {
 			t.Helper()
 			said := strings.Join(settingsNotes(w.settingsReport(), "sr"), "\n")
-			if mode, _ := proxy.AutoReset(); mode != uses || strings.Contains(said, "sr config set claim_resets true`") != named || strings.Contains(said, "sr config set claim_resets false`") != named {
+			if mode := proxy.AutoReset(); mode != uses || strings.Contains(said, "sr config set claim_resets true`") != named || strings.Contains(said, "sr config set claim_resets false`") != named {
 				t.Errorf("--reset-credit-autospend %s, %s, %s: mode %v, want %v, and sr status says %q", row.flag, row.file, when, mode, uses, said)
 			}
 		}
