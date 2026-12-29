@@ -205,10 +205,10 @@ func (b *Box) try(ctx context.Context, over http.RoundTripper, request *http.Req
 }
 
 // Back is closed once a silent box answers again, and is nil for one that is there or that
-// nobody waits for: it has been silent for longer than a lost packet explains (Down).
+// nobody waits for: it has been silent for longer than a lost packet explains (Down), or this process ends and looks for it no more.
 func (b *Box) Back() <-chan struct{} {
 	over, _ := b.silent()
-	if state := b.Silence().State(time.Now()); over == nil || state == Down || state == Gone {
+	if state := b.Silence().State(time.Now()); over == nil || over.Err() != nil || state == Down || state == Gone {
 		return nil
 	}
 	return over.Done()
