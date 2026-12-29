@@ -178,6 +178,9 @@ func TestARealModePinnedTurnAtAPinOnlyWallClaimsAndHoldsNothing(t *testing.T) {
 			return answer.status
 		}
 		first, second := ask(), ask()
+		d.measure() // and a pass that reads the account at its limit
+		d.server.autoResetReadings(t.Context())
+		settle(t, d.server)
 		if claims, _ := f.counts(); first != http.StatusTooManyRequests || (second == http.StatusOK) == listed || (claims == 0) != listed {
 			t.Errorf("listed %v: the pinned turns got %d and %d, with %d claims", listed, first, second, claims)
 		}
