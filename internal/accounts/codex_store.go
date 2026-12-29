@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -66,6 +67,8 @@ type StoredCodexAccount struct {
 	ProjectName           string                     `json:"projectName,omitempty"`
 	AdminKeyLabel         string                     `json:"adminKeyLabel,omitempty"`
 	Breadcrumbs           []CodexAuthBreadcrumb      `json:"breadcrumbs,omitempty"`
+	// Batch is the migration that brought the account (codex_batch.go).
+	Batch string `json:"migrationBatchId,omitempty"`
 }
 
 type CodexOAuthCredentialOrigin string
@@ -272,7 +275,13 @@ func readRecord(path string) (stored StoredCodexAccount, err error) {
 // ClaudeCostStateFile lies among the records and is not one.
 const ClaudeCostStateFile = "claude-cost-state.json"
 
+// readStored is the records that count, without those that wait for their batch.
 func (s CodexStore) readStored() (accounts []StoredCodexAccount, unreadable []*UnreadableRecordError, err error) {
+	accounts, unreadable, err = s.readAll()
+	return slices.DeleteFunc(accounts, s.waits), unreadable, err
+}
+
+func (s CodexStore) readAll() (accounts []StoredCodexAccount, unreadable []*UnreadableRecordError, err error) {
 	files, err := os.ReadDir(s.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil

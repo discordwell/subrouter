@@ -125,6 +125,36 @@ func (r *Registry) TryAcquireExclusiveUse(id string) (lock *fsutil.Lock, free bo
 	return lock, err == nil, err
 }
 
+const (
+	legacyKeysFile     = "stack-legacy-key-cutoff"
+	maxLegacyKeysGrace = 90 * 24 * time.Hour
+)
+
+// LegacyKeysUntil is when the keys of Stack teams from before keys named their rights end: grace after the first start that asked. That
+// is written down once, and no later start puts it off.
+func (r *Registry) LegacyKeysUntil(now time.Time, grace time.Duration) (time.Time, error) {
+	if grace <= 0 || grace > maxLegacyKeysGrace {
+		return time.Time{}, fmt.Errorf("it has to be positive and at most %s", maxLegacyKeysGrace)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lock, err := r.lockRegistry()
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer lock.Close()
+	path := filepath.Join(r.stateDir, legacyKeysFile)
+	body, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		until := now.UTC().Add(grace)
+		return until, fsutil.WriteFileAtomic(path, []byte(until.Format(time.RFC3339Nano)+"\n"), 0o600)
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, strings.TrimSpace(string(body)))
+}
+
 // Dir returns the tenant's isolated state dir.
 func (r *Registry) Dir(id string) string {
 	return filepath.Join(r.TenantsDir(), id)

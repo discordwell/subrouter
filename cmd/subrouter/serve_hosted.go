@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -94,6 +96,18 @@ func (w *worker) openTenants() error {
 		w.multiTenantHandler.StackProjectID = *w.stackProjectID
 		w.multiTenantHandler.StackTenantKeySecret = []byte(*w.stackTenantKeySecret)
 		w.multiTenantHandler.StackTenantDeleteToken = []byte(*w.stackTenantDeleteToken)
+		if *w.stackLegacyKeyGrace != 0 {
+			until, err := w.tenantRegistry.LegacyKeysUntil(time.Now(), *w.stackLegacyKeyGrace)
+			if err != nil {
+				return fmt.Errorf("--stack-legacy-key-grace: %w", err)
+			}
+			w.multiTenantHandler.LegacyKeysUntil = until
+			if time.Now().Before(until) {
+				slog.Warn("a team's key from before keys named their rights opens everything of its team until then", "until", until.Format(time.RFC3339))
+			} else {
+				slog.Info("--stack-legacy-key-grace is over; a team's key from before keys named their rights opens nothing", "since", until.Format(time.RFC3339))
+			}
+		}
 	}
 	return nil
 }

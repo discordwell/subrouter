@@ -70,7 +70,7 @@ var movedAway = map[string]string{
 var goneSince = map[string]string{
 	"admission.json": "sr config shows how many turns run at once on an account",
 	// Upstream's.
-	"--reset-credit-interval": fixedNow, "--stack-legacy-key-grace": fixedNow, "SUBROUTER_FABLE_CACHE_1H_OFF": fixedNow,
+	"--reset-credit-interval": fixedNow, "SUBROUTER_FABLE_CACHE_1H_OFF": fixedNow,
 	"--min-new-session-headroom": "each new chat goes where most of a week would be lost",
 	"--antigravity-upstream":     noGoogle, "--antigravity-local-credential": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_ID": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_SECRET": noGoogle,
 	"--local-data-socket": "commands go over control.sock in the state folder",
