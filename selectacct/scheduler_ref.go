@@ -875,6 +875,15 @@ func (r *SchedulerRef) markNewerThanEvidenceLocked(key string, measuredAt time.T
 	return r.exhaustedMarkSeq[key] > sinceSeq
 }
 
+// RefusedSince reports whether the provider refused the whole account after a reading that
+// was asked for at measuredAt, which then says nothing of it.
+func (r *SchedulerRef) RefusedSince(provider account.Provider, accountID string, measuredAt time.Time) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	markedAt, marked := r.exhaustedMarkedAt[poolScopedExhaustionKey(provider, accountID, "")]
+	return marked && !measuredAt.After(markedAt)
+}
+
 // dropExhaustedMarkLocked removes an exhaustion mark together with the
 // stamps that order it against incoming scores.
 func (r *SchedulerRef) dropExhaustedMarkLocked(key string) {

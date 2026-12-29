@@ -80,6 +80,10 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		for _, w := range row.Windows {
 			name, which, told := "week", 0, func(t Told) (int, time.Time) { return t.week, t.weekRolls }
 			switch {
+			case w.Name == "reached" && slices.ContainsFunc(heard, func(t Told) bool { // so its provider said, on a page as old as any other
+				return t.week >= 100 && w.At.Sub(t.weekRolls).Abs() < time.Minute || t.five >= 100 && w.At.Sub(t.fiveRolls).Abs() < time.Minute
+			}):
+				continue
 			case w.Name == "oauth-apps-weekly" && w.UsedPercent == 100 || w.Name == "request-limit" || w.Name == "reached":
 				a.out(m.lab.judge, w.At, now) // perhaps not a reading, but that a turn was refused
 				continue
