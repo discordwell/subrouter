@@ -170,6 +170,20 @@ type CreditsInfo struct {
 	Balance    string
 }
 
+// Left is whether the account goes on with its credits once its plan is spent.
+//
+// Assumed, since nobody has seen OpenAI answer such an account (2026-12-29). That it goes on by itself, with the answers that a plan
+// gets, whichever window is spent. That a balance of 0 or less is none, whatever has_credits says, and that one that is no number,
+// or missing, counts by has_credits. That the refusal at the end of a balance is the one at any limit, usage_limit_reached. That
+// credits pay for no model with a quota of its own (Spark). The first answers of that kind stand in the log (Server.noteOnCredits).
+func (c *CreditsInfo) Left() bool {
+	if c == nil || c.Unlimited {
+		return c != nil
+	}
+	balance, err := strconv.ParseFloat(strings.TrimSpace(c.Balance), 64)
+	return c.HasCredits && (err != nil || balance > 0)
+}
+
 type ComplimentaryResetInfo struct {
 	Known     bool   `json:"known"`
 	Available bool   `json:"available,omitempty"`

@@ -10,6 +10,7 @@ import (
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 var ErrNoAccounts = errors.New("no accounts available")
@@ -110,6 +111,9 @@ type Score struct {
 	// outside the daemon's usage paths -- and falls back to the order in which
 	// the publish began. A model pool's score inherits its account's.
 	MeasuredAt time.Time
+	// Credits is whether the account goes on with credits of its own once a window is spent, by its last reading. A
+	// refusal takes that away until the next one (applyExhaustionMarks). A pool with a quota of its own has none.
+	Credits bool
 	// Budget is what the account holds by its last reading (PATCHES §146,
 	// WithBudgets). Nil is no current reading, which is neither empty nor full.
 	Budget      *budget.Account
@@ -708,30 +712,45 @@ func (s Scheduler) KnownScore(provider account.Provider, accountID string) (Scor
 	return s.score(provider, accountID), ok
 }
 
+// selectionTier is the first thing that orders two accounts: a plan with room, one that only runs low, and then what
+// budget.Standing has after the plans. One whose queue is closed goes before a spent one: a chat waits there or is told to
+// come back, and a spent one refuses it for good. A spent one goes before those that take no chat at all: a reading alone
+// does not say that OpenAI refuses it.
 func selectionTier(acct account.Account, score Score, now time.Time) int {
-	if acct.AuthMode == account.AuthModeOAuth && score.routableForNewSession(now) {
-		return 0
-	}
-	if acct.AuthMode == account.AuthModeAPIKey {
-		return 1
-	}
-	if acct.AuthMode != account.AuthModeOAuth {
-		return 6
-	}
-	// Nobody has room. An account that only runs low goes first. One whose queue is
-	// closed goes before a spent one: a chat waits there or is told to come back, and
-	// a spent one refuses it for good. A spent one goes before those that take no chat
-	// at all, since Codex goes on there with its credits.
-	spent := score.evicted()
+	const (
+		room = iota
+		planKey
+		low
+		credits
+		billed
+		paid
+		closed
+		spent
+		takesNone
+		unknown
+	)
+	offer, _ := score.offer(now)
 	switch {
-	case score.inHoldout() || score.pinOnly || spent && score.queueClosed:
-		return 5
-	case spent:
-		return 4
+	case providers.PaidKey(acct):
+		return paid
+	case acct.AuthMode == account.AuthModeAPIKey:
+		return planKey
+	case acct.AuthMode != account.AuthModeOAuth:
+		return unknown
+	case score.inHoldout() || score.pinOnly || score.evicted() && score.queueClosed:
+		return takesNone
+	case score.evicted():
+		return spent
 	case score.queueClosed:
-		return 3
+		return closed
+	case offer.Standing == budget.Credits:
+		return credits
+	case offer.Standing == budget.Billed:
+		return billed
+	case score.routableForNewSession(now):
+		return room
 	}
-	return 2
+	return low
 }
 
 // SecondsToWeeklyReset is how long until this account's weekly window rolls,
@@ -921,8 +940,22 @@ func (s Score) inHoldout() bool {
 	return s.WeeklyRemaining <= s.Reserve
 }
 
-func (s Score) exhausted() bool {
-	return s.Headroom <= 0 || s.ShortHeadroom <= 0
+// exhausted: a window is spent, and nothing serves a turn in its place.
+func (s Score) exhausted() bool { return s.spent() && !s.Credits }
+
+func (s Score) spent() bool { return s.Headroom <= 0 || s.ShortHeadroom <= 0 }
+
+func (s Score) onCredits() bool { return s.spent() && s.Credits }
+
+// OnCredits is whether turns on the account are paid out of its credits now.
+func (s Scheduler) OnCredits(provider account.Provider, accountID string) bool {
+	return s.score(provider, accountID).onCredits()
+}
+
+// Metered is whether each turn on the account takes credits or money: it is past its plan, or a seat without one.
+func (s Scheduler) Metered(provider account.Provider, accountID string) bool {
+	score := s.score(provider, accountID)
+	return score.onCredits() || score.WeeklyResetAt.IsZero() && slices.ContainsFunc(score.windows, func(window LimitWindow) bool { return window.SpendCap })
 }
 
 // ExhaustionClearsAt reports when the measured windows stop holding this

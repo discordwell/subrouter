@@ -23,6 +23,8 @@ type azureCodexSticky struct {
 type azureCodexStickyEntry struct {
 	endpoint  int
 	expiresAt time.Time
+	// refused: no plan had room for the turn that comes next (refuse).
+	refused bool
 }
 
 func newAzureCodexSticky() *azureCodexSticky {
@@ -111,6 +113,28 @@ func (s *azureCodexSticky) lookup(key string) (int, bool) {
 	entry.expiresAt = now.Add(azureCodexStickyTTL)
 	s.entries[key] = entry
 	return entry.endpoint, true
+}
+
+// refuse says of the chat with this key that no plan had room for the turn that it sends once more now.
+func (s *azureCodexSticky) refuse(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.entries[key]; ok {
+		entry.refused = true
+		s.entries[key] = entry
+	}
+}
+
+// last is where the chat with this key was answered last, and whether the plans have refused the turn that comes now. A chat that is
+// back on a plan is forgotten in time: a look alone does not count as use.
+func (s *azureCodexSticky) last(key string) (endpoint int, refused, known bool) {
+	if s == nil {
+		return 0, false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, known := s.entries[key]
+	return entry.endpoint, entry.refused, known && entry.expiresAt.After(s.clock())
 }
 
 func (s *azureCodexSticky) pin(key string, endpoint int) {

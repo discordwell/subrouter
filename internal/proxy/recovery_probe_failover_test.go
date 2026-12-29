@@ -119,7 +119,7 @@ func TestUsageFailoverProbesAnAccountWhoseExhaustionMarkLapsed(t *testing.T) {
 				f.server.refuseLogin(accounts.Account{ID: "fresh@example.com", Provider: accounts.ProviderClaude}, loginRefusal{Kind: loginRevoked})
 			}
 			stages := 0
-			f.transport.fableFallback = func() (*http.Response, bool) { stages++; return nil, false }
+			f.transport.pays = func(string) (*http.Response, bool) { stages++; return nil, false }
 			for i, want := range row.turns {
 				if got := f.roundTrip(t); got != want {
 					t.Errorf("turn %d got %d, want %d", i+1, got, want)

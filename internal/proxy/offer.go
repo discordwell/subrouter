@@ -59,6 +59,8 @@ type accountOffer struct {
 	// away: the chat's agent sits on the machine that chooses, and the account is another
 	// one's (seenFrom).
 	away bool
+	// cached: past the plans one place is as good as another, but for the one where the chat's cache is.
+	cached bool
 }
 
 // handleOffer answers another box. It changes nothing here.
@@ -185,9 +187,6 @@ func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Acc
 func (s Server) offerOf(scheduler selectacct.Scheduler, account accounts.Account, now time.Time) accountOffer {
 	at := schedulerAccount(account)
 	offer := accountOffer{Offer: scheduler.Offer(at, now), Sheds: scheduler.CapacityFailures(at.Provider, at.ID)}
-	if account.AuthMode == accounts.AuthModeAPIKey {
-		offer.Standing = budget.Billed
-	}
 	if verdict := scheduler.NewSessionVerdict(at.Provider, at.ID, now); !verdict.Takes() {
 		offer.Refused = verdict.Reason
 	}
@@ -208,12 +207,22 @@ func (o accountOffer) serves() bool {
 }
 
 // last is whether a chat goes there only since nobody has room.
-func (o accountOffer) last() bool { return !o.takes() || o.Standing == budget.Crowded }
+func (o accountOffer) last() bool { return !o.takes() || o.Standing >= budget.Crowded }
+
+// way is what a turn there is paid with: Crowded for the week of any plan, then as budget.Standing has it, and Spent where no
+// turn is served.
+func (o accountOffer) way() budget.Standing {
+	if !o.serves() {
+		return budget.Spent
+	}
+	return max(o.Standing, budget.Crowded)
+}
 
 // lastPlace is whether an account that takes no new chat for that reason takes one that nobody else can: it has something
 // left. A daemon does so with its own accounts (selectacct.Pick), and here with those of the boxes.
 func lastPlace(refused string) bool {
-	return refused == selectacct.VerdictAtCap || refused == selectacct.VerdictShortFloor || refused == selectacct.VerdictBurnProjection
+	return refused == selectacct.VerdictAtCap || refused == selectacct.VerdictShortFloor || refused == selectacct.VerdictBurnProjection ||
+		refused == selectacct.VerdictOnCredits
 }
 
 // seenFrom is the offer as whoever chooses sees it. For an agent on its own machine the
@@ -225,8 +234,8 @@ func (o accountOffer) seenFrom(agentHere, own bool) accountOffer {
 	return o
 }
 
-// compareOffers orders two offers, the better first, by one rule whoever makes them: what
-// takes the chat or at least serves it, then where the provider has capacity, then the budget that is lost first,
+// compareOffers orders two offers, the better first, by one rule whoever makes them: what costs least (way), then what
+// takes the chat before what only serves it, then where the provider has capacity, then the budget that is lost first,
 // then the agent's own machine, then fewer chats. So whoever asks every box chooses as one
 // daemon with all the accounts would.
 func compareOffers(x, y accountOffer, now time.Time) int {
@@ -236,6 +245,6 @@ func compareOffers(x, y accountOffer, now time.Time) int {
 		}
 		return 0
 	}
-	return cmp.Or(last(!x.takes())-last(!y.takes()), last(!x.serves())-last(!y.serves()), cmp.Compare(x.Sheds, y.Sheds), budget.Compare(x.Offer, y.Offer, now),
+	return cmp.Or(cmp.Compare(x.way(), y.way()), last(y.cached)-last(x.cached), last(!x.takes())-last(!y.takes()), cmp.Compare(x.Sheds, y.Sheds), budget.Compare(x.Offer, y.Offer, now),
 		last(x.away)-last(y.away), cmp.Compare(x.Sessions, y.Sessions), cmp.Compare(x.ID, y.ID))
 }

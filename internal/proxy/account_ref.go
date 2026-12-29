@@ -63,6 +63,7 @@ type AccountRef struct {
 	usageWindowsLatest   map[string]string
 	usageWindowsFailures map[string]usageWindowsFailure
 	usageBesides         map[string]usageBeside
+	creditAnswers        sync.Map // the kinds of answers that noteOnCredits has logged
 	claudeSupplemental   map[string]claudeSupplementalUsage
 	claudeDoubts         map[string]claudeDoubt
 	// claudeQuotaProbeAt rate-limits forced Messages header probes used to

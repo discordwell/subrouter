@@ -9,6 +9,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/gorilla/websocket"
 )
 
@@ -28,6 +29,7 @@ type socketRelay struct {
 	refused func(status int)
 	mayMove bool
 	divert  func(model string) bool
+	opened  http.Header // what the provider opened the socket with
 	// tries is how often the turn in flight went out again behind the open socket, and unhold ends its
 	// count among those that wait for room. Only toClient uses them.
 	tries  int
@@ -60,7 +62,14 @@ func (c *socketRelay) toProvider() {
 	side := c.webSocketSide(c.r.Context(), c.agent, c.session, "client_to_upstream")
 	for {
 		err := side.carry(c.client, func(m *webSocketMessage) error {
-			if m.kind == websocket.TextMessage && c.codex() && !c.turns.realtime && !c.turns.admitTurn(m) {
+			if m.kind != websocket.TextMessage || !c.codex() || c.turns.realtime {
+				return nil
+			}
+			if c.goesForLess(m) {
+				c.ActiveSessions.markForcedRerank(c.agent, c.session)
+				return errGoesForLess
+			}
+			if !c.turns.admitTurn(m) {
 				return errWebSocketTurnRefused
 			}
 			return nil
@@ -78,11 +87,27 @@ func (c *socketRelay) toProvider() {
 			closeWebSocketWithServiceRestart(c.client, "subrouter is restarting; reconnect")
 			return
 		}
+		if errors.Is(err, errGoesForLess) {
+			forwardWebSocketClose(c.client, reopen(websocket.CloseTryAgainLater, "another account may have room in its plan; reconnecting"))
+			return
+		}
 		if err != nil {
 			forwardWebSocketClose(c.link.current(), err)
 			return
 		}
 	}
+}
+
+// errGoesForLess holds back a turn whose chat goes on another account's plan (goesForLess).
+var errGoesForLess = errors.New("the chat leaves its account for one that costs less")
+
+// goesForLess is leavesForLess at the start of a turn, while none is under way.
+func (c *socketRelay) goesForLess(m *webSocketMessage) bool {
+	if !c.mayMove || c.CredentialBroker != nil || !c.metered(c.account) && !providers.PaidKey(c.account) {
+		return false
+	}
+	turn, starts := codexTurnStart(m)
+	return starts && !c.turns.busy() && c.leavesForLess(c.r, c.account, c.agent, c.session, cmp.Or(turn.model, c.model()))
 }
 
 func (c *socketRelay) toClient() {
@@ -226,6 +251,7 @@ func (c *socketRelay) hear(e codexEvent) error {
 
 // served is a turn that the account has answered.
 func (c *socketRelay) served() {
+	c.noteOnCredits(c.account, "socket", http.StatusSwitchingProtocols, c.opened, nil)
 	region := c.link.currentRegion()
 	c.codexRegions.note(c.model(), region, false)
 	if c.link.regional && region == codexRegionLocalSlot {
@@ -240,6 +266,7 @@ func (c *socketRelay) served() {
 // of the limit only where none can. Nor does it start anew once it has part of the answer, which it would
 // print twice.
 func (c *socketRelay) spent(body []byte) error {
+	c.noteOnCredits(c.account, "socket", http.StatusSwitchingProtocols, c.opened, func() []byte { return body })
 	began := c.turns.hasForwardedOutput()
 	if c.AccountRef.claimedBefore(c.account, c.turns.turnSent()) {
 		if began {

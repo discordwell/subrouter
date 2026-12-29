@@ -144,6 +144,13 @@ func findIn(rows []Provider, name string) (Provider, Door, bool) {
 	return Provider{}, Door{}, false
 }
 
+// PaidKey is whether the account is a key of a provider whose plans the pool holds, Anthropic or OpenAI. It costs money by use beside
+// them. A key of a provider of the table is how that provider is reached at all, so whoever chose the provider chose the key.
+func PaidKey(a account.Account) bool {
+	_, _, inTable := Find(a.Provider)
+	return a.AuthMode == account.AuthModeAPIKey && !inTable
+}
+
 // Behind is the provider and the door that an address at this machine leads to.
 func Behind(path string) (Provider, Door, bool) {
 	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")

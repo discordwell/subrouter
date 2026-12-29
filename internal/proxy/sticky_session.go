@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -199,6 +200,19 @@ func (s Server) stayOf(agentType, sessionID string, account accounts.Account, sc
 		return chatStays
 	}
 	return chatLeaves
+}
+
+// chatLeavesForLess is leavesForLess for a chat that lives on an account here.
+func (s Server) chatLeavesForLess(r *http.Request, provider accounts.Provider, agentType, sessionID, model string) bool {
+	if s.Sessions == nil {
+		return false
+	}
+	chat, known := s.Sessions.Get(agentType, sessionID)
+	if _, elsewhere := s.livesOn(agentType, sessionID); !known || elsewhere {
+		return false
+	}
+	account, here := findAccount(s.mayServe(r.Context(), provider), chat.AccountID)
+	return here && s.leavesForLess(r, account, agentType, sessionID, model)
 }
 
 func (s Server) activeSession(agentType, sessionID string) bool {

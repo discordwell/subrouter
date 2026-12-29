@@ -5,6 +5,7 @@ import (
 
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/providers"
 )
 
 // Ranking new sessions on internal/budget (PATCHES §146): the account whose
@@ -29,7 +30,14 @@ func (s Scheduler) WithWish(provider account.Provider, accountID string) Schedul
 // Offer is the account as a place for one more session of the scheduler's
 // model, as the agent sees it that asks.
 func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
-	return s.offer(s.score(acct.Provider, acct.ID), now)
+	offer := s.offer(s.score(acct.Provider, acct.ID), now)
+	switch {
+	case providers.PaidKey(acct):
+		offer.Standing = budget.Paid
+	case acct.AuthMode == account.AuthModeAPIKey:
+		offer.Standing = budget.Billed
+	}
+	return offer
 }
 
 func (s Scheduler) offer(score Score, now time.Time) budget.Offer {
@@ -43,6 +51,9 @@ func (s Scheduler) offer(score Score, now time.Time) budget.Offer {
 // has at this pick, and never a claim: whether one is made is decided
 // elsewhere.
 func (s Score) offer(now time.Time) (offer budget.Offer, most int) {
+	if s.onCredits() {
+		return budget.Offer{ID: s.AccountID, Standing: budget.Credits, Room: 1, Sessions: s.LiveSessions}, 0
+	}
 	if s.Budget == nil {
 		return budget.Offer{ID: s.AccountID, Standing: budget.Unread, Sessions: s.LiveSessions}, 0
 	}
@@ -68,9 +79,9 @@ func (s Score) gate() string {
 		return VerdictExhausted
 	case s.inHoldout():
 		return VerdictHoldout
-	case !s.WeeklyOnly && s.ShortHeadroom < MinShortHeadroomFloor:
+	case !s.onCredits() && !s.WeeklyOnly && s.ShortHeadroom < MinShortHeadroomFloor:
 		return VerdictShortFloor
-	case !s.shortBurnSustainable():
+	case !s.onCredits() && !s.shortBurnSustainable():
 		return VerdictBurnProjection
 	case s.queueClosed:
 		return VerdictQueueClosed

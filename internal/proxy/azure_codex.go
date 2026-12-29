@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // AzureCodexEndpoint is one Azure OpenAI resource that can serve Codex
@@ -645,44 +647,31 @@ func (s Server) azureCodexMaxBodyBytes() int64 {
 	return limit
 }
 
-// serveAzureCodex answers a Codex request from Azure and pins the session on
-// success. It returns false without consuming the request body when Azure could
-// not answer, so the caller continues down its normal path.
-func (s Server) serveAzureCodex(
-	w http.ResponseWriter,
-	r *http.Request,
-	sessionKey string,
-	preferred int,
-	reason string,
-	pin bool,
-) bool {
-	kept, err := keepBody(r)
-	if err != nil {
-		return false
+// payAzure has Azure answer a turn of the chat with this key. The chat's next paid turn goes to the same endpoint, where its prompt
+// cache is, unless the turn was sent there on purpose.
+func (s Server) payAzure(chat string, forced bool) func(*http.Request, []byte, string) (*http.Response, bool) {
+	return func(r *http.Request, body []byte, reason string) (*http.Response, bool) {
+		preferred := -1
+		if at, _, known := s.azureCodexSessions.last(chat); known && !forced {
+			preferred = at
+		}
+		response, endpoint, ok := s.azureCodexResponse(r, body, chat, preferred, reason)
+		switch {
+		case !ok:
+			s.azureCodexSessions.unpin(chat)
+			return nil, false
+		case !forced:
+			s.azureCodexSessions.pin(chat, endpoint)
+		}
+		if s.Logger != nil {
+			s.Logger.Warn("serving codex via azure fallback",
+				"reason", reason,
+				"session", chat,
+				"endpoint", s.AzureCodex.Endpoints[endpoint].Name,
+				"status", response.StatusCode)
+		}
+		return response, true
 	}
-	body, err := kept.Bytes()
-	if err != nil {
-		return false
-	}
-	response, endpoint, ok := s.azureCodexResponse(r, body, sessionKey, preferred, reason)
-	if !ok {
-		s.azureCodexSessions.unpin(sessionKey)
-		return false
-	}
-	// A forced request does not pin: forcing is per request, and the pin exists
-	// to keep an involuntary fallback on the cache it just created.
-	if pin {
-		s.azureCodexSessions.pin(sessionKey, endpoint)
-	}
-	if s.Logger != nil {
-		s.Logger.Warn("serving codex via azure fallback",
-			"reason", reason,
-			"session", sessionKey,
-			"endpoint", s.AzureCodex.Endpoints[endpoint].Name,
-			"status", response.StatusCode)
-	}
-	s.relayAnswer(w, r, response, nil)
-	return true
 }
 
 // azureCodexFallbackTransport hands a Codex request to Azure once the pool has
@@ -690,13 +679,23 @@ func (s Server) serveAzureCodex(
 // by the time it sees a failure the account failover and transport retries
 // below it are already finished.
 type azureCodexFallbackTransport struct {
-	base       http.RoundTripper
-	server     *Server
-	sessionKey string
+	base   http.RoundTripper
+	server *Server
+	way    *paidWay
 	// attempt is the request's shared state; see replayablePostRetryTransport.
 	// Its buffered body feeds the Azure call: the pool's retry layers have
 	// already consumed the reader by this point.
 	attempt *upstreamAttempt
+}
+
+// azurePays is whether Azure may answer a turn that nobody has sent there on purpose.
+func (s Server) azurePays() bool { return config.InForce().Pays() && s.AzureCodex.configured() }
+
+// staysAtAzure is whether the turn of a chat that Azure answered last goes there before any account is asked: the plans have refused
+// this very turn, on a socket, or nobody has room for less by now.
+func (s Server) staysAtAzure(r *http.Request, agent, sessionID, model string) bool {
+	_, refused, known := s.azureCodexSessions.last(azureCodexSessionKeyFor(agent, sessionID))
+	return known && (refused || !s.takesForLess(r, agent, sessionID, model, budget.Paid))
 }
 
 // azureCodexWebSocketDivert pins a Codex websocket session to Azure when an
@@ -718,6 +717,7 @@ func (s Server) azureCodexWebSocketDivert(agentType, sessionID, model string) bo
 		return false
 	}
 	s.azureCodexSessions.pin(key, azureCodexEndpointIndex(key, len(s.AzureCodex.Endpoints)))
+	s.azureCodexSessions.refuse(key)
 	if s.Logger != nil {
 		s.Logger.Warn("codex websocket turn hit a capacity error; pinning session to the azure fallback",
 			"agent", agentType, "session", sessionID, "model", model)
@@ -733,6 +733,9 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 	response, err := t.attempt.send(base, req, t.attempt.current())
 	if req.Context().Err() != nil {
 		return response, err
+	}
+	if admissionRejected(err) || err == nil && passes(req, response) {
+		return response, err // the turn's front waits, and a plan serves it then
 	}
 	reason := "transport_error"
 	if err == nil {
@@ -750,27 +753,24 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 	if !ok {
 		return response, err
 	}
-	preferred := -1
-	if pinned, found := t.server.azureCodexSessions.lookup(t.sessionKey); found {
-		preferred = pinned
-	}
-	fallback, endpoint, served := t.server.azureCodexResponse(req, body, t.sessionKey, preferred, reason)
+	fallback, served := t.way.serve(req, body, reason)
 	if !served {
 		return response, err
 	}
 	t.server.recoveryCounters.add("handoff_503", time.Now())
-	t.server.azureCodexSessions.pin(t.sessionKey, endpoint)
-	if t.server.Logger != nil {
-		t.server.Logger.Warn("serving codex via azure fallback",
-			"reason", reason,
-			"session", t.sessionKey,
-			"endpoint", t.server.AzureCodex.Endpoints[endpoint].Name,
-			"status", fallback.StatusCode)
-	}
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
 	}
 	return tagRoutedResponseAccount(fallback, accounts.Account{Provider: accounts.ProviderCodex}), nil
+}
+
+// passes is a refusal of an account that takes no more for a moment, while the turn's front still waits for it.
+func passes(r *http.Request, response *http.Response) bool {
+	if response.StatusCode != http.StatusTooManyRequests || !relayTurnOf(r.Context()).waitsForItsAccount() {
+		return false
+	}
+	body := peekResponseBodyPrefix(response)
+	return !usageLimitJSON(body) && !codexAccountRefusalJSON(body)
 }
 
 // azureCodexPoolFailed reports whether a pool response is a failure worth

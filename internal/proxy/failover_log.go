@@ -1,8 +1,12 @@
 package proxy
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -78,6 +82,26 @@ func (t usageLimitRetryTransport) logCodexUnusableResponse(response *http.Respon
 	fields = append(fields, codexRateLimitHeaderFields(response.Header)...)
 	fields = append(fields, codexErrorBodyFields(peekResponseBodyPrefix(response))...)
 	t.logger.Warn("codex account unusable upstream response", fields...)
+}
+
+// noteOnCredits logs the first answer of each kind that an account gives once it goes on with its credits, without its body and
+// without what its headers say: what OpenAI answers there is assumed (accounts.CreditsInfo.Left), and this is how it gets known.
+func (s Server) noteOnCredits(account accounts.Account, way string, status int, header http.Header, body func() []byte) {
+	if s.Logger == nil || s.AccountRef == nil || !s.scheduler().OnCredits(schedulerAccountProvider(account.Provider), account.ID) {
+		return
+	}
+	var event map[string]any
+	if body != nil {
+		_ = json.Unmarshal(body(), &event)
+	}
+	code, _ := codexFailureCodeAndMessage(event)
+	code = cmp.Or(code, codexFailureErrorType(event))
+	if _, logged := s.AccountRef.creditAnswers.LoadOrStore(fmt.Sprint(way, status, code), true); logged {
+		return
+	}
+	s.Logger.Info("the first answer of this kind from an account that goes on with its credits",
+		"account", account.ID, "way", way, "status", status, "code", code, "limit", codexUsageLimitDetailsFromMap(event).RateLimitReachedType,
+		"headers", strings.Join(slices.Sorted(maps.Keys(header)), " "))
 }
 
 // codexRateLimitHeaderFields returns the x-codex-* rate-limit headers, which

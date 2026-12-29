@@ -29,6 +29,8 @@ type SettingsReport struct {
 	TokensEnd []string `json:"tokens_end,omitempty"`
 	// Begun is there for a week after config.json was begun from the places before it.
 	Begun *Begun `json:"begun,omitempty"`
+	// PaidOff is what is set up here and costs money by use, while nobody has said whether turns may go there.
+	PaidOff []string `json:"paid_off,omitempty"`
 	// Untold is why the address that the supervisor opens cannot be told, where it can't.
 	Untold string `json:"untold,omitempty"`
 	// Ways has each box that takes commands from here, when it was asked for (?ways=1).

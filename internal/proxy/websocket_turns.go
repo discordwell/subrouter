@@ -159,6 +159,13 @@ func (s *webSocketModelState) admitTurn(m *webSocketMessage) bool {
 	return true
 }
 
+// busy is whether a turn is under way.
+func (s *webSocketModelState) busy() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.pending) > 0
+}
+
 // currentTier is the service tier of the turn in flight.
 func (s *webSocketModelState) currentTier() string { return s.head().tier }
 

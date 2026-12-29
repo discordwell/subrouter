@@ -26,6 +26,8 @@ type ActiveSessions struct {
 	// forcedRerank marks sessions whose NEXT turn is a forced switch the
 	// current connection could not act on (markForcedRerank).
 	forcedRerank map[string]time.Time
+	// nextLook is when a chat that is past the plans looks for a cheaper place again (looks).
+	nextLook map[string]time.Time
 	// placing makes a choice one step: the live counts it reads and the
 	// placement it records (turnPlacement.choose, PATCHES §117).
 	placing sync.Mutex
@@ -83,6 +85,36 @@ func (a *ActiveSessions) takeForcedRerank(agentType, sessionID string) bool {
 	defer a.mu.Unlock()
 	delete(a.forcedRerank, session.ScopedSessionKey(agentType, sessionID))
 	return true
+}
+
+// looks is whether it is time for the chat to look for a cheaper place, and then the next time is after so long.
+func (a *ActiveSessions) looks(agentType, sessionID string, every time.Duration) bool {
+	if a == nil {
+		return true
+	}
+	a.mu.Lock()
+	next := a.nextLook[session.ScopedSessionKey(agentType, sessionID)]
+	a.mu.Unlock()
+	if time.Now().Before(next) {
+		return false
+	}
+	a.looksIn(agentType, sessionID, every)
+	return true
+}
+
+// looksIn has the chat look for a cheaper place no sooner than after so long.
+func (a *ActiveSessions) looksIn(agentType, sessionID string, long time.Duration) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	maps.DeleteFunc(a.nextLook, func(_ string, at time.Time) bool { return now.After(at) })
+	if a.nextLook == nil {
+		a.nextLook = map[string]time.Time{}
+	}
+	a.nextLook[session.ScopedSessionKey(agentType, sessionID)] = now.Add(long)
 }
 
 func NewActiveSessions() *ActiveSessions {

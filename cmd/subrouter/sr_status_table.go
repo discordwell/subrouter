@@ -358,7 +358,8 @@ func compactDuration(seconds int64) string {
 //   - a dead or unread login: "revoked", "org disabled", "credit spent, probe
 //     in 3h" (an API key whose credit is spent), "usage throttled", "error";
 //   - a spent meter: "week out" (Codex: "limit reached", "spend cap
-//     reached"), "5h out, back 2h25m", "Fable out". An account whose Fable
+//     reached"), "5h out, back 2h25m", "Fable out", and "on credits" for one
+//     that goes on with its credits. An account whose Fable
 //     meter alone is spent still works, so its state is the one below;
 //   - the router draining the account: "draining 0/2", sessions in flight
 //     of its allowance;
@@ -384,6 +385,8 @@ func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 		return srStatusStateThrottled, usageGridCell{Text: "usage throttled", Style: ansiYellow}
 	case !throttled && (row.err != nil || (row.authChecked && !row.authValid)):
 		return srStatusStateError, usageGridCell{Text: "error", Style: ansiRed}
+	case spentState != "" && row.verdict != nil && row.verdict.Reason == selectacct.VerdictOnCredits:
+		return spentState, usageGridCell{Text: "on credits", Style: ansiYellow}
 	case spentState != "":
 		return spentState, spent
 	}

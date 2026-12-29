@@ -1069,6 +1069,7 @@ func schedulerFromStatuses(statuses []AccountUsageStatus) selectacct.Scheduler {
 		}
 		score := scoreFromUsageWindows(status.Provider, status.ID, status.Windows)
 		score.Fresh = status.Normalized != nil && status.Normalized.Fresh
+		score.Credits = accountProviderFor(status.Provider) == accounts.ProviderCodex && status.Credits.Left()
 		scores = append(scores, score)
 	}
 	return selectacct.NewScheduler(scores)

@@ -594,7 +594,7 @@ func (s Server) signAndForwardBedrockWithSource(ctx context.Context, source Bedr
 }
 
 func (cfg *BedrockConfig) configured() bool {
-	return len(cfg.regions()) > 0 && len(cfg.sources()) > 0
+	return cfg != nil && len(cfg.regions()) > 0 && len(cfg.sources()) > 0
 }
 
 func (cfg *BedrockConfig) regions() []string {

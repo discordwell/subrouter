@@ -130,6 +130,7 @@ func newAzureStage(t *testing.T, poolAccounts int, pool, azure says, change func
 		return server
 	}
 	server := azureCodexFallbackServer(t, mustURL(t, plays(azure).URL+"/openai/v1"), mustURL(t, plays(pool).URL), poolAccounts)
+	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)) // a refusal is remembered
 	if change != nil {
 		change(&server)
 	}
@@ -208,15 +209,18 @@ func TestAChatOfASpentPoolGoesOnAtAzure(t *testing.T) {
 	if cache, _ := sent["prompt_cache_key"].(string); cache == "" || len(sent) != 4 || sent["model"] != "codex-deployment" || sent["store"] != false || sent["input"] == nil {
 		t.Errorf("Azure got %s", paid.body)
 	}
-	stays := func(when string, stage *azureStage) {
+	stays := func(when string, stage *azureStage, asked int) {
 		t.Helper()
-		if _, _, _, calls := stage.turn(t, "/responses", azureTurn); len(calls) != 1 || calls[0].key != "azure-key" || calls[0].body != paid.body {
-			t.Errorf("%s: asked %v, want Azure alone, and with the same cache key", when, keys(calls))
+		if _, _, _, calls := stage.turn(t, "/responses", azureTurn); len(calls) != asked || calls[asked-1].key != "azure-key" || calls[asked-1].body != paid.body {
+			t.Errorf("%s: asked %v, want %d, Azure the last, and with the same cache key", when, keys(calls), asked)
 		}
 	}
 	stage.turn(t, "/responses", strings.Replace(azureTurn, `"s"`, `"another"`, 1)) // which goes there beside it
-	stays("the next turn", stage)
-	stays("after a restart", newAzureStage(t, 2, fromPool, fromAzure, keepsPins))
+	stays("the next turn, while everybody knows that no plan has room", stage, 1)
+	stays("after a restart, which has forgotten that", newAzureStage(t, 2, poolSpent, fromAzure, keepsPins), 3)
+	if _, got, _, _ := newAzureStage(t, 2, fromPool, fromAzure, keepsPins).turn(t, "/responses", azureTurn); strings.Contains(got, "from Azure") {
+		t.Error("Azure is paid while a plan has room")
+	}
 }
 
 // Each Azure resource has a cache of its own. So a chat stays with the one that answered it, also when its first one, which

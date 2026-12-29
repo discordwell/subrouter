@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
@@ -312,6 +313,13 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 	places := c.offered(heard)
 	if c.roomOnly {
 		places = slices.DeleteFunc(places, func(place crossPoolCandidate) bool { return place.Offer.last() })
+	}
+	var home relay.Place
+	if agent, chat, _ := strings.Cut(c.turn.turnPlacement().session(), ":"); c.server.Sessions != nil {
+		home = c.server.livesAt(agent, chat)
+	}
+	for i, place := range places {
+		places[i].Offer.cached = place.Offer.way() > budget.Crowded && home.Box == place.Peer.name() && home.Account == place.Account
 	}
 	slices.SortStableFunc(places, func(x, y crossPoolCandidate) int { return compareOffers(x.Offer, y.Offer, now) })
 	out, err := placeHere(scheduler, local)

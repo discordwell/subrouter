@@ -131,7 +131,7 @@ func (s Server) goOnWith(ctx context.Context, scheduler selectacct.Scheduler, ca
 }
 
 func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly bool) (accounts.Account, error) {
-	candidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
+	candidates := s.mayServe(ctx, provider)
 	if oauthOnly {
 		candidates = oauthAccounts(candidates)
 	}
@@ -276,7 +276,7 @@ func (s Server) oauthOverflowCandidate(ctx context.Context, provider accounts.Pr
 }
 
 func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly, overflow, passing bool) (accounts.Account, error) {
-	allCandidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
+	allCandidates := s.mayServe(ctx, provider)
 	if len(allCandidates) == 0 {
 		return accounts.Account{}, fmt.Errorf("no %s accounts available", provider)
 	}

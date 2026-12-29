@@ -63,7 +63,7 @@ func (s Server) claudeAPIKeyRetryCandidate(ctx context.Context, poolModel string
 	scheduler := s.selectionScheduler(poolModel, "")
 	now := time.Now()
 	var keys []accounts.Account
-	for _, candidate := range filterAccountsForProvider(s.accountListContext(ctx), accounts.ProviderClaude) {
+	for _, candidate := range s.mayServe(ctx, accounts.ProviderClaude) {
 		if candidate.AuthMode != accounts.AuthModeAPIKey {
 			continue
 		}
