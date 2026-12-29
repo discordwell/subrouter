@@ -2,6 +2,9 @@ package proxy
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +96,46 @@ func TestAClaimThatSentNothingKeepsNoOtherWaiting(t *testing.T) {
 			memory.latches[autoResetKey(accounts.Account{ID: spareCodex, Provider: accounts.ProviderCodex})] = c.last
 			f.passAt(0)
 			f.wantConsumes("a minute after the claim on the other account", c.want)
+		})
+	}
+}
+
+// One claim at a time gives a pool its week back only while each of them ends. The record of a
+// claim whose worker died says for good that it runs, and a Codex claim gives no Claude chat
+// room: neither keeps a chat from the reset of its account.
+func TestOnlyAClaimThatCanStillEndHoldsBackTheNext(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		of    accounts.Account
+		began time.Duration
+		want  int // resets used
+	}{
+		{"another worker claims since a minute", accounts.Account{ID: "other", Provider: accounts.ProviderClaude}, time.Minute, 0},
+		{"its worker died four minutes ago", accounts.Account{ID: "other", Provider: accounts.ProviderClaude}, 4 * time.Minute, 1},
+		{"a Codex claim runs", accounts.Account{ID: spareCodex, Provider: accounts.ProviderCodex}, 10 * time.Second, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setAutoResetForTest(t, AutoResetReal, true)
+			setAutoResetWorthForTest(t, true)
+			f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}, "other": {week: 100}})
+			d := f.daemon(t, t.TempDir())
+			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+			ref := d.server.AccountRef
+			codex, _ := proxyStoredOAuthAccount(spareCodex, "spare", time.Now().Add(time.Hour)).Account("")
+			ref.replace(codex)
+			ref.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer tok-") {
+					return f.anthropic(req)
+				}
+				return nil, errors.New("OpenAI is not asked here")
+			})}
+			d.server.saveAutoResetLatch(autoResetKey(c.of), autoResetLatch{Provider: c.of.Provider, Account: c.of.ID, Sent: true,
+				Meters: []autoResetMeter{autoResetWeek}, StartedAt: time.Now().Add(-c.began)})
+			d.pinSession("conversation", "held")
+			answer := d.turn("conversation", opusModel)
+			if claims, _ := f.counts(); claims != c.want || (answer.status == http.StatusOK) != (c.want == 1) {
+				t.Errorf("%d resets used, want %d; the turn got %d %.200s", claims, c.want, answer.status, answer.body)
+			}
 		})
 	}
 }

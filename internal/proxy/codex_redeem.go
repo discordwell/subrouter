@@ -275,16 +275,17 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 }
 
 // codexResetFoundUsed answers a redeem with a list of credits after it that shows
-// credit used, and the usage page that was asked for at.
+// credit used, and the usage page that was asked for at. Routing and the pool learn of
+// the redeem as from an answer (noteResetClaimed).
 func (s Server) codexResetFoundUsed(account accounts.Account, credit accounts.RateLimitResetCredit, windows []accounts.UsageWindow, at time.Time, err error, result *RateLimitResetResult) {
 	credit.Status = "redeemed"
 	result.Eligible, result.Reset, result.Credit, result.FoundUsed, result.Unconfirmed, result.Error = true, true, &credit, true, false, ""
 	memory := s.AccountRef.sharedAutoResets()
 	last := memory.claimLanded(autoResetKey(account))
-	if old := memory.pageBeforeClaim(account, windows, at); err == nil && old != nil {
+	if old := memory.pageBeforeClaim(account, windows, at); err == nil {
 		err = old
-		s.noteResetClaimed(account, resetClaimed{kind: cmp.Or(strings.TrimSpace(credit.ResetType), codexRateLimitsResetType), before: windows, beforeAt: at, meters: codexGivenBack(windows, last.sentAt())})
 	}
+	s.noteResetClaimed(account, resetClaimed{kind: cmp.Or(strings.TrimSpace(credit.ResetType), codexRateLimitsResetType), before: windows, beforeAt: at, meters: codexGivenBack(windows, last.sentAt())})
 	if result.readAfter = (resetReadAfter{asked: at, measuredAt: at, err: err}); err == nil {
 		result.WindowsAfter = windows
 	}
