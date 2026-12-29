@@ -69,6 +69,8 @@ Not released yet.
 
 ### Other providers
 
+- Beside a plan nothing costs money until you say so: `sr config set pay_when_plans_are_spent on`. That holds for API keys of Claude and OpenAI, Azure and Bedrock, also where they were set up before. A chat that is there goes back to a plan as soon as one has room.
+- A Codex account with credits of its own goes on with them after its limit, once no plan has room.
 - A key that has no money left hands the chat to the next key, at every provider. A key on one machine serves the chats of the others.
 - Z.AI is reached at its real address. Kimi and Grok stay signed in through a slow renewal.
 - [What has been shown for each](docs/providers.md), and how.
