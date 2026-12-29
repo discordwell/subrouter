@@ -48,6 +48,20 @@ func (d *claudeClaimDaemon) hourOn(from time.Duration) {
 	}
 }
 
+// unheard makes a claim whose answer gets lost, and until all is done nobody can read the page.
+func (f *claudeClaimFake) unheard(d *claudeClaimDaemon, all func()) {
+	unread := false
+	f.refuseReads(d, &unread)
+	next := d.server.AccountRef.client.Transport
+	d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		unread = unread || f.lost && req.Method == http.MethodPost
+		return next.RoundTrip(req)
+	})}
+	f.lost = true
+	all()
+	f.lost, unread = false, false
+}
+
 // Somebody uses a reset, and nobody hears the end of it. Whoever asks next is told what became of it,
 // also after a restart, and uses nothing: only when he asks once more does he get the account's next
 // reset (2026-12-23). While no page can be read, nothing goes out and nobody says that he knows.
@@ -64,20 +78,12 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 	}
 	lost := func(claims func(*claudeClaimDaemon)) func(*testing.T, *claudeClaimFake, *claudeClaimDaemon) *claudeClaimDaemon {
 		return func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) *claudeClaimDaemon {
-			unread := false
-			f.refuseReads(d, &unread)
-			next := d.server.AccountRef.client.Transport
-			d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				unread = unread || f.lost && req.Method == http.MethodPost
-				return next.RoundTrip(req)
-			})}
-			f.lost = true
-			claims(d)
-			f.lost = false
-			if again := d.byHand(); again.Claimed || !again.Unconfirmed || again.Lost == nil || !again.Lost.Before {
-				t.Errorf("with no page to read he is told %+v, want that nobody knows", again)
-			}
-			unread = false
+			f.unheard(d, func() {
+				claims(d)
+				if again := d.byHand(); again.Claimed || !again.Unconfirmed || again.Lost == nil || !again.Lost.Before {
+					t.Errorf("with no page to read he is told %+v, want that nobody knows", again)
+				}
+			})
 			return d
 		}
 	}
@@ -112,6 +118,79 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A page without the reset of such a claim does not always say that it was used. It may have ended
+// since, or Anthropic keeps quiet about resets for another reason: a reset that counted as used then
+// would run out unused. One of October named none for an hour after a claim, and the week was back.
+func TestAResetThatNoPageListsIsNotAlwaysUsed(t *testing.T) {
+	says := func(why string) func(*claudeClaimProfile) {
+		return func(p *claudeClaimProfile) {
+			p.block = func(block map[string]any) { clear(block); block["eligible"], block["ineligible_reason"] = false, why }
+		}
+	}
+	for words, c := range map[string]struct {
+		used  bool // by the claim
+		page  func(*claudeClaimProfile)
+		later time.Duration
+	}{
+		"it has ended since":                        {false, func(p *claudeClaimProfile) { p.grants = nil }, 2 * time.Hour},
+		"Anthropic cannot read them now":            {false, says("unavailable"), 0},
+		"it shows them to a newer Claude Code only": {false, says("cli_version"), 0},
+		"the account has none any more":             {true, says("no_grant"), 0},
+		"it names no resets, and the week is back":  {true, func(p *claudeClaimProfile) { p.silent = true }, 0},
+	} {
+		t.Run(words, func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": expiringWeek(40, 90*time.Minute)})
+			if !c.used {
+				f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
+			}
+			f.unheard(d, func() { d.byHand() })
+			f.set("held", c.page)
+			setAutoResetClock(d.server, later(c.later))
+			if told := d.byHand(); told.FoundUsed != c.used || told.Claimed {
+				t.Errorf("he is told %+v, and the claim had used the reset: %v", told, c.used)
+			}
+		})
+	}
+}
+
+// The daemon goes on after a claim by hand. One that Anthropic turned down holds back none of its
+// own. One of which nobody knows is sent again under its name, and whoever had asked still hears it.
+func TestTheDaemonGoesOnAfterAClaimByHand(t *testing.T) {
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
+	f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
+	d.byHand()
+	f.answer = nil
+	d.passAt(time.Minute)
+	f.wantClaims("a minute after one that was turned down", 2)
+
+	f, d = expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(40, 59*time.Minute)})
+	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
+	d.byHand()
+	f.answer = nil
+	d.hourOn(time.Minute)
+	if told := d.byHand(); told.Claimed || !told.FoundUsed || !told.Lost.Automatic {
+		t.Errorf("he is told %+v, want that the daemon sent his claim again", told)
+	}
+	f.wantUses("after that", "held", 1)
+}
+
+// Two resets that Anthropic gave out together end at the same moment, and are two all the same.
+func TestTwoResetsThatEndTogetherAreBothUsed(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false, false}}})
+	d := f.daemon(t, "")
+	for n, chat := range []string{"first", "second"} {
+		setAutoResetClock(d.server, later(time.Duration(n)*(autoResetClaimFloor+time.Minute)))
+		d.measure()
+		d.pinSession(chat, "held")
+		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+		if answer := d.turn(chat, opusModel); answer.status != http.StatusOK {
+			t.Errorf("the %s time the week is spent the turn gets %d %.200s", chat, answer.status, answer.body)
+		}
+	}
+	f.wantClaims("for two weeks", 2)
 }
 
 // The usage page shows the old figures on and on, while the answers to turns say that the week came

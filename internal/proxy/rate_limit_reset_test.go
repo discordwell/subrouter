@@ -216,6 +216,20 @@ func TestAResetWithoutANameGoesWhereItGivesMost(t *testing.T) {
 	}
 }
 
+// `sr reset --list` has the credits that are left, under the name that a redeem takes.
+func TestTheListOfResetsHasTheOnesThatAreLeft(t *testing.T) {
+	credits := heldCodexCredits("used", "left")
+	credits[0].Status = "redeemed"
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 40, credits: credits}})
+	answer := httptest.NewRecorder()
+	f.server.Handler().ServeHTTP(answer, loopbackAdminRequest(http.MethodGet, "/_subrouter/reset-credits", nil))
+	var page struct{ Accounts []ResetCreditsAccount }
+	if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil || len(page.Accounts) != 1 || page.Accounts[0].Email != heldCodex ||
+		page.Accounts[0].Count != 1 || len(page.Accounts[0].Credits) != 1 || page.Accounts[0].Credits[0].ID != "left" {
+		t.Errorf("the list says %s, %v", answer.Body, err)
+	}
+}
+
 // The daemon finds an account whose key is a hash by its address too, which is the name that lists
 // show (2026-12-23, §170.3). Our own command sends the key, so no story comes by here.
 func TestARedeemByNameFindsAnOwnerKeyedRecord(t *testing.T) {

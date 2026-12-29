@@ -177,7 +177,7 @@ func TestACodexTurnGoesOnAfterARedeemThoughNobodyCanReadTheWeek(t *testing.T) {
 	if consumes, served := f.counts(); consumes != 1 || !reflect.DeepEqual(served, []string{heldCodex + " 429", heldCodex + " 200"}) || !strings.Contains(body, "served-from-"+heldCodex) {
 		t.Errorf("%d credits redeemed, served %v, want one and the turn on held: %.200s", consumes, served, body)
 	}
-	if row := claimRows(t, f.server)[heldCodex]; !row.ResetsFromClaim || len(row.Resets) != 1 {
-		t.Errorf("after the redeem the row lists %+v, want credit-late alone", row.Resets)
+	if row := claimRows(t, f.server)[heldCodex]; !row.ResetsFromClaim || len(row.Resets) != 1 || *row.ComplimentaryReset.Remaining != 1 {
+		t.Errorf("after the redeem the row says %+v and lists %+v, want credit-late alone", row.ComplimentaryReset, row.Resets)
 	}
 }
