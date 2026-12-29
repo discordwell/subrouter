@@ -13,18 +13,12 @@ import (
 // restores nothing and keeps the optimistic default.
 const restoredUsageMaxAge = 2 * time.Hour
 
-// SeedScoresFromRestoredUsage puts the Claude usage windows the previous
-// worker saved into the scheduler before the first live sweep, and returns
-// how many accounts it seeded. Codex is left to its own startup scores, which
-// read the shared score store and gate readiness.
-//
-// Only Codex scores were fetched before a new worker reported ready. Every
-// Claude account read as fully healthy until the first live sweep finished,
-// so on 2026-10-14 a session walked fourteen weekly-exhausted accounts in
-// four seconds, one 429 each, 51 seconds after a canary started. The saved
-// windows are already restored for status rendering; this gives routing the
-// same view. Seeded scores are not Fresh and do not mark the scheduler
-// refreshed, so the first live sweep still runs and replaces them.
+// SeedScoresFromRestoredUsage gives the scheduler the usage page that the last
+// worker saved, and says of how many accounts. Until a new worker had read them
+// itself, every account counted as full of room: on 2026-10-14 a session walked
+// fourteen Claude accounts whose week was spent, one 429 each, 51 seconds after
+// a start. What is seeded is not Fresh and does not mark the scheduler
+// refreshed, so the first reading runs and replaces it.
 func (s Server) SeedScoresFromRestoredUsage(now time.Time) int {
 	if s.AccountRef == nil || s.SchedulerRef == nil {
 		return 0
@@ -32,9 +26,6 @@ func (s Server) SeedScoresFromRestoredUsage(now time.Time) int {
 	all, generation := s.AccountRef.Snapshot()
 	scores := make([]selectacct.Score, 0, len(all))
 	for _, account := range oauthAccounts(all) {
-		if account.Provider != accounts.ProviderClaude {
-			continue
-		}
 		windows, ok := s.AccountRef.restoredUsageWindows(account, now)
 		if !ok {
 			continue

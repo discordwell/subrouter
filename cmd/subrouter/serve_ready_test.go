@@ -23,16 +23,21 @@ import (
 // running one read them again, so an update waited up to ten minutes for that
 // (2026-12-24, and the owner on 2026-12-28: "why is it waiting for a routine
 // check of the Codex accounts"). It is ready within seconds and has read them,
-// and while they are refused it knows what the last worker knew.
+// and while they are refused or silent it knows what the last worker knew.
 func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 	t.Parallel()
 	var spent atomic.Value
-	var refused atomic.Bool
+	var refused, silent atomic.Bool
 	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if silent.Load() {
+			<-r.Context().Done()
+			return
+		}
 		if refused.Load() || r.URL.Path != "/backend-api/wham/usage" {
 			http.Error(w, "not now", http.StatusServiceUnavailable)
 			return
 		}
+		time.Sleep(300 * time.Millisecond) // a chat before the reading would show
 		used := 20
 		if r.Header.Get("ChatGPT-Account-ID") == "acct_"+spent.Load().(string) {
 			used = 100
@@ -75,23 +80,39 @@ func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 		for range 4 {
 			chats++
 			if _, _, account := child.turn(t, codexTurns, fmt.Sprintf("11111111-2222-3333-4444-%012d", chats)); account != want {
-				t.Errorf("%s: a new chat goes to %s, want %s: the other one's week is used up", when, account, want)
+				t.Errorf("%s: chat %d goes to %s, want %s: the other one's week is used up; serve's output:\n%s", when, chats, account, want, child.output.String())
 			}
 		}
-		get("/_subrouter/usage-status?refresh=1") // as whoever looks at the machine does all the time
+		if !silent.Load() {
+			get("/_subrouter/usage-status?refresh=1") // as whoever looks at the machine does all the time
+		}
 		child.stop(t, syscall.SIGTERM, time.Minute)
 	}
 	tenMinutesLater := func() {
 		t.Helper()
-		file := filepath.Join(home, "state/codex-usage-scores.json")
-		var scores map[string]any
+		file, then := filepath.Join(home, "state/codex/.usage-status-snapshot.json"), time.Now().Add(-defaultSRSwitchInterval)
+		var page struct {
+			SavedAt        time.Time `json:"saved_at"`
+			SchemaVersion  int       `json:"schema_version"`
+			DiskGeneration string    `json:"disk_generation"`
+			AccountKey     string    `json:"account_key"`
+			Rows           []struct {
+				ID            string         `json:"id"`
+				Provider      string         `json:"provider"`
+				CredentialKey string         `json:"credential_key"`
+				Status        map[string]any `json:"status"`
+			} `json:"rows"`
+		}
 		body, err := os.ReadFile(file)
 		if err == nil {
-			err = json.Unmarshal(body, &scores)
+			err = json.Unmarshal(body, &page)
 		}
 		if err == nil {
-			scores["fetched_at"] = time.Now().Add(-defaultSRSwitchInterval)
-			body, err = json.Marshal(scores)
+			page.SavedAt = then
+			for _, row := range page.Rows {
+				row.Status["usage_fetched_at"] = then
+			}
+			body, err = json.Marshal(page)
 		}
 		if err == nil {
 			err = os.WriteFile(file, body, 0o600)
@@ -106,7 +127,11 @@ func TestTheNextWorkerIsReadyWithinSeconds(t *testing.T) {
 	refused.Store(true)
 	start("ten minutes after the last reading, while the pages are refused", "tin")
 	tenMinutesLater()
+	silent.Store(true)
+	start("ten minutes after that, while the pages are silent", "tin")
+	tenMinutesLater()
 	refused.Store(false)
+	silent.Store(false)
 	spent.Store("tin")
 	start("ten minutes after the last reading", "copper")
 }

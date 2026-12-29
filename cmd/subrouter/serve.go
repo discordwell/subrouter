@@ -23,7 +23,7 @@ type worker struct {
 	serveSettings
 	serveUpstreams
 	serveAccounts
-	serveScores
+	firstReading firstReading
 	serveFallbacks
 	serveTranscripts
 	serveRecords

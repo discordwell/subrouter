@@ -65,7 +65,6 @@ var startFiles = []startFile{
 	{path: "state/codex/.usage-throttle/x.json", whole: `{"schema_version":1}`},
 	{path: "state/codex/accounts/claude-cost-state.json", whole: `{"keys":{},"revoked":{}}`},
 	{path: "state/codex/accounts/.migration-batches", whole: "-"},
-	{path: "state/codex-usage-scores.json", whole: `{}`},
 	{path: "state/auto-reset/2a8452b4ea1b0199.json", whole: `{}`, kept: true},
 	{path: "state/codex/terminal-refresh/*.status"},
 	{path: "state/machine-bindings.json", whole: `{}`},
@@ -510,7 +509,7 @@ func (c *serveChild) turn(t *testing.T, path, chat string) (status int, text, ac
 	t.Helper()
 	header, body := "X-Claude-Code-Session-Id", `{"model":"claude-opus-4-6","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
 	if path == codexTurns {
-		header, body = "session_id", `{"model":"gpt-5.6-codex","stream":true,"input":"hi"}`
+		header, body = "Session-Id", `{"model":"gpt-5.6-codex","stream":true,"input":"hi"}`
 	}
 	req, err := http.NewRequest(http.MethodPost, c.base+path, strings.NewReader(body))
 	if err != nil {

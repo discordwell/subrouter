@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,12 +13,9 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
-	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // runServeChild is serve in a child of the test binary: args is serve's
@@ -42,10 +38,9 @@ func runServeChild(args string) {
 
 // The daemon as serve starts it sends its own turn to start an unstarted
 // Codex week (PATCHES §90), with no client request at all. serve runs in a
-// child of the test binary over one stored Codex account, and the account's
-// reading reaches it as an overlapping worker hands one over: the startup
-// score snapshot, which says the week has not started. The child can reach
-// nothing but loopback, so no provider is ever asked.
+// child of the test binary over one stored Codex account, whose usage page, a
+// made-up one, says that the week has not started. The child can reach nothing
+// but loopback, so no provider is ever asked.
 func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	if testing.Short() {
 		t.Skip("not with -short: the daemon looks ten seconds after its start")
@@ -57,41 +52,12 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	sandboxHostConfig(t)
 	t.Setenv("SUBROUTER_SELF_START_WEEK", "")
 	const email = "unstarted@example.com"
+	auth := codexAuthValidFor(email, "acct_unstarted", 30*24*time.Hour)
 	if err := accounts.DefaultCodexStore().SaveStored(accounts.StoredCodexAccount{
 		Email:                 email,
 		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
 		AddedAt:               time.Now().UTC().Format(time.RFC3339),
-		Auth:                  codexAuthValidFor(email, "acct_unstarted", 30*24*time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// The accounts as serve loads them, for the snapshot's generation key.
-	codexStore := accounts.DefaultCodexStoreForReadOnlyInspection()
-	codexStore.DisableActiveAuthSync = true
-	codexStore.RequireIsolatedOAuth = true
-	ref, err := proxy.OpenAccountRefWithSources(context.Background(), codexStore, agentclaude.DefaultStoreForReadOnlyInspection(), http.DefaultClient, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, generation := ref.Snapshot()
-	candidates := codexOAuthAccounts(loaded)
-	if len(candidates) != 1 {
-		t.Fatalf("serve would load %d Codex accounts, want the one stored: %+v", len(candidates), loaded)
-	}
-	now := time.Now()
-	reading := selectacct.ScoreFromLimitWindowsAt(candidates[0].ID, 0, []selectacct.LimitWindow{
-		{Name: "primary", LimitWindowSeconds: 604800, ResetAfterSeconds: 604800},
-	}, now)
-	reading.Provider, reading.Fresh, reading.MeasuredAt = accounts.ProviderCodex, true, now
-	if !reading.WeeklyUnstarted {
-		t.Fatalf("the fixture's reading does not say the week is unstarted: %+v", reading)
-	}
-	if err := newSRUsageScoreStore(os.Getenv("SUBROUTER_STATE_DIR")).write(srUsageScoreSnapshot{
-		SchemaVersion: scoreSnapshotSchemaVersion,
-		GenerationKey: codexScoreGenerationKey(generation, candidates),
-		FetchedAt:     now.UTC(),
-		Scores:        []selectacct.Score{reading},
+		Auth:                  auth,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -110,12 +76,19 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n")
 	}))
 	t.Cleanup(upstream.Close)
+	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/backend-api/wham/usage" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"plan_type":"pro","rate_limit":{"limit_reached":false,"secondary_window":{"used_percent":0,"limit_window_seconds":604800,"reset_after_seconds":604800}}}`)
+	}))
+	t.Cleanup(openai.Close)
 
 	putFile(t, config.PathIn(storepath.StateDir()), `{"listen":"127.0.0.1:0","start_codex_weeks":true}`)
 	args, err := json.Marshal([]string{
 		"--codex-upstream", upstream.URL + "/backend-api/codex",
-		// The startup snapshot stands for an hour; no sweep runs in that time.
-		"--sr-switch-interval", "1h",
+		"--sr-switch-interval", "1h", // so the reading at the start is the only one
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +97,7 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	child := exec.Command(binary, "-test.run=^$")
 	child.Env = append(os.Environ(),
 		"SUBROUTER_TEST_SERVE_CHILD="+string(args),
+		serveChildChatGPTEnv+"="+openai.Listener.Addr().String(),
 		// Every address but loopback goes to a closed port.
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=",
 	)
@@ -143,7 +117,7 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 		t.Fatalf("serve sent no request upstream within 90s; its output:\n%s", output.String())
 	}
 	wantBody := `{"model":"` + models.Versions(models.ForWeek)[0].ID + `","stream":true,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with one word: ok"}]}],"reasoning":{"effort":"low"},"text":{"verbosity":"low"}}`
-	if got.path != "/backend-api/codex/responses" || got.authorization != candidates[0].AuthorizationHeader() || got.body != wantBody {
+	if got.path != "/backend-api/codex/responses" || got.authorization != "Bearer "+auth.Tokens.AccessToken || got.body != wantBody {
 		t.Fatalf("serve's first request upstream: path %q, authorization %q, body %s\nwant %q on the account's credential with body %s\noutput:\n%s",
 			got.path, got.authorization, got.body, "/backend-api/codex/responses", wantBody, output.String())
 	}

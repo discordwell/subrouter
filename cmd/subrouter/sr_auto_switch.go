@@ -3,380 +3,134 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
 const defaultSRSwitchInterval = 10 * time.Minute
 
-const srAutoSwitchPublishAttempts = 3
-
+// srAutoSwitchConfig is what the repeated reading of the accounts needs from the
+// daemon. It writes nothing of the person's own Codex login: a pool login that
+// stood in ~/.codex too would be refused from then on.
 type srAutoSwitchConfig struct {
-	Interval     time.Duration
-	Accounts     []accounts.Account
-	AccountsFunc func() []accounts.Account
-	// AccountsSnapshotFunc couples dynamic accounts to the generation used for
-	// scheduler publication. It supersedes AccountsFunc when configured.
-	AccountsSnapshotFunc func() ([]accounts.Account, uint64)
-	SchedulerRef         *selectacct.SchedulerRef
-	// Ranking is the scheduler that places a new session now
-	// (Server.NewSessionScheduler), read once the sweep has published its scores.
-	// Nil ranks on the scores alone.
-	Ranking     func() selectacct.Scheduler
-	Logger      *slog.Logger
-	FetchScores func(context.Context, []accounts.Account) ([]selectacct.Score, int)
-	// SwitchActive is an explicit account-manager hook used by callers and
-	// tests that intentionally synchronize interactive Codex auth. Nil keeps
-	// the Codex half of the sweep read-only: it still scores, publishes and
-	// reports the best Codex account, but never writes ~/.codex/auth.json.
-	// serve leaves it nil. Serving stores run with DisableActiveAuthSync and
-	// RequireIsolatedOAuth, and a pooled chain exported into auth.json is
-	// exactly the shared refresh-token chain that gate refuses
-	// (shared_active_refresh_token), so a daemon-side writer would knock every
-	// account it rotated to out of serving.
-	SwitchActive func(context.Context, string) error
-	// SwitchActiveClaude rotates the store's active Claude profile — the
-	// default that `sr claude` commands and `sr claude launch` operate on.
-	// Nil means the serving Claude store's SetActiveProfile.
-	SwitchActiveClaude func(context.Context, string) error
-	// Lease keeps the sweep singleton across concurrently live workers.
-	Lease srAutoSwitchLease
-	// DelayFirstSweep is used by serving workers whose startup score coordinator
-	// already owns the immediate shared sweep. Periodic refreshes begin after one
-	// interval instead of duplicating startup work.
-	DelayFirstSweep bool
-	// ScoreSnapshots publishes successful periodic refreshes for successor
-	// workers. Nil leaves one-shot and test callers unchanged.
-	ScoreSnapshots *srUsageScoreStore
-	// PinOnly reports whether an account takes pinned sessions only
-	// (pinned_only, PATCHES §98; AccountRef.PinOnlyAccount).
-	// Such an account is scored like any other but is never the pick for
-	// either provider: as the active Claude profile, a bare `sr claude` launch
-	// would spend it with no pin. Nil lists none.
+	// Accounts is the pool of this moment and its generation.
+	Accounts     func() ([]accounts.Account, uint64)
+	SchedulerRef *selectacct.SchedulerRef
+	FetchScores  func(context.Context, []accounts.Account) ([]selectacct.Score, int)
+	// Ranking is the scheduler that places a new session now.
+	Ranking func() selectacct.Scheduler
+	// SwitchActiveClaude makes this account the profile that `sr claude` starts on.
+	SwitchActiveClaude func(accountID string) error
+	// PinOnly reports an account that takes pinned sessions only. It is read like
+	// any other and never the active profile, which a bare `sr claude` would spend.
 	PinOnly func(accountID string) bool
 }
 
-func runSRAutoSwitch(ctx context.Context, cfg srAutoSwitchConfig) {
-	if cfg.Interval <= 0 {
+// runSRAutoSwitch reads the accounts at each interval, and makes the Claude
+// account that a new session would go to the active profile. ctx ends when a new
+// worker takes over, so one worker reads and not each that still has an answer
+// under way.
+func runSRAutoSwitch(ctx context.Context, cfg srAutoSwitchConfig, interval time.Duration) {
+	if interval <= 0 {
 		return
 	}
-	firstDelay := time.Duration(0)
-	if cfg.DelayFirstSweep {
-		firstDelay = cfg.Interval
-	}
-	timer := time.NewTimer(firstDelay)
-	defer timer.Stop()
-	// A broken lease fails the same way every tick; log each distinct error
-	// once, and again after it clears and recurs.
-	lastLeaseErr := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
-			claimed, leaseErr := cfg.Lease.acquire(cfg.Interval)
-			if leaseErr != nil {
-				if msg := leaseErr.Error(); msg != lastLeaseErr {
-					lastLeaseErr = msg
-					logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch lease unavailable, sweeping anyway", "error", leaseErr)
-				}
-			} else if lastLeaseErr != "" {
-				lastLeaseErr = ""
-				logSRAutoSwitch(cfg.Logger, slog.LevelInfo, "sr auto-switch lease recovered")
-			}
-			if !claimed {
-				// Another live worker already swept within this interval.
-				timer.Reset(cfg.Interval)
-				continue
-			}
-			picked, err := srAutoSwitchOnce(ctx, cfg)
-			switch {
-			case err != nil && picked != "":
-				logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch rotated some providers and failed on others", "selected", picked, "error", err)
-			case err != nil:
-				logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch failed", "error", err)
-			case picked == "":
-				logSRAutoSwitch(cfg.Logger, slog.LevelInfo, "sr auto-switch published scores; nothing to rotate")
-			default:
-				logSRAutoSwitch(cfg.Logger, slog.LevelInfo, "sr auto-switch selected account", "account", picked)
-			}
-			timer.Reset(cfg.Interval)
+		case <-time.After(interval):
+		}
+		switch picked, err := srAutoSwitchOnce(ctx, cfg); {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			slog.Warn("sr auto-switch failed", "error", err)
+		case picked == "":
+			slog.Info("sr auto-switch published scores; nothing to rotate")
+		default:
+			slog.Info("sr auto-switch selected account", "account", picked)
 		}
 	}
 }
 
-func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, error) {
-	// No default: the only correct scorer is the proxy's provider-aware sweep
-	// (Server.ScoreOAuthAccounts), and this package cannot reach it without
-	// the caller wiring it in. The old fallback was a codex-shaped sweep that
-	// fetched every account's usage from the Codex endpoint, so a config that
-	// forgot FetchScores silently 401'd and zeroed every Claude account.
-	fetchScores := cfg.FetchScores
-	if fetchScores == nil {
-		return "", errors.New("sr auto-switch requires FetchScores; wire Server.ScoreOAuthAccounts")
+func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (picked string, err error) {
+	candidates, err := readAccounts(ctx, cfg)
+	if err != nil {
+		return "", err
 	}
-	var scheduler selectacct.Scheduler
-	var candidates []accounts.Account
-	var scores []selectacct.Score
-	var successful int
-	var fetchedGenerationKey string
-	lastConflict := "scheduler score snapshot changed"
-	for attempt := 1; attempt <= srAutoSwitchPublishAttempts; attempt++ {
-		allAccounts := cfg.Accounts
-		accountGeneration := uint64(0)
-		if cfg.AccountsSnapshotFunc != nil {
-			allAccounts, accountGeneration = cfg.AccountsSnapshotFunc()
-		} else if cfg.AccountsFunc != nil {
-			allAccounts = cfg.AccountsFunc()
-		}
-		// Both rotating providers are scored, not only Codex: the Claude half
-		// rotates the active profile and needs honest scores to do it (see
-		// PATCHES.md §9).
-		candidates = autoSwitchOAuthAccounts(allAccounts)
-		if len(candidates) == 0 {
-			return "", fmt.Errorf("no OAuth accounts available for sr auto-switch")
-		}
-		generationKey := codexScoreGenerationKey(accountGeneration, candidates)
-		scoreRevision := uint64(0)
-		if cfg.SchedulerRef != nil {
-			scoreRevision = cfg.SchedulerRef.ScoreRevision()
-		}
-
-		// Score-revision conflicts do not invalidate provider measurements. Keep
-		// the fetched scores and retry only the atomic publication. A changed
-		// account or credential generation is the sole reason to re-fetch.
-		if fetchedGenerationKey != generationKey {
-			scores, successful = fetchScores(ctx, candidates)
-			if successful == 0 {
-				return "", fmt.Errorf("no fresh OAuth usage scores available")
-			}
-			// OAuth refresh may rotate the credential used by the successful
-			// measurement. The scores describe that post-refresh credential, so
-			// adopt its key without issuing the same usage requests again. A real
-			// account-set change invalidates the batch and is re-fetched.
-			if cfg.AccountsSnapshotFunc != nil {
-				currentAccounts, currentGeneration := cfg.AccountsSnapshotFunc()
-				currentCandidates := autoSwitchOAuthAccounts(currentAccounts)
-				if !sameCodexScoreAccounts(candidates, currentCandidates) {
-					fetchedGenerationKey = ""
-					if attempt == srAutoSwitchPublishAttempts {
-						return "", fmt.Errorf("sr auto-switch account pool changed during usage fetch")
-					}
-					continue
-				}
-				candidates = currentCandidates
-				accountGeneration = currentGeneration
-				generationKey = codexScoreGenerationKey(accountGeneration, candidates)
-				if cfg.SchedulerRef != nil {
-					scoreRevision = cfg.SchedulerRef.ScoreRevision()
-				}
-			}
-			fetchedGenerationKey = generationKey
-		}
-
-		scheduler = selectacct.NewScheduler(scores)
-		if cfg.SchedulerRef == nil {
-			break
-		}
-		// SchedulerRef is shared by every provider. Atomically overlay only the
-		// freshly fetched scores so a concurrent full-provider refresh -- and the
-		// scores of providers this sweep does not own (Kimi, Grok, ...) -- cannot
-		// be erased.
-		var published bool
-		scheduler, published = cfg.SchedulerRef.MergeScoresForAccountGenerationAtScoreRevision(
-			scores, accountGeneration, scoreRevision,
-		)
-		if published {
-			break
-		}
-		if cfg.AccountsSnapshotFunc != nil {
-			currentAccounts, currentGeneration := cfg.AccountsSnapshotFunc()
-			currentKey := codexScoreGenerationKey(currentGeneration, autoSwitchOAuthAccounts(currentAccounts))
-			if currentKey != generationKey {
-				lastConflict = "account pool changed"
-				fetchedGenerationKey = ""
-			} else {
-				lastConflict = "scheduler score snapshot changed"
-			}
-		}
-		if attempt == srAutoSwitchPublishAttempts {
-			return "", fmt.Errorf(
-				"sr auto-switch could not publish fresh usage after %d attempts because the %s concurrently",
-				srAutoSwitchPublishAttempts, lastConflict,
-			)
-		}
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-	}
-	// The per-account score lines are the operator's only steady-state view of
-	// what the scheduler believes; a wall of zeros here is how the
-	// provider-blind sweep was eventually diagnosed.
-	for _, score := range scores {
-		logSRAutoSwitch(cfg.Logger, slog.LevelInfo, "account score",
-			"account", score.AccountID, "provider", score.Provider,
-			"headroom", score.Headroom, "fresh", score.Fresh)
-	}
-	if cfg.ScoreSnapshots != nil {
-		// The shared snapshot is the startup coordinator's Codex-only
-		// contract (ensureStartupScores keys it on the Codex OAuth set), so
-		// publish exactly that slice under that key. A failed write costs a
-		// successor worker one duplicate startup sweep; it must not cost this
-		// sweep its Claude rotation, so it is logged rather than returned.
-		if err := publishCodexScoreSnapshot(cfg.ScoreSnapshots, candidates, scores); err != nil {
-			logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch could not publish shared usage score snapshot", "error", err)
-		}
-	}
-	switch {
-	case cfg.Ranking != nil:
-		scheduler = cfg.Ranking()
-	case cfg.SchedulerRef != nil:
-		// With what a provider has refused since: those marks are on Get alone.
-		scheduler = cfg.SchedulerRef.Get()
-	}
-
-	// Scoring covers both providers, and each provider picks its own active
-	// slot independently: one provider's exhausted pool or failed switch must
-	// not cost the other provider its rotation.
-	//
-	// Codex is read-only unless an explicit SwitchActive hook is configured:
-	// the pick is reported, never written into ~/.codex/auth.json (see the
-	// SwitchActive field). An explicit `sr switch` / `sr g` is the only path
-	// that exports a pooled account to the Codex app, and it demotes that
-	// account out of serving when it does.
-	//
-	// Claude rotates the store's active profile -- the same move `sr claude
-	// pick` performs by hand -- so direct `sr claude` use defaults to the
-	// account that a new session would go to.
-	switchClaude := cfg.SwitchActiveClaude
-	if switchClaude == nil {
-		switchClaude = func(_ context.Context, accountID string) error {
-			// The serving process's own view of the store: DefaultStore would
-			// run the account manager's one-time legacy import from inside the
-			// daemon, which serve deliberately never does.
-			store := claude.DefaultStoreForReadOnlyInspection()
-			if store.ActiveProfile() == accountID || store.ProfileListError() != nil {
-				return nil
-			}
-			return store.SetActiveProfile(accountID)
-		}
-	}
-
-	rotate := func(providerCandidates []accounts.Account, switchFn func(context.Context, string) error) (string, error) {
-		picked, err := scheduler.Pick(providerCandidates)
-		if err != nil {
-			return "", err
-		}
-		if !scheduler.UsableForNewSession(picked.Provider, picked.ID) {
-			if scheduler.Exhausted(picked.Provider, picked.ID) {
-				return "", nil // its week or its window brings it back
-			}
-			logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch selected an account the router would not start a new session on", "account", picked.ID)
-		}
-		if switchFn != nil {
-			if err := switchFn(ctx, picked.ID); err != nil {
-				return "", err
-			}
-		}
-		return picked.ID, nil
-	}
-
-	var codexCandidates, claudeCandidates []accounts.Account
-	for _, account := range candidates {
-		if cfg.PinOnly != nil && cfg.PinOnly(account.ID) {
-			continue
-		}
-		switch account.Provider {
-		case "", accounts.ProviderCodex:
-			codexCandidates = append(codexCandidates, account)
-		case accounts.ProviderClaude:
-			claudeCandidates = append(claudeCandidates, account)
-		}
-	}
-
-	var picks []string
-	var rotationErrs []error
-	if len(codexCandidates) > 0 {
-		if picked, err := rotate(codexCandidates, cfg.SwitchActive); err != nil {
-			rotationErrs = append(rotationErrs, fmt.Errorf("codex: %w", err))
-		} else if picked != "" {
-			picks = append(picks, picked)
-		}
-	}
-	if len(claudeCandidates) > 0 {
-		if picked, err := rotate(claudeCandidates, switchClaude); err != nil {
-			rotationErrs = append(rotationErrs, fmt.Errorf("claude: %w", err))
-		} else if picked != "" {
-			picks = append(picks, picked)
-		}
-	}
-	return strings.Join(picks, ", "), errors.Join(rotationErrs...)
-}
-
-// publishCodexScoreSnapshot writes the Codex slice of a sweep to the shared
-// startup snapshot, keyed exactly as ensureStartupScores reads it. A sweep with
-// no Codex OAuth accounts has nothing that coordinator could load.
-func publishCodexScoreSnapshot(store *srUsageScoreStore, candidates []accounts.Account, scores []selectacct.Score) error {
-	codexCandidates := codexOAuthAccounts(candidates)
-	if len(codexCandidates) == 0 {
-		return nil
-	}
-	codexScores := make([]selectacct.Score, 0, len(codexCandidates))
-	for _, score := range scores {
-		if score.Provider == "" || score.Provider == accounts.ProviderCodex {
-			codexScores = append(codexScores, score)
-		}
-	}
-	return store.write(srUsageScoreSnapshot{
-		SchemaVersion: scoreSnapshotSchemaVersion,
-		// The Codex key ignores the account generation, so the zero is exact.
-		GenerationKey: codexScoreGenerationKey(0, codexCandidates),
-		FetchedAt:     time.Now().UTC(),
-		Scores:        codexScores,
+	candidates = slices.DeleteFunc(candidates, func(account accounts.Account) bool {
+		return account.Provider != accounts.ProviderClaude || cfg.PinOnly(account.ID)
 	})
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	scheduler := cfg.Ranking()
+	account, err := scheduler.Pick(candidates)
+	if err != nil {
+		return "", err
+	}
+	if !scheduler.UsableForNewSession(account.Provider, account.ID) {
+		if scheduler.Exhausted(account.Provider, account.ID) {
+			return "", nil // its week or its window brings it back
+		}
+		slog.Warn("sr auto-switch selected an account the router would not start a new session on", "account", account.ID)
+	}
+	return account.ID, cfg.SwitchActiveClaude(account.ID)
 }
 
-// autoSwitchOAuthAccounts is the sweep's candidate set: OAuth accounts of the
-// two providers that have an interactive active slot (Codex, including legacy
-// provider-less records, and Claude). Keyed and credential-only providers
-// (Kimi, Grok, ...) are scored by the proxy's own refresh and
-// left untouched here.
-func autoSwitchOAuthAccounts(all []accounts.Account) []accounts.Account {
-	out := make([]accounts.Account, 0, len(all))
+// readAccounts asks how much each account has left and gives it to the
+// scheduler, which every provider shares: the scores of others stay. A renewed
+// login is a new generation of the pool and the same account, so its reading
+// counts; when the accounts themselves have changed meanwhile, they are read
+// again.
+func readAccounts(ctx context.Context, cfg srAutoSwitchConfig) (candidates []accounts.Account, err error) {
+	var scores []selectacct.Score
+	var read []string
+	for range 6 {
+		all, generation := cfg.Accounts()
+		candidates = autoSwitchOAuthAccounts(all)
+		if len(candidates) == 0 {
+			return nil, nil
+		}
+		if names := accountNames(candidates); !slices.Equal(names, read) {
+			successful := 0
+			if scores, successful = cfg.FetchScores(ctx, candidates); successful == 0 {
+				return nil, errors.New("no fresh OAuth usage scores available")
+			}
+			read = names
+			continue // the pool of now
+		}
+		if _, published := cfg.SchedulerRef.MergeScoresForAccountGeneration(scores, generation); published {
+			// The operator's one steady view of what the scheduler believes.
+			for _, score := range scores {
+				slog.Info("account score", "account", score.AccountID, "provider", score.Provider, "headroom", score.Headroom, "fresh", score.Fresh)
+			}
+			return candidates, nil
+		}
+	}
+	return nil, errors.New("the accounts changed each time they were read")
+}
+
+func accountNames(all []accounts.Account) (names []string) {
 	for _, account := range all {
-		if account.AuthMode != accounts.AuthModeOAuth {
-			continue
-		}
-		switch account.Provider {
-		case "", accounts.ProviderCodex, accounts.ProviderClaude:
-			out = append(out, account)
-		}
+		names = append(names, string(account.Provider)+"\x00"+account.ID)
 	}
-	return out
+	slices.Sort(names)
+	return names
 }
 
-// codexOAuthAccounts is the startup score coordinator's candidate set
-// (sr_startup_scores.go) and the readiness predicate's.
-func codexOAuthAccounts(all []accounts.Account) []accounts.Account {
-	out := make([]accounts.Account, 0, len(all))
+// autoSwitchOAuthAccounts are the accounts whose usage page the daemon reads by
+// itself: Codex, older records without a provider included, and Claude. The
+// proxy's own refresh reads those of the other providers.
+func autoSwitchOAuthAccounts(all []accounts.Account) (candidates []accounts.Account) {
 	for _, account := range all {
-		if account.AuthMode == accounts.AuthModeOAuth &&
-			(account.Provider == "" || account.Provider == accounts.ProviderCodex) {
-			out = append(out, account)
+		if account.AuthMode == accounts.AuthModeOAuth && slices.Contains([]accounts.Provider{"", accounts.ProviderCodex, accounts.ProviderClaude}, account.Provider) {
+			candidates = append(candidates, account)
 		}
 	}
-	return out
-}
-
-func logSRAutoSwitch(logger *slog.Logger, level slog.Level, message string, args ...any) {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	logger.Log(context.Background(), level, message, args...)
+	return candidates
 }

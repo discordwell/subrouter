@@ -50,7 +50,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		SchedulerRef:          w.schedulerRef,
 		SessionBurnFile:       w.sessionBurnFile,
 		UsageScoreTTL:         usageScoreTTLForServe(*w.fetchUsage, *w.usageScoreTTL),
-		ReadyCheck:            w.startupScores.check,
+		ReadyCheck:            w.firstReading.check,
 		Transport:             w.outboundTransport,
 		Logger:                slog.Default(),
 		Lifecycle:             proxy.NewLifecycle(),
