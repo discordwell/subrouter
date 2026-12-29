@@ -151,7 +151,10 @@ func TestAnUpdateForgetsNothing(t *testing.T) {
 		n.wants("a chat of the short cache whose box was silent before", n.ask("s", "body", short), "b", 0, 0)
 		time.Sleep(2*saveEvery + second)
 		w.wants("in the leaving process too", w.ask("s"), "b", 0, 0)
-		w.livesOn("last", "b")
+		w.livesOn("new", "b")
+		if time.Sleep(2*saveEvery + second); n.home("new") != "b" { // only the file of b has changed
+			t.Errorf("the next process has a chat that began in the leaving one on %q", n.home("new"))
+		}
 		w.likes.Store("late", "")
 		w.wants("the last turn of the leaving process", w.ask("late", "body", short), "b", 0, 0)
 		// The next one read the files just before that, and writes them just after.
@@ -164,10 +167,8 @@ func TestAnUpdateForgetsNothing(t *testing.T) {
 		_ = os.WriteFile(beside, wasB, 0o600)
 		<-saved
 		time.Sleep(saveEvery + second)
-		for _, session := range []string{"late", "last"} {
-			if n.home(session) != "b" {
-				t.Errorf("the next process has the chat %s on %q", session, n.home(session))
-			}
+		if n.home("late") != "b" {
+			t.Errorf("the next process has the chat of that turn on %q", n.home("late"))
 		}
 	})
 }
