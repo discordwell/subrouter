@@ -1,219 +1,156 @@
 package accounts
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
-func TestSwitchActiveDowngradesIsolatedOAuthOriginBeforeExport(t *testing.T) {
-	t.Setenv("CODEX_HOME", t.TempDir())
-	store := CodexStore{Dir: t.TempDir()}
-	account := StoredCodexAccount{
-		Email:                 "isolated@example.com",
-		OAuthCredentialOrigin: CodexOAuthOriginIsolatedServerLogin,
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "access", RefreshToken: "refresh", IDToken: "id",
-		}},
+func activeRefreshToken(t *testing.T) string {
+	t.Helper()
+	auth, ok, err := ReadActiveCodexAuth()
+	if err != nil || !ok || auth.Tokens == nil {
+		t.Fatalf("Codex has no login: %+v (%v)", auth, err)
 	}
-	if err := store.SaveStored(account); err != nil {
-		t.Fatal(err)
-	}
-	activated, demoted, err := store.SwitchActiveStored(account.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !demoted {
-		t.Fatal("the switch took an isolated login out of serving and did not say so")
-	}
-	if activated.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
-		t.Fatalf("activated OAuth origin = %q, want interactive import", activated.OAuthCredentialOrigin)
-	}
-	if activated.Auth.Tokens == nil || activated.Auth.Tokens.RefreshToken != "refresh" {
-		t.Fatalf("activated account = %#v, want exact stored OAuth chain", activated)
-	}
-	stored, ok, err := store.FindStored(account.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("stored account disappeared")
-	}
-	if stored.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
-		t.Fatalf("OAuth origin = %q, want interactive import", stored.OAuthCredentialOrigin)
-	}
-	if len(stored.Breadcrumbs) == 0 || stored.Breadcrumbs[len(stored.Breadcrumbs)-1].Event != "credential_exported_to_active" {
-		t.Fatalf("breadcrumbs = %#v", stored.Breadcrumbs)
-	}
+	return auth.Tokens.RefreshToken
 }
 
-func TestSwitchActiveDowngradesServerAttestedOAuthOriginBeforeExport(t *testing.T) {
-	t.Setenv("CODEX_HOME", t.TempDir())
-	store := CodexStore{Dir: t.TempDir()}
-	account := StoredCodexAccount{
-		Email:                 "attested@example.com",
-		OAuthCredentialOrigin: CodexOAuthOriginServerAttested,
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "access", RefreshToken: "refresh", IDToken: "id",
-		}},
-	}
-	if err := store.SaveStored(account); err != nil {
-		t.Fatal(err)
-	}
-	activated, demoted, err := store.SwitchActiveStored(account.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !demoted {
-		t.Fatal("the switch took a server-attested login out of serving and did not say so")
-	}
-	if activated.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
-		t.Fatalf("activated OAuth origin = %q, want interactive import", activated.OAuthCredentialOrigin)
-	}
-}
-
-// A record whose provenance the daemon already refuses, and an API key, keep
-// their provenance on a switch, and the switch does not report a demotion.
-func TestSwitchActiveReportsNoDemotionWhenProvenanceStays(t *testing.T) {
-	oauth := CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{AccessToken: "access", RefreshToken: "refresh", IDToken: "id"}}
-	for _, account := range []StoredCodexAccount{
-		{Email: "legacy@example.com", Auth: oauth},
-		{Email: "own@example.com", OAuthCredentialOrigin: CodexOAuthOriginInteractiveImport, Auth: oauth},
-		{Email: "apikey:paid", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}},
+// A login that `sr switch` gives to the person's own Codex leaves the pool, and the command can say so. When Codex's file can't
+// be written the login stays where it was.
+func TestASwitchTakesALoginOutOfThePool(t *testing.T) {
+	for origin, served := range map[CodexOAuthCredentialOrigin]bool{
+		CodexOAuthOriginIsolatedServerLogin: true, CodexOAuthOriginServerAttested: true, CodexOAuthOriginInteractiveImport: false, "": false,
 	} {
-		t.Run(account.Email, func(t *testing.T) {
-			t.Setenv("CODEX_HOME", t.TempDir())
-			store := CodexStore{Dir: t.TempDir()}
-			if err := store.SaveStored(account); err != nil {
-				t.Fatal(err)
-			}
-			activated, demoted, err := store.SwitchActiveStored(account.Email)
+		store, record := besideACodex(t, CodexStore{}, origin, noLogin, time.Hour)
+		now := func() CodexOAuthCredentialOrigin {
+			stored, _, err := store.FindStoredKey(record.Email)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if demoted || activated.OAuthCredentialOrigin != account.OAuthCredentialOrigin {
-				t.Fatalf("demoted = %v, origin %q -> %q", demoted, account.OAuthCredentialOrigin, activated.OAuthCredentialOrigin)
-			}
-		})
+			return stored.OAuthCredentialOrigin
+		}
+		codex := os.Getenv("CODEX_HOME")
+		if err := os.WriteFile(codex, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.SwitchActiveStored(record.Email); err == nil || now() != origin {
+			t.Errorf("origin %q: a switch that failed (%v) made it %q", origin, err, now())
+		}
+		if err := os.Remove(codex); err != nil {
+			t.Fatal(err)
+		}
+		want := origin
+		if served {
+			want = CodexOAuthOriginInteractiveImport
+		}
+		activated, left, err := store.SwitchActiveStored(record.Email)
+		if err != nil || left != served || activated.OAuthCredentialOrigin != want || now() != want || activeRefreshToken(t) != "old-refresh" {
+			t.Errorf("origin %q: left the pool %v (%v), and is now %q; want %v and %q", origin, left, err, now(), served, want)
+		}
 	}
 }
 
-func TestSwitchActiveRestoresIsolatedOriginWhenActiveWriteFails(t *testing.T) {
-	root := t.TempDir()
-	blockedCodexHome := filepath.Join(root, "not-a-directory")
-	if err := os.WriteFile(blockedCodexHome, []byte("blocked"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_HOME", blockedCodexHome)
+// Codex gets the login as it was stored, with what this program does not know in it, and the login that it had lies beside
+// that. A key goes without its empty tokens: with them Codex takes it for a ChatGPT login.
+func TestCodexGetsTheLoginAsItWasStored(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}
-	account := StoredCodexAccount{
-		Email:                 "isolated@example.com",
-		OAuthCredentialOrigin: CodexOAuthOriginIsolatedServerLogin,
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "access", RefreshToken: "refresh", IDToken: "id",
-		}},
+	previous := `{"auth_mode":"chatgpt","tokens":{"access_token":"previous"}}`
+	for path, body := range map[string]string{
+		filepath.Join(store.Dir, emailToFilename("b@example.com")): `{"email":"b@example.com","auth":{"auth_mode":"chatgpt","tokens":{"access_token":"next"},"of_a_later_codex":"kept"}}`,
+		filepath.Join(store.Dir, emailToFilename("apikey:work")):   `{"email":"apikey:work","auth":{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test","tokens":{"id_token":""}}}`,
+		filepath.Join(store.Dir, "._b@example.com.json"):           "\x00\x01", // macOS puts such files beside others on some disks
+		DefaultCodexAuthPath():                                     previous,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := store.SaveStored(account); err != nil {
+	// What an earlier build may have left behind.
+	if err := os.Mkdir(DefaultCodexAuthPath()+".tmp", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SwitchActive(account.Email); err == nil {
-		t.Fatal("switch unexpectedly succeeded")
+	if all, err := store.List(); err != nil || len(all) != 2 {
+		t.Errorf("the store lists %+v (%v), want the two accounts", all, err)
 	}
-	stored, ok, err := store.FindStored(account.Email)
-	if err != nil || !ok {
-		t.Fatalf("stored account = %#v, found = %v, err = %v", stored, ok, err)
+	got := func(id string) (active map[string]any) {
+		if err := store.SwitchActive(id); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := os.ReadFile(DefaultCodexAuthPath())
+		if err := json.Unmarshal(body, &active); err != nil {
+			t.Fatal(err)
+		}
+		return active
 	}
-	if stored.OAuthCredentialOrigin != CodexOAuthOriginIsolatedServerLogin {
-		t.Fatalf("OAuth origin = %q, want isolated server login", stored.OAuthCredentialOrigin)
+	if active := got("b@example.com"); active["of_a_later_codex"] != "kept" || active["tokens"].(map[string]any)["access_token"] != "next" {
+		t.Errorf("Codex got %v", active)
+	}
+	if backup, err := os.ReadFile(DefaultCodexAuthPath() + ".bak"); string(backup) != previous {
+		t.Errorf("beside it lies %s (%v), want what was there before", backup, err)
+	}
+	if active := got("apikey:work"); active["OPENAI_API_KEY"] != "sk-test" || active["tokens"] != nil {
+		t.Errorf("Codex got %v, want the key alone", active)
 	}
 }
 
-func TestCodexStoreListIgnoresHiddenAccountArtifacts(t *testing.T) {
-	dir := t.TempDir()
-	writeStoredAccount(t, dir, "b@example.com", `{"auth_mode":"chatgpt","tokens":{"access_token":"token"},"last_refresh":"now"}`)
-	if err := os.WriteFile(filepath.Join(dir, "._b@example.com.json"), []byte{0, 1, 2}, 0o600); err != nil {
+// Somebody switches Codex to b while the login of a, which Codex had, is being renewed. The renewal does not write a over b.
+func TestARenewalWritesNothingOverASwitch(t *testing.T) {
+	store, a := besideACodex(t, CodexStore{}, "", sameLogin, -time.Hour)
+	b := storedOAuthAccount("b@example.com", "b", time.Now().Add(time.Hour))
+	if err := store.SaveStored(b); err != nil {
 		t.Fatal(err)
 	}
-
-	accounts, err := (CodexStore{Dir: dir}).List()
-	if err != nil {
-		t.Fatal(err)
+	waits, done := make(chan struct{}, 1), make(chan error, 1)
+	activeCodexAuthWriteWaiting = func() { waits <- struct{}{} }
+	afterActiveCodexAuthSyncRead = func() {
+		afterActiveCodexAuthSyncRead = nil
+		go func() { done <- store.SwitchActive(b.Email) }()
+		// The switch waits for the renewal's write, or it has written b already, and that write is about to go over it.
+		select {
+		case <-waits:
+		case err := <-done:
+			done <- err
+		}
 	}
-	if len(accounts) != 1 {
-		t.Fatalf("accounts = %d, want 1", len(accounts))
+	defer func() { afterActiveCodexAuthSyncRead, activeCodexAuthWriteWaiting = nil, nil }()
+	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return refreshResponse("new", a.Email, time.Now().Add(time.Hour)), nil
+	})}
+	if _, renewed, err := store.RefreshStoredIfExpired(context.Background(), client, a); err != nil || !renewed {
+		t.Fatalf("renewed %v (%v)", renewed, err)
 	}
-	if accounts[0].ID != "b@example.com" {
-		t.Fatalf("account ID = %q, want b@example.com", accounts[0].ID)
+	if err := <-done; err != nil || activeRefreshToken(t) != "b-refresh" {
+		t.Errorf("Codex has %s (%v), want the login that it was switched to", activeRefreshToken(t), err)
 	}
 }
 
-func TestWriteCodexActiveAuthPreservesOAuthPayloadAndBacksUp(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".codex", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
+// The renewal of a login that Codex does not have leaves ~/.codex alone: a lock there that `sudo sr` left, which nobody else can
+// open, does not stop it, and where there is no such folder it makes none.
+func TestARenewalOfAnotherLoginLeavesCodexAlone(t *testing.T) {
+	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return refreshResponse("new", "alice@example.com", time.Now().Add(time.Hour)), nil
+	})}
+	for _, personal := range []personalLogin{otherLogin, noLogin} {
+		store, record := besideACodex(t, CodexStore{}, "", personal, -time.Hour)
+		if personal == otherLogin {
+			if err := errors.Join(os.Remove(activeCodexAuthWriteLockPath()), os.Mkdir(activeCodexAuthWriteLockPath(), 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, renewed, err := store.RefreshStoredIfExpired(context.Background(), client, record); err != nil || !renewed {
+			t.Errorf("%s: renewed %v (%v)", personal, renewed, err)
+		}
+		if personal == otherLogin && activeRefreshToken(t) != "personal-refresh" {
+			t.Errorf("Codex has %s now", activeRefreshToken(t))
+		}
+		if _, err := os.Stat(os.Getenv("CODEX_HOME")); (err == nil) != (personal == otherLogin) {
+			t.Errorf("%s: the folder of Codex: %v", personal, err)
+		}
 	}
-	if err := os.WriteFile(path, []byte(`{"auth_mode":"old"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	err := writeCodexActiveAuth(path, json.RawMessage(`{"auth_mode":"chatgpt","tokens":{"access_token":"token"},"last_refresh":"now"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var active map[string]any
-	if err := json.Unmarshal(body, &active); err != nil {
-		t.Fatal(err)
-	}
-	if active["last_refresh"] != "now" {
-		t.Fatalf("last_refresh = %v, want now", active["last_refresh"])
-	}
-	if _, err := os.Stat(path + ".bak"); err != nil {
-		t.Fatalf("missing backup: %v", err)
-	}
-}
-
-func TestWriteCodexActiveAuthStripsEmptyAPIKeyTokens(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".codex", "auth.json")
-	err := writeCodexActiveAuth(path, json.RawMessage(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test","tokens":{"id_token":""}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var active map[string]any
-	if err := json.Unmarshal(body, &active); err != nil {
-		t.Fatal(err)
-	}
-	if active["OPENAI_API_KEY"] != "sk-test" {
-		t.Fatalf("OPENAI_API_KEY = %v, want sk-test", active["OPENAI_API_KEY"])
-	}
-	if _, ok := active["tokens"]; ok {
-		t.Fatal("tokens should be stripped for API-key auth")
-	}
-}
-
-func writeStoredAccount(t *testing.T, dir, email, rawAuth string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, email+".json")
-	body := []byte(`{"email":` + quoteJSON(email) + `,"addedAt":"2026-04-28T00:00:00Z","auth":` + rawAuth + `}`)
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func quoteJSON(value string) string {
-	body, _ := json.Marshal(value)
-	return string(body)
 }

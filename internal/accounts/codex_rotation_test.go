@@ -4,85 +4,60 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// rotatingOAuthServer models the provider's actual refresh semantics: a refresh
-// token is single-use, and presenting a consumed one fails with
-// refresh_token_reused. That is the behaviour that killed 11 of 12 shared
-// accounts in production, so the tests below exercise refresh against it rather
-// than against a server that accepts any token forever.
+// rotatingOAuthServer gives a new refresh token for the one that it gave last, and refuses every other, as OpenAI does.
 type rotatingOAuthServer struct {
-	mu sync.Mutex
-	// live is the only refresh token the provider will currently accept.
-	live string
-	// consumed records every token already exchanged, so reuse is detectable.
-	consumed map[string]bool
-	// exchanges counts successful rotations.
-	exchanges atomic.Int32
-	// reuseAttempts counts presentations of an already-consumed token, which is
-	// what permanently breaks an account chain.
-	reuseAttempts atomic.Int32
-	generation    int
+	mu                       sync.Mutex
+	live                     string
+	exchanges, reuseAttempts atomic.Int32
 }
 
 func newRotatingOAuthServer(initial string) *rotatingOAuthServer {
-	return &rotatingOAuthServer{live: initial, consumed: map[string]bool{}}
-}
-
-// expiredJWT builds an access token the refresh logic will consider expired, so
-// a refresh is always attempted; freshJWT builds one that is still valid.
-func testJWT(email string, expiry time.Time) string {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
-	claims := fmt.Sprintf(`{"email":%q,"exp":%d}`, email, expiry.Unix())
-	return header + "." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".sig"
+	return &rotatingOAuthServer{live: initial}
 }
 
 func (s *rotatingOAuthServer) start(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
+		var asked struct {
 			RefreshToken string `json:"refresh_token"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if payload.RefreshToken != s.live {
-			if s.consumed[payload.RefreshToken] {
-				s.reuseAttempts.Add(1)
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":{"code":"refresh_token_reused",` +
-					`"message":"Your refresh token has already been used to generate a new access token."}}`))
-				return
-			}
+		if asked.RefreshToken != s.live {
+			s.reuseAttempts.Add(1)
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":{"code":"refresh_token_invalidated","message":"unknown token"}}`))
+			_, _ = io.WriteString(w, `{"error":{"code":"refresh_token_reused","message":"Your refresh token has already been used to generate a new access token."}}`)
 			return
 		}
-		s.consumed[payload.RefreshToken] = true
-		s.generation++
-		s.live = fmt.Sprintf("refresh-gen-%d", s.generation)
-		s.exchanges.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"access_token":  testJWT("chain@example.com", time.Now().Add(time.Hour)),
-			"refresh_token": s.live,
-			"id_token":      testJWT("chain@example.com", time.Now().Add(time.Hour)),
-		})
+		s.live = fmt.Sprintf("refresh-gen-%d", s.exchanges.Add(1))
+		token := testJWT("chain@example.com", time.Now().Add(time.Hour))
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": token, "refresh_token": s.live, "id_token": token})
 	}))
-	t.Cleanup(server.Close)
 	previous := codexOAuthTokenURL
 	codexOAuthTokenURL = server.URL
-	t.Cleanup(func() { codexOAuthTokenURL = previous })
+	t.Cleanup(func() { codexOAuthTokenURL = previous; server.Close() })
 	return server
+}
+
+func testJWT(email string, expiry time.Time) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	claims := fmt.Sprintf(`{"email":%q,"exp":%d}`, email, expiry.Unix())
+	return header + "." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".sig"
 }
 
 func seedChainAccount(t *testing.T, store CodexStore, email, refresh string) {
@@ -113,49 +88,180 @@ func storedRefreshToken(t *testing.T, store CodexStore, email string) string {
 	return account.Auth.Tokens.RefreshToken
 }
 
-// The daemon refreshes only when the access token is expired, so a burst of
-// scoring passes must collapse into one exchange rather than rotating the chain
-// once per caller. The repo covers this with two callers and a stub transport;
-// this runs ten against a provider that actually invalidates consumed tokens.
-func TestExpiredRefreshHerdCollapsesToOneExchange(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	provider := newRotatingOAuthServer("refresh-gen-0")
-	provider.start(t)
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Ten turns find one login over, and OpenAI is asked once: whoever sends a spent refresh token ends the login. 11 of 12 shared
+// accounts died of that.
+func TestTenTurnsRenewALoginOnce(t *testing.T) {
+	openAI := newRotatingOAuthServer("refresh-gen-0")
+	openAI.start(t)
 	store := CodexStore{Dir: t.TempDir()}
 	seedChainAccount(t, store, "chain@example.com", "refresh-gen-0")
-
-	account, ok, err := store.FindStored("chain@example.com")
-	if err != nil || !ok {
-		t.Fatal("seed failed")
+	account, _, err := store.FindStoredKey("chain@example.com")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	const callers = 10
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	failures := make(chan error, callers)
-	for i := 0; i < callers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			if _, _, refreshErr := store.RefreshStoredIfExpired(
-				context.Background(), nil, account,
-			); refreshErr != nil {
-				failures <- refreshErr
+	var turns sync.WaitGroup
+	for range 10 {
+		turns.Go(func() {
+			if _, _, err := store.RefreshStoredIfExpired(context.Background(), nil, account); err != nil {
+				t.Error(err)
 			}
-		}()
+		})
 	}
-	close(start)
-	wg.Wait()
-	close(failures)
-	for refreshErr := range failures {
-		t.Errorf("caller failed: %v", refreshErr)
+	turns.Wait()
+	if renewed, refused := openAI.exchanges.Load(), openAI.reuseAttempts.Load(); renewed != 1 || refused != 0 {
+		t.Errorf("renewed %d times and refused %d times, want once", renewed, refused)
 	}
+}
 
-	if got := provider.exchanges.Load(); got != 1 {
-		t.Errorf("%d expired-path callers caused %d exchanges, want 1", callers, got)
+// OpenAI has spent the old refresh token, so the new one gets into the record: though the turn that asked has gone, whatever lies
+// beside the record (one torn file cost every other login its renewal, 2026-12-22), and when the folder is there again only after
+// a moment.
+func TestARenewedLoginIsKept(t *testing.T) {
+	const email = "chain@example.com"
+	write := func(name, body string) func(string) error {
+		return func(dir string) error { return os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600) }
 	}
-	if got := provider.reuseAttempts.Load(); got != 0 {
-		t.Errorf("expired-path burst reused a token %d times", got)
+	for name, spoil := range map[string]func(dir string) error{
+		"a torn record":                 write("tin@example.com.json", `{"email":"tin@exa`),
+		"an empty record":               write("tin@example.com.json", ""),
+		"a torn list of Claude's costs": write(ClaudeCostStateFile, `{"keys":`),
+		"a folder":                      func(dir string) error { return os.Mkdir(filepath.Join(dir, "tin@example.com.json"), 0o700) },
+		"a second record of one name": func(dir string) error {
+			if _, err := os.Stat(filepath.Join(dir, "CHAIN@example.com.json")); err == nil {
+				return nil // this file system knows no case
+			}
+			return write("CHAIN@example.com.json", `{"email":"CHAIN@example.com"}`)(dir)
+		},
+		"no folder for a moment": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
+			newRotatingOAuthServer("refresh-gen-0").start(t)
+			seedChainAccount(t, store, email, "refresh-gen-0")
+			account, _, err := store.FindStoredKey(email)
+			if spoil != nil {
+				err = errors.Join(err, spoil(store.Dir))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, leave := context.WithCancel(context.Background())
+			client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				leave()
+				if spoil == nil {
+					away := store.Dir + "-away"
+					if err := errors.Join(os.Rename(store.Dir, away), os.WriteFile(store.Dir, nil, 0o600)); err != nil {
+						t.Error(err)
+					}
+					time.AfterFunc(400*time.Millisecond, func() { _ = errors.Join(os.Remove(store.Dir), os.Rename(away, store.Dir)) })
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+			if _, _, err := store.RefreshStored(ctx, client, account); err != nil {
+				t.Errorf("the renewal failed: %v", err)
+			}
+			if got := storedRefreshToken(t, store, email); got != "refresh-gen-1" {
+				t.Errorf("the record holds %q, and OpenAI has spent that one", got)
+			}
+		})
+	}
+}
+
+// What is no login is not saved as one.
+func TestAnAnswerWithoutALoginChangesNothing(t *testing.T) {
+	for _, answer := range []string{`{}`, `{"refresh_token":"next"}`, `not an answer`, ``} {
+		store := CodexStore{Dir: t.TempDir()}
+		seedChainAccount(t, store, "chain@example.com", "refresh-gen-0")
+		account, _, _ := store.FindStoredKey("chain@example.com")
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
+		})}
+		_, renewed, err := store.RefreshStored(context.Background(), client, account)
+		stored, _, _ := store.FindStoredKey("chain@example.com")
+		if err == nil || renewed || *stored.Auth.Tokens != *account.Auth.Tokens {
+			t.Errorf("%q: renewed %v (%v), and the record holds %+v", answer, renewed, err, stored.Auth.Tokens)
+		}
+	}
+}
+
+// Until the request is on its way its clock is short, and then it is long: the refresh token is spent and the answer has the
+// next one. Neither is endless, and a worker that is told to leave has two minutes for both (cmd/subrouter/supervisor.go).
+func TestAnExchangeHasTwoClocks(t *testing.T) {
+	if exchangeAnswer < 90*time.Second || exchangeAnswer+codexSaveTimeout > 115*time.Second {
+		t.Errorf("%s for the answer and %s to save it", exchangeAnswer, codexSaveTimeout)
+	}
+	reach, answer := exchangeReach, exchangeAnswer
+	defer func() { exchangeReach, exchangeAnswer = reach, answer }()
+	gone := roundTrip(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	const never = time.Hour
+	for name, c := range map[string]struct {
+		transport             http.RoundTripper
+		thinks, reach, answer time.Duration
+		answers               bool
+	}{
+		"a network that is gone":          {transport: gone, reach: 50 * time.Millisecond, answer: never},
+		"a provider that thinks for long": {transport: http.DefaultTransport, thinks: 400 * time.Millisecond, reach: 100 * time.Millisecond, answer: never, answers: true},
+		"a provider that says nothing":    {transport: http.DefaultTransport, thinks: 5 * time.Second, reach: never, answer: 100 * time.Millisecond},
+	} {
+		exchangeReach, exchangeAnswer = c.reach, c.answer
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(c.thinks):
+			case <-r.Context().Done():
+			}
+			_, _ = io.WriteString(w, "answer")
+		}))
+		req, _ := http.NewRequest(http.MethodPost, server.URL, nil)
+		done := make(chan error, 1)
+		go func() {
+			_, body, err := Exchange(context.Background(), &http.Client{Transport: c.transport}, req)
+			if err == nil && string(body) != "answer" {
+				err = errors.New("another answer")
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if (err == nil) != c.answers {
+				t.Errorf("%s: the exchange ended with %v", name, err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatalf("%s: the exchange has no end", name)
+		}
+		server.Close()
+	}
+}
+
+// A new sign-in finds a torn record again under its old name, and the torn file is kept beside it (2026-12-22).
+func TestASignInRepairsARecordThatCannotBeRead(t *testing.T) {
+	const id = "tin@example.com"
+	store := CodexStore{Dir: t.TempDir()}
+	record := StoredCodexAccount{Email: id, Auth: ownerAuth(id, "user-tin", "ws-tin", "1")}
+	path := record.SourcePath(store)
+	if err := errors.Join(store.SaveStored(record), os.Truncate(path, 200)); err != nil {
+		t.Fatal(err)
+	}
+	torn, _ := os.ReadFile(path)
+	again := ownerAuth(id, "user-tin", "ws-tin", "2")
+	account, _, err := store.ResolveCodexOAuthAccount(again)
+	if err := errors.Join(err, store.SaveStored(account)); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedRefreshToken(t, store, id); got != again.Tokens.RefreshToken {
+		t.Errorf("the account holds %q, want the new login under its old name", got)
+	}
+	kept, _ := filepath.Glob(path + ".corrupt-*")
+	if len(kept) != 1 {
+		t.Fatalf("kept %v, want the old file beside the new one", kept)
+	}
+	if body, _ := os.ReadFile(kept[0]); string(body) != string(torn) {
+		t.Error("the kept file is not the old one")
 	}
 }
