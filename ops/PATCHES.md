@@ -7625,7 +7625,8 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - What: when OpenAI refuses a usage read and names a time (`Retry-After`), nothing asks for that account's usage before it, over a restart too, as for Claude, but for ten minutes at most. The row shows the last good figures meanwhile. After 15 minutes without a reading no other machine would place a chat on the account.
 - Why: only the reads for the ranking kept that time. The reads for the usage page asked every minute while somebody looked, 41 times in the 40 minutes that OpenAI had named, in the net.
 - A claim still reads the account when it is made (§93.4).
+- Since 2026-12-29 the time counts too that OpenAI names when a redeem reads the page, and a usage page that answers ends no pause, of OpenAI's or Anthropic's, that was drawn after it was asked for.
 - Knobs: none.
-- Code: `internal/proxy/usage_fetch.go` (`fetchCodexUsageDetails`), `internal/proxy/claim_follow_up.go` (`usageHold`, `holdUsageReads`)
-- Tests: the net's `a-provider-says-when-its-usage-page-answers-again`
+- Code: `internal/proxy/usage_fetch.go` (`fetchCodexPage`), `internal/proxy/usage_cache.go` (`fetchUsageWindowsShared`), `internal/proxy/claim_follow_up.go` (`usageHold`, `holdUsageReads`)
+- Tests: the net's `a-provider-says-when-its-usage-page-answers-again`, `TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe`
 - Amends: §102.2 (whose hold-off is kept). Its residual that the Codex sweep reads whatever a hold-off is resolved.
