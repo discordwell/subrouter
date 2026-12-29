@@ -98,13 +98,14 @@ func codex(args []string) error {
 	childProxyToken := localProxyToken
 	childUserEmail := userEmail
 	childAccountID := accountID
-	var relay *nativeProxyRelay
-	if localTarget {
+	// The relay ends with this command, and the server that `remote-control start`
+	// leaves behind goes on: it gets the daemon's own address.
+	if localTarget && codexSubcommand(args) != "remote-control" {
 		upstreamToken := strings.TrimSpace(localProxyToken)
 		if upstreamToken == "" {
 			upstreamToken = "subrouter"
 		}
-		relay, err = startProxyRelay(
+		relay, err := startProxyRelay(
 			codexProxyRootURL(baseURL), "v1", "codex", "", upstreamToken,
 			accountID, userEmail, codexModelArg(args), localRelayTransport,
 		)
@@ -641,8 +642,8 @@ func codexModelArg(args []string) string {
 			}
 		case strings.HasPrefix(arg, "--model="):
 			model = session.NormalizeModel(strings.TrimPrefix(arg, "--model="))
-		case strings.HasPrefix(arg, "-m="):
-			model = session.NormalizeModel(strings.TrimPrefix(arg, "-m="))
+		case strings.HasPrefix(arg, "-m"):
+			model = session.NormalizeModel(strings.TrimPrefix(arg[len("-m"):], "="))
 		}
 	}
 	return model
