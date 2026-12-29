@@ -214,7 +214,7 @@ func TestBedrockServesTheFableThatWasAskedForAtItsPrice(t *testing.T) {
 			var spent BedrockCostSummary
 			_ = json.Unmarshal(page.Body.Bytes(), &spent)
 			if spent.Requests != 2 || math.Abs(spent.Week7dUSD-want) > 1e-6 || math.Abs(spent.Month30dUSD-want-1) > 1e-6 || spent.TotalUSD != spent.Month30dUSD ||
-				spent.InputTokens != 1_000_000 || spent.OutputTokens != 1_000_000 || spent.CacheWriteTokens != 1_000_000 || len(spent.ByModel) != 2 {
+				spent.InputTokens != 1_000_000 || spent.OutputTokens != 1_000_000 || spent.CacheWriteTokens != 1_000_000 || spent.ByModel[strings.TrimPrefix(row.served, "us.anthropic.")].Requests != 1 {
 				t.Errorf("the page says %s", page.Body)
 			}
 		})
