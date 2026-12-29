@@ -38,7 +38,11 @@ func (p *openAIPages) RoundTrip(req *http.Request) (*http.Response, error) {
 	answer := &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Request: req,
 		Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"plan_type":"plus","rate_limit_reset_credits":{"available_count":3},"rate_limit":{"allowed":true,"limit_reached":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":%d}}}`,
 			used >= 100, used, time.Now().Add(300000*time.Second).Unix())))}
-	time.Sleep(slow)
+	select {
+	case <-time.After(slow):
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	}
 	if used < 0 {
 		answer.StatusCode, answer.Status, answer.Body = 500, "500 Internal Server Error", io.NopCloser(strings.NewReader("{}"))
 	}
@@ -71,6 +75,71 @@ func (s Server) usagePage(t *testing.T, question string) map[string]AccountUsage
 		out[row.ID] = row
 	}
 	return out
+}
+
+// newChat is the first turn of a chat with Codex: the account that serves it, and how long the
+// agent waits for the answer.
+func (s Server) newChat(t *testing.T, id string) (servedBy string, waited time.Duration) {
+	t.Helper()
+	s.Transport = proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		servedBy = strings.TrimPrefix(req.Header.Get("ChatGPT-Account-ID"), "workspace:")
+		answer := httptest.NewRecorder()
+		codexEgressWriteCompleted(answer, "here")
+		return answer.Result(), nil
+	})
+	turn := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/responses", strings.NewReader(`{"model":"gpt-6-astra","session_id":"`+id+`","input":[]}`))
+	turn.Header.Set("Content-Type", "application/json")
+	turn.RemoteAddr = "127.0.0.1:1"
+	rec, sent := httptest.NewRecorder(), time.Now()
+	s.Handler().ServeHTTP(rec, turn)
+	if rec.Code != http.StatusOK || servedBy == "" {
+		t.Fatalf("the chat %s got %d %s", id, rec.Code, rec.Body)
+	}
+	return servedBy, time.Since(sent)
+}
+
+// A provider's page that takes six seconds is read all the same: soon after somebody else has
+// emptied an account, new chats go elsewhere, and none of them waits for the page. On 2026-12-29
+// every reading had the five seconds of a round that scores, so nobody ever heard of it, and 19 of
+// 20 new chats went to the spent account.
+func TestNewChatsGoByAPageThatIsSlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const first, other, pageTakes = "first@example.com", "other@example.com", 6 * time.Second
+		pages := &openAIPages{used: map[string]float64{first: 60, other: 10}, slow: map[string]time.Duration{}}
+		s := codexDaemon(t, pages)
+		s.Sessions, s.ActiveSessions, s.Lifecycle, s.MaxBodyBytes = newTestSessionStore(t), NewActiveSessions(), NewLifecycle(), 1<<20
+		s.CodexUpstream = mustURL(t, "https://chatgpt.com/backend-api/codex")
+		s.Front = s.NewFront(t.Context())
+		go s.Front.Run()
+		s.usagePage(t, "")
+		if account, _ := s.newChat(t, "before"); account != first {
+			t.Fatalf("a new chat goes to %s, and %s has less left to empty", account, first)
+		}
+		time.Sleep(usageWindowsTTL)
+		pages.set(first, 100)
+		pages.slow[first] = pageTakes
+		spent := time.Now()
+		for i := range 20 {
+			account, waited := s.newChat(t, fmt.Sprint("chat-", i))
+			if waited >= pageTakes {
+				t.Errorf("chat %d waited %s for its answer", i, waited)
+			}
+			if since := time.Since(spent); since > time.Minute && account != other {
+				t.Errorf("%s after the account was spent, chat %d goes there", since, i)
+			}
+			time.Sleep(15 * time.Second)
+		}
+		if row := s.usagePage(t, "")[first]; len(row.Windows) == 0 || row.Windows[0].UsedPercent != 100 {
+			t.Errorf("the page has %+v for the spent account, and its provider says 100%%", row.Windows)
+		}
+		// After a saved reset was used, the next chat waits until the accounts are read.
+		time.Sleep(usageWindowsTTL)
+		s.SchedulerRef.SetUpdatedAt(time.Time{})
+		if account, waited := s.newChat(t, "after a reset"); account != other || waited >= pageTakes {
+			t.Errorf("the chat that waits for a round goes to %s after %s", account, waited)
+		}
+		drainUsageWindowFlights()
+	})
 }
 
 // An update a minute after a reading asks nobody anew, and the page still has the plan and the

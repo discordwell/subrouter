@@ -200,12 +200,12 @@ func TestSharedScoreDeadlinePreservesSeedsForQueuedAccounts(t *testing.T) {
 }
 
 // drainUsageWindowFlights lets the bubble's shared usage-window fetches end.
-// Upstream #535's flight runs on its own clock (usageStatusFetchTimeout,
+// Upstream #535's flight runs on its own clock (usagePageTimeout,
 // detached from the caller), so a caller that hangs up returns while the
 // fetch it started goes on; synctest fails a test whose goroutines outlive
 // it. Sleeping past that clock on the fake one ends them.
 func drainUsageWindowFlights() {
-	time.Sleep(usageStatusFetchTimeout + time.Second)
+	time.Sleep(usagePageTimeout + time.Second)
 }
 
 func TestAccountFetchSweepsDoNotStartWorkAfterCallerDeadline(t *testing.T) {
