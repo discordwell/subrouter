@@ -35,7 +35,7 @@ Anthropic can tie a reset to a spent limit. All that we have seen were. Below th
 sr config set claim_resets true
 ```
 
-It counts at once, for the accounts of this machine. Type it on each machine that has accounts. `sr config unset claim_resets` turns it off again. A reset is then used in two cases.
+It counts at once, for the accounts of this machine. Type it on each machine that has accounts. `sr config set claim_resets false` turns it off again. A reset is then used in two cases.
 
 ### An account is empty
 

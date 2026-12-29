@@ -64,7 +64,7 @@ OpenAI takes each renewal of a login once. When a state folder is copied to a se
 sudo sr config set host_id team-east-1
 ```
 
-The daemon writes the name into the record of each Codex login that it holds. A daemon with another name, or with none, renews no such login and sends its chats to other accounts, and `sr status` says which host has the login. The name counts on the machine where you set it, also when `config.json` is copied. So keep it, and type it again when the whole folder moves to a new machine. To move one account, sign it in on the new host with `sr codex add <email>`.
+The daemon writes the name into the record of each Codex login that it holds. A daemon with another name, or with none, uses such a login only until it has to be renewed. Then its chats go to other accounts, and `sr status` says which host has the login. The name counts on the machine where you set it, also when `config.json` is copied. Only in a container without a machine ID does it count in each copy: give each its own there. So keep the name, and type it again when the whole folder moves to a new machine. To move one account, sign it in on the new host with `sr codex add <email>`.
 
 ## Stop it with care
 
