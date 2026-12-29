@@ -424,6 +424,15 @@ func (m *Machine) deploy() {
 	m.event("deploys")
 	old, its, public := m.worker, m.lab.net.listener(m.id, door), m.lab.net.listener(m.id, "0.0.0.0:"+publicPort)
 	m.up()
+	// The supervisor keeps the worker that it has until the next one is ready. The older builds may take ten minutes.
+	for began := time.Now(); m.release == 0 && !m.relays; time.Sleep(100 * time.Millisecond) {
+		if code, _ := m.call("GET", "/_subrouter/ready", nil); code == 200 {
+			break
+		}
+		if time.Since(began) > 30*time.Second { // supervise's --ready-timeout
+			m.stuck("an update does not go through: the next worker is not ready after half a minute")
+		}
+	}
 	old.signal(syscall.SIGUSR1)
 	go func() {
 		for m.lab.net.connected(its) || public != nil && m.lab.net.connected(public) {
