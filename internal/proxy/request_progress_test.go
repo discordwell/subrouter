@@ -15,13 +15,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // A process that leaves, for an update or for good, waits for each request that still moves, however long that takes, and cuts one
 // that stands still (PATCHES §151.2). Its client can tell: it gets a 502 that says so, or an answer that visibly breaks off. Nobody
 // is held by a handler that listens to nothing, not the client and not the exit, nor by a WebSocket, which Go's own shutdown does not
-// see. Before the process leaves, nothing is cut, and with SUBROUTER_STUCK_AFTER=0 nothing ever.
+// see. Before the process leaves, nothing is cut.
 func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 	const after = 150 * time.Millisecond
 	const parts = 12 // each a third of that apart, so four times as long in all
@@ -30,8 +31,8 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 	slog.SetDefault(slogJSON(logs))
 	defer slog.SetDefault(previous)
 	deaf := make(chan struct{})
-	serves := func(setting string) (*httptest.Server, *Lifecycle) {
-		t.Setenv("SUBROUTER_STUCK_AFTER", setting)
+	t.Setenv("SUBROUTER_STUCK_AFTER", after.String())
+	serves := func() (*httptest.Server, *Lifecycle) {
 		lifecycle := NewLifecycle()
 		lifecycle.requests.grace = 50 * time.Millisecond
 		server := httptest.NewUnstartedServer(lifecycle.TrackRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +96,7 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 	left := make(chan struct{})
 
 	// Each of the first four has one request when it leaves, and gets no other that would wake it.
-	silent, silentLeaves := serves(after.String())
+	silent, silentLeaves := serves()
 	all.Go(func() {
 		isCut("a silent request", silent)
 		select {
@@ -112,7 +113,7 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 		time.Sleep(after / 2)
 		isCut("one more that is silent", silent)
 	})
-	holds, holdsLeaves := serves(after.String())
+	holds, holdsLeaves := serves()
 	all.Go(func() {
 		if _, _, err := ask(holds, "/deaf", nil); err == nil || ctx.Err() != nil {
 			t.Errorf("the client of a handler that never answers has %v", err)
@@ -123,7 +124,7 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 			t.Error("a handler that never returns still holds the exit")
 		}
 	})
-	socket, socketLeaves := serves(after.String())
+	socket, socketLeaves := serves()
 	conn, err := net.Dial("tcp", socket.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -134,23 +135,13 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 	if line, err := says.ReadString('\n'); err != nil || !strings.Contains(line, "101") {
 		t.Fatalf("upgrade = %q, %v", line, err)
 	}
-	never, neverCuts := serves("0")
-	unheard, stop := context.WithCancel(t.Context())
-	defer stop()
-	forEver := make(chan error, 1)
-	go func() {
-		request, _ := http.NewRequestWithContext(unheard, http.MethodPost, never.URL+"/silent", nil)
-		_, err := http.DefaultClient.Do(request)
-		forEver <- err
-	}()
-	moving, movingLeaves := serves(after.String())
+	moving, movingLeaves := serves()
 
 	time.Sleep(3 * after)
 	close(left)
 	for _, lifecycle := range []*Lifecycle{silentLeaves, holdsLeaves, socketLeaves, movingLeaves} {
 		lifecycle.Retire()
 	}
-	neverCuts.BeginShutdown()
 	all.Go(func() {
 		if _, body, err := ask(moving, "/stops", nil); body != "first" || !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("of a stream that stops its client reads %q, %v; want it broken off", body, err)
@@ -176,11 +167,6 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 		t.Errorf("the silent WebSocket stayed open: %v", err)
 	}
 	all.Wait()
-	select {
-	case err := <-forEver:
-		t.Errorf("a request was cut that nothing may cut: %v", err)
-	default:
-	}
 	// The log is all that is left of what was cut.
 	cuts := map[string]int{}
 	for line := range strings.Lines(logs.String()) {
@@ -192,5 +178,27 @@ func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
 	// Which, how many bytes its client got, and whether it was a WebSocket.
 	if want := map[string]int{"/silent 0 false": 2, "/deaf 0 false": 1, "/stops 5 false": 1, "/socket 41 true": 1}; !maps.Equal(cuts, want) {
 		t.Errorf("the log says that these were cut: %v, want %v", cuts, want)
+	}
+}
+
+// How long a silent request may take in a process that leaves: five minutes, or what SUBROUTER_STUCK_AFTER says. A typing error there is
+// five minutes too, and not for ever, or an update would wait for a request that is dead.
+func TestWhatIsTypedForStuckAfter(t *testing.T) {
+	const never = time.Hour
+	for typed, want := range map[string]time.Duration{"": 5 * time.Minute, "90s": 90 * time.Second, "0": never, " Off ": never,
+		"90": 5 * time.Minute, "5 minutes": 5 * time.Minute, "-90s": 5 * time.Minute} {
+		t.Setenv("SUBROUTER_STUCK_AFTER", typed)
+		synctest.Test(t, func(t *testing.T) {
+			ctx, end := context.WithTimeout(t.Context(), never)
+			defer end()
+			lifecycle, came := NewLifecycle(), time.Now()
+			lifecycle.BeginShutdown()
+			lifecycle.TrackRequests(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx))
+			if took := time.Since(came).Round(5 * time.Second); took != want {
+				t.Errorf("with %q a silent request is cut after %v, want %v", typed, took, want)
+			}
+			time.Sleep(time.Second) // until nobody looks after requests any more
+		})
 	}
 }
