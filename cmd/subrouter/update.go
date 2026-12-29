@@ -32,14 +32,16 @@ import (
 // the one that serves, and that one ends its answers. A build that does not come up, that lost what the one before had, or that does
 // not serve its clients is taken back at once. No service manager is asked for anything, so it works from ssh too.
 func (r srRunner) update(ctx context.Context, args []string) error {
-	// Upstream's options are the words that they stand for: --version V is V, and --yes answers what --everywhere asks.
+	// Upstream's options are the words that they stand for: --version V is V, and --yes answers what --everywhere asks. sr rollback
+	// has --to V and --list, which says what there is to go back to.
 	var plain []string
 	for i, word := range args {
-		if word == "--version" && i == len(args)-1 {
+		if (word == "--version" || word == "--to") && i == len(args)-1 {
 			return r.usageError("update")
 		}
-		if !slices.Contains([]string{"--check", "--version", "--yes", "-y"}, word) {
-			plain = append(plain, strings.TrimPrefix(word, "--version="))
+		if !slices.Contains([]string{"--check", "--version", "--to", "--yes", "-y"}, word) {
+			word = strings.TrimPrefix(strings.TrimPrefix(word, "--version="), "--to=")
+			plain = append(plain, map[bool]string{true: askName, false: word}[word == "--list"])
 		}
 	}
 	to, words := "", plain
@@ -53,7 +55,7 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 	switch {
 	case len(words) == 1 && !strings.HasPrefix(words[0], "-"):
 		from = words[0]
-	case len(words) == 2 && words[0] == "previous" && (previousName.MatchString(words[1]) || words[1] == askName && to == ""):
+	case len(words) == 2 && words[0] == "previous" && (previousName.MatchString(words[1]) || to == "" && (words[1] == askName || typedVersion.MatchString(words[1]))):
 		from, name = words[0], words[1]
 	case len(words) > 0:
 		return r.usageError("update")
@@ -145,6 +147,9 @@ const askName = "--name"
 
 var previousName = regexp.MustCompile(`^[\w.+-]+@[0-9a-f]{12}$`)
 
+// typedVersion is a version alone, which a person may type for the name here: any build of that version has it.
+var typedVersion = regexp.MustCompile(`^\w[\w.+-]*$`)
+
 // nameOf names a build on every machine and for good, where previous is another one after each update: what it calls itself, and the
 // first digits of what tells its file from others. A machine of another kind knows it by the first half alone.
 func nameOf(ctx context.Context, path string) string {
@@ -162,8 +167,8 @@ func isNamed(ctx context.Context, name, path, other string) bool {
 
 // isCalled is whether a build with the name its is the one of that name, on a machine that has other beside it.
 func isCalled(name, its, other string) bool {
-	version, _, _ := strings.Cut(name, "@")
-	return its == name || strings.HasPrefix(its, version+"@") && other != name
+	version, _, _ := strings.Cut(strings.TrimPrefix(name, "v"), "@") // a release calls itself 0.4.0
+	return its == name || strings.HasPrefix(strings.TrimPrefix(its, "v"), version+"@") && other != name
 }
 
 func (r srRunner) asRoot(err error, args []string) error {

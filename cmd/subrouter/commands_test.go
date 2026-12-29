@@ -230,7 +230,7 @@ func TestAPageNamesTheOptionsOfItsCommand(t *testing.T) {
 	}
 	t.Chdir(t.TempDir()) // --state-dir takes the word after it for a folder, and makes it
 	for _, c := range rows() {
-		if c.is(launch|ownFlags) || slices.Contains([]string{"agent", "update", "help"}, c.words) { // what they take depends on the word before it
+		if c.is(launch|ownFlags) || slices.Contains([]string{"agent", "update", "rollback", "help"}, c.words) { // what they take depends on the word before it
 			continue
 		}
 		if _, _, err := readLine("sr", append(strings.Fields(c.words), "--no-such-option")); err != nil { // it takes nothing at all

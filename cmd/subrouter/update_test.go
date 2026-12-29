@@ -1192,6 +1192,16 @@ func TestPreviousIsTheBuildThatRanBefore(t *testing.T) {
 		}
 		before = next
 	}
+
+	// The words of upstream's sr.
+	rollback := func(good bool, pattern string, args ...string) {
+		t.Helper()
+		said, err := m.command(append([]string{"rollback"}, args...)...).CombinedOutput()
+		m.says(t, string(said), err, good, pattern)
+	}
+	rollback(true, "v9.9.3@[0-9a-f]{12}", "--list")
+	rollback(false, "the build before is v9.9.3@[0-9a-f]{12} here, and not v9.9.1. Nothing changed", "--to", "v9.9.1")
+	rollback(true, "v9.9.3 serves now, .*", "--to", "9.9.3", "--yes")
 }
 
 // A build that served for an hour is started again however often it dies. A program that keeps dying before its hour is
@@ -1871,7 +1881,7 @@ func TestUpdateSaysWhyItCannot(t *testing.T) {
 			t.Errorf("%q, want %q", err, want)
 		}
 	}
-	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}, {"--everywhere", "main", "x"}, {"--check", "./x"}, {"--check", "--everywhere"}, {"--version"}} {
+	for _, args := range [][]string{{"--force"}, {"./x", "./y"}, {"on", "box", "./x"}, {"--on", "box"}, {"--everywhere", "main", "x"}, {"--check", "./x"}, {"--check", "--everywhere"}, {"--version"}, {"--everywhere", "previous", "v0.4.0"}} {
 		if err := (srRunner{}).update(t.Context(), args); err == nil || !strings.HasPrefix(err.Error(), "usage: subrouter update ") {
 			t.Errorf("sr update %q: %v, want how it is used", args, err)
 		}
