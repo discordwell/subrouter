@@ -20,6 +20,7 @@ import (
 // seconds had not answered as far as the laptop went, and new chats went to a login with
 // nothing left. And a gateway can refuse new connections for minutes and let open ones pass
 // (2026-11-19).
+// Only here: how the daemon asks the others about each new chat (Front.askTwice), and that a process that leaves gives no answer (Box.try).
 func TestAQuestionWaitsForASlowBoxAndNotForASilentOne(t *testing.T) {
 	answers := func(after time.Duration) http.HandlerFunc {
 		return func(rw http.ResponseWriter, r *http.Request) {
@@ -78,6 +79,7 @@ func draining(rw http.ResponseWriter, r *http.Request) {
 
 // Whoever has waited long enough goes on, and the connection that it asked on stays: at a
 // gateway that takes no new ones there may be no other.
+// Only here: a question runs on its own clock, and not on that of the turn that asks it.
 func TestAQuestionGivenUpClosesNoConnection(t *testing.T) {
 	inOneWorld(t, "here a", nil, func(w *world) {
 		b := w.box("a")
@@ -118,6 +120,7 @@ func TestATurnThatIsLostBehindAQuestionIsSentAgain(t *testing.T) {
 // The daemon reads pages of a box over the connections that turns go on. A page crosses
 // packed, however long it is. One that somebody no longer waits for costs no turn its
 // connection: a gateway may refuse new ones just then (2026-11-19).
+// Only here: a page that is longer than its reader takes is an error, and not the first half of it.
 func TestAPageOfABoxCostsNoTurnItsConnection(t *testing.T) {
 	inWorld(t, "a", func(w *world) {
 		w.livesOn("s", "a")
@@ -181,6 +184,7 @@ func TestAPageOfABoxCostsNoTurnItsConnection(t *testing.T) {
 
 // A claim takes minutes, and nothing between here and the box gives it up. Its connection
 // ends with it.
+// Only here: a command brings the token of this machine (Box.Command).
 func TestACommandHasTheTimeThatItsAnswerTakes(t *testing.T) {
 	inWorld(t, "a", func(w *world) {
 		a := w.box("a")
@@ -200,6 +204,7 @@ func TestACommandHasTheTimeThatItsAnswerTakes(t *testing.T) {
 }
 
 // config.json names an IP without a port.
+// Only here: which addresses NewBox takes at all, with the test of plain http.
 func TestANearAddressHasThePortOfTheAddress(t *testing.T) {
 	for _, c := range []struct{ address, near, want string }{
 		{"https://203.0.113.10:31416", "100.64.0.7", "100.64.0.7:31416"},
