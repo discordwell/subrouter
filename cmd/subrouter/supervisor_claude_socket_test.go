@@ -490,6 +490,25 @@ func TestAnOperatorHasTheClaudeSocketForAStatedTime(t *testing.T) {
 	requireClaudeSocketLockHeld(t, socket, "after a reclaim")
 }
 
+// PATCHES section 77.3: the operator has the last word, also where the supervisor has let go by itself.
+func TestAnOperatorsWordGoesBeforeTheSupervisorsOwn(t *testing.T) {
+	p, _ := startSocketSupervisor(t)
+	fails := func() {
+		t.Helper()
+		var status supervisorControlStatus
+		for range p.config.ClaudeSocketYieldExits {
+			status = killActiveWorker(t, p.control)
+		}
+		if status.ClaudeSocketYield == nil || status.ClaudeSocketYield.Reason != "worker_exits" {
+			t.Fatalf("the supervisor did not let go by itself: %q, %+v", status.ClaudeSocket, status.ClaudeSocketYield)
+		}
+	}
+	fails()
+	requireServing(t, mustPostClaudeSocketRoute(t, p.control, "reclaim"), "in the answer to a reclaim")
+	fails()
+	requireYielded(t, mustPostClaudeSocketRoute(t, p.control, "yield?for=30m"), "operator", p.clock.Now().Add(30*time.Minute), "in the answer to a yield")
+}
+
 // PATCHES section 77.3: a worker that comes up and fails again and again is replaced each time, so the supervisor never exits, its lock
 // is never free, a process standing by never serves, and each time every answer is cut. So the supervisor makes way at the third
 // failure in ten minutes, an exit or a silence, until a worker has stayed up and answered for a while, and for longer if that did not last.
