@@ -352,7 +352,7 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 
 // accountsDoctorCheck counts what this machine can serve anybody with. One login of any provider is a pool.
 func accountsDoctorCheck(ctx context.Context) doctorCheck {
-	clients, others, err := findClients(ctx)
+	clients, others, err := findClients(ctx, serverHere(ctx))
 	if err != nil {
 		return doctorCheck{"fail", "accounts", err.Error()}
 	}

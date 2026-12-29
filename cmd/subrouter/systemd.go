@@ -92,6 +92,18 @@ func (s *systemd) describe() string {
 	return defaultSystemdServiceName + ".service (user)"
 }
 
+// sr is how somebody types sr for the daemon of a server: as its own user, since it can read what that one writes and nothing of root's.
+func (s *systemd) sr() string {
+	user := s.server.user
+	body, _ := os.ReadFile(s.unit())
+	for _, line := range unitLines(string(body)) {
+		if name, is := strings.CutPrefix(line.text, "User="); is {
+			user = name
+		}
+	}
+	return fmt.Sprintf(`sudo -H -u %s env "PATH=$PATH" SUBROUTER_STATE_DIR=%s %s`, user, s.places().stateDir, filepath.Join(filepath.Dir(s.program()), "sr"))
+}
+
 func (s *systemd) installed() bool {
 	_, err := os.Stat(s.unit())
 	return err == nil

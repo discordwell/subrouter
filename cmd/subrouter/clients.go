@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,9 +59,13 @@ const (
 // lookAtClients adds what each client still needs. A run is about the client that was named, else about those that come here already,
 // else about all: whoever chose one is not asked for the other again.
 func (s *setup) lookAtClients(ctx context.Context, cloud broker.Config, source broker.CredentialSource) error {
-	found, others, err := findClients(ctx)
+	s.server = serverHere(ctx)
+	found, others, err := findClients(ctx, s.server)
 	if err != nil {
 		return err
+	}
+	if s.server != nil {
+		s.notes = append(s.notes, fmt.Sprintf("The Subrouter that runs on this machine is a server's (%s). It reads the logins in %s, and none of yours.", s.server.describe(), s.server.places().stateDir))
 	}
 	if source == broker.CredentialSourceHosted || source == broker.CredentialSourceTeam {
 		if !cloud.TeamModeReady() {
@@ -113,9 +119,12 @@ func (s *setup) lookAtClient(c *client) {
 		s.notes = append(s.notes, c.name+" stays as it is: "+c.why)
 		return
 	}
-	how := s.word() + " " + strings.Join(c.signIn, " ")
-	if c.accounts == 0 && s.o.yes {
-		s.notes = append(s.notes, fmt.Sprintf("%s stays as it is: no account of it is here yet. First: %s. Then: %s setup %s", c.name, how, s.word(), c.cli))
+	how, where := s.signIn(c), "here"
+	if s.server != nil {
+		where = "there"
+	}
+	if c.accounts == 0 && (s.o.yes || s.server != nil) {
+		s.notes = append(s.notes, fmt.Sprintf("%s stays as it is: no account of it is %s yet. First: %s. Then: %s setup %s", c.name, where, how, s.word(), c.cli))
 		return
 	}
 	if token := tokenHere(); token != "" && c.cli == agentrun.Codex {
@@ -158,29 +167,83 @@ func tokenHere() string {
 	return cloud.LocalProxyToken
 }
 
-// findClients is both clients as they stand, and how many keys and logins of each other provider are here. It writes nothing.
-func findClients(ctx context.Context) (clients []*client, others map[accounts.Provider]int, err error) {
-	store := accounts.DefaultCodexStoreForReadOnlyInspection()
+// signIn is what somebody types to sign in to one account more of a client, or to one again.
+func (s *setup) signIn(c *client, name ...string) string {
+	sr := s.word()
+	if s.server != nil {
+		sr = s.server.sr()
+	}
+	return strings.Join(slices.Concat([]string{sr}, c.signIn, name), " ")
+}
+
+// serverHere is the service of a server, where its daemon is the one that this person's programs ask. It has a user and a folder of its
+// own, so it never sees what this person signs in to.
+func serverHere(ctx context.Context) *systemd {
+	service, _ := thisService()
+	server, is := service.(*systemd)
+	asked, err := url.Parse(localBaseURL())
+	if !is || err != nil || server.server == nil || filepath.Clean(server.places().stateDir) == filepath.Clean(storepath.StateDir()) {
+		return nil
+	}
+	opens := slices.ContainsFunc(socketOpens(), func(address string) bool {
+		host, port, err := net.SplitHostPort(address)
+		return err == nil && port == asked.Port() && (host == "" || host == asked.Hostname() || net.ParseIP(host).IsUnspecified())
+	})
+	if !opens || !serverHealthy(ctx, fallbackHTTPClient(), localBaseURL()) {
+		return nil
+	}
+	return server
+}
+
+// loginsOf counts what a server's daemon has, by its own word, since nobody else may look into its folder.
+func loginsOf(ctx context.Context, server *systemd) (map[accounts.Provider]int, error) {
+	rows, known, err := srRunner{}.fetchServerUsageStatusesAt(ctx, localDaemon(), usageStatusSnapshotRoute)
+	if err != nil || !known {
+		return nil, fmt.Errorf("the Subrouter that runs on this machine is a server's (%s), and does not say which accounts it has: %w", server.describe(), cmp.Or(err, errors.New("its build is too old")))
+	}
+	counts := map[accounts.Provider]int{}
+	for _, row := range rows {
+		counts[row.Provider]++
+	}
+	return counts, nil
+}
+
+// loginsHere counts what this person has stored.
+func loginsHere(ctx context.Context) (map[accounts.Provider]int, error) {
 	profiles := claude.DefaultStoreForReadOnlyInspection()
 	if err := profiles.ProfilesUnknown(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	stored, err := store.ListStored()
+	stored, err := accounts.DefaultCodexStoreForReadOnlyInspection().ListStored()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	counts := map[accounts.Provider]int{accounts.ProviderClaude: len(profiles.ListProfiles())}
 	for _, account := range stored {
 		counts[account.ProviderOrDefault()]++
-	}
-	if counts[accounts.ProviderClaude] == 0 {
-		counts[accounts.ProviderClaude] = daemonArmedRemotePeers(ctx, store)
 	}
 	if n, err := kimi.DefaultStore().ForServing().AccountInventoryCount(ctx); err == nil && n > 0 {
 		counts[accounts.ProviderKimi] += n
 	}
 	if all, err := grok.DefaultStore().ListAccounts(ctx); err == nil && len(all) > 0 {
 		counts[accounts.ProviderGrok] += len(all)
+	}
+	return counts, nil
+}
+
+// findClients is both clients as they stand, and how many keys and logins of each other provider the daemon has. It writes nothing.
+func findClients(ctx context.Context, server *systemd) (clients []*client, others map[accounts.Provider]int, err error) {
+	var counts map[accounts.Provider]int
+	if server != nil {
+		counts, err = loginsOf(ctx, server)
+	} else {
+		counts, err = loginsHere(ctx)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if counts[accounts.ProviderClaude] == 0 {
+		counts[accounts.ProviderClaude] = daemonArmedRemotePeers(ctx, accounts.DefaultCodexStoreForReadOnlyInspection())
 	}
 	c := &client{cli: agentrun.Claude, name: "Claude Code", provider: accounts.ProviderClaude, signIn: []string{"claude", "addr"}}
 	if c.program, _ = claude.DetectCLI(); c.program != "" {
@@ -192,7 +255,7 @@ func findClients(ctx context.Context) (clients []*client, others map[accounts.Pr
 		c.route, c.why = claudeRoute(c.file)
 	}
 	x := &client{cli: agentrun.Codex, name: "Codex", provider: accounts.ProviderCodex, signIn: []string{"codex", "add"}}
-	if browserless() {
+	if browserless() || server != nil {
 		x.signIn = append(x.signIn, "--device-auth") // the page that it opens would come back to the machine with the browser
 	}
 	if x.program, _ = exec.LookPath(envOrDefault("SUBROUTER_CODEX_BIN", "codex")); x.program != "" {
@@ -259,7 +322,11 @@ func (s *setup) prove(ctx context.Context, c *client, point bool) error {
 		s.say(open)
 	}
 	if len(s.ends) == 0 || !strings.HasPrefix(s.ends[0], "\n") {
-		s.ends = append([]string{fmt.Sprintf("\nDone.\n  %[1]s status    your accounts\n  %[1]s claude addr, %[1]s codex add    one account more\n  %[1]s cleanup   take it all away again", s.word())}, s.ends...)
+		more := s.word() + " claude addr, " + s.word() + " codex add"
+		if s.server != nil {
+			more = s.signIn(c)
+		}
+		s.ends = append([]string{fmt.Sprintf("\nDone.\n  %[1]s status    your accounts\n  %[2]s    one account more\n  %[1]s cleanup   take it all away again", s.word(), more)}, s.ends...)
 	}
 	return nil
 }
@@ -346,7 +413,7 @@ func (s *setup) nobodyFor(ctx context.Context, c *client) string {
 	case full > 0:
 		return "each account is at its limit. " + s.word() + " status says until when."
 	}
-	return fmt.Sprintf("the login of %s does not work any more. Sign in to it again: %s %s", strings.Join(dead, ", "), s.word(), strings.Join(append(c.signIn, dead[0]), " "))
+	return fmt.Sprintf("the login of %s does not work any more. Sign in to it again: %s", strings.Join(dead, ", "), s.signIn(c, dead[0]))
 }
 
 // takesAShortTurn is the daemon's own word on whether the account can serve a model that has no limit of its own.
