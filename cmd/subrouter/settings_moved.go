@@ -96,6 +96,7 @@ var goneSince = map[string]string{
 	"--antigravity-upstream":     noGoogle, "--antigravity-local-credential": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_ID": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_SECRET": noGoogle,
 	"--local-data-socket": "commands go over control.sock in the state folder",
 	"--release-state":     itsTrial, "SUBROUTER_RELEASE_STATE": itsTrial,
+	"SUBROUTER_NO_AUTO_UPDATE":          "no update comes by itself",
 	"--upgrade-inhibit-file":            "no update comes by itself, so no file holds one back",
 	"SUBROUTER_SHADOW_HEALTH_KEY_FILE":  itsTrial,
 	"SUBROUTER_CLAUDE_OVERLOAD_REROUTE": "a turn stays at its account while Anthropic is overloaded, since every other one meets the same",
