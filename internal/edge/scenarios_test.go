@@ -364,7 +364,8 @@ var oneMachine = []Scenario{
 	}},
 	{"haiku-goes-on", both, func(s *Stage) {
 		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 100, WeekRolls: hours(90)})
+		// Until 2026-12-28 it went by the names of the accounts, so to a0, whose five hours are nearly used up as well.
+		d.hold(&Account{Name: "a0", Week: 100, WeekRolls: hours(90), Five: 97}, &Account{Name: "a1", Week: 100, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 100, WeekRolls: hours(90)})
 		d.chat("s1", opus).turn()
 		c := d.chat("s2", haiku)
 		for range 2 {
