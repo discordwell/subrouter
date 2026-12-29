@@ -223,9 +223,7 @@ func TestImportMovesAClaudeLoginAndLeavesThePersonsOwn(t *testing.T) {
 			"work":  fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"work-access","refreshToken":"work-refresh","refreshTokenExpiresAt":%d}}`, signedIn),
 			"token": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"a-setup-token","expiresAt":%d}}`, time.Now().Add(time.Hour).UnixMilli()),
 		} {
-			if _, err := store.CreateProfile(name); err != nil {
-				t.Fatal(err)
-			}
+			emptyClaudeProfile(t, store, name)
 			putFile(t, filepath.Join(store.ClaudeConfigDir(name), ".credentials.json"), login)
 		}
 		return runner, out, store, home

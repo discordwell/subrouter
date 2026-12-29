@@ -46,7 +46,7 @@ func damageProfileList(t *testing.T, path, damage string) {
 // move and of a newer login are written nowhere else.
 func TestADamagedProfileListIsReadFromItsLastCopy(t *testing.T) {
 	changes := map[string]func(Store) error{
-		"a login came":          func(s Store) error { _, err := s.CreateProfile("copper"); return err },
+		"a login came":          func(s Store) error { return s.RegisterProfile("copper", "copper") },
 		"another one is active": func(s Store) error { return s.SetActiveProfile("meadow") },
 		"one got a new name":    func(s Store) error { return s.RenameProfile("harbor", "jetty") },
 		"one is on its way":     func(s Store) error { return s.MarkProfileMoving("meadow", "box", "") },
@@ -158,7 +158,6 @@ func TestNoChangeOfTheListLosesAnother(t *testing.T) {
 		"rename": func(s Store) error { return s.RenameProfile("work", "play") },
 		"mark":   func(s Store) error { return s.MarkProfileSupersedes("work", "home") },
 		"add":    func(s Store) error { return s.RegisterProfile("new", "new") },
-		"create": func(s Store) error { _, err := s.CreateProfile("new"); return err },
 		"sign in": func(s Store) error {
 			return s.ImportProfileCredential("work", CredentialInfo{AccessToken: "b", RefreshToken: "b"})
 		},

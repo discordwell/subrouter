@@ -103,9 +103,7 @@ func TestClaudeLaunchesCarryTheUsersSettings(t *testing.T) {
 			recordDir := writeRecordingClaudeCLI(t)
 			launchTargetEnv(t, healthServer(t, http.StatusOK).URL)
 			store := claude.DefaultStore()
-			if _, err := store.CreateProfile("work"); err != nil {
-				t.Fatal(err)
-			}
+			emptyClaudeProfile(t, store, "work")
 			profile := store.ClaudeConfigDir("work")
 			if err := errors.Join(store.SetActiveProfile("work"),
 				os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"forceLoginMethod":"claudeai","theme":"light"}`), 0o600)); err != nil {

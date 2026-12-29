@@ -76,9 +76,7 @@ exit 1
 func TestClaudeFailedLoginKeepsExistingProfile(t *testing.T) {
 	root := t.TempDir()
 	store := claude.Store{Dir: root}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, store, "work")
 	binDir := filepath.Join(root, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -300,9 +298,7 @@ func containsClaudeAccount(all []accounts.Account, id string) bool {
 func TestClaudeEnvHonoursTheName(t *testing.T) {
 	store := claude.Store{Dir: t.TempDir()}
 	for _, name := range []string{"main", "seven-alpha", "ten-alpha"} {
-		if _, err := store.CreateProfile(name); err != nil {
-			t.Fatal(err)
-		}
+		emptyClaudeProfile(t, store, name)
 	}
 	if err := store.SetActiveProfile("main"); err != nil {
 		t.Fatal(err)
@@ -365,9 +361,7 @@ func TestClaudeEnvHonoursTheName(t *testing.T) {
 
 func TestClaudeSwitchSupportsPartialProfile(t *testing.T) {
 	store := claude.Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("personal"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, store, "personal")
 
 	var out bytes.Buffer
 	runner := claudeRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
@@ -449,9 +443,7 @@ func TestProxyClaudeLaunchSettingsNeutralizeHostilePersistedRouting(t *testing.T
 // http is not exported to a shell, where its login would go there.
 func TestClaudeEnvRefusesAProfileThatPointsAtAnotherMachine(t *testing.T) {
 	store := claude.Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, store, "work")
 	for env, refused := range map[string]bool{
 		`"ANTHROPIC_BASE_URL":"http://m3.example.ts.net:31415"`:                                             true,
 		`"ANTHROPIC_BASE_URL":"http://127.0.0.1:1","` + managedClaudeServerURLEnv + `":"http://m3.example"`: true,
@@ -488,9 +480,7 @@ func TestProxyClaudeInvocation(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s: a profile that is not there was started", line)
 			}
-			if _, err := store.CreateProfile("work"); err != nil {
-				t.Fatal(err)
-			}
+			emptyClaudeProfile(t, store, "work")
 			folder, args, err = proxyClaudeInvocation(store, strings.Fields(line))
 		}
 		if err != nil || strings.Join(args, " ") != want.args || (folder == store.ClaudeConfigDir("work")) != want.named || (folder == "") == want.named {
@@ -677,9 +667,7 @@ func TestSRClaudeProxyPinnedAccountsLaunchInParallelWithoutSharedMutation(t *tes
 
 	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
 	localProfiles := claude.DefaultStore()
-	if _, err := localProfiles.CreateProfile("local-active"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, localProfiles, "local-active")
 	if err := localProfiles.SetActiveProfile("local-active"); err != nil {
 		t.Fatal(err)
 	}
@@ -1472,9 +1460,7 @@ func TestClaudeReauthThroughTheTUIWaitsForTheNewLogin(t *testing.T) {
 			"printf '{\"claudeAiOauth\":{\"accessToken\":\"tui-login\",\"refreshToken\":\"r2\"}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n"+
 			"sleep 30 >/dev/null 2>&1 & wait $!")
 	store := claude.Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, store, "work")
 	writeProfileCredentialFile(t, store, "work", "earlier-access")
 
 	// The TUI's output is copied into out by exec's goroutine while sr writes

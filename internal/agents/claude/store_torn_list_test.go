@@ -13,7 +13,6 @@ import (
 func TestAProfileListThatCannotBeReadIsNeverWrittenOver(t *testing.T) {
 	login := CredentialInfo{AccessToken: "new", RefreshToken: "new-refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
 	for name, write := range map[string]func(Store) error{
-		"create":   func(s Store) error { _, err := s.CreateProfile("new"); return err },
 		"register": func(s Store) error { return s.RegisterProfile("new", "_p1") },
 		"import":   func(s Store) error { return s.ImportProfileCredential("new", login) },
 		"activate": func(s Store) error { return s.SetActiveProfile("alpha") },

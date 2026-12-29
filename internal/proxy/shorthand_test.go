@@ -2,13 +2,17 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/providers"
 )
 
@@ -153,4 +157,14 @@ func transcodeBedrock(w io.Writer, src io.Reader, logger *slog.Logger, source, r
 func declaresNothing(t *testing.T) {
 	providers.ResetForTest()
 	t.Cleanup(providers.ResetForTest)
+}
+
+// emptyClaudeProfile lists an account that has a folder and no login.
+func emptyClaudeProfile(t *testing.T, store agentclaude.Store, name string) string {
+	t.Helper()
+	folder := filepath.Join(store.InstancesDir(), name)
+	if err := errors.Join(os.MkdirAll(folder, 0o700), store.RegisterProfile(name, name)); err != nil {
+		t.Fatal(err)
+	}
+	return folder
 }

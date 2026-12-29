@@ -276,9 +276,7 @@ func seedEndedSessionHome(t *testing.T) string {
 	}
 	claude := agentclaude.DefaultStore()
 	for _, name := range []string{"work", "other"} {
-		if _, err := claude.CreateProfile(name); err != nil {
-			t.Fatal(err)
-		}
+		emptyClaudeProfile(t, claude, name)
 	}
 	if err := claude.SetActiveProfile("work"); err != nil {
 		t.Fatal(err)

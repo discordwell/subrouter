@@ -526,7 +526,7 @@ func importedFolder(data profilesFile, name string) string {
 	if profile, ok := data.Profiles[name]; ok {
 		return resolvedClaudeProfileInstanceDir(name, profile)
 	}
-	return freeProfileDir(data, importedProfileDir(name), name)
+	return freeProfileDir(data, name)
 }
 
 // RemoveProfile removes a login: its item, its file, its name in the list, its

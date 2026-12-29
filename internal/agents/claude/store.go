@@ -719,46 +719,6 @@ func (s Store) SetActiveProfile(name string) error {
 	})
 }
 
-func (s Store) CreateProfile(name string) (instancePath string, err error) {
-	if err := ValidateProfileNameAllowEmail(name); err != nil {
-		return "", err
-	}
-	err = s.changeProfiles(context.Background(), func(data *profilesFile) error {
-		if _, ok := data.Profiles[name]; ok {
-			return fmt.Errorf("profile %q already exists", name)
-		}
-		if twin, ok := caseTwin(*data, name, ""); ok {
-			return caseTwinError(name, twin)
-		}
-		// A free NAME does not mean a free directory. RenameProfile keeps the
-		// directory it had, so after chip-a -> cookie a new `chip-a`
-		// computes cookie's directory. Sharing a directory shares the credential
-		// file and the keychain item, and RemoveProfile on either name then deletes
-		// both -- which is what a move does to the profile it moves. So pick the
-		// first directory nobody owns (a counter, never a refusal: a refusal left a
-		// renamed-away name un-creatable forever), and keep the physical-identity
-		// check below only as a backstop for aliases the registry cannot see.
-		dir := freeProfileDir(*data, profileDirForName(name), name)
-		if err := s.ensureClaudeProfileInstanceDirAvailable(*data, name, dir); err != nil {
-			return err
-		}
-		instancePath = s.PreferredInstancePath(filepath.Join(s.InstancesDir(), dir))
-		if err := s.initInstanceDir(instancePath); err != nil {
-			return err
-		}
-		data.Profiles[name] = Profile{
-			Name:      name,
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
-			Dir:       dir,
-		}
-		if data.Active == "" {
-			data.Active = name
-		}
-		return nil
-	})
-	return instancePath, err
-}
-
 func (s Store) CreateTempInstance() (string, string, error) {
 	dir := fmt.Sprintf("_p%d", time.Now().UnixMilli())
 	instancePath := s.PreferredInstancePath(filepath.Join(s.InstancesDir(), dir))
@@ -1435,42 +1395,15 @@ func sanitizeName(name string) string {
 	return strings.ToLower(b.String())
 }
 
-// profileDirForName picks the instance directory for a NEW profile.
-//
-// A simple name keeps the flat, readable directory it has always had. An email
-// name cannot: sanitizeName folds every '@' and '.' to '-', so alice@corp.com
-// and alice-corp-com sanitize to the SAME directory, while CreateProfile only
-// rejects a duplicate NAME. Two profiles sharing an instance directory share a
-// credential file, which is credential mixing rather than a cosmetic clash.
-// Email names therefore reuse importedProfileDir's digest suffix -- the
-// collision-resistant scheme the server-import path has used all along.
-func profileDirForName(name string) string {
-	if validSimpleName(name) {
-		return sanitizeName(name)
+// freeProfileDir is the folder for a new login of this name: one of its own even
+// where a renamed account still has the first choice. A counter and no refusal,
+// or a name that was once renamed away could never be used again.
+func freeProfileDir(data profilesFile, name string) string {
+	dir := importedProfileDir(name)
+	for i := 2; profileDirInUse(data, dir); i++ {
+		dir = fmt.Sprintf("%s-%d", importedProfileDir(name), i)
 	}
-	return importedProfileDir(name)
-}
-
-// freeProfileDir returns preferred when no registered profile owns it, else the
-// first free directory in name's digest family: importedProfileDir(name), then
-// that with -2, -3, ... appended. A counter rather than a refusal, because the
-// digest directory itself can be owned -- an email name's first choice IS its
-// digest directory, so rename-then-recreate of alice@x.com lands on it -- and a
-// refusal there left a name that could never be created again.
-func freeProfileDir(data profilesFile, preferred, name string) string {
-	if !profileDirInUse(data, preferred) {
-		return preferred
-	}
-	base := importedProfileDir(name)
-	if !profileDirInUse(data, base) {
-		return base
-	}
-	for i := 2; ; i++ {
-		candidate := fmt.Sprintf("%s-%d", base, i)
-		if !profileDirInUse(data, candidate) {
-			return candidate
-		}
-	}
+	return dir
 }
 
 // caseTwin reports a registered profile, other than except, whose name differs

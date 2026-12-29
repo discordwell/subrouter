@@ -8,95 +8,63 @@ import (
 	"testing"
 )
 
-// A free NAME is not a free directory. RenameProfile keeps its directory, so a
-// new profile under the old name computed the renamed profile's directory; the
-// two then shared one credential, and removing either -- which is what moving
-// one to a server does -- deleted both (PATCHES §19).
-func TestCreateProfileNeverSharesAnotherProfilesDirectory(t *testing.T) {
-	for fresh, setup := range map[string]func(store Store){
-		// Two renames away from one name: both the flat and the digest
-		// directory are owned.
-		"chips": func(store Store) {
-			mustCreate(t, store, "chips")
-			mustRename(t, store, "chips", "cookie")
-			mustCreate(t, store, "chips")
-			mustRename(t, store, "chips", "owner")
-		},
-		// An email's FIRST choice is already its digest directory, so the
-		// fallback must go past it. This used to refuse the name forever.
-		"alice@corp.com": func(store Store) {
-			mustCreate(t, store, "alice@corp.com")
-			mustRename(t, store, "alice@corp.com", "owner")
-		},
-		// The default macOS volume is case-insensitive, so `Work` on disk is
-		// `work`.
-		"work": func(store Store) {
-			mustCreate(t, store, "owner")
-			data := store.readProfiles()
-			profile := data.Profiles["owner"]
-			moved := os.Rename(filepath.Join(store.InstancesDir(), profile.Dir), filepath.Join(store.InstancesDir(), "Work"))
-			profile.Dir = "Work"
-			data.Profiles["owner"] = profile
-			if err := errors.Join(moved, store.writeProfiles(data)); err != nil {
-				t.Fatal(err)
-			}
-		},
-	} {
-		swapKeychain(t, newFakeKeychain())
-		store := Store{Dir: t.TempDir()}
-		setup(store)
-		credential := filepath.Join(store.InstancePath("owner"), ".credentials.json")
-		if err := os.WriteFile(credential, []byte(`{"claudeAiOauth":{"accessToken":"owner"}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if path := mustCreate(t, store, fresh); sameDir(path, store.InstancePath("owner")) || sameDir(store.InstancePath(fresh), store.InstancePath("owner")) {
-			t.Errorf("%q was given the owner's directory %s", fresh, path)
-		}
-		if removed, err := store.RemoveProfile(fresh); err != nil || !removed {
-			t.Errorf("remove %q: removed=%v err=%v", fresh, removed, err)
-		}
-		if _, err := os.Stat(credential); err != nil {
-			t.Errorf("removing %q deleted the owner's credential: %v", fresh, err)
-		}
-	}
-}
-
-// A server matches Claude names case-insensitively and rotates the existing
-// profile on import, so two local accounts that differ only in case would
-// overwrite each other there. Refused at creation and at rename.
+// A box takes two names that differ only in case for one account and writes one
+// login over the other, so no account gets a new name of that kind.
 func TestCaseTwinsAreRefused(t *testing.T) {
 	store := Store{Dir: t.TempDir()}
 	mustCreate(t, store, "main")
-	if _, err := store.CreateProfile("Main"); err == nil || !strings.Contains(err.Error(), `differs from existing profile "main" only in case`) {
-		t.Fatalf("CreateProfile made a case twin: %v", err)
-	}
 	mustCreate(t, store, "other")
-	if err := store.RenameProfile("other", "MAIN"); err == nil || !strings.Contains(err.Error(), "only in case") {
-		t.Fatalf("RenameProfile made a case twin: %v", err)
+	if err := store.RenameProfile("other", "MAIN"); err == nil {
+		t.Fatal("RenameProfile made a case twin")
 	}
 	// Re-casing a profile's own name is not a twin.
 	mustRename(t, store, "main", "Main")
 }
 
-// An import (`sr claude add` on a box, a server's account-import) had the same
-// hole: nothing checked who owned the directory a new name computed.
+// A free name is not a free folder: a renamed account keeps the one of its first
+// name. A new login under that name had it too, and wrote over the other's, or
+// took it along when it was removed.
 func TestImportNeverOverwritesAnotherProfilesCredential(t *testing.T) {
-	for _, tc := range []struct{ first, renamed, second string }{
-		{"alice@x.com", "alice", "alice@x.com"},
-		{"first.last@example.com", "first.last@example.com", "first+last@example.com"},
+	old := CredentialInfo{AccessToken: "first", RefreshToken: "first-r"}
+	for name, tc := range map[string]struct {
+		owns func(store Store) error // gives "owner" the folder that the newcomer's name leads to
+		name string
+	}{
+		"renamed": {func(store Store) error {
+			return errors.Join(store.ImportProfileCredential("alice@x.com", old), store.RenameProfile("alice@x.com", "owner"))
+		}, "alice@x.com"},
+		"a name that is written alike": {func(store Store) error {
+			return errors.Join(store.ImportProfileCredential("first.last@example.com", old), store.RenameProfile("first.last@example.com", "owner"))
+		}, "first+last@example.com"},
+		"renamed twice, so the second choice is taken too": {func(store Store) error {
+			return errors.Join(store.ImportProfileCredential("chips", old), store.RenameProfile("chips", "cookie"),
+				store.ImportProfileCredential("chips", old), store.RenameProfile("chips", "owner"))
+		}, "chips"},
+		"a folder that differs only in case": {func(store Store) error {
+			err := store.ImportProfileCredential("owner", old)
+			first, twin := store.InstancePath("owner"), strings.ToUpper(importedProfileDir("work"))
+			return errors.Join(err, os.Rename(first, filepath.Join(store.InstancesDir(), twin)), store.updateProfile("owner", func(profile *Profile) bool { profile.Dir = twin; return true }))
+		}, "work"},
 	} {
-		swapKeychain(t, newFakeKeychain())
-		store := Store{Dir: t.TempDir()}
-		if err := store.ImportProfileCredential(tc.first, CredentialInfo{AccessToken: "first", RefreshToken: "first-r"}); err != nil {
-			t.Fatal(err)
-		}
-		if tc.renamed != tc.first {
-			mustRename(t, store, tc.first, tc.renamed)
-		}
-		if err := store.ImportProfileCredential(tc.second, CredentialInfo{AccessToken: "newcomer-access", RefreshToken: "newcomer-refresh"}); err != nil {
-			t.Fatal(err)
-		}
-		assertSeparate(t, store, tc.renamed, tc.second)
+		t.Run(name, func(t *testing.T) {
+			swapKeychain(t, newFakeKeychain())
+			store := Store{Dir: t.TempDir()}
+			if err := tc.owns(store); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ImportProfileCredential(tc.name, CredentialInfo{AccessToken: "newcomer", RefreshToken: "newcomer-r"}); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := store.InstancePath("owner"), store.InstancePath(tc.name); strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
+				t.Errorf("both live in %s", a)
+			}
+			if removed, err := store.RemoveProfile(tc.name); err != nil || !removed {
+				t.Fatalf("the newcomer is removed: %v (%v)", removed, err)
+			}
+			if held, err := store.ReadCredential(t.Context(), store.InstancePath("owner")); err != nil || held == nil || held.AccessToken != "first" {
+				t.Errorf("the owner's login is %+v (%v)", held, err)
+			}
+		})
 	}
 }
 
@@ -123,25 +91,6 @@ func TestARemovalNeverTakesTheLoginOfAnotherName(t *testing.T) {
 	if login, err := store.ReadCredential(t.Context(), dir); err != nil || login == nil {
 		t.Fatalf("%q holds %+v (%v)", "home", login, err)
 	}
-}
-
-func assertSeparate(t *testing.T, store Store, first, second string) {
-	t.Helper()
-	a, b := store.InstancePath(first), store.InstancePath(second)
-	if sameDir(a, b) {
-		t.Fatalf("%q and %q share %s", first, second, a)
-	}
-	body, err := os.ReadFile(filepath.Join(a, ".credentials.json"))
-	if err != nil {
-		t.Fatalf("%q lost its credential: %v", first, err)
-	}
-	if strings.Contains(string(body), "newcomer") {
-		t.Fatalf("%q's credential was overwritten by %q", first, second)
-	}
-}
-
-func sameDir(a, b string) bool {
-	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 func mustRename(t *testing.T, store Store, from, to string) {
