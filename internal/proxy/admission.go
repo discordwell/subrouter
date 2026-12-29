@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -71,7 +72,7 @@ func admissionRejected(err error) bool {
 }
 
 // subrouterReasonHeader names why subrouter itself answered a request.
-const subrouterReasonHeader = "X-Subrouter-Reason"
+const subrouterReasonHeader = relay.ReasonHeader
 
 // admissionReasonQueueFull is the X-Subrouter-Reason for a full admission
 // queue, so a client or operator can tell it from an upstream 503.
@@ -102,7 +103,7 @@ func admissionRetryAfterSeconds(err error) int {
 
 // admissionReasonPaused is the X-Subrouter-Reason for an account paused by a
 // rate limit when no other account could take the request.
-const admissionReasonPaused = "admission_paused"
+const admissionReasonPaused = relay.ReasonPaused
 
 // writeAdmissionRejected answers a request the admission gate turned away
 // after failover found no other account: a full queue, or a long pause.

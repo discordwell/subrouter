@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 const replayablePostMaxBodyBytes = 128 << 20
@@ -18,7 +19,7 @@ const replayablePostMaxBodyBytes = 128 << 20
 // a used-up Claude account, whose turn may ask the whole pool.
 const replayablePostMaxAttempts = 6
 
-const subrouterNoRetryHeader = "X-Subrouter-No-Retry"
+const subrouterNoRetryHeader = relay.NoRetryHeader
 
 func subrouterNoRetryRequest(r *http.Request) bool {
 	if r == nil {

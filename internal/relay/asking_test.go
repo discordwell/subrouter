@@ -154,7 +154,7 @@ func TestABoxThatDoesNotKnowThisMachine(t *testing.T) {
 		w.box("b").says(nil)
 		w.wants("b knows it again", w.ask("s"), "b", 0, 0)
 		w.box("b").says(func(rw http.ResponseWriter, _ *http.Request) {
-			rw.Header().Set(poolHeader, "local")
+			rw.Header().Set(PoolHeader, "local")
 			http.Error(rw, "the provider's own", 401)
 		})
 		if got := w.ask("s"); got.code != 401 {

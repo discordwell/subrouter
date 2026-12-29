@@ -90,7 +90,11 @@ const (
 	ReasonPaused = "admission_paused"
 	// A box names the pool that an answer of a provider came from, and says when
 	// it is about the account that it was told to use.
-	poolHeader          = "X-Subrouter-Pool"
-	peerHeader          = "X-Subrouter-Peer" // the box to which the daemon here passed the turn on
-	targetRefusedHeader = "X-Subrouter-Target-Refused"
+	PoolHeader          = "X-Subrouter-Pool"
+	PeerHeader          = "X-Subrouter-Peer" // the box to which the daemon here passed the turn on
+	TargetRefusedHeader = "X-Subrouter-Target-Refused"
+	// AccountHeader: the account that answered.
+	AccountHeader = "X-Subrouter-Account"
+	// NoRetryHeader: the client wants one try alone.
+	NoRetryHeader = "X-Subrouter-No-Retry"
 )

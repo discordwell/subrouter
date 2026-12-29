@@ -14,16 +14,17 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/oauthdevice"
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // loginRefusedReason is X-Subrouter-Reason when no account took the turn, the
 // provider refused the login of one or more, and none is known to come back by
 // itself.
-const loginRefusedReason = "login_refused"
+const loginRefusedReason = relay.ReasonLoginRefused
 
 // loginUnusableReason is the same where no provider refused one: what is wrong
 // is wrong on this machine.
-const loginUnusableReason = "login_unusable"
+const loginUnusableReason = relay.ReasonLoginUnusable
 
 // loginRefused reports a provider's answer that is about a pool account's
 // login. No client may see one: the login is not the client's, so Claude Code

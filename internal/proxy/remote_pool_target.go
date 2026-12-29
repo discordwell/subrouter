@@ -30,7 +30,7 @@ const (
 	// 409 before upstream was contacted, or stamped on a passed-through
 	// upstream answer that left the target evicted. Keyed on the header, never
 	// on the status alone -- a 409 without it is an upstream's answer.
-	remotePoolTargetRefusedHeader = "X-Subrouter-Target-Refused"
+	remotePoolTargetRefusedHeader = relay.TargetRefusedHeader
 	remotePoolTargetRefusedStatus = http.StatusConflict
 	// remotePoolMaxTargetRefusals bounds failed peer attempts (refused or
 	// unreachable) per client turn; past it the turn is served locally.

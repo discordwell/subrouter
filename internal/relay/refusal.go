@@ -21,11 +21,11 @@ type Refusal struct {
 // refuses the token: it has run nothing. No client may read it. Claude Code and
 // Codex take a 401 for their own login's, and change to another one.
 //
-// A provider's 401 that a box passes on carries poolHeader or
-// targetRefusedHeader. A box refuses a token with a 401 alone: its 403s to a
+// A provider's 401 that a box passes on carries PoolHeader or
+// TargetRefusedHeader. A box refuses a token with a 401 alone: its 403s to a
 // turn are a provider's, or about the turn.
 func (f *Refusal) Heard(status int, header http.Header, now time.Time) bool {
-	refused := status == http.StatusUnauthorized && header.Get(poolHeader) == "" && header.Get(targetRefusedHeader) == ""
+	refused := status == http.StatusUnauthorized && header.Get(PoolHeader) == "" && header.Get(TargetRefusedHeader) == ""
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
