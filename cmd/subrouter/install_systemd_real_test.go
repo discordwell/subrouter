@@ -275,3 +275,22 @@ func TestSetupBesideAServersServiceNamesTheCommandForIt(t *testing.T) {
 		t.Errorf("doctor counts other logins than those of the daemon:\n%s", &out)
 	}
 }
+
+// 2026-12-29, found in the review: a slip in --extra-args was installed with "Started", and the journal alone said that a guard or an
+// address was not there. What a build before knew stands in the file of a server that is brought up to date, and stops nothing.
+func TestAServersInstallRefusesASlipInWhatServeIsTold(t *testing.T) {
+	t.Parallel()
+	server := newServerMachine(t)
+	said, _, err := server.root("install-systemd", "--extra-args", "--public-adr 0.0.0.0:31416 --fetch-usage=false --shutdown-timeout s3cret")
+	if err == nil || !strings.Contains(said, "--public-adr") || !strings.Contains(said, "--shutdown-timeout") || strings.Contains(said, "s3cret") || strings.Contains(said, "--fetch-usage") {
+		t.Errorf("%v: %s", err, said)
+	}
+	if left, _ := filepath.Glob(filepath.Join(server.folder, "[euv]*", "*")); len(left) > 0 {
+		t.Errorf("it was refused, and left %v", left)
+	}
+	defaults := filepath.Join(server.folder, "etc", "default", "subrouter")
+	putFile(t, defaults, "SUBROUTER_EXTRA_ARGS=\"--of-a-build-before 1\"\n")
+	if said, _, err = server.root("install-systemd", "--extra-args", "--of-a-build-before 1 --fetch-usage=false"); err != nil || !strings.Contains(said, "warning: ") || !strings.Contains(said, "--of-a-build-before") {
+		t.Errorf("an install over a build before: %v\n%s", err, said)
+	}
+}

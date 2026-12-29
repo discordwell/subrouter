@@ -464,10 +464,34 @@ func installSystemd(args []string) error {
 			return err
 		}
 	}
+	// A slip that is typed now is refused. What a build before knew stands there since then, and must not hold up a new one.
+	before := slipsIn(readDefaultValue(systemdDefaultPath(), "SUBROUTER_EXTRA_ARGS"))
+	slips := slipsIn(s.server.extra)
+	if typed := slices.DeleteFunc(slices.Clone(slips), func(word string) bool { return slices.Contains(before, word) }); len(typed) > 0 {
+		return fmt.Errorf("--extra-args: serve does not know %s, or cannot read the value behind it. Nothing was changed. What it knows: subrouter serve --help", strings.Join(typed, ", "))
+	}
 	if err := s.listen(true); err != nil {
 		return err
 	}
-	return install(s, *how)
+	if err := install(s, *how); err != nil || len(slips) == 0 {
+		return err
+	}
+	fmt.Fprintf(how.errOut, "warning: serve does not know %s, or cannot read the value behind it. Take it out: sudo sr install-systemd --extra-args \"...\", with the other words of SUBROUTER_EXTRA_ARGS in %s\n", strings.Join(slips, ", "), systemdDefaultPath())
+	return nil
+}
+
+// slipsIn names the words of --extra-args that serve does not know, and the flags whose value it cannot read. The values may be secrets.
+func slipsIn(extra string) (slips []string) {
+	w := &worker{}
+	parser := w.parser()
+	var known []flagWord
+	known, w.unknown = splitWords(strings.Fields(extra), parser)
+	for _, one := range known {
+		if its := parser.Lookup(one.name); its == nil || its.Value.Set(one.value) != nil {
+			slips = append(slips, "--"+one.name)
+		}
+	}
+	return append(slips, w.notKnown()...)
 }
 
 func parseInstallSystemd(args []string) (*systemd, *installation, error) {
