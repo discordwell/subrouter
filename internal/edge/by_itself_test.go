@@ -121,6 +121,8 @@ var byItself = []Scenario{
 			{"Codex, its week is used up until tomorrow", box, &Account{Name: "x-spent", Codex: true, Week: 100, WeekRolls: hours(40)}},
 			{"Codex, its week begins with its first turn", box, &Account{Name: "x-waits", Codex: true, Week: 40, Waits: true, WeekRolls: hours(5)}},
 			{"Codex, its login has ended", box, &Account{Name: "x-ended", Codex: true, Week: 40, LoginFor: 5 * time.Hour}},
+			{"Codex, its week is used up until tomorrow, and it keeps a credit", box, &Account{Name: "x-keeps", Codex: true, Week: 100, WeekRolls: hours(40), Resets: []*Reset{{ID: "credit_1", Ends: in(20)}}}},
+			{"Codex, it holds a credit", box, &Account{Name: "x-holds", Codex: true, Week: 30, Resets: []*Reset{{ID: "credit_2", Ends: in(20)}}}},
 			{"Codex, a credit ends in the night", box, &Account{Name: "x-credit", Codex: true, Week: 90, WeekRolls: hours(90), Resets: []*Reset{{ID: "credit_0", Ends: in(0.25)}}}},
 		}
 		s.quietly(func() {
