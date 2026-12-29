@@ -326,13 +326,17 @@ func (b *pairBox) listen(t testing.TB, identity BoxIdentity, address string) (*h
 		t.Fatal(err)
 	}
 	link := &countedListener{Listener: listener}
-	srv := httptest.NewUnstartedServer(b.server.PublicHandler())
+	handler := &inFlightHandler{next: b.server.PublicHandler()}
+	srv := httptest.NewUnstartedServer(handler)
 	_ = srv.Listener.Close()
 	srv.Listener = link
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{identity.Certificate}, NextProtos: []string{"http/1.1"}}
 	srv.Config.ErrorLog = slog.NewLogLogger(slog.NewTextHandler(b.logs, nil), slog.LevelWarn)
 	srv.StartTLS()
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		srv.Close()
+		handler.await(t, 0) // the server knows nothing of a socket, whose end is still written to the box's folder
+	})
 	return srv, link
 }
 
