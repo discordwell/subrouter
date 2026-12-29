@@ -16,6 +16,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/oauthdevice"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -529,6 +530,9 @@ func isTerminalCredentialError(err error) bool {
 		return codexRefreshFailure.StatusCode == http.StatusUnauthorized ||
 			codexRefreshFailure.ProviderCode == "refresh_token_reused" ||
 			codexRefreshFailure.ProviderCode == "invalid_grant"
+	}
+	if oauthdevice.Unauthorized(err) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	for _, terminal := range []string{
