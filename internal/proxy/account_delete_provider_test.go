@@ -19,9 +19,7 @@ import (
 func providerDeleteServer(t *testing.T, codexEmails ...string) (http.Handler, accounts.CodexStore, agentclaude.Store) {
 	t.Helper()
 	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, claudeStore, "work")
 	codexStore := accounts.CodexStore{Dir: t.TempDir()}
 	for _, email := range codexEmails {
 		if err := codexStore.SaveStored(accounts.StoredCodexAccount{

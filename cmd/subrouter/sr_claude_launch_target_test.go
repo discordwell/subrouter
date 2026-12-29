@@ -42,9 +42,7 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 				if boxed {
 					boxesHere(t, config.Box{Name: "home", Address: "https://box.example.com", AdminToken: "made-up"})
 				}
-				if _, err := claude.DefaultStore().CreateProfile("work"); err != nil {
-					t.Fatal(err)
-				}
+				emptyClaudeProfile(t, claude.DefaultStore(), "work")
 				recorded := writeRecordingClaudeCLI(t)
 				runner := srRunner{program: "sr", in: strings.NewReader("\n"), out: io.Discard, errOut: io.Discard}
 				if err := runner.claude(t.Context(), args); err != nil {

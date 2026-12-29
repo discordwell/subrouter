@@ -3,63 +3,19 @@ package claude
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
-	"net/http"
+	"path/filepath"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // What tests call by a shorter name than the program does.
 
-// ObservedFeatureUsageWindows reads model-scoped quota from a real Claude
-// response. Account-wide windows are available from ObservedUsageWindows so
-// the controller can schedule the next check from the provider reset.
-func ObservedFeatureUsageWindows(header http.Header, now time.Time) []accounts.UsageWindow {
-	var observed []accounts.UsageWindow
-	for _, window := range ObservedUsageWindows(header, now) {
-		if window.Feature != "" {
-			observed = append(observed, window)
-		}
-	}
-	return observed
-}
-
-// FetchOrganizationUUID is FetchResetProfile's organization alone.
-func FetchOrganizationUUID(ctx context.Context, client *http.Client, accessToken string) (string, error) {
-	profile, err := FetchResetProfile(ctx, client, accessToken)
-	return profile.OrganizationUUID, err
-}
-
-// CredentialRefreshState returns one current credential snapshot and whether
-// status should enter the account-disk publication transaction to refresh it.
-// The refresh path rechecks this state under its per-profile refresh lock, so a
-// concurrent rotation between this preflight and refresh remains harmless.
-func (s Store) CredentialRefreshState(ctx context.Context, profile Profile, now time.Time) (accounts.Account, *CredentialInfo, bool, error) {
-	configDir := s.ClaudeConfigDir(profile.Name)
-	current, ok := s.FindProfile(profile.Name)
-	if !ok || profileInstancePathKey(s.ClaudeConfigDir(current.Name)) != profileInstancePathKey(configDir) {
-		return accounts.Account{}, nil, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
-	}
-	credential, err := s.ReadCredential(ctx, configDir)
-	if err != nil {
-		return accounts.Account{}, nil, false, err
-	}
-	if credential == nil || credential.AccessToken == "" {
-		return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
-	}
-	if err := longLivedCredentialError(profile.Name, credential, now); err != nil {
-		return accounts.Account{}, credential, false, err
-	}
-	account, ok := profileAccount(current, configDir, credential)
-	if !ok {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no usable credential", profile.Name)
-	}
-	needsRefresh := credential.RefreshToken != "" && credentialExpiredAt(credential, 60*time.Second, now)
-	return account, credential, needsRefresh, nil
+// CreateProfile lists an account that has a folder and no login.
+func (s Store) CreateProfile(name string) (string, error) {
+	folder := filepath.Join(s.InstancesDir(), name)
+	return folder, errors.Join(s.initInstanceDir(folder), s.RegisterProfile(name, name))
 }
 
 // capturedLog swaps the process-wide slog default for a text handler writing

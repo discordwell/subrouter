@@ -149,9 +149,7 @@ func plantLocalCodex(t *testing.T, key, login string) {
 // credential, so the fixture never waits on the keychain tool.
 func plantLocalClaudeProfile(t *testing.T, name string) {
 	t.Helper()
-	if _, err := agentclaude.DefaultStore().CreateProfile(name); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, agentclaude.DefaultStore(), name)
 }
 
 func localCodexKeys(t *testing.T) []string {
@@ -299,9 +297,7 @@ func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
 	root := t.TempDir()
 	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex-accounts")}
 	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, claudeStore, "work")
 	for _, login := range []string{"worker@example.com", "alice@example.com"} {
 		if err := codexStore.SaveStored(accounts.StoredCodexAccount{
 			Email: login, Provider: accounts.ProviderCodex, Auth: testCodexAuth(login, "acct-"+login),
@@ -461,9 +457,7 @@ func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 func TestRemoveWithAServerSelectedSaysWhatTheServerHoldsUnderTheName(t *testing.T) {
 	m := newGrammarMachine(t, "home")
 	codexStore, claudeStore := startRealRoute(t, m)
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, claudeStore, "work")
 	if _, _, err := codexStore.AddProviderAPIKey(accounts.ProviderQwenToken, "plan", "qwen-test-key"); err != nil {
 		t.Fatal(err)
 	}

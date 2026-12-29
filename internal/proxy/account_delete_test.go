@@ -11,9 +11,7 @@ import (
 func deleteTestServer(t *testing.T) (admin http.Handler, public http.Handler, store agentclaude.Store) {
 	t.Helper()
 	store = agentclaude.Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("seven-alpha"); err != nil {
-		t.Fatal(err)
-	}
+	emptyClaudeProfile(t, store, "seven-alpha")
 	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
 	ref.claudeStore = store
 	server := Server{AccountRef: ref, AdminToken: "admin-secret",

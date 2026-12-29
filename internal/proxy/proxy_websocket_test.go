@@ -1148,14 +1148,8 @@ func TestHandlerReroutesClaudeWhenStickyAccountRefreshFails(t *testing.T) {
 	}
 
 	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-	badDir, err := claudeStore.CreateProfile("bad-profile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	goodDir, err := claudeStore.CreateProfile("good-profile")
-	if err != nil {
-		t.Fatal(err)
-	}
+	badDir := emptyClaudeProfile(t, claudeStore, "bad-profile")
+	goodDir := emptyClaudeProfile(t, claudeStore, "good-profile")
 	writeClaudeCredential(t, badDir, agentclaude.CredentialInfo{
 		AccessToken:  "bad-token",
 		RefreshToken: "bad-refresh",
