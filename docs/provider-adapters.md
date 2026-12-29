@@ -1,8 +1,8 @@
-# Providers beside Claude and Codex
+# Add a provider
 
 A provider that takes a key is one row in `internal/providers/table.go`, and Kimi and Grok by login are rows too. What a row leaves out goes by a common rule, so most rows are a name and an address.
 
-If a provider speaks as OpenAI does and you only want to use it yourself, you need no row: `subrouter serve --openai-compatible name=https://host/v1`.
+[Providers](providers.md) says which ones there are and what has been shown for each. If a provider speaks as OpenAI does and you only want to use it yourself, you need no row: `subrouter serve --openai-compatible name=https://host/v1`.
 
 ## Add a provider
 
@@ -30,7 +30,7 @@ If a provider speaks as OpenAI does and you only want to use it yourself, you ne
 
 4. **Write the new tape** with `-update`, and look at the difference.
 
-5. **Tell people:** a row in the table of the README under "API-key providers", and one under "What has been shown" below, with what showed it.
+5. **Tell people:** a row in the table of [Providers](providers.md), with what showed it.
 
 If a program does not reach the provider, look at the first part of its address. One that is no door is taken for a Codex turn: it goes to a Codex account, or gets 503 `no accounts available` where there is none. A door whose provider has no key here gets the same 503.
 
@@ -46,31 +46,3 @@ If a program does not reach the provider, look at the first part of its address.
 | the request is at fault | the client gets the answer | stays good |
 
 When no key is left, the client gets the provider's own answer.
-
-## What has been shown, and by what
-
-"In the net" means that `internal/edge` plays the whole program against a **made-up provider**: the address, the change of key and the sign-in work as this page says. It is not a real turn, and it cannot see that a provider changed something. No real turn is on record for any row below. If you make one, write its date here.
-
-| Provider | Address here | In the net | A key without money, by |
-|---|---|---|---|
-| OpenRouter | `/openrouter/v1` | yes | its page on errors: 402, and 403 for the key's own limit |
-| DeepSeek | `/deepseek/v1` | yes | its page on errors: 402 |
-| Together | `/together/v1` | yes | its page on errors: 402 |
-| Fireworks | `/fireworks/v1` | yes | its page on errors: 402, and 412 for a suspended account |
-| OpenCode Zen | `/opencode-zen/v1` | yes | memory: 401 with `CreditsError` |
-| Z.AI | `/zai/v1` | yes | its page on error codes: 429 with 1113, 1308, 1309, 1310 or 1314 |
-| Kimi, by key | `/kimi/v1/messages` | yes | its page on errors: 429, where the words say if it is the plan, too many turns or no room |
-| Kimi, by login (`sr kimi login NAME`) | the same | sign-in, a slow renewal, a full disk, a login that ended | the same |
-| Grok, by key | `/grok/v1` | yes | memory: 403 |
-| Grok, by login (`sr add grok`) | the same | as Kimi's. One login at a time, and on this machine only | not shown |
-| Gemini, by key | `/gemini/v1` | yes | its page on errors: 402 for spent credit. Its words for a refused key and a day's limit are from Google's forum |
-| Qwen Coding Plan | `/qwen/v1` | yes | its page on errors: 429 with `insufficient_quota` or "allocated quota exceeded" |
-| Qwen Token Plan | `/qwen-token/v1`, `/qwen-anthropic/v1/messages` | yes, both | the same |
-| One that you declare | `/NAME/v1` | yes | 402, or the usual words |
-| Azure, for Codex | none: it stands in when no Codex account can | that it takes the turn, the next one and a new chat | not shown |
-
-The pages were read on 2026-12-29. For Beijing, Qwen's addresses are `https://coding.dashscope.aliyuncs.com/v1`, `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` and `https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic`: give them with `--qwen-upstream`, `--qwen-token-upstream` and `--qwen-anthropic-upstream`.
-
-## Programs that are started for you
-
-`sr kimi` and `sr qwen` start the provider's own program with its address set to this router, for that one start. `sr kimi` takes a question on the command line and never a chat. Plain `kimi` and `qwen` go past the router. A leading `--account NAME` holds the program to one account, and then nothing goes to another one. `sr kimi --help` and `sr qwen --help` say the rest. Any other program is pointed at the address above by hand.
