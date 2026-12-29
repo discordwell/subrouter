@@ -75,7 +75,7 @@ func (n newcomer) run(program string, words ...string) (string, error) {
 func TestSystemdStartsWhatSetupInstalls(t *testing.T) {
 	for name, before := range map[string]string{
 		"a new machine":                    "",
-		"a service file that cannot start": "[Service]\nExecStart=/bin/true\nBindReadOnlyPaths=/nowhere/cloud.json\nRestart=on-failure\n[Install]\nWantedBy=default.target\n",
+		"a service file that cannot start": "[Service]\nExecStart=/bin/true --cloud-config /nowhere/cloud.json\nBindReadOnlyPaths=\"/nowhere/cloud.json\"\nRestart=on-failure\n[Install]\nWantedBy=default.target\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -159,5 +159,74 @@ func TestAServersInstallClosesItsSocketForAnotherAddressAlone(t *testing.T) {
 		if err != nil || !slices.Equal(asked, c.asks) {
 			t.Errorf("install-systemd %q (%v) asked for\n%q, want\n%q\n%s", c.words, err, asked, c.asks, said)
 		}
+	}
+}
+
+// 2026-12-29, found in the review: sr setup wrote the service anew without the lines that its person had added, such as the proxy of their
+// firm, and said nothing. What an older build wrote there goes all the same: one of its lines kept the service from starting.
+func TestSetupKeepsWhatAPersonAddedToTheirService(t *testing.T) {
+	t.Parallel()
+	s := newStranger(t)
+	for _, name := range []string{"systemctl", "loginctl"} {
+		if err := os.WriteFile(filepath.Join(s.bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.daemon(t, "")
+	const path = ".config/systemd/user/subrouter.service"
+	theirs := []string{"After=vpn.service", "Environment=HTTPS_PROXY=http://proxy.example:3128", `Environment="NOTE=a b"`, "# a slow disk", "RestartSec=30", "ReadWritePaths=/srv/said", "LimitNOFILE=9999"}
+	s.put(t, path, strings.ReplaceAll(`[Unit]
+Description=Subrouter local credential proxy
+After=network-online.target
+After=vpn.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment="HOME=HERE"
+Environment=HTTPS_PROXY=http://proxy.example:3128
+Environment="SUBROUTER_IDENTITY_ACCOUNT=me" "NOTE=a b"
+ExecStart="HERE/.local/bin/subrouter" serve --addr 127.0.0.1:31415 --cloud-config "HERE/.config/subrouter/cloud.json" --sr-switch-interval 0 \
+  --shutdown-timeout 3m
+# a slow disk
+RestartSec=30
+ReadWritePaths="HERE/.subrouter" "HERE/.config/subrouter" "-HERE/.codex-accounts"
+ReadWritePaths=/srv/said
+BindReadOnlyPaths="HERE/.config/subrouter/cloud.json"
+LimitNOFILE=9999
+
+[Install]
+WantedBy=default.target
+`, "HERE", s.home))
+	setup := func() string {
+		t.Helper()
+		if said, err := s.sr("setup", "--yes", "--no-config"); err != nil {
+			t.Fatalf("%v\n%s", err, said)
+		}
+		return s.file(path)
+	}
+	unit := setup()
+	for _, line := range append(theirs, "Restart=on-failure") {
+		if !strings.Contains(unit, "\n"+line+"\n") {
+			t.Errorf("setup drops %s", line)
+		}
+	}
+	for _, old := range []string{"StartLimitBurst", "BindReadOnlyPaths", "IDENTITY", ".config/subrouter\""} {
+		if strings.Contains(unit, old) {
+			t.Errorf("setup leaves %s of the build before", old)
+		}
+	}
+	// systemd takes the last one that it reads.
+	if !strings.Contains(unit, "--shutdown-timeout 3m") || strings.LastIndex(unit, "RestartSec=30") < strings.LastIndex(unit, "RestartSec=3\n") {
+		t.Error("what a person changed does not count")
+	}
+	if t.Failed() {
+		t.Log(unit)
+	}
+	unit = strings.Replace(unit, "Type=simple\n", "Type=simple\nNice=5\n", 1)
+	s.put(t, path, unit)
+	if now := setup(); now != unit {
+		t.Errorf("a file that has all of ours, and a line of a person, becomes\n%s", now)
 	}
 }

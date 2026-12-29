@@ -47,6 +47,11 @@ var movedAway = map[string]string{
 	"admission.json": "sr config shows how many turns run at once on an account",
 }
 
+// isMoved reports a variable of a service that a build of now does not read, since config.json has its setting or nothing has.
+func isMoved(name string) bool {
+	return movedTo[name] != "" || movedAway[name] != "" || name == "SUBROUTER_TAILSCALE_AUTH"
+}
+
 // oldPlaces is where a daemon had its settings: the flags that it is started with, its environment, and the files beside it.
 type oldPlaces struct {
 	flags, env            map[string]string
