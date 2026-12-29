@@ -928,7 +928,9 @@ func TestManagedClaudeLaunchArgsMakesVerifiedSettingsFinal(t *testing.T) {
 func TestProxyClaudeLaunchSettingsNeutralizeHostilePersistedRouting(t *testing.T) {
 	hostile := make(map[string]string, len(claudeRoutingEnvKeys))
 	for _, key := range claudeRoutingEnvKeys {
-		hostile[key] = "hostile-" + strings.ToLower(key)
+		if key != "ANTHROPIC_PROFILE" && key != "ANTHROPIC_CONFIG_DIR" { // taken out of the environment only
+			hostile[key] = "hostile-" + strings.ToLower(key)
+		}
 	}
 	hostile["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = "hostile-securestorage"
 	persistedBody, err := json.Marshal(map[string]any{
@@ -1899,7 +1901,7 @@ func TestClaudeDirectUsesAuthoritativePrivateSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range claudeRoutingEnvKeys {
-		if key == "CLAUDE_CONFIG_DIR" || key == "CLAUDE_CODE_CONFIG_DIR" {
+		if key == "ANTHROPIC_PROFILE" || strings.HasSuffix(key, "_CONFIG_DIR") && key != "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
 			if _, ok := overlay.Env[key]; ok {
 				t.Fatalf("direct Claude setting unexpectedly selected %s", key)
 			}

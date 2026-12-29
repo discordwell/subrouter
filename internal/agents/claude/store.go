@@ -1565,8 +1565,9 @@ func EnvForConfigDir(instancePath string) []string {
 	return append(env, "CLAUDE_CONFIG_DIR="+instancePath)
 }
 
-// RoutingEnvKeys returns every known environment selector that can redirect a
-// Claude process away from its intended login or gateway.
+// RoutingEnvKeys returns the names in the environment that can send a Claude
+// process to another login or gateway than the one it is started for. Look again
+// when Claude Code has new ones.
 func RoutingEnvKeys() []string {
 	return append([]string(nil), claudeRoutingEnvKeys...)
 }
@@ -1590,6 +1591,19 @@ var claudeRoutingEnvKeys = []string{
 	// status and refreshes to another store. The claude-route shim exports
 	// one in every pooled session. PATCHES §73.
 	"CLAUDE_SECURESTORAGE_CONFIG_DIR",
+	// Claude Code (2.1.358) uses no saved login while a profile or a workload
+	// identity is named, and its sign-in goes by a refresh token that it finds
+	// here instead of asking the person.
+	"ANTHROPIC_PROFILE",
+	"ANTHROPIC_CONFIG_DIR",
+	"ANTHROPIC_FEDERATION_RULE_ID",
+	"ANTHROPIC_IDENTITY_TOKEN",
+	"ANTHROPIC_IDENTITY_TOKEN_FILE",
+	"CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+	"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+	"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+	// Without that lock it and the daemon renew one login at once, which ends it.
+	"CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK",
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"CLAUDE_CODE_API_KEY",
 	"CLAUDE_CODE_AUTH_TOKEN",

@@ -2568,7 +2568,10 @@ func claudeLaunchSettingsJSON(configDir string, env map[string]string) ([]byte, 
 		// ~/.claude also selects a separate Keychain namespace on macOS. For a
 		// normal direct login, leave both selectors absent after scrubbing the
 		// child environment; managed profiles pass a non-empty directory below.
-		if configDir == "" && (key == "CLAUDE_CONFIG_DIR" || key == "CLAUDE_CODE_CONFIG_DIR") {
+		// Whether an empty profile or folder of Anthropic's own counts as none is
+		// not known, so those two are only taken out of the environment.
+		if configDir == "" && (key == "CLAUDE_CONFIG_DIR" || key == "CLAUDE_CODE_CONFIG_DIR") ||
+			key == "ANTHROPIC_PROFILE" || key == "ANTHROPIC_CONFIG_DIR" {
 			continue
 		}
 		authoritative[key] = ""
