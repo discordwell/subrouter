@@ -49,7 +49,21 @@ type serviceFile struct {
 	path string
 	body string
 	mode os.FileMode
-	kept map[string]string // what somebody added by hand, each name with its part of body, whose value may be a secret
+	// Both are for a dry run, which people paste into a chat: what somebody added by hand, each name with its part of body, and the values
+	// of words that name a secret.
+	kept  map[string]string
+	hides []string
+}
+
+// secretsIn is the values behind such flags as --bedrock-gateway-token.
+func secretsIn(words []string) (secrets []string) {
+	_, all := splitWords(words, flag.NewFlagSet("", flag.ContinueOnError))
+	for name, value := range all {
+		if value != "" && slices.ContainsFunc([]string{"token", "secret", "key"}, func(word string) bool { return strings.Contains(name, word) }) {
+			secrets = append(secrets, value)
+		}
+	}
+	return secrets
 }
 
 // installation is how install goes about it.
@@ -77,6 +91,9 @@ func install(s service, how installation) error {
 			for _, name := range slices.Sorted(maps.Keys(file.kept)) {
 				file.body = strings.Replace(file.body, file.kept[name], "", 1)
 				fmt.Fprintf(how.errOut, "dry run: installing would also keep %s from %s (value not shown)\n", name, file.path)
+			}
+			for _, secret := range file.hides {
+				file.body = strings.ReplaceAll(file.body, secret, "(not shown)")
 			}
 			fmt.Fprintln(how.out, file.body)
 		}

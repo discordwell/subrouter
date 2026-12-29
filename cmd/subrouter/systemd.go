@@ -167,13 +167,14 @@ func (s *systemd) files() ([]serviceFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	hides := secretsIn(words)
 	for i, word := range words {
 		if strings.IndexFunc(word, func(c rune) bool { return c <= ' ' || strings.ContainsRune(`"'\%$;`, c) }) >= 0 {
 			words[i] = systemdQuote(word)
 		}
 	}
 	unit, err := s.render(strings.Join(words, " "))
-	return []serviceFile{{path: s.unit(), body: unit, mode: 0o600}}, err
+	return []serviceFile{{path: s.unit(), body: unit, mode: 0o600, hides: hides}}, err
 }
 
 func (s *systemd) serverFiles() ([]serviceFile, error) {
@@ -211,7 +212,7 @@ SUBROUTER_EXTRA_ARGS=%s
 	}
 	unit, err := s.render("--sessions ${SUBROUTER_SESSIONS} $SUBROUTER_TRANSCRIPT_ARGS --sr-switch-interval ${SUBROUTER_SR_SWITCH_INTERVAL} $SUBROUTER_EXTRA_ARGS")
 	return []serviceFile{
-		{path: systemdDefaultPath(), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath()), kept: kept},
+		{path: systemdDefaultPath(), body: defaults, mode: noWiderThanExisting(mode, systemdDefaultPath()), kept: kept, hides: secretsIn(strings.Fields(u.extra))},
 		{path: s.unit(), body: unit, mode: 0o644},
 		{path: serverUnitPath("socket"), body: fmt.Sprintf(systemdSocketUnit, u.addr), mode: 0o644},
 	}, err
