@@ -121,7 +121,7 @@ func TestAnAccountIsItsUserAndNotItsAddress(t *testing.T) {
 	moved, other := ownerAuth("after@example.com", "user-1", "team", "second"), ownerAuth("before@example.com", "user-2", "team", "third")
 	store := CodexStore{Dir: t.TempDir()}
 	var keys []string
-	for _, auth := range []CodexAuthFile{first, moved, other} {
+	for i, auth := range []CodexAuthFile{first, moved, other} {
 		if err := WriteActiveCodexAuth(auth); err != nil {
 			t.Fatal(err)
 		}
@@ -130,6 +130,9 @@ func TestAnAccountIsItsUserAndNotItsAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 		keys = append(keys, account.Email)
+		if all, _ := store.List(); i == 1 && (len(all) != 1 || all[0].Email != "after@example.com" || all[0].Token != moved.Tokens.AccessToken) {
+			t.Errorf("after the change of its address the store has %+v", all)
+		}
 	}
 	if all, err := store.List(); err != nil || len(all) != 2 || keys[0] != keys[1] || keys[1] == keys[2] {
 		t.Errorf("three imports made %v, and the store has %+v (%v)", keys, all, err)
