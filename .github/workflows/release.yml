@@ -1,7 +1,7 @@
 name: Release
 
-# A pushed tag builds and tests, then publishes the immutable binaries that
-# install.sh fetches.
+# A pushed tag runs every test there is (big.yml), then builds and publishes the
+# immutable binaries that install.sh fetches.
 
 on:
   push:
@@ -19,8 +19,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    name: Everything
+    uses: ./.github/workflows/big.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      issues: write # which big.yml asks for, and only a night uses
+
   build:
     name: Build and verify artifacts
+    needs: test
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -64,9 +73,6 @@ jobs:
             echo "refusing to release a tag whose commit is not on origin/main" >&2
             exit 1
           }
-
-      - name: Test Go packages
-        run: CGO_ENABLED=0 go test ./...
 
       - name: Build Go release binaries
         run: scripts/build-release.sh "${{ steps.version.outputs.version }}"

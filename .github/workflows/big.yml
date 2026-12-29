@@ -1,0 +1,170 @@
+name: Everything
+
+# The big tier: what takes too long for each push. Each night on main, before each release (release.yml calls it), and
+# by hand: gh workflow run big.yml --ref <branch>. A red night opens an issue, and a green one closes it. What a night on
+# main has built is left for the quick tier.
+on:
+  schedule:
+    - cron: "17 8 * * *" # 01:17 in Arizona
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  SUBROUTER_TEST_REQUIRE_NODE: "1"
+
+concurrency:
+  group: big-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: All Go tests
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test
+        run: go vet ./... && go test -count=1 -timeout 30m $(go list ./... | grep -v /internal/edge$)
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: tests-${{ github.run_id }}
+
+  race:
+    name: What the daemon's turns share, with -race
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Not cmd/subrouter: its tests swap variables that a command which is over may still read. Nor internal/relay, on which the
+      # race detector of Go 1.26.0 itself crashes.
+      - name: Test
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -short -timeout 30m ./internal/proxy ./internal/accounts ./internal/agents/claude ./session ./selectacct
+
+  net:
+    name: ${{ matrix.part.name }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          # old is the build that the machines run now: the stories of updates go from it to this one, and back. This is the
+          # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
+          # builds, name both with a comma, the boxes' first.
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "40426984cf71187e1a7b00f335b004a010ecb486" }
+          - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
+          - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
+          # Every kind that the two before do not name, so a new one is played as well.
+          - { name: "All other worlds", test: "-run TestWorlds -skip 'TestWorlds/(a-box|two-boxes|tunnels|rented|late-answers|shared-resets)$'", leaves: true }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fetch the builds that the machines run now
+        if: ${{ matrix.part.old }}
+        run: |
+          git fetch --quiet --depth=1 origin $(echo "${{ matrix.part.old }}" | tr , ' ')
+          echo "EDGE_OLD=${{ matrix.part.old }}" >> "$GITHUB_ENV"
+      - name: Let a program make a network of its own
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Play
+        run: go test ./internal/edge -v -timeout 45m -worlds 25 ${{ matrix.part.test }}
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && matrix.part.leaves && github.ref == 'refs/heads/main' }}
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: net-${{ github.run_id }}
+
+  tools:
+    name: Deploy scripts and tools
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test the tools in ops/
+        run: cd ops && go test -count=1 -timeout 25m ./...
+
+  builds:
+    name: Every build of a release, and the Docker profiles
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Exercise both Docker profiles under the production memory limit
+        run: deploy/docker/smoke-test.sh
+      - name: Build as a release does
+        if: ${{ !cancelled() }}
+        run: scripts/build-release.sh 0.0.0
+
+  agent:
+    name: Real agents work through the router
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Always the newest, since a new release of an agent is what this is to hear of.
+      - name: Install Claude Code and Codex
+        run: npm install --global @anthropic-ai/claude-code @openai/codex
+      - name: Have each do one small task
+        env:
+          SUBROUTER_TEST_CLAUDE_TOKEN: ${{ secrets.SUBROUTER_TEST_CLAUDE_TOKEN }} # nobody has made one yet: without it no real model is asked
+        run: |
+          export SUBROUTER_TEST_CLAUDE_BINARY="$(command -v claude)" SUBROUTER_TEST_CODEX_BINARY="$(command -v codex)"
+          go test -count=1 -v -run 'TestARealAgent|TestCodexClientRecovers' ./cmd/subrouter ./internal/proxy
+
+  night:
+    name: Say how the night was
+    needs: [go, race, net, tools, builds, agent]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    permissions:
+      issues: write
+    steps:
+      - name: Open, continue or close the issue about red nights
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RED: ${{ contains(needs.*.result, 'failure') }}
+          RUN: "[This run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) of ${{ github.sha }}"
+        run: |
+          [ "$(gh api "repos/${GH_REPO}" --jq .has_issues)" = true ] || { echo "::warning::Issues are off here, so only this run says how the night was."; exit 0; }
+          title="The nightly run is red"
+          open="$(gh issue list --state open --author app/github-actions --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')"
+          if [ "${RED}" = true ]; then
+            if [ -n "${open}" ]; then gh issue comment "${open}" --body "${RUN} is red as well."
+            else gh issue create --title "${title}" --body "${RUN} failed. The next green night closes this."; fi
+          elif [ -n "${open}" ]; then gh issue close "${open}" --comment "${RUN} is green."; fi
