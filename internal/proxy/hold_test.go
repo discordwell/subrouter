@@ -225,7 +225,8 @@ func goSays(t *testing.T, what string) error {
 
 // On 2026-10-20 the building's gateway refused connections and let others run out of time, for the turns and for the
 // renewal of a login, and Claude Code got a 502 for each. Such an outage is waited out, and so is a connection that breaks
-// before the answer. A turn that Anthropic has had for so long that the time for an answer is over is not sent again, and a certificate that is not Anthropic's is no outage: whoever sits there gets that at once.
+// before the answer. Two things are no outage, and the client gets its 502 at once: an answer that does not come in time, since
+// Anthropic may be running the turn, and a certificate that is not Anthropic's.
 func TestAnOutageIsWaitedOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
