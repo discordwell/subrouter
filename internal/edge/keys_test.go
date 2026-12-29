@@ -238,7 +238,7 @@ func (w *World) costsMoney(key, id, says string) {
 func (m *Machine) pays(said string, keys ...string) {
 	m.writes(func(set map[string]any) { set["pay_when_plans_are_spent"] = said })
 	time.Sleep(5 * time.Second) // until the daemon goes by it
-	m.lab.mayPay(said == "on", keys...)
+	m.lab.mayPay(said != "off", keys...)
 }
 
 // mayPay tells the judge whether these keys may cost money from now on.
@@ -249,7 +249,9 @@ func (l *Lab) mayPay(may bool, keys ...string) {
 		l.keys.may = map[string]bool{}
 	}
 	for _, key := range keys {
-		l.keys.may[key] = may
+		if l.keys.may[key] = may; l.account(key) != nil {
+			l.account(key).mayPay = may
+		}
 	}
 }
 
@@ -326,8 +328,20 @@ func (l *Lab) pastThePlans(m *Machine) (credits func(...*Account)) {
 		}
 	}
 	dry := draw.IntN(2) == 0
+	// In every third world the extra usage of a Claude account may be spent, and half of them have some. That is drawn apart as well.
+	apart := rand.New(rand.NewPCG(uint64(*seed), 14))
+	extra := apart.IntN(3) == 0
+	if extra {
+		for _, each := range l.machines { // one process plays them all, so they go by the same rules
+			each.writes(func(set map[string]any) { set["pay_when_plans_are_spent"] = "extra_usage" })
+		}
+		l.keys.may = map[string]bool{"azure-key-of-" + m.name: true}
+	}
 	return func(all ...*Account) {
 		for _, a := range all {
+			if extra && !a.Codex && apart.IntN(2) == 0 {
+				a.Credits, a.mayPay = 1+10*apart.Float64(), true
+			}
 			what := draw.IntN(6)
 			if dry && a.Codex {
 				a.Week, what = 90+10*draw.Float64(), 2*what
@@ -706,6 +720,61 @@ var keys = []Scenario{
 		time.Sleep(100 * time.Minute)
 		s.say("the week of the box's account has rolled:")
 		c.turn()
+	}},
+	// Anthropic bills what a Claude account does past its plan as extra usage, where its owner has that. It costs money, so it serves only once
+	// somebody has said so by its name, and then after every plan and after a saved reset that may be used.
+	{"claude-goes-on-with-its-extra-usage", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
+		mac.up()
+		box.up()
+		mac.hold(&Account{Name: "a1", Week: 60, WeekRolls: hours(100), Credits: 6})
+		box.hold(&Account{Name: "b1", Week: 60, WeekRolls: hours(150)})
+		mac.knows(box)
+		s.mu.Lock()
+		s.burn = 1
+		s.mu.Unlock()
+		x, y := mac.chat("x", opus), mac.chat("y", fable)
+		x.turn()
+		s.set("a1", func(a *Account) { a.Week = 100 })
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		mac.settle()
+		box.settle()
+		s.say("nobody has a plan left, and a1 has extra usage:")
+		s.say("  he hears: %s", x.turn().Body)
+		mac.pays("on")
+		s.say("he said on, which is for keys: %d", x.turn().Code)
+		mac.pays("extra_usage", "a1")
+		s.say("he said extra_usage:")
+		x.turn()
+		y.turn()
+		for _, line := range strings.Split(mac.says("status"), "\n") {
+			if strings.Contains(line, "on extra usage") {
+				s.say("sr status: %s ... on extra usage", strings.Fields(line)[0])
+			}
+		}
+		s.set("b1", func(a *Account) { a.Week = 10 })
+		box.settle()
+		s.say("the box has a plan again:")
+		x.turn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		box.settle()
+		mac.writes(func(set map[string]any) { set["claim_resets"] = true })
+		s.set("a1", func(a *Account) { a.Resets = []*Reset{{ID: "saved", Ends: hours(300)}} })
+		mac.settle()
+		s.say("it has none any more, and a1 has a saved reset, which may be used:")
+		x.turn()
+		s.set("a1", func(a *Account) { a.Week = 100 })
+		mac.settle()
+		s.say("that week is gone too, and the last of the extra usage goes:")
+		for range 6 {
+			x.turn()
+		}
+		s.set("a1", func(a *Account) { a.Credits = 50 })
+		time.Sleep(3 * time.Minute)
+		mac.says("status")
+		time.Sleep(5 * time.Second)
+		s.say("he has bought more, and looks at sr status:")
+		x.turn()
 	}},
 	// The credits of a Codex account come after every week of a plan and before anything that costs money.
 	{"codex-goes-on-with-its-credits", virtual, func(s *Stage) {

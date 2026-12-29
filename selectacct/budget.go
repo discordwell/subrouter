@@ -54,6 +54,9 @@ func (s Score) offer(now time.Time) (offer budget.Offer, most int) {
 	if s.onCredits() {
 		return budget.Offer{ID: s.AccountID, Standing: budget.Credits, Room: 1, Sessions: s.LiveSessions}, 0
 	}
+	if s.onExtra() {
+		return budget.Offer{ID: s.AccountID, Standing: budget.Paid, Room: 1, Sessions: s.LiveSessions}, 0
+	}
 	if s.Budget == nil {
 		return budget.Offer{ID: s.AccountID, Standing: budget.Unread, Sessions: s.LiveSessions}, 0
 	}
@@ -79,9 +82,9 @@ func (s Score) gate() string {
 		return VerdictExhausted
 	case s.inHoldout():
 		return VerdictHoldout
-	case !s.onCredits() && !s.WeeklyOnly && s.ShortHeadroom < MinShortHeadroomFloor:
+	case !s.pastPlan() && !s.WeeklyOnly && s.ShortHeadroom < MinShortHeadroomFloor:
 		return VerdictShortFloor
-	case !s.onCredits() && !s.shortBurnSustainable():
+	case !s.pastPlan() && !s.shortBurnSustainable():
 		return VerdictBurnProjection
 	case s.queueClosed:
 		return VerdictQueueClosed

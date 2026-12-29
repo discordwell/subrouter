@@ -316,11 +316,17 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 	// probeSent: the attempt in flight is the recovery probe, the turn's last
 	// resort. Whatever it answers is returned.
 	probeSent := false
+	askedForReset := map[string]bool{}
 	for attempt := 1; ; attempt++ {
 		// A turn for an account whose automatic claim is running waits for it
 		// first, in place (PATCHES §93.2).
 		if t.autoResetWaitsInPlace(req) {
 			t.server.autoResetWaitBeforeSend(req.Context(), t.provider, accountID)
+			// A saved reset goes before what costs money.
+			if account := (accounts.Account{ID: accountID, Provider: t.provider}); !askedForReset[accountID] && t.server.onExtraUsage(account, t.poolModel) {
+				askedForReset[accountID] = true
+				t.server.claimsAtTheWall(req.Context(), autoResetWall{account: account})
+			}
 		}
 		// A denial can arrive while another request still holds the sticky
 		// assignment. Re-check the controller immediately before every physical
@@ -586,10 +592,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			attempt-- // retry the same account without spending a failover slot
 			continue
 		}
-		// No paid-overage acceptance here: upstream 2269757 rewrote a rejected
-		// 200 served from Claude extra usage to "allowed" once the pool was
-		// weekly-cooked. The fork does not spend money on a turn, so a rejected
-		// response stays rejected and fails over like any other.
 		// A conversation that came back from another provider carries reasoning
 		// that provider sealed, and OpenAI cannot read Azure's any more than
 		// Azure could read OpenAI's. The client sees a hard 400 unless the
@@ -675,6 +677,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				// back by retrying (upstream #585).
 				usageLimited, exhausted = true, true
 			}
+		}
+		if usageLimited && t.takesExtraUsage(response, accountID) {
+			usageLimited, exhausted = false, false
 		}
 		if credentialFailure && !modelUnsupported && t.server != nil && a.replayable() {
 			// The account is well when its login was renewed while the turn was

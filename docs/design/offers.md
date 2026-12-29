@@ -21,6 +21,7 @@ The order of what pays is the order of `budget.Standing`, whichever machine hold
 | 2. credits | a Codex account that is past a limit and has credits | never switched off. The owner, 2026-12-29: "codex credits came free and eventually expire" |
 | 3. a seat that is billed by use | a Codex seat of a workspace that has no plan | |
 | 4. an API key of Anthropic or OpenAI | those that lie on that machine | only where `pay_when_plans_are_spent` is on there, or where no machine has a plan of that provider |
+| 4. as well, extra usage | a Claude account that is past a limit, and whose owner has extra usage at Anthropic with some of it left | only where `pay_when_plans_are_spent` is `extra_usage` on that machine, and after a saved reset of it that may be used |
 | 5. Azure for Codex; Bedrock and then the key of its own for Fable | no accounts, so no box offers them: they serve the chats that their own daemon decides on | the same |
 
 A chat in rows 2 to 4 stays where its cache is until a row above has room. One on credits looks every five minutes and leaves for a plan with room for all of it. One that costs money looks at each turn. Where the account lies on a box and another daemon decides, the box sends the chat back to it for each look, for money every minute.

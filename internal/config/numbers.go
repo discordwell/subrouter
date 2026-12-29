@@ -56,6 +56,9 @@ type Rules struct {
 	// never, and "", only where no machine has a plan of that provider. Beside a plan "" is never too, and sr status says what is set
 	// up and not used. A way is Azure, Bedrock, the key for Fable, or an API key of Anthropic or OpenAI. The owner, 2026-12-29: off by
 	// default, for everybody, also where a key is set up already. That a key alone goes on was the review's reading, and is asked.
+	//
+	// "extra_usage" is "on", and lets the extra usage of a Claude plan serve too, which Anthropic bills by use. That is of a plan, so it always
+	// needs its word (the review's main, 2026-12-29: "off until somebody turns it on by name").
 	PayWhenPlansAreSpent string `json:"pay_when_plans_are_spent,omitempty"`
 	// CodexMovesAtCapacity is whether a short Codex turn goes to another account while OpenAI has no room for its model: "off" has every turn
 	// wait on its own (capacity_wait). The owner, 2026-09-28: "ship it on".
@@ -85,8 +88,13 @@ type Rules struct {
 
 // Pays is whether a turn may cost money by use once nothing else has room. hasPlan says whether any machine has a plan of its provider.
 func (r *Rules) Pays(hasPlan func() bool) bool {
-	return r.PayWhenPlansAreSpent == "on" || r.PayWhenPlansAreSpent == "" && !hasPlan()
+	return r.PayWhenPlansAreSpent == "on" || r.PaysExtraUsage() || r.PayWhenPlansAreSpent == "" && !hasPlan()
 }
+
+const extraUsageToo = "extra_usage"
+
+// PaysExtraUsage is whether a Claude account that is past its plan may go on with its extra usage.
+func (r *Rules) PaysExtraUsage() bool { return r.PayWhenPlansAreSpent == extraUsageToo }
 
 // MostChats is as many as an account takes at most, which is never fewer than it takes as a rule.
 func (r *Rules) MostChats() int { return max(r.ChatsPerAccount, r.MostChatsPerAccount) }

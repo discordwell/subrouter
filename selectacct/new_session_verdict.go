@@ -38,6 +38,8 @@ const (
 	// VerdictOnCredits is an account that is past a limit and goes on with its credits: no chat gets there while a plan
 	// has room.
 	VerdictOnCredits = "on_credits"
+	// VerdictOnExtraUsage is the same of a Claude account that goes on with its extra usage, which costs money.
+	VerdictOnExtraUsage = "on_extra_usage"
 )
 
 // NewSessionVerdict is one daemon's answer, for one of its own accounts, to
@@ -68,7 +70,7 @@ type NewSessionVerdict struct {
 
 // Takes is whether the account takes one more session, if only because no other has room.
 func (v NewSessionVerdict) Takes() bool {
-	return v.Eligible || v.Reason == VerdictAtCap || v.Reason == VerdictOnCredits
+	return v.Eligible || v.Reason == VerdictAtCap || v.Reason == VerdictOnCredits || v.Reason == VerdictOnExtraUsage
 }
 
 // NewSessionVerdict is the account's offer behind the gates, on this scheduler's
@@ -84,6 +86,8 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 		full = VerdictAtCap
 	case budget.Credits:
 		full = VerdictOnCredits
+	case budget.Paid:
+		full = VerdictOnExtraUsage
 	case budget.Spent:
 		full = VerdictExhausted
 	}

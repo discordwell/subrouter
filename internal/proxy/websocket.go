@@ -15,6 +15,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
@@ -431,9 +432,9 @@ func (s Server) takesForLess(r *http.Request, agent, sessionID, model string, th
 // looksEvery is how long a chat that is past the plans goes on before it looks for one again. One that costs money looks at each
 // turn, or each minute where another daemon has to look (behind): then each look is a turn that goes there and comes back, or a
 // socket that opens anew.
-func looksEvery(account accounts.Account, behind bool) time.Duration {
+func looksEvery(paid, behind bool) time.Duration {
 	switch {
-	case !providers.PaidKey(account):
+	case !paid:
 		return 5 * time.Minute
 	case behind:
 		return time.Minute
@@ -445,7 +446,7 @@ func looksEvery(account accounts.Account, behind bool) time.Duration {
 // credit has room for it by now. Till then it stays where its cache is. A daemon that stands behind the turn's front sees more
 // accounts, so there it is that one's to look.
 func (s Server) leavesForLess(r *http.Request, account accounts.Account, agent, sessionID, model string) bool {
-	paid, behind := providers.PaidKey(account), decidedBehind(r)
+	paid, behind := s.costsMoney(account, model), decidedBehind(r)
 	if !paid && !s.metered(account) {
 		return false
 	}
@@ -453,10 +454,19 @@ func (s Server) leavesForLess(r *http.Request, account accounts.Account, agent, 
 	if paid {
 		way = budget.Paid
 	}
-	if !s.ActiveSessions.looks(agent, sessionID, looksEvery(account, behind)) {
+	if !s.ActiveSessions.looks(agent, sessionID, looksEvery(paid, behind)) {
 		return false
 	}
 	return behind || s.takesForLess(r, agent, sessionID, model, way)
+}
+
+// costsMoney is whether each turn on the account does: it is a key, or it is past its plan and goes on with its extra usage.
+func (s Server) costsMoney(account accounts.Account, model string) bool {
+	return providers.PaidKey(account) || s.onExtraUsage(account, model)
+}
+
+func (s Server) onExtraUsage(account accounts.Account, model string) bool {
+	return s.scheduler().ForModel(models.Pool(model)).OnExtraUsage(schedulerAccountProvider(account.Provider), account.ID)
 }
 
 func (s Server) metered(account accounts.Account) bool {

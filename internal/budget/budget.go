@@ -477,8 +477,8 @@ const (
 	Credits
 	// Billed is a seat whose every turn costs money.
 	Billed
-	// Paid is a key that costs money by use, and is no account's plan. It takes a turn only where somebody has said so
-	// (config.Rules.Pays).
+	// Paid is a key that costs money by use, and is no account's plan, or the extra usage of a Claude account that is past its plan. It
+	// takes a turn only where somebody has said so (config.Rules.Pays, PaysExtraUsage).
 	Paid
 	// Spent has nothing for the model.
 	Spent

@@ -5,6 +5,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -83,6 +84,12 @@ func extraUsageFromWindows(windows []accounts.UsageWindow) *accounts.ExtraUsageI
 	return nil
 }
 
+func extraUsageLeft(windows []accounts.UsageWindow) bool {
+	extra := extraUsageFromWindows(windows)
+	left, _ := extra.Remaining()
+	return extra != nil && extra.IsEnabled && left > 0
+}
+
 // claudeOtherFullReading is the most of an account-wide window the other pool
 // reads as used (PATCHES §130): a window read as spent leaves it 1%, enough to
 // rank last and not be refused.
@@ -116,6 +123,7 @@ func ScoreFromUsageWindowsAt(provider accounts.Provider, accountID string, windo
 			}
 		}
 	}
+	hasExtra := extraUsageLeft(windows)
 	for _, window := range windows {
 		if window.ExtraUsage != nil {
 			continue
@@ -147,10 +155,16 @@ func ScoreFromUsageWindowsAt(provider accounts.Provider, accountID string, windo
 				// 0.99) while it answered Opus and Sonnet 429. So the other pool
 				// reads a full window as all but spent: last in the ranking,
 				// never refused for it. Anthropic's own rejection of an
-				// other-pool turn still marks it (claudeOtherPoolMarks).
+				// other-pool turn still marks it (claudeOtherPoolMarks). With extra
+				// usage it admits one past five hours too, and bills it: there a full
+				// window is spent.
+				full := claudeOtherFullReading
+				if hasExtra && window.LimitWindowSeconds <= int64(codexFiveHourWindow/time.Second) && config.InForce().PaysExtraUsage() {
+					full = 100
+				}
 				limitWindows = append(limitWindows, selectacct.LimitWindow{
 					Name:               window.Name,
-					UsedPercent:        min(window.UsedPercent, claudeOtherFullReading),
+					UsedPercent:        min(window.UsedPercent, full),
 					LimitWindowSeconds: window.LimitWindowSeconds,
 					ResetAfterSeconds:  window.ResetAfterSeconds,
 					ResetAt:            window.ResetAt,
@@ -161,10 +175,11 @@ func ScoreFromUsageWindowsAt(provider accounts.Provider, accountID string, windo
 	}
 	score := selectacct.ScoreFromLimitWindowsAt(accountID, 0, limitWindows, now)
 	score.Provider = provider
-	// Paid Claude extra usage is reported (the "extra" window, ExtraUsage on the
-	// usage-status row) but deliberately NOT copied into the routing score: the
-	// fork does not route onto paid overage (upstream 2269757's selection and
-	// retry fallback is unwired), so nothing downstream may read a balance as
-	// capacity.
+	if score.Extra = hasExtra; hasExtra {
+		for pool, own := range score.ModelScores { // it pays for a model with a limit of its own too
+			own.Extra = score.Extra
+			score.ModelScores[pool] = own
+		}
+	}
 	return score
 }

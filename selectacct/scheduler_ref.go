@@ -1,11 +1,13 @@
 package selectacct
 
 import (
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 type SchedulerRef struct {
@@ -126,13 +128,28 @@ func (r *SchedulerRef) Get() Scheduler {
 
 // markedLocked is the scores with every refusal that stands at now laid over them.
 func (r *SchedulerRef) markedLocked(now time.Time) Scheduler {
-	scheduler := applyExhaustionMarks(r.scheduler, r.exhaustedUntil, now)
+	scheduler := applyExhaustionMarks(r.scheduler, r.limitMarksLocked(), now)
 	loginsOut, loginsAlwaysOut := r.loginsOutLocked(now)
 	scheduler = applyExhaustionMarks(scheduler, loginsOut, now)
 	scheduler = applyExhaustionMarks(scheduler, r.accountUnavailableUntil, now)
 	scheduler = applyLoginsAlwaysOut(scheduler, loginsAlwaysOut)
 	scheduler = applyExhaustionMarks(scheduler, r.incompatibleUntil, now)
 	return scheduler
+}
+
+// limitMarksLocked are the marks of the limits that accounts have met. An account with extra usage goes on past them where that may cost
+// money, once a reading after the mark says that some is left.
+func (r *SchedulerRef) limitMarksLocked() map[string]time.Time {
+	if !config.InForce().PaysExtraUsage() {
+		return r.exhaustedUntil
+	}
+	marks := maps.Clone(r.exhaustedUntil)
+	maps.DeleteFunc(marks, func(key string, _ time.Time) bool {
+		scoreKey, _, _, _ := exhaustionKeyParts(key)
+		score := r.scheduler.scores[scoreKey]
+		return score.Extra && score.MeasuredAt.After(r.exhaustedMarkedAt[key])
+	})
+	return marks
 }
 
 // RefreshSeed returns the measured scheduler snapshot without the temporary
@@ -1031,7 +1048,7 @@ func (r *SchedulerRef) ExhaustedUntilFor(provider account.Provider, accountID, p
 
 func (r *SchedulerRef) expiryMarksLocked(now time.Time) map[string]time.Time {
 	marks := make(map[string]time.Time, len(r.exhaustedUntil)+len(r.accountUnavailableUntil)+len(r.incompatibleUntil))
-	for key, until := range r.exhaustedUntil {
+	for key, until := range r.limitMarksLocked() {
 		marks[key] = until
 	}
 	for key, until := range r.incompatibleUntil {
@@ -1082,7 +1099,7 @@ func applyLoginsAlwaysOut(base Scheduler, blocked map[string]struct{}) Scheduler
 		score.Provider = provider
 		score.Headroom = 0
 		score.ShortHeadroom = 0
-		score.Credits = false
+		score.Credits, score.Extra = false, false
 		score.ModelScores = nil
 		score.ExhaustedResetAt, score.ExhaustedResetUnknown = time.Time{}, true
 		next.scores[scoreKey] = score
@@ -1164,7 +1181,7 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 		score.Provider = provider
 		score.Headroom = 0
 		score.ShortHeadroom = 0
-		score.Credits = false
+		score.Credits, score.Extra = false, false
 		// Every pool falls back to the zeroed account score, but the Claude
 		// other pool keeps its own: an account-wide mark does not hold it
 		// (claudeOtherPoolKey).
@@ -1203,7 +1220,7 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 		poolScore.Provider = provider
 		poolScore.Headroom = 0
 		poolScore.ShortHeadroom = 0
-		poolScore.Credits = false
+		poolScore.Credits, poolScore.Extra = false, false
 		score.ModelScores[poolKey] = poolScore
 		next.scores[scoreKey] = score
 	}
