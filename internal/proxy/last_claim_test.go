@@ -129,11 +129,12 @@ func TestAResetThatNoPageListsIsNotAlwaysUsed(t *testing.T) {
 		page  func(*claudeClaimProfile)
 		later time.Duration
 	}{
-		"it has ended since":                        {false, func(p *claudeClaimProfile) { p.grants = nil }, 2 * time.Hour},
-		"Anthropic cannot read them now":            {false, says("unavailable"), 0},
-		"it shows them to a newer Claude Code only": {false, says("cli_version"), 0},
-		"it says that the account has none":         {true, func(p *claudeClaimProfile) { says("no_grant")(p); p.week = 40 }, 0},
-		"it names no resets, and the week is back":  {true, func(p *claudeClaimProfile) { p.silent = true }, 0},
+		"it has ended since":                          {false, func(p *claudeClaimProfile) { p.grants = nil }, 2 * time.Hour},
+		"Anthropic cannot read them now":              {false, says("unavailable"), 0},
+		"it shows them to a newer Claude Code only":   {false, says("cli_version"), 0},
+		"it says that the account has none":           {true, func(p *claudeClaimProfile) { says("no_grant")(p); p.week = 40 }, 0},
+		"it lists none, and shows the old week still": {true, func(p *claudeClaimProfile) { p.week = 40 }, 0},
+		"it names no resets, and the week is back":    {true, func(p *claudeClaimProfile) { p.silent = true }, 0},
 	} {
 		t.Run(words, func(t *testing.T) {
 			f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": expiringWeek(40, 90*time.Minute)})
@@ -152,6 +153,7 @@ func TestAResetThatNoPageListsIsNotAlwaysUsed(t *testing.T) {
 
 // The daemon goes on after a claim by hand. One that Anthropic turned down holds back none of its
 // own. One of which nobody knows is sent again under its name, and whoever had asked still hears it.
+// The daemon finds out about its own in the same way, and its row says so.
 func TestTheDaemonGoesOnAfterAClaimByHand(t *testing.T) {
 	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
 	f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
@@ -169,6 +171,12 @@ func TestTheDaemonGoesOnAfterAClaimByHand(t *testing.T) {
 		t.Errorf("the next answer is %+v, want that the daemon sent the claim again", told)
 	}
 	f.wantUses("after that", "held", 1)
+
+	f, d = expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(40, 59*time.Minute)})
+	f.unheard(d, func() { d.passAt(0) })
+	if d.passAt(11 * time.Minute); d.decision("held").Verdict != AutoResetClaimed {
+		t.Errorf("the page shows what became of the daemon's own claim, and the row says %+v", d.decision("held"))
+	}
 }
 
 // Two resets that Anthropic gave out together end at the same moment, and are two all the same.
