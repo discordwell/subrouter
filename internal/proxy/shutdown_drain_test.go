@@ -145,7 +145,7 @@ func TestAFinishingEventTooLargeToInspectStillEndsItsTurn(t *testing.T) {
 		t.Fatalf("turns in flight = %d, want 1", got)
 	}
 
-	exhaustWebSocketInspectBudget(t)
+	leaveOfWebSocketBudget(t, 0)
 	close(release)
 	if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), "response.completed") {
 		t.Fatalf("the finishing event was not delivered: body=%q err=%v", body, err)
@@ -168,7 +168,7 @@ func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
 	idle := dialShutdownDrainSocket(t, subrouter.URL, "idle-session")
 	defer idle.Close()
 
-	exhaustWebSocketInspectBudget(t)
+	leaveOfWebSocketBudget(t, 0)
 	if err := busy.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"`+longer)); err != nil {
 		t.Fatal(err)
 	}
@@ -202,12 +202,12 @@ func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
 // longer makes a message longer than what a socket holds without the global budget.
 var longer = `,"padding":"` + strings.Repeat("x", 2*webSocketOwnBytes) + `"}`
 
-// exhaustWebSocketInspectBudget takes every free byte of the global budget until
-// the test ends, so the long messages relayed meanwhile are not held whole: the
+// leaveOfWebSocketBudget takes all of the global budget but left bytes until the test
+// ends. With none left the long messages relayed meanwhile are not held whole: the
 // state several image-heavy sockets at once leave it in.
-func exhaustWebSocketInspectBudget(t *testing.T) {
+func leaveOfWebSocketBudget(t *testing.T, left int64) {
 	t.Helper()
-	taken := webSocketBudget.limit - webSocketBudget.used.Load()
+	taken := webSocketBudget.limit - webSocketBudget.used.Load() - left
 	webSocketBudget.used.Add(taken)
 	t.Cleanup(func() { webSocketBudget.free(taken) })
 }
