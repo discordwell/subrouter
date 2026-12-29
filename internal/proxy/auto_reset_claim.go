@@ -454,6 +454,18 @@ func (s Server) autoResetWaitBeforeSend(ctx context.Context, provider accounts.P
 	claim.waitFor(ctx, s.Lifecycle)
 }
 
+// comesBack reports a reset that is being used for the account on which the session
+// lives. No turn is sent there meanwhile, and one that nobody else takes is worth bringing
+// again, for as long as a turn waits for a claim.
+func (s Server) comesBack(provider accounts.Provider, agentType, sessionID string) bool {
+	if s.Sessions == nil {
+		return false
+	}
+	chat, _ := s.Sessions.Get(agentType, sessionID)
+	claim := s.autoResetRunningClaim(accounts.Account{ID: chat.AccountID, Provider: provider})
+	return claim != nil && !claim.early && time.Now().Before(claim.deadline)
+}
+
 // startAutoResetClaim starts the claim d decided on, unless the account's
 // last automatic claim forbids it (never twice) or the daemon is draining;
 // then it returns nil and why. A claim already running on the account is
