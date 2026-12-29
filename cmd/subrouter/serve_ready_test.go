@@ -174,5 +174,6 @@ func TestAnUpdateWaitsForNoReadingThatDoesNotEnd(t *testing.T) {
 			t.Errorf("after half a minute of a reading that does not end /_subrouter/ready still answers %d", code)
 		}
 		close(never)
+		synctest.Wait() // it writes into the folder of the test once more
 	})
 }
