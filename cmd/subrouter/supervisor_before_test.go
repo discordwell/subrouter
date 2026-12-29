@@ -149,7 +149,8 @@ func superviseAsBefore(args []string) error {
 	commands := http.NewServeMux()
 	status := func(w http.ResponseWriter, _ *http.Request) {
 		now := active.Load()
-		_ = json.NewEncoder(w).Encode(map[string]any{"active": map[string]string{"address": filepath.Join(now.folder, "worker.sock")}, "active_worker": map[string]int{"pid": now.cmd.Process.Pid}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"active": map[string]string{"address": filepath.Join(now.folder, "worker.sock")}, "active_worker": map[string]int{"pid": now.cmd.Process.Pid},
+			"version": "devel+0ddba11"})
 	}
 	commands.HandleFunc("GET /_subrouter/supervisor-status", status)
 	commands.HandleFunc("POST /_subrouter/upgrade", func(w http.ResponseWriter, r *http.Request) {

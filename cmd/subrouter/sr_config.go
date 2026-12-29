@@ -1,13 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,9 +168,33 @@ func (r srRunner) printSettingsNotes(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
 	defer cancel()
 	var now supervisorStatus // it says nothing while all is well, and nothing to a user who may not ask it
-	if askSupervisor(ctx, report.Supervisor, http.MethodGet, "supervisor-status", nil, &now) == nil && len(now.Says) > 0 {
+	if askSupervisor(ctx, report.Supervisor, http.MethodGet, "supervisor-status", nil, &now) != nil {
+		return
+	}
+	if now.Starts == "" && report.Callers != nil { // it is from before 2026-12-27, and the daemon is not
+		now.Says = append(now.Says, oldSupervisor(report, now.Version))
+	}
+	if len(now.Says) > 0 {
 		fmt.Fprintf(r.out, "\n%s\n", strings.Join(now.Says, "\n"))
 	}
+}
+
+// oldSupervisor says how a supervisor that can't change its own build comes to the one that serves: its process has to start anew. A
+// file of its own, as activate-laptop-supervisor.sh gives it on a Mac, would be the old build then too, so that is replaced first.
+func oldSupervisor(report proxy.SettingsReport, version string) string {
+	said := "The part that holds the sockets is still " + cmp.Or(version, "a build") + ", from before 2026-12-27, which can't change its own build. "
+	if file, program := report.SupervisorFile, report.Program; filepath.IsAbs(file) && identityOfFile(file) != identityOfFile(program) {
+		said += fmt.Sprintf("It was started from %[2]s, which sr update leaves as it is, so first: `cp %[1]s %[2]s.new && mv %[2]s.new %[2]s`. ", program, file)
+	}
+	return said + startsAnew()
+}
+
+// startsAnew is how a person has the supervisor's process start anew, which ends what runs through it.
+func startsAnew() string {
+	if runtime.GOOS == "darwin" {
+		return "Logging out and in makes it the build that serves"
+	}
+	return "When nobody works, `sr daemon restart` makes it the build that serves"
 }
 
 // settingsNotes is what a person should know about the settings, one line each; none when all is well.

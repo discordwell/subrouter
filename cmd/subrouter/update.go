@@ -522,6 +522,7 @@ type supervisorStatus struct {
 	Trial   *trialReport   `json:"trial"`   // of the build that came last, where the supervisor judges it
 	Refused []refusedBuild `json:"refused"` // those that it took back
 	PID     int            `json:"pid"`     // its own
+	Version string         `json:"version"` // its own build
 	build   string         // the program of that worker (identityOfFile)
 }
 

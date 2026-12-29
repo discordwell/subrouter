@@ -33,10 +33,10 @@ type supervisedChild struct {
 
 func superviseIn(t *testing.T, program, home, provider, address string, env []string, args ...string) (s supervisedChild, stopped bool) {
 	t.Helper()
-	return superviseWith(t, "30s", program, home, provider, address, env, args...)
+	return superviseWith(t, "30s", program, program, home, provider, address, env, args...)
 }
 
-func superviseWith(t *testing.T, ready, program, home, provider, address string, env []string, args ...string) (s supervisedChild, stopped bool) {
+func superviseWith(t *testing.T, ready, supervisor, program, home, provider, address string, env []string, args ...string) (s supervisedChild, stopped bool) {
 	t.Helper()
 	dir := claudeSocketTestDir(t) // short enough for the workers' sockets
 	s.control = unixHTTPClient(filepath.Join(dir, "sup.sock"))
@@ -45,7 +45,7 @@ func superviseWith(t *testing.T, ready, program, home, provider, address string,
 		"--ready-timeout", ready, "--worker-probe-interval", "1s", "--worker-stop-grace", "1s", "--drain-timeout", "5s", "--",
 		"--sessions", filepath.Join(home, "state", "sessions.json"), "--claude-upstream", provider, "--codex-upstream", provider + "/backend-api/codex",
 		"--fetch-usage=false", "--sr-switch-interval", "1h"}, args...)
-	s.serveChild = &serveChild{base: "http://" + address, output: &lockedBuffer{}, exited: make(chan struct{}), cmd: exec.Command(program, argv...)}
+	s.serveChild = &serveChild{base: "http://" + address, output: &lockedBuffer{}, exited: make(chan struct{}), cmd: exec.Command(supervisor, argv...)}
 	s.cmd.Env = append(append(os.Environ(), serveChildSandbox(home)...), append([]string{serveWorkerEnv + "=1", "TMPDIR=" + dir,
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY="}, env...)...)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
