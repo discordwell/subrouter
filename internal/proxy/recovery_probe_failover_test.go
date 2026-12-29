@@ -86,7 +86,8 @@ func (f *recoveryProbeFixture) roundTrip(t *testing.T) int {
 // fresh@'s mark has lapsed at the reset that the provider named, but its reading is
 // an old zero that nothing has replaced. The turn is tried there once, last, and
 // not where a mark still stands, where none ever stood, or where the owner keeps
-// what is left. held@, listed first and still marked, ends no search.
+// what is left, nor where its login was refused for good. held@, listed first and
+// still marked, ends no search.
 func TestUsageFailoverProbesAnAccountWhoseExhaustionMarkLapsed(t *testing.T) {
 	lapsed, live := time.Now().Add(-time.Second), time.Now().Add(time.Hour)
 	refused := func() *http.Response { return claudeSpent429(live) }
@@ -97,12 +98,14 @@ func TestUsageFailoverProbesAnAccountWhoseExhaustionMarkLapsed(t *testing.T) {
 		answer func() *http.Response
 		turns  []int // what each gets
 		probes int
+		dead   bool // its login was refused for good
 	}{
-		{"it serves, once for each lapse", lapsed, selectacct.Score{}, claudeOK, []int{200, 429}, 1},
-		{"it refuses, which ends the turn and marks it again", lapsed, selectacct.Score{}, refused, []int{429, 429}, 1},
-		{"its mark still stands", live, selectacct.Score{}, claudeOK, []int{429}, 0},
-		{"it never had a mark", time.Time{}, selectacct.Score{}, claudeOK, []int{429}, 0},
-		{"it is in its owner's reserve", lapsed, selectacct.Score{Headroom: 0.03, WeeklyRemaining: 0.03}, claudeOK, []int{429}, 0},
+		{"it serves, once for each lapse", lapsed, selectacct.Score{}, claudeOK, []int{200, 429}, 1, false},
+		{"it refuses, which ends the turn and marks it again", lapsed, selectacct.Score{}, refused, []int{429, 429}, 1, false},
+		{"its mark still stands", live, selectacct.Score{}, claudeOK, []int{429}, 0, false},
+		{"it never had a mark", time.Time{}, selectacct.Score{}, claudeOK, []int{429}, 0, false},
+		{"its login is dead", lapsed, selectacct.Score{}, claudeOK, []int{429}, 0, true},
+		{"it is in its owner's reserve", lapsed, selectacct.Score{Headroom: 0.03, WeeklyRemaining: 0.03}, claudeOK, []int{429}, 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newRecoveryProbeFixture(t, row.score, row.answer)
@@ -111,6 +114,9 @@ func TestUsageFailoverProbesAnAccountWhoseExhaustionMarkLapsed(t *testing.T) {
 			f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "held@example.com", "", live)
 			if !row.mark.IsZero() {
 				f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", row.mark)
+			}
+			if f.server = f.server.normalized(); row.dead {
+				f.server.refuseLogin(accounts.Account{ID: "fresh@example.com", Provider: accounts.ProviderClaude}, loginRefusal{Kind: loginRevoked})
 			}
 			stages := 0
 			f.transport.fableFallback = func() (*http.Response, bool) { stages++; return nil, false }
