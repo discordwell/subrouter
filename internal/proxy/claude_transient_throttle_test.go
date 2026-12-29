@@ -183,7 +183,7 @@ func TestClaudeTransient429AlternateBudgetSurvivesOuterReplay(t *testing.T) {
 	})
 	transport := upstreamLayers{
 		usageLimit:     &usageLimitRetryTransport{method: http.MethodPost, maxAttempts: 6},
-		replayablePost: &replayablePostRetryTransport{method: http.MethodPost, maxAttempts: 6},
+		replayablePost: &replayablePostRetryTransport{method: http.MethodPost},
 	}.build(base, a)
 	resp, err := transport.RoundTrip(req)
 	if err != nil {

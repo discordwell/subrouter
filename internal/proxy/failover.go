@@ -147,8 +147,6 @@ func providerOverloadBackoffAt(header http.Header, retry int, now time.Time) tim
 	return wait
 }
 
-// sleepCtx waits for d or until ctx is cancelled, using the injected sleep when
-// present (tests) and a real timer otherwise.
 func (t usageLimitRetryTransport) clock() time.Time {
 	if t.now != nil {
 		return t.now()
@@ -156,18 +154,16 @@ func (t usageLimitRetryTransport) clock() time.Time {
 	return time.Now()
 }
 
+// sleepCtx waits for d or until ctx is cancelled, using the injected sleep when
+// present (tests).
 func (t usageLimitRetryTransport) sleepCtx(ctx context.Context, d time.Duration) error {
 	if t.sleep != nil {
 		return t.sleep(ctx, d)
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	if !sleepUnlessDone(ctx, d) {
 		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }
 
 // responseUsageLimited separates "try another account for this request" from

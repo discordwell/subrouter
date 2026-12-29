@@ -1120,19 +1120,13 @@ func (s Server) proxyHandler() http.Handler {
 				}
 				usageFailoverInstalled = true
 			}
-			postMaxAttempts := replayablePostMaxAttempts
-			if noRetry {
-				// Deployment canaries need one observable upstream attempt. This is
-				// independent of forced-account routing, whose ordinary traffic keeps
-				// bounded same-account transport recovery.
-				postMaxAttempts = 1
-			}
-			layers.replayablePost = &replayablePostRetryTransport{
-				logger:      s.Logger,
-				method:      r.Method,
-				path:        proxyRequest.URL.Path,
-				upstream:    upstream.Host,
-				maxAttempts: postMaxAttempts,
+			if !noRetry { // a deployment canary needs one observable upstream attempt
+				layers.replayablePost = &replayablePostRetryTransport{
+					logger:   s.Logger,
+					method:   r.Method,
+					path:     proxyRequest.URL.Path,
+					upstream: upstream.Host,
+				}
 			}
 			// Installed by default (upstream #389): without the failover it only
 			// retries capacity failures on the session's own account (its prompt

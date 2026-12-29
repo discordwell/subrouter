@@ -223,15 +223,15 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 		AccountRef:   ref,
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{futureExhaustedQuota(account, time.Now().Add(3*time.Hour))})),
 	}
-	dead := func(account accounts.Account) bool {
-		_, dead := claudeCredentialRevokedSince(ref.claudeCostStore(), account)
+	dead := func() bool {
+		_, dead := ref.claudeCostStore().snapshot().Revoked[account.ID]
 		return dead
 	}
 	for range 4 {
 		server.scoreAccounts(context.Background(), []accounts.Account{account})
 	}
-	if got := transport.calls("tok"); got != 1 || !dead(account) {
-		t.Fatalf("%d questions, want exactly one within the interval; dead = %v", got, dead(account))
+	if got := transport.calls("tok"); got != 1 || !dead() {
+		t.Fatalf("%d questions, want exactly one within the interval; dead = %v", got, dead())
 	}
 
 	transport.set(http.StatusOK, `{"id":"msg_probe","type":"message"}`)
@@ -250,7 +250,7 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 	if transport.calls("tok-relogged") == 0 {
 		t.Fatal("the new login was not asked")
 	}
-	if left := ref.claudeCostStore().snapshot().Revoked; len(left) != 0 {
-		t.Fatalf("after the new sign-in the record still stands: %+v", left)
+	if dead() {
+		t.Fatal("after the new sign-in the record still stands")
 	}
 }

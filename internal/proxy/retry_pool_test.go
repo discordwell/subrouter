@@ -1,8 +1,8 @@
 package proxy
 
 import (
-	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -20,7 +20,7 @@ type countingCloseTransport struct {
 func (t *countingCloseTransport) RoundTrip(_ *http.Request) (*http.Response, error) {
 	n := t.attempts.Add(1)
 	if n <= t.failFor {
-		return nil, errors.New("write tcp4 10.0.0.1:1->10.0.0.2:443: use of closed network connection")
+		return nil, &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}
 	}
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Header: http.Header{}}, nil
 }
@@ -43,12 +43,11 @@ func newReplayableRequest(t *testing.T) *http.Request {
 // failures.
 func TestRetryDoesNotDiscardSharedIdlePool(t *testing.T) {
 	t.Parallel()
-	base := &countingCloseTransport{failFor: 3}
+	base := &countingCloseTransport{failFor: 1}
 	transport := replayablePostRetryTransport{
-		base:        base,
-		maxAttempts: 6,
-		method:      http.MethodPost,
-		path:        "/responses",
+		base:   base,
+		method: http.MethodPost,
+		path:   "/responses",
 	}
 
 	response, err := transport.RoundTrip(newReplayableRequest(t))
@@ -57,8 +56,8 @@ func TestRetryDoesNotDiscardSharedIdlePool(t *testing.T) {
 	}
 	defer response.Body.Close()
 
-	if got := base.attempts.Load(); got != 4 {
-		t.Fatalf("made %d attempts, want 4 (3 failures then success)", got)
+	if got := base.attempts.Load(); got != 2 {
+		t.Fatalf("made %d attempts, want 2 (a failure, then success)", got)
 	}
 	if got := base.closes.Load(); got != 0 {
 		t.Fatalf("retry discarded the shared idle pool %d times; that forces every other session to re-dial and is how the port range was exhausted", got)

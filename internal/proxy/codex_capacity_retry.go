@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -110,18 +109,6 @@ func (c *CodexOverloadFailoverConfig) switchDelay() time.Duration {
 		return c.switchGap()
 	}
 	return codexOverloadSwitchDelay()
-}
-
-// codexSleepContext waits d, returning false if the request ended first.
-func codexSleepContext(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 // codexFallbackConfigured reports whether an egress or Azure fallback runs

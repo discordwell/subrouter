@@ -532,7 +532,7 @@ func TestAPaidAnswerThatBreaksOffLooksBroken(t *testing.T) {
 		t.Run(row.route, func(t *testing.T) {
 			if row.path == "/v1/messages" {
 				row.server.Accounts = []accounts.Account{{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}}
-				row.server.MaxBodyBytes = 1 << 20
+				row.server.MaxBodyBytes, row.server.Sessions = 1<<20, newSessionStore(t)
 			}
 			daemon := httptest.NewServer(row.server.Handler())
 			defer daemon.Close()

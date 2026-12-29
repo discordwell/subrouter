@@ -1764,3 +1764,30 @@ func TestALongRefusalOfCodexArrivesWhole(t *testing.T) {
 		t.Errorf("%d with %d of %d bytes, %v", response.StatusCode, len(got), len(refusal), err)
 	}
 }
+
+// One connection to OpenAI that breaks under a turn is no reason to pay Azure and to
+// leave the chat's cache: the front would only send the turn again after Azure had it.
+func TestABrokenConnectionDoesNotMoveAChatToAzure(t *testing.T) {
+	calls := 0
+	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if calls++; calls == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		codexEgressWriteCompleted(w, "pool")
+	}))
+	defer pool.Close()
+	_, azureURL := azureCodexTestServer(t, func(http.ResponseWriter, *http.Request) { t.Error("Azure was asked") })
+	daemon := httptest.NewServer(azureCodexFallbackServer(t, azureURL, mustURL(t, pool.URL), 1).Handler())
+	defer daemon.Close()
+	for range 2 {
+		response, err := http.Post(daemon.URL+"/responses", "application/json", strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"s","input":[]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Errorf("the client got %d", response.StatusCode)
+		}
+	}
+}

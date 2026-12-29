@@ -220,7 +220,7 @@ func TestClaudeThirdPartyExtraUsageKeyOnlySurvivesOuterReplay(t *testing.T) {
 		path: "/v1/messages", getBody: req.GetBody, budget: newAttemptBudget(20)}
 	transport := upstreamLayers{
 		usageLimit:     &usageLimitRetryTransport{method: http.MethodPost, maxAttempts: 6},
-		replayablePost: &replayablePostRetryTransport{method: http.MethodPost, maxAttempts: 6},
+		replayablePost: &replayablePostRetryTransport{method: http.MethodPost},
 	}.build(base, a)
 	response, err := transport.RoundTrip(req)
 	if err != nil {

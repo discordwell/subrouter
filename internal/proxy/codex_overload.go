@@ -528,7 +528,7 @@ func (t codexOverloadFailoverTransport) sleepContext(ctx context.Context, d time
 	if t.sleep != nil {
 		return t.sleep(ctx, d)
 	}
-	return codexSleepContext(ctx, d)
+	return sleepUnlessDone(ctx, d)
 }
 
 // planStayRetry is the default ladder while the failover is off (or the
