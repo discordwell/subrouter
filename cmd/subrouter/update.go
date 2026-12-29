@@ -28,8 +28,8 @@ import (
 )
 
 // sr update puts another build in the place of the one that this machine's daemon runs. The supervisor starts a worker of it beside
-// the one that serves, and that one ends its answers. A build that does not come up, or that lost what the one before had, is taken
-// back at once. No service manager is asked for anything, so it works from ssh too.
+// the one that serves, and that one ends its answers. A build that does not come up, that lost what the one before had, or that does
+// not serve its clients is taken back at once. No service manager is asked for anything, so it works from ssh too.
 func (r srRunner) update(ctx context.Context, args []string) error {
 	from := "latest"
 	switch {
@@ -104,15 +104,18 @@ type update struct {
 	running string               // the build that serves (identityOfFile)
 }
 
+var (
+	errNoPrevious  = errors.New("no build from before is kept here")
+	errStartedAnew = errors.New("the service was started anew meanwhile, with the build before. The same command again tries this one once more")
+)
+
 func (u update) staged() string   { return u.program + ".new" }
 func (u update) back() string     { return u.program + ".back" }
 func (u update) previous() string { return u.program + ".previous" }
 
 func (u update) run(ctx context.Context, from string) error {
-	lock, err := fsutil.TryLockFile(filepath.Join(filepath.Dir(u.program), "."+filepath.Base(u.program)+".update"))
-	if errors.Is(err, fsutil.ErrLockHeld) {
-		return errors.New("another update is running")
-	} else if err != nil {
+	lock, err := u.lock(ctx)
+	if err != nil {
 		return err
 	}
 	defer lock.Close()
@@ -124,7 +127,7 @@ func (u update) run(ctx context.Context, from string) error {
 	if err := u.endAnother(); err != nil {
 		return err
 	}
-	defer os.Remove(u.staged())
+	defer u.unstage(ctx)
 	if err := u.stage(ctx, from); err != nil {
 		return err
 	}
@@ -133,17 +136,43 @@ func (u update) run(ctx context.Context, from string) error {
 		return errors.New("that build does not run on this machine")
 	}
 	if build == u.running && build == identityOfFile(u.program) {
-		fmt.Fprintf(u.r.out, "%s serves already. Nothing changed\n", version)
+		u.nothingChanged(version)
 		return nil
 	}
 	// From here on it ends by itself, whatever becomes of the shell or the connection that it was started from.
 	signal.Ignore(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE)
-	accounts, err := u.replace(ctx, build, from == "previous")
+	said, err := u.replace(ctx, version, build, from == "previous")
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(u.r.out, "%s serves now%s. Before: %s. Back to %s: %s update previous\n", version, accounts, u.before.Version, versionOf(ctx, u.previous()), u.r.programOrSubrouter())
+	fmt.Fprintf(u.r.out, "%s. Back to %s: %s update previous\n", said, versionOf(ctx, u.previous()), u.r.programOrSubrouter())
 	return nil
+}
+
+// nothingChanged is the answer for a build that serves already, with what its trial shows as long as that has shown nothing good.
+func (u update) nothingChanged(version string) {
+	said := version + " serves already. Nothing changed"
+	if on := u.now.Trial; on != nil && !on.Good {
+		said += ". " + on.Says
+	}
+	fmt.Fprintln(u.r.out, said)
+}
+
+// lock waits for an update that runs: the line broke perhaps, and the same command was given again.
+func (u update) lock(ctx context.Context) (*fsutil.Lock, error) {
+	for began, told := time.Now(), false; ; time.Sleep(250 * time.Millisecond) {
+		lock, err := fsutil.TryLockFile(filepath.Join(filepath.Dir(u.program), "."+filepath.Base(u.program)+".update"))
+		if !errors.Is(err, fsutil.ErrLockHeld) {
+			return lock, err
+		}
+		if ctx.Err() != nil || time.Since(began) > 5*time.Minute {
+			return nil, errors.New("another update is running")
+		}
+		if !told {
+			fmt.Fprintln(u.r.out, "Another update is running. This one waits for its end")
+		}
+		told = true
+	}
 }
 
 // endAnother ends an update that was killed. Did its build come to serve, then the names are given out as if it had gone on. Did it
@@ -165,7 +194,7 @@ func (u update) endAnother() error {
 func (u update) stage(ctx context.Context, from string) error {
 	if from == "previous" {
 		if _, err := os.Stat(u.previous()); errors.Is(err, os.ErrNotExist) {
-			return errors.New("no build from before is kept here")
+			return errNoPrevious
 		}
 		return linkOver(u.previous(), u.staged())
 	}
@@ -184,6 +213,14 @@ func (u update) stage(ctx context.Context, from string) error {
 	return nil
 }
 
+// unstage takes the staged build away, unless it serves without the program's name: it may be the only one here that starts, and the
+// next update gives it the name.
+func (u update) unstage(ctx context.Context) {
+	if now, err := u.supervisorSays(ctx); u.now.Starts == "" || err == nil && now.Worker.File != fileID(u.staged()) {
+		_ = os.Remove(u.staged())
+	}
+}
+
 // name gives the staged build, which serves, the program's name. .previous is the last build that served for an hour, or the one
 // before where there is no other, or where it was the build that comes now.
 func (u update) name(back bool) error {
@@ -197,13 +234,13 @@ func (u update) name(back bool) error {
 }
 
 // replace has the staged build serve, looks at it, and only then gives out the names. So one that is no good never has the program's.
-func (u update) replace(ctx context.Context, build string, back bool) (accounts string, err error) {
+func (u update) replace(ctx context.Context, version, build string, back bool) (said string, err error) {
 	if u.now.Starts == "" {
-		return u.replaceByName(ctx, build, back)
+		return u.replaceByName(ctx, version, build, back)
 	}
-	accounts, why := u.try(ctx, u.staged(), build, back)
+	said, why := u.try(ctx, u.staged(), version, build, back)
 	if why == nil {
-		return accounts, u.name(back || build == identityOfFile(u.previous()))
+		return said, u.name(back || build == identityOfFile(u.previous()))
 	}
 	old := identityOfFile(u.program)
 	if u.now.Worker.File == fileID(u.previous()) {
@@ -212,19 +249,79 @@ func (u update) replace(ctx context.Context, build string, back bool) (accounts 
 	return "", u.goBack(ctx, why, old)
 }
 
-// try has a worker of a build serve, and looks at it. The file is "" for the one that has the program's name.
-func (u update) try(ctx context.Context, file, build string, back bool) (accounts string, err error) {
+// try has a worker of a build serve, looks at it, and waits for what its clients make of it. The file is "" for the one that has the
+// program's name.
+func (u update) try(ctx context.Context, file, version, build string, back bool) (said string, err error) {
 	public := u.publicAccounts(ctx)
 	if err := u.start(ctx, file, build); err != nil {
 		return "", err
 	}
-	return u.look(ctx, public, back)
+	accounts, err := u.look(ctx, public, back)
+	if err != nil {
+		if now, wrong := u.supervisorSays(ctx); wrong == nil && u.startedAnew(now) { // so what it saw was no build's doing
+			err = errStartedAnew
+		}
+		return "", err
+	}
+	return u.verdict(ctx, build, fmt.Sprintf("%s serves now%s. Before: %s. In the next minute its clients show whether it is good\n", version, accounts, u.before.Version))
 }
 
-// goBack has the build that ran serve again, where another one does, and says how all that went.
+// verdict is what became of the build that serves in its first minute. Its supervisor judges it, or this does under one from before.
+// serves is for the person who waits.
+func (u update) verdict(ctx context.Context, build, serves string) (said string, err error) {
+	mine := trial{before: u.before, served: proxy.ServedBy(u.before.Callers, nil), began: time.Now()}
+	why, first, staged := errors.New("nobody can say whether it serves its clients"), 0, fileID(u.staged())
+	for ; time.Since(mine.began) < trialMost+lookFor; time.Sleep(250 * time.Millisecond) {
+		now, err := u.supervisorSays(ctx)
+		for _, one := range now.Refused {
+			if one.File != "" && one.File == staged {
+				return "", errors.New(one.Why)
+			}
+		}
+		if err != nil {
+			why = err
+			continue
+		}
+		if first == 0 {
+			first = now.Worker.PID
+			fmt.Fprint(u.r.out, serves)
+		}
+		switch {
+		case u.startedAnew(now):
+			return "", errStartedAnew
+		case now.build != build:
+			return "", errors.New("its worker ended, and another build has its place")
+		case now.Trial != nil && now.Trial.Over:
+			return now.Trial.Says, nil
+		case now.Trial != nil:
+			continue
+		case now.Worker.PID != first:
+			return "", fmt.Errorf("after %s its worker ended", time.Since(mine.began).Round(time.Second))
+		}
+		page, _, err := fetchSettings(u.r, ctx, false)
+		if err != nil || page.PID != now.Worker.PID && page.PID != 0 {
+			continue
+		}
+		if err := mine.judge(page, time.Now()); err != nil {
+			return "", err
+		}
+		if now := time.Now(); mine.good(now) || now.Sub(mine.began) >= trialMost {
+			return mine.words(now), nil
+		}
+	}
+	return "", why
+}
+
+// goBack has the build that ran serve again, where another one does, and says how all that went. A program that does not even run as a
+// command would be the end of the next start of the service, so then the new build has its name, no good as it is.
 func (u update) goBack(ctx context.Context, why error, old string) (err error) {
 	if now, asked := u.supervisorSays(ctx); asked != nil || now.build != u.running {
 		err = u.start(ctx, "", old)
+	}
+	if err != nil && u.now.Starts != "" && versionOf(ctx, u.program) == "" {
+		if now, asked := u.supervisorSays(ctx); asked == nil && now.Worker.File == fileID(u.staged()) {
+			return fmt.Errorf("the new build is no good (%w), and serves all the same, since %s does not run any more: %w", why, u.program, errors.Join(err, moveOver(u.staged(), u.program)))
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("the new build is no good (%w), and going back to %s failed too: %w. To try that again: %s update %s",
@@ -235,7 +332,7 @@ func (u update) goBack(ctx context.Context, why error, old string) (err error) {
 
 // replaceByName is for a supervisor from before 2026-12-27, which starts what has the program's name and nothing else. So the staged
 // build has that name first, and the one that ran gets it back if need be.
-func (u update) replaceByName(ctx context.Context, build string, back bool) (accounts string, err error) {
+func (u update) replaceByName(ctx context.Context, version, build string, back bool) (said string, err error) {
 	if err := linkOver(u.program, u.back()); err != nil {
 		return "", err
 	}
@@ -243,15 +340,15 @@ func (u update) replaceByName(ctx context.Context, build string, back bool) (acc
 		return "", errors.Join(err, os.Remove(u.back()))
 	}
 	old := identityOfFile(u.back())
-	accounts, why := u.try(ctx, "", build, back)
+	said, why := u.try(ctx, "", version, build, back)
 	if why == nil && old == build { // the file was that build already, and only the worker was not
-		return accounts, os.Remove(u.back())
+		return said, os.Remove(u.back())
 	}
 	if why == nil {
 		if err := moveOver(u.back(), u.previous()); err != nil {
 			return "", fmt.Errorf("the new build serves, but the one before could not be kept: %w", err)
 		}
-		return accounts, nil
+		return said, nil
 	}
 	return "", u.goBack(ctx, errors.Join(why, moveOver(u.back(), u.program)), old)
 }
@@ -262,6 +359,8 @@ func (u update) start(ctx context.Context, file, build string) error {
 	var what any
 	if file != "" {
 		what = map[string]string{"start": file} // workerLaunch
+	} else if u.now.PID != 0 {
+		what = map[string]bool{"back": true} // a supervisor from before goes back without a word
 	}
 	asked := askSupervisor(ctx, u.before.Supervisor, http.MethodPost, "upgrade", what, nil)
 	now, err := u.supervisorSays(ctx)
@@ -272,6 +371,8 @@ func (u update) start(ctx context.Context, file, build string) error {
 	switch {
 	case err == nil && now.build == build:
 		return nil
+	case err == nil && u.startedAnew(now):
+		return errStartedAnew
 	case asked == nil && err == nil:
 		asked = errors.New("the supervisor runs another build")
 	}
@@ -285,10 +386,18 @@ type supervisorStatus struct {
 		File string `json:"file"` // fileID, as Held is
 	} `json:"active_worker"`
 	// Those of one that can start any file: the program, the build that served for an hour, and what a person should know.
-	Starts string   `json:"starts"`
-	Held   string   `json:"held"`
-	Says   []string `json:"says"`
-	build  string   // the program of that worker (identityOfFile)
+	Starts  string         `json:"starts"`
+	Held    string         `json:"held"`
+	Says    []string       `json:"says"`
+	Trial   *trialReport   `json:"trial"`   // of the build that came last, where the supervisor judges it
+	Refused []refusedBuild `json:"refused"` // those that it took back
+	PID     int            `json:"pid"`     // its own
+	build   string         // the program of that worker (identityOfFile)
+}
+
+// startedAnew: this is another supervisor than at the start. One from before does not say which process it is.
+func (u update) startedAnew(now supervisorStatus) bool {
+	return u.now.PID != 0 && now.PID != u.now.PID
 }
 
 // supervisorSays asks the supervisor which process serves, and the kernel which program that is. The supervisor names the program
@@ -382,6 +491,21 @@ var dialSupervisor = func(ctx context.Context, socket string) (net.Conn, error) 
 	return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 }
 
+// supervisorWithoutDaemon is what this machine's supervisor has to say while no daemon answers that could name it.
+func supervisorWithoutDaemon() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), lastFiguresBudget)
+	defer cancel()
+	for _, folder := range daemonFolders(os.Getenv) {
+		var known struct{ Control string }
+		var now supervisorStatus
+		raw, _ := os.ReadFile(filepath.Join(folder, buildsFile))
+		if json.Unmarshal(raw, &known) == nil && known.Control != "" && askSupervisor(ctx, known.Control, http.MethodGet, "supervisor-status", nil, &now) == nil {
+			return now.Says
+		}
+	}
+	return nil
+}
+
 func askSupervisor(ctx context.Context, socket, method, page string, what, into any) error {
 	client := &http.Client{
 		Timeout: 10 * time.Minute, // two changes of worker one after the other, each of which waits minutes for its worker
@@ -407,6 +531,26 @@ func askSupervisor(ctx context.Context, socket, method, page string, what, into 
 		err = json.Unmarshal(said, into)
 	}
 	return err
+}
+
+// updateOn brings a build to another machine and runs its own sr update there. One that arrives cut short is not run.
+func updateOn(ctx context.Context, host, file string, out, errOut io.Writer) error {
+	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t") {
+		return fmt.Errorf("%q is no ssh destination", host)
+	}
+	build, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	// On a Mac the daemon is the person's own, elsewhere a service whose program belongs to root.
+	there := fmt.Sprintf(`set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cat > "$d/subrouter"; [ $(wc -c < "$d/subrouter") -eq %d ] || { echo "the build arrived cut short" >&2; exit 1; }; chmod 755 "$d/subrouter"
+case $(uname) in Darwin) ;; *) [ $(id -u) = 0 ] || sudo=sudo;; esac; $sudo "$d/subrouter" update "$d/subrouter"`, len(build))
+	command := exec.CommandContext(ctx, "ssh", "--", host, there)
+	command.Stdin, command.Stdout, command.Stderr = bytes.NewReader(build), out, errOut
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("on %s: %w", host, err)
+	}
+	return nil
 }
 
 func writeProgram(path string, from io.Reader) error {
@@ -454,24 +598,4 @@ func versionOf(ctx context.Context, path string) string {
 	} else {
 		return version + "+" + commit
 	}
-}
-
-// updateOn brings a build to another machine and runs its own sr update there. One that arrives cut short is not run.
-func updateOn(ctx context.Context, host, file string, out, errOut io.Writer) error {
-	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t") {
-		return fmt.Errorf("%q is no ssh destination", host)
-	}
-	build, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	// On a Mac the daemon is the person's own, elsewhere a service whose program belongs to root.
-	there := fmt.Sprintf(`set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cat > "$d/subrouter"; [ $(wc -c < "$d/subrouter") -eq %d ] || { echo "the build arrived cut short" >&2; exit 1; }; chmod 755 "$d/subrouter"
-case $(uname) in Darwin) ;; *) [ $(id -u) = 0 ] || sudo=sudo;; esac; $sudo "$d/subrouter" update "$d/subrouter"`, len(build))
-	command := exec.CommandContext(ctx, "ssh", "--", host, there)
-	command.Stdin, command.Stdout, command.Stderr = bytes.NewReader(build), out, errOut
-	if err := command.Run(); err != nil {
-		return fmt.Errorf("on %s: %w", host, err)
-	}
-	return nil
 }

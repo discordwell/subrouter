@@ -197,12 +197,14 @@ func (s *supervisor) workerToProbe() *workerGeneration {
 }
 
 // probeTargetLocked is the one rule for when the probe may judge the active
-// generation. Call with upgradeMu.
+// generation. One that is gone is no silent one, and bring sees to the next.
+// Call with upgradeMu.
 func (s *supervisor) probeTargetLocked() *workerGeneration {
-	if !s.accepting() {
+	worker := s.activeWorker()
+	if !s.accepting() || worker.gone() {
 		return nil
 	}
-	return s.activeWorker()
+	return worker
 }
 
 // replaceSilentWorker starts a new generation and retires the silent one as an
@@ -223,7 +225,7 @@ func (s *supervisor) replaceSilentWorker(silent *workerGeneration, reason string
 	slog.Warn("active subrouter worker stopped answering; replacing it",
 		"generation", silent.id, "pid", silent.command.Process.Pid, "reason", reason)
 	// A worker found silent failed as one that exited did.
-	if err := s.changeWorker(s.afterFailure(), false); err != nil {
+	if err := s.changeWorker(s.afterFailure("it stopped answering"), false); err != nil {
 		again := s.probe.replaceFailed(err)
 		slog.Warn("silent subrouter worker could not be replaced", "generation", silent.id, "killed", again, "error", err)
 		if again {

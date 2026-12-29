@@ -176,6 +176,11 @@ func (e *adminStatusError) Error() string {
 func (r srRunner) noDaemonPage(cause error) error {
 	program := r.programOrSubrouter()
 	var status *adminStatusError
+	if waitedInVain(cause) || nothingListens(cause) {
+		if says := supervisorWithoutDaemon(); len(says) > 0 {
+			return errors.New(strings.Join(says, "\n"))
+		}
+	}
 	switch {
 	case cause == nil:
 		// Not "daemon restart": where a supervisor serves, that ends it, and an
