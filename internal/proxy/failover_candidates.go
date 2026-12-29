@@ -397,8 +397,8 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 // that account's usage fetches keep failing, so a recovered account used to
 // stay out of failover until a fetch finally succeeded -- unbounded while the
 // usage endpoint throttles. pruneExpired already grants such an account one
-// optimistic probe (recoveryProbeReady), but only the tenant credential lease
-// ever consumed it. SchedulerRef.BlockedUntilFor reports the allowance: an
+// optimistic probe (recoveryProbeReady), and a turn that fails over or the loan
+// of a login uses it here. SchedulerRef.BlockedUntilFor reports the allowance: an
 // account with no allowance, a live mark of any kind, or its weekly budget in
 // the owner's holdout is never a probe candidate, so the holdout (§20) and
 // every live refusal still bind. The allowance is consumed right before the

@@ -102,6 +102,12 @@ func TestALoanIsOfTheAccountThatATurnWouldGet(t *testing.T) {
 			{AccountID: "key", Provider: claude, Headroom: 1, ShortHeadroom: 1},
 		}))
 	}
+	// The provider refused it for a moment, and the last reading of its usage says that nothing is left.
+	spentOnce := func(s *Server) {
+		s.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{{AccountID: "a", Provider: claude}}))
+		s.SchedulerRef.MarkExhaustedUntil(claude, "a", "", time.Now().Add(20*time.Millisecond))
+		time.Sleep(30 * time.Millisecond)
+	}
 	renews := func(id string, answer func(*Server, accounts.Account) (accounts.Account, error)) func(*Server) {
 		return func(s *Server) {
 			s.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
@@ -163,6 +169,11 @@ func TestALoanIsOfTheAccountThatATurnWouldGet(t *testing.T) {
 			out(codex, "a", "gpt-5", time.Hour)(s)
 			return account, nil
 		})}, ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "a", Model: "gpt-5"}, want: "b"},
+		{name: "a refusal is over and the usage cannot be read", has: two(claude)[:1], given: []func(*Server){spentOnce},
+			ask: broker.LeaseRequest{Provider: claude, Model: opus}, want: "a"},
+		{name: "that account was tried already", has: two(claude)[:1], given: []func(*Server){spentOnce, func(s *Server) {
+			s.claimRecoveryProbe(login("a", claude), models.Pool(opus))
+		}}, ask: broker.LeaseRequest{Provider: claude, Model: opus}, again: selectacct.DefaultExhaustedTTL},
 		{name: "a renewal that did not get through", has: two(codex), given: []func(*Server){renews("a", func(*Server, accounts.Account) (accounts.Account, error) {
 			return accounts.Account{}, context.DeadlineExceeded
 		})}, ask: broker.LeaseRequest{Provider: codex, PreferAccountID: "a"}, again: 2 * time.Second},
