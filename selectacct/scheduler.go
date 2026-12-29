@@ -353,6 +353,18 @@ func NewScheduler(scores []Score) Scheduler {
 	return Scheduler{scores: byID}
 }
 
+// withLaterReadings is s with the score from other of each account that was read later there, and
+// whether any was. A score without a time is a verdict, such as that of a dead login, and no reading.
+func (s Scheduler) withLaterReadings(other Scheduler) (out Scheduler, later bool) {
+	out = s
+	for key, held := range s.scores {
+		if score, ok := other.scores[key]; ok && !held.MeasuredAt.IsZero() && score.MeasuredAt.After(held.MeasuredAt) {
+			out, later = out.WithScore(score), true
+		}
+	}
+	return out, later
+}
+
 func (s Scheduler) WithScore(score Score) Scheduler {
 	// Copy-then-modify, never a fresh literal. A literal silently drops every
 	// field it forgets to name: machineID and machines were already being lost

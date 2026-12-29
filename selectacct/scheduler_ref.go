@@ -713,8 +713,15 @@ func (r *SchedulerRef) PublishWithoutRefreshForAccountGenerationAtScoreRevision(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if generation != r.accountGeneration || scoreRevision != r.scoreRevision {
+	if generation != r.accountGeneration {
 		return false
+	}
+	if scoreRevision != r.scoreRevision {
+		// Others have published since: what they read later than this stays.
+		var later bool
+		if scheduler, later = r.scheduler.withLaterReadings(scheduler); !later {
+			return false
+		}
 	}
 	r.setLockedForScoreKeys(scheduler, nil, false)
 	return true

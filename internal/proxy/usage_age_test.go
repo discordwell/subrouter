@@ -1,0 +1,152 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
+)
+
+// openAIPages answers the usage page of each account by its workspace.
+type openAIPages struct {
+	mu   sync.Mutex
+	used map[string]float64 // of the week, by email; below zero the page fails
+	slow map[string]time.Duration
+}
+
+func (p *openAIPages) set(email string, used float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.used[email] = used
+}
+
+func (p *openAIPages) RoundTrip(req *http.Request) (*http.Response, error) {
+	email := strings.TrimPrefix(req.Header.Get("ChatGPT-Account-ID"), "workspace:")
+	p.mu.Lock()
+	used, slow := p.used[email], p.slow[email]
+	p.mu.Unlock()
+	answer := &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Request: req,
+		Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":%d}}}`,
+			used >= 100, used, time.Now().Add(300000*time.Second).Unix())))}
+	time.Sleep(slow)
+	if used < 0 {
+		answer.StatusCode, answer.Status, answer.Body = 500, "500 Internal Server Error", io.NopCloser(strings.NewReader("{}"))
+	}
+	return answer, nil
+}
+
+func codexDaemon(t *testing.T, pages *openAIPages) Server {
+	t.Setenv("HOME", t.TempDir())
+	store := accounts.CodexStore{Dir: t.TempDir()}
+	for email := range pages.used {
+		if err := store.SaveStored(proxyStoredOAuthAccount(email, "live-"+email, time.Now().Add(240*time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := NewAccountRef(store, storedPoolAccounts(t, store), &http.Client{Transport: pages})
+	ref.claudeStore.Dir = t.TempDir()
+	return Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), UsageScoreTTL: 30 * time.Second}
+}
+
+func (s Server) usagePage(t *testing.T, question string) map[string]AccountUsageStatus {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.handleUsageStatus(rec, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status?"+question, nil))
+	var rows []AccountUsageStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	out := map[string]AccountUsageStatus{}
+	for _, row := range rows {
+		out[row.ID] = row
+	}
+	return out
+}
+
+// Whoever presses refresh while a provider's page fails sees when the figures are from, and
+// after a quarter of an hour none. Each press dated the last reading two minutes back, so it
+// never grew old.
+func TestARefreshThatFailsMakesNoReadingYounger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a = "a@example.com"
+		pages := &openAIPages{used: map[string]float64{a: 40}}
+		s := codexDaemon(t, pages)
+		read := time.Now()
+		if row := s.usagePage(t, "refresh=1")[a]; len(row.Windows) != 1 {
+			t.Fatalf("no reading: %+v", row)
+		}
+		pages.set(a, -1)
+		for range 20 {
+			time.Sleep(time.Minute)
+			row := s.usagePage(t, "refresh=1")[a]
+			if age := time.Since(read); age <= usageStatusLastGoodTTL && (len(row.Windows) == 0 || !row.UsageFetchedAt.Equal(read)) || age > usageStatusLastGoodTTL && len(row.Windows) > 0 {
+				t.Fatalf("%s after the reading the page shows %d meters, read %s ago", age, len(row.Windows), time.Since(row.UsageFetchedAt))
+			}
+		}
+	})
+}
+
+// A round that places chats read the account since somebody last looked, and now the page fails.
+// What is shown is the newer reading.
+func TestThePageShowsTheNewestReadingWhileTheProviderFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a = "a@example.com"
+		pages := &openAIPages{used: map[string]float64{a: 40}}
+		s := codexDaemon(t, pages)
+		s.usagePage(t, "")
+		s.AccountRef.InvalidateUsageStatusCache()
+		time.Sleep(3 * time.Minute)
+		pages.set(a, 70)
+		s.SchedulerRef.SetUpdatedAt(time.Time{})
+		s.refreshUsageScoresIfStale(context.Background())
+		pages.set(a, -1)
+		time.Sleep(3 * time.Minute)
+		if row := s.usagePage(t, "")[a]; len(row.Windows) != 1 || row.Windows[0].UsedPercent != 70 {
+			t.Fatalf("the page shows %+v, and the last reading said 70%%", row.Windows)
+		}
+	})
+}
+
+// A scoring round takes one account from the cache and waits for another. Meanwhile the first
+// is refused a turn, and somebody looks at the page, which reads it anew. The round publishes
+// first, and what it knows of that account is older.
+func TestAnOlderReadingReplacesNoNewerOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a, b = "a@example.com", "b@example.com"
+		pages := &openAIPages{used: map[string]float64{a: 40, b: 10}, slow: map[string]time.Duration{}}
+		s := codexDaemon(t, pages)
+		s.SchedulerRef.SetUpdatedAt(time.Time{})
+		s.refreshUsageScoresIfStale(context.Background())
+		s.AccountRef.forgetUsageWindows(s.AccountRef.credentialSnapshot(accounts.ProviderCodex, b))
+		pages.slow[b] = 4 * time.Second
+		time.Sleep(time.Minute)
+		round := make(chan struct{})
+		go func() {
+			defer close(round)
+			s.refreshUsageScoresIfStale(context.Background())
+		}()
+		time.Sleep(time.Second)
+		pages.set(a, 100)
+		s.SchedulerRef.MarkExhaustedUntil(accounts.ProviderCodex, a, "", time.Now().Add(time.Minute))
+		pages.slow[b] = 0
+		s.usagePage(t, "")
+		<-round
+		if s.SchedulerRef.Get().UsableForNewSession(accounts.ProviderCodex, a) {
+			t.Fatal("the account is spent, as the last reading says, and gets the next chat")
+		}
+		time.Sleep(2 * time.Minute)
+		if s.SchedulerRef.Get().UsableForNewSession(accounts.ProviderCodex, a) {
+			t.Fatal("the account is spent, as the last reading says, and gets the next chat once the refusal's minute is over")
+		}
+	})
+}
