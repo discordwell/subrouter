@@ -222,7 +222,7 @@ func (s CodexStore) AddProviderAPIKey(provider Provider, label, key string) (Sto
 		emailPrefix = string(provider) + ":"
 	}
 	email := emailPrefix + label
-	account, existed, err := s.FindStored(email)
+	account, existed, err := s.FindStoredKey(email)
 	if err != nil {
 		return StoredCodexAccount{}, false, err
 	}

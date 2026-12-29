@@ -592,7 +592,7 @@ func TestWhatIsStoredElsewhereIsRefusedWhereItCannotBe(t *testing.T) {
 	for want, err := range map[string]error{
 		"does not support openrouter API keys":    index["add-key"].team(runner, t.Context(), []string{"--provider", "openrouter"}),
 		"'sr add grok' on this machine":           index["add grok"].box(runner, t.Context(), srServerConfig{Name: "test", URL: "https://example.invalid"}, nil),
-		"Grok subscription accounts are not supp": runner.hostedAccountAdd(t.Context(), nil, []string{"grok"}),
+		"Grok subscription accounts are not supp": runner.cloudAccountAdd(t.Context(), nil, []string{"grok"}),
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v, want %q in it", err, want)

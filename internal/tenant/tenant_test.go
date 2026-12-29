@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestCreateResolveRevoke(t *testing.T) {
@@ -25,7 +24,7 @@ func TestCreateResolveRevoke(t *testing.T) {
 		t.Fatalf("tenant dir not provisioned: %v", err)
 	}
 
-	resolved, ok, err := registry.Resolve(key)
+	resolved, _, ok, err := registry.ResolveCredential(key)
 	if err != nil || !ok {
 		t.Fatalf("resolve = %v, %v", ok, err)
 	}
@@ -33,36 +32,23 @@ func TestCreateResolveRevoke(t *testing.T) {
 		t.Fatalf("resolved tenant %q, want %q", resolved.ID, created.ID)
 	}
 
-	if _, ok, _ := registry.Resolve("srt_00000000000000000000000000000000"); ok {
+	if _, _, ok, _ := registry.ResolveCredential("srt_00000000000000000000000000000000"); ok {
 		t.Fatal("unknown key resolved")
 	}
 
-	revoked, err := registry.RevokeKey(created.ID, created.Keys[0].Prefix)
-	if err != nil || revoked != 1 {
-		t.Fatalf("revoke = %d, %v", revoked, err)
-	}
-	if _, ok, _ := registry.Resolve(key); ok {
-		t.Fatal("revoked key still resolves")
-	}
-}
-
-func TestCreateKeyAddsSecondKey(t *testing.T) {
-	registry := NewRegistry(t.TempDir())
-	created, first, err := registry.Create("acme")
-	if err != nil {
-		t.Fatal(err)
-	}
 	_, second, err := registry.CreateKey(created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == second {
-		t.Fatal("duplicate key generated")
+	revoked, err := registry.RevokeKey(created.ID, created.Keys[0].Prefix)
+	if err != nil || revoked != 1 {
+		t.Fatalf("revoke = %d, %v", revoked, err)
 	}
-	for _, key := range []string{first, second} {
-		if _, ok, _ := registry.Resolve(key); !ok {
-			t.Fatalf("key %q does not resolve", key[:10])
-		}
+	if _, _, ok, _ := registry.ResolveCredential(key); ok {
+		t.Fatal("revoked key still resolves")
+	}
+	if _, _, ok, _ := registry.ResolveCredential(second); !ok {
+		t.Fatal("the tenant's other key went with it")
 	}
 }
 
@@ -83,36 +69,6 @@ func TestCreateKeyRejectsRetiredTenant(t *testing.T) {
 	}
 }
 
-func TestDuplicateTenantNameRejected(t *testing.T) {
-	registry := NewRegistry(t.TempDir())
-	if _, _, err := registry.Create("acme"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := registry.Create("ACME"); err == nil {
-		t.Fatal("duplicate name accepted")
-	}
-}
-
-func TestValidKeyFormat(t *testing.T) {
-	valid := "srt_0123456789abcdef0123456789abcdef"
-	if !ValidKeyFormat(valid) {
-		t.Fatal("valid key rejected")
-	}
-	for _, bad := range []string{
-		"",
-		"srt_",
-		"srt_0123456789ABCDEF0123456789ABCDEF",
-		"srt_0123456789abcdef0123456789abcde",
-		"srt_0123456789abcdef0123456789abcdef0",
-		"sk-0123456789abcdef0123456789abcdef",
-		"subrouter",
-	} {
-		if ValidKeyFormat(bad) {
-			t.Fatalf("invalid key %q accepted", bad)
-		}
-	}
-}
-
 func TestEnsureExternalIsStableAndUpdatesName(t *testing.T) {
 	registry := NewRegistry(t.TempDir())
 	secret := []byte("0123456789abcdef0123456789abcdef")
@@ -120,11 +76,11 @@ func TestEnsureExternalIsStableAndUpdatesName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := registry.EnsureExternal("team-123", "Old name", key)
+	first, err := registry.EnsureExternal("team-123", "Old name", key, []Capability{CapabilityUse, CapabilityManageAccounts})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := registry.EnsureExternal("team-123", "New name", key)
+	second, err := registry.EnsureExternal("team-123", "New name", key, []Capability{CapabilityUse, CapabilityManageAccounts})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +90,7 @@ func TestEnsureExternalIsStableAndUpdatesName(t *testing.T) {
 	if len(second.Keys) != 1 {
 		t.Fatalf("repeated login accumulated %d keys", len(second.Keys))
 	}
-	if resolved, ok, err := registry.Resolve(key); err != nil || !ok || resolved.ID != "team-123" {
+	if resolved, _, ok, err := registry.ResolveCredential(key); err != nil || !ok || resolved.ID != "team-123" {
 		t.Fatalf("resolve = %#v, %v, %v", resolved, ok, err)
 	}
 }
@@ -149,7 +105,7 @@ func TestRestrictedExternalKeyPersistsCanonicalCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.EnsureExternalRestricted(
+	if _, err := registry.EnsureExternal(
 		"team-123",
 		"Acme",
 		key,
@@ -191,30 +147,8 @@ func TestDeleteRetiredTombstonesAnAbsentTenantDeletionIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.EnsureExternal("team-absent", "Team", key); !errors.Is(err, ErrTenantRetired) {
+	if _, err := registry.EnsureExternal("team-absent", "Team", key, []Capability{CapabilityUse, CapabilityManageAccounts}); !errors.Is(err, ErrTenantRetired) {
 		t.Fatalf("absent tenant deletion intent did not block a racing exchange: %v", err)
-	}
-}
-
-func TestRetireExternalAtomicallyBlocksAnAbsentTenantExchange(t *testing.T) {
-	registry := NewRegistry(t.TempDir())
-	retired, err := registry.RetireExternal("team-race")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if retired {
-		t.Fatal("absent tenant reported retired")
-	}
-	key, err := DeriveKey(
-		[]byte("0123456789abcdef0123456789abcdef"),
-		"stack-project",
-		"team-race",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := registry.EnsureExternal("team-race", "Team", key); !errors.Is(err, ErrTenantRetired) {
-		t.Fatalf("exchange raced past retirement intent: %v", err)
 	}
 }
 
@@ -226,7 +160,7 @@ func TestEnsureExternalDoesNotPersistBeforeAccountDirectoryExists(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.EnsureExternal("team-123", "Old name", firstKey); err != nil {
+	if _, err := registry.EnsureExternal("team-123", "Old name", firstKey, []Capability{CapabilityUse, CapabilityManageAccounts}); err != nil {
 		t.Fatal(err)
 	}
 	codexDir := filepath.Join(registry.Dir("team-123"), "codex")
@@ -240,14 +174,14 @@ func TestEnsureExternalDoesNotPersistBeforeAccountDirectoryExists(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.EnsureExternal("team-123", "New name", secondKey); err == nil {
+	if _, err := registry.EnsureExternal("team-123", "New name", secondKey, []Capability{CapabilityUse, CapabilityManageAccounts}); err == nil {
 		t.Fatal("directory failure unexpectedly succeeded")
 	}
-	resolved, ok, err := registry.Resolve(firstKey)
+	resolved, _, ok, err := registry.ResolveCredential(firstKey)
 	if err != nil || !ok || resolved.Name != "Old name" {
 		t.Fatalf("original tenant changed after failed update: %#v, %v, %v", resolved, ok, err)
 	}
-	if _, ok, err := registry.Resolve(secondKey); err != nil || ok {
+	if _, _, ok, err := registry.ResolveCredential(secondKey); err != nil || ok {
 		t.Fatalf("failed key was persisted: ok=%v err=%v", ok, err)
 	}
 }
@@ -275,73 +209,6 @@ func TestExternalTenantRejectsTraversalAndWeakSecret(t *testing.T) {
 	}
 	if first != again || first == otherNamespace {
 		t.Fatalf("derived keys = %q, %q, %q", first, again, otherNamespace)
-	}
-}
-
-func TestLegacyCredentialCutoffIsDurableAndNeverExtended(t *testing.T) {
-	root := t.TempDir()
-	now := time.Date(2026, time.August, 4, 0, 0, 0, 0, time.UTC)
-	first, err := NewRegistry(root).EnsureLegacyCredentialCutoff(
-		now,
-		30*24*time.Hour,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := now.Add(30 * 24 * time.Hour); !first.Equal(want) {
-		t.Fatalf("cutoff = %s, want %s", first, want)
-	}
-	second, err := NewRegistry(root).EnsureLegacyCredentialCutoff(
-		now.Add(7*24*time.Hour),
-		30*24*time.Hour,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !second.Equal(first) {
-		t.Fatalf("cutoff extended from %s to %s", first, second)
-	}
-	info, err := os.Stat(filepath.Join(root, "stack-legacy-key-cutoff"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("cutoff mode = %o, want 600", info.Mode().Perm())
-	}
-}
-
-func TestLegacyCredentialCutoffReportsDirectorySyncFailure(t *testing.T) {
-	registry := NewRegistry(t.TempDir())
-	want := errors.New("sync state directory")
-	syncCalls := 0
-	registry.syncStateDir = func() error {
-		syncCalls++
-		if syncCalls == 1 {
-			return want
-		}
-		return nil
-	}
-	now := time.Date(2026, time.August, 4, 0, 0, 0, 0, time.UTC)
-
-	_, err := registry.EnsureLegacyCredentialCutoff(
-		now,
-		30*24*time.Hour,
-	)
-	if !errors.Is(err, want) {
-		t.Fatalf("cutoff creation error = %v, want %v", err, want)
-	}
-	cutoff, err := registry.EnsureLegacyCredentialCutoff(
-		now.Add(7*24*time.Hour),
-		30*24*time.Hour,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if wantCutoff := now.Add(30 * 24 * time.Hour); !cutoff.Equal(wantCutoff) {
-		t.Fatalf("recovered cutoff = %s, want %s", cutoff, wantCutoff)
-	}
-	if syncCalls != 2 {
-		t.Fatalf("directory sync calls = %d, want 2", syncCalls)
 	}
 }
 

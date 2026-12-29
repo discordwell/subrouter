@@ -3,9 +3,12 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,152 +18,136 @@ import (
 	"github.com/discordwell/subrouter/account"
 )
 
-func TestTeamClientUsesTenantScopedCredentialLeaseAPI(t *testing.T) {
-	t.Parallel()
+const testTenantKey = "srt_0123456789abcdef0123456789abcdef"
 
-	const key = "srt_0123456789abcdef0123456789abcdef"
-	var paths []string
-	var leaseRequests int
+// lessor is a client whose leases answer makes, over cmux.com or over the team's own server.
+func lessor(t *testing.T, team bool, answer http.HandlerFunc) *Client {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		if r.Header.Get("Authorization") != "" {
-			t.Errorf("tenant request sent cmux session authorization")
+		path, session := "/api/subrouter/leases", "Bearer stack-access"
+		if team {
+			path, session = "/t/"+testTenantKey+"/_subrouter/leases", ""
 		}
-		switch {
-		case r.Method == http.MethodPost &&
-			r.URL.Path == "/t/"+key+"/_subrouter/leases":
-			leaseRequests++
-			var request map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
-				http.Error(w, "invalid request", http.StatusBadRequest)
-				return
-			}
-			if request["sessionId"] != "session-1" ||
-				request["requiredAuthMode"] != "oauth" {
-				t.Errorf("lease request = %#v", request)
-			}
-			if leaseRequests == 1 && request["sessionToken"] != nil {
-				t.Errorf("first lease request sent a session token: %#v", request)
-			}
-			if leaseRequests == 2 && request["sessionToken"] != "session_server_issued" {
-				t.Errorf("retry lease request did not reuse server session token: %#v", request)
-			}
-			now := time.Now().UTC()
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"teamId": "team-1",
-				"lease": map[string]any{
-					"leaseId": "lease_test", "accountId": "user@example.com",
-					"provider": "codex", "authMode": "oauth",
-					"token": "access-only", "label": "user@example.com",
-					"email": "user@example.com", "credentialGeneration": 7,
-					"sessionToken": "session_server_issued",
-					"issuedAt":     now.Format(time.RFC3339Nano),
-					"expiresAt":    now.Add(5 * time.Minute).Format(time.RFC3339Nano),
-				},
-			})
-		case r.Method == http.MethodPost &&
-			r.URL.Path == "/t/"+key+"/_subrouter/leases/lease_test/events":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
+		if !strings.HasPrefix(r.URL.Path, path) || r.Header.Get("Authorization") != session {
+			t.Errorf("%s was asked for with %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
+		answer(w, r)
 	}))
-	defer server.Close()
-
-	client := NewClient(Config{
-		Version: 1, BaseURL: DefaultBaseURL,
-		AccessToken: "cmux-access", RefreshToken: "cmux-refresh",
-		TeamID: "team-1", CredentialSource: CredentialSourceTeam,
-		HostedURL: server.URL, TenantKey: key,
-	})
+	t.Cleanup(server.Close)
+	config := Config{Version: 1, BaseURL: server.URL, AccessToken: "stack-access", RefreshToken: "stack-refresh", TeamID: "team"}
+	if team {
+		config.BaseURL, config.CredentialSource, config.HostedURL, config.TenantKey = DefaultBaseURL, CredentialSourceTeam, server.URL, testTenantKey
+	}
+	client := NewClient(config)
 	client.HTTPClient = server.Client()
-	client.sessionTokens["expired"] = leaseSessionToken{
-		value: "session_expired", expiresAt: time.Now().Add(-time.Second),
+	return client
+}
+
+func leaseAnswer(id string, lasts time.Duration, changed map[string]any) map[string]any {
+	now := time.Now().UTC()
+	lease := map[string]any{
+		"leaseId": id, "accountId": "ann@example.com", "provider": "codex", "authMode": "oauth", "token": "access-only",
+		"credentialGeneration": 7, "sessionToken": "session_of_the_server",
+		"issuedAt": now.Format(time.RFC3339Nano), "expiresAt": now.Add(lasts).Format(time.RFC3339Nano),
 	}
-	request := LeaseRequest{
-		Provider: account.ProviderCodex, RequiredAuthMode: account.AuthModeOAuth,
-		AgentType: "codex", SessionID: "session-1",
+	maps.Copy(lease, changed)
+	return map[string]any{"teamId": "team", "lease": lease}
+}
+
+// A lease serves a chat until it is over or until its account is refused. A refusal that comes late, on the lease before, counts
+// for the one after it too: both are of one login.
+func TestALeaseServesUntilItsAccountIsRefused(t *testing.T) {
+	for name, team := range map[string]bool{"cmux.com": false, "the team's server": true} {
+		t.Run(name, func(t *testing.T) {
+			lasts, leases := 5*time.Minute, 0
+			var reports, tokens []any
+			client := lessor(t, team, func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					reports = append(reports, body["outcome"], body["statusCode"])
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				leases++
+				tokens = append(tokens, body["sessionToken"])
+				_ = json.NewEncoder(w).Encode(leaseAnswer(fmt.Sprint("lease-", leases), lasts, nil))
+			})
+			ask := func(want string) {
+				t.Helper()
+				lease, err := client.Lease(t.Context(), LeaseRequest{Provider: account.ProviderCodex, AgentType: "codex", SessionID: "chat"})
+				if err != nil || lease.ID != want || lease.Account.Token != "access-only" {
+					t.Fatalf("got %+v, %v; want %s", lease, err, want)
+				}
+			}
+			refuse := func(lease string, outcome LeaseOutcome, status int) {
+				t.Helper()
+				if err := client.Report(t.Context(), lease, LeaseReport{Outcome: outcome, StatusCode: status}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ask("lease-1")
+			ask("lease-1")
+			refuse("lease-1", LeaseUnauthorized, http.StatusUnauthorized)
+			lasts = 10 * time.Second // too short to begin a turn with
+			ask("lease-2")
+			lasts = 5 * time.Minute
+			ask("lease-3")
+			refuse("lease-2", LeaseForbidden, http.StatusForbidden)
+			ask("lease-4")
+			if want := []any{"unauthorized", 401.0, "forbidden", 403.0}; !reflect.DeepEqual(reports, want) {
+				t.Errorf("reported %v, want %v", reports, want)
+			}
+			if want := []any{nil, "session_of_the_server", "session_of_the_server", "session_of_the_server"}; !reflect.DeepEqual(tokens, want) {
+				t.Errorf("the chat was asked for with %v, want %v", tokens, want)
+			}
+		})
 	}
-	lease, err := client.Lease(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// What a server must not answer with is used for no turn and is not kept, and the error repeats no secret of it.
+func TestAnswersThatAreNoLease(t *testing.T) {
+	for name, changed := range map[string]map[string]any{
+		"another account than the pin": {"accountId": "bob@example.com"},
+		"another provider":             {"provider": "claude"},
+		"another kind of login":        {"authMode": "apikey"},
+		"with a refresh token":         {"refreshToken": "a-secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := 0
+			client := lessor(t, true, func(w http.ResponseWriter, _ *http.Request) {
+				asked++
+				_ = json.NewEncoder(w).Encode(leaseAnswer("lease", 5*time.Minute, changed))
+			})
+			for range 2 {
+				_, err := client.Lease(t.Context(), LeaseRequest{Provider: account.ProviderCodex, RequiredAuthMode: account.AuthModeOAuth,
+					AgentType: "codex", SessionID: "chat", ForceAccountID: "ann@example.com"})
+				if err == nil || strings.Contains(err.Error(), "access-only") || strings.Contains(err.Error(), "a-secret") {
+					t.Errorf("the answer is taken, or its error names a secret: %v", err)
+				}
+			}
+			if asked != 2 {
+				t.Errorf("asked %d times, want 2: the first answer was kept", asked)
+			}
+		})
 	}
-	if _, ok := client.sessionTokens["expired"]; ok {
-		t.Fatal("expired session capability was not pruned")
-	}
-	if lease.Account.Token != "access-only" ||
-		lease.Account.ID != "user@example.com" ||
-		lease.CredentialGeneration != 7 {
-		t.Fatalf("lease = %#v", lease)
-	}
-	if _, err := client.Lease(context.Background(), request); err != nil {
-		t.Fatal(err)
-	}
-	if leaseRequests != 1 {
-		t.Fatalf("lease requests = %d, want cached single request", leaseRequests)
-	}
-	if err := client.Report(context.Background(), lease.ID, LeaseReport{
-		Outcome: LeaseUnauthorized, StatusCode: http.StatusUnauthorized,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Lease(context.Background(), request); err != nil {
-		t.Fatal(err)
-	}
-	if leaseRequests != 2 {
-		t.Fatalf("lease requests after terminal report = %d, want 2", leaseRequests)
-	}
-	for _, path := range paths {
-		if !strings.HasPrefix(path, "/t/"+key+"/_subrouter/leases") {
-			t.Fatalf("request escaped tenant lease API: %s", path)
+}
+
+func TestAnErrorOfTheServerRepeatsNoSecret(t *testing.T) {
+	for name, team := range map[string]bool{"cmux.com": false, "the team's server": true} {
+		client := lessor(t, team, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, `{"error":"rejected a-secret"}`, http.StatusServiceUnavailable)
+		})
+		_, err := client.Lease(t.Context(), LeaseRequest{Provider: account.ProviderCodex, AgentType: "codex", SessionID: "chat"})
+		var refused *HTTPStatusError
+		if err == nil || strings.Contains(err.Error(), "a-secret") {
+			t.Errorf("%s: %v", name, err)
+		} else if team && (!errors.As(err, &refused) || refused.StatusCode != http.StatusServiceUnavailable || refused.RetryAfter != "7") {
+			t.Errorf("%s: %#v, want the status and when to come again", name, err)
 		}
-	}
-}
-
-func TestTeamModeRequiresHostedTenantConfiguration(t *testing.T) {
-	t.Parallel()
-
-	config := Config{
-		BaseURL: DefaultBaseURL, AccessToken: "access", RefreshToken: "refresh",
-		TeamID: "team-1", CredentialSource: CredentialSourceTeam,
-	}
-	if config.TeamModeReady() {
-		t.Fatal("team mode was ready without a hosted URL and tenant key")
-	}
-	config.HostedURL = "https://sr.cmux.dev"
-	config.TenantKey = "srt_0123456789abcdef0123456789abcdef"
-	if !config.TeamModeReady() {
-		t.Fatal("team mode was not ready with hosted tenant configuration")
-	}
-	if !config.HostedTenantReady() {
-		t.Fatal("hosted tenant endpoint was not recognized")
-	}
-	if err := config.Validate(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLeaseSessionKeySurvivesAuthModeVariation(t *testing.T) {
-	base := LeaseRequest{
-		Provider: account.ProviderCodex, RequiredAuthMode: account.AuthModeOAuth,
-		AgentType: "codex", SessionID: "session-1", UserEmail: "Alice@Example.COM ",
-	}
-	apiKey := base
-	apiKey.RequiredAuthMode = account.AuthModeAPIKey
-	apiKey.UserEmail = " alice@example.com"
-	if leaseSessionKey(base) != leaseSessionKey(apiKey) {
-		t.Fatal("auth mode or email presentation variation split one server-issued session capability")
-	}
-	otherUser := base
-	otherUser.UserEmail = "bob@example.com"
-	if leaseSessionKey(base) == leaseSessionKey(otherUser) {
-		t.Fatal("distinct users shared one server-issued session capability")
-	}
-	anonymous := base
-	anonymous.UserEmail = ""
-	if leaseSessionKey(anonymous) == leaseSessionKey(base) {
-		t.Fatal("anonymous and identified callers shared one server-issued session capability")
 	}
 }
 

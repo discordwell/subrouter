@@ -434,3 +434,18 @@ func TestAddProviderAPIKeyValidatesTheKeyPerProvider(t *testing.T) {
 		t.Fatal("a missing label must be rejected")
 	}
 }
+
+// A key labelled "work" is another than one labelled "work-2" (found 2026-12-29).
+func TestAKeyIsAddedBesideOneWithALongerLabel(t *testing.T) {
+	store := CodexStore{Dir: t.TempDir()}
+	for _, label := range []string{"work-2", "work"} {
+		if _, existed, err := store.AddAPIKey(label, "sk-"+label); err != nil || existed {
+			t.Fatalf("%s: it was there: %v, %v", label, existed, err)
+		}
+	}
+	for _, label := range []string{"work-2", "work"} {
+		if stored, _, err := store.FindStoredKey("apikey:" + label); err != nil || stored.Auth.OpenAIAPIKey != "sk-"+label {
+			t.Errorf("%s has the key %q, %v", label, stored.Auth.OpenAIAPIKey, err)
+		}
+	}
+}

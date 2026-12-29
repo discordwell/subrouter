@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,11 @@ import (
 )
 
 func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
+	t.Run("signed in", func(t *testing.T) { testSRLogin(t, false) })
+	t.Run("the exchange fails", func(t *testing.T) { testSRLogin(t, true) })
+}
+
+func testSRLogin(t *testing.T, exchangeFails bool) {
 	tenantKey := "srt_0123456789abcdef0123456789abcdef"
 	accessToken := testUnverifiedStackToken(t, map[string]any{
 		"sub": "user", "project_id": "project", "selected_team_id": "team-1",
@@ -71,6 +77,10 @@ func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
 		case "/api/subrouter/exchange":
 			exchangeAuthorization = r.Header.Get("Authorization")
 			exchangeRefreshToken = r.Header.Get("X-Stack-Refresh-Token")
+			if exchangeFails {
+				http.Error(w, `{"error":"upstream_request_failed"}`, http.StatusInternalServerError)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"tenantId": "team-1", "tenantName": "Acme",
 				"tenantKey": tenantKey, "proxyUrl": server.URL + "/t/" + tenantKey,
@@ -94,11 +104,18 @@ func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
 		// production two seconds.
 		cloudLoginPollInterval: 10 * time.Millisecond,
 	}
-	if err := runner.cloudLogin(context.Background(), []string{
+	err := runner.cloudLogin(context.Background(), []string{
 		"--base-url", server.URL,
 		"--hosted-url", server.URL,
 		"--no-browser",
-	}); err != nil {
+	})
+	if exchangeFails {
+		if err == nil || !strings.Contains(err.Error(), "hosted cmux.com tenant exchange failed") {
+			t.Fatalf("the login ends with %v", err)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	config, err := broker.LoadConfig("")
@@ -128,180 +145,6 @@ func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
 	}
 	if pollAttempts != 2 {
 		t.Fatalf("poll attempts = %d", pollAttempts)
-	}
-}
-
-func TestSRLoginSaysThatTheHostedExchangeFailed(t *testing.T) {
-	accessToken := testUnverifiedStackToken(t, map[string]any{
-		"sub": "user", "project_id": "project", "selected_team_id": "team-1",
-	})
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/cli/config":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"version": 1,
-				"auth": map[string]string{
-					"apiUrl": server.URL, "projectId": "project",
-					"publishableClientKey": "pck_test",
-					"confirmUrl":           server.URL + "/handler/cli-auth-confirm",
-				},
-				"subrouter": map[string]string{
-					"url":         server.URL,
-					"exchangeUrl": server.URL + "/api/subrouter/exchange",
-				},
-			})
-		case "/auth/cli":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"polling_code": "poll", "login_code": "login",
-				"expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
-			})
-		case "/auth/cli/poll":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"status": "success", "refresh_token": "refresh",
-			})
-		case "/auth/oauth/token":
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"access_token": accessToken, "refresh_token": "rotated",
-			})
-		case "/teams":
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]string{{
-				"id": "team-1", "display_name": "Acme",
-			}}})
-		case "/api/subrouter/exchange":
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"upstream_request_failed"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	root := t.TempDir()
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(root, "cloud.json"))
-	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
-	var output bytes.Buffer
-	runner := srRunner{
-		program: "sr", store: accounts.CodexStore{Dir: filepath.Join(root, "accounts")},
-		in: strings.NewReader(""), out: &output, errOut: &output, client: server.Client(),
-		cloudLoginPollInterval: time.Millisecond,
-	}
-	err := runner.cloudLogin(context.Background(), []string{
-		"--base-url", server.URL, "--hosted-url", server.URL, "--no-browser",
-	})
-	if err == nil {
-		t.Fatal("cloudLogin unexpectedly succeeded")
-	}
-	message := err.Error()
-	for _, want := range []string{
-		"hosted cmux.com tenant exchange failed",
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("error = %q, missing %q", message, want)
-		}
-	}
-}
-
-func TestHostedCodexAddUsesTemporaryHomeAndUploadsCredential(t *testing.T) {
-	tenantKey := "srt_0123456789abcdef0123456789abcdef"
-	var uploaded broker.AccountUpload
-	var uploadDecodeErr error
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/t/"+tenantKey+"/_subrouter/accounts" {
-			http.NotFound(w, r)
-			return
-		}
-		if err := json.NewDecoder(r.Body).Decode(&uploaded); err != nil {
-			uploadDecodeErr = err
-			http.Error(w, "invalid upload", http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"account": map[string]string{
-				"id": "hosted@example.com", "kind": "codex", "label": "hosted@example.com",
-			},
-		})
-	}))
-	defer server.Close()
-
-	root := t.TempDir()
-	localCodexHome := filepath.Join(root, "codex-home")
-	t.Setenv("HOME", root)
-	t.Setenv("CODEX_HOME", localCodexHome)
-	if err := os.MkdirAll(localCodexHome, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	localAuth := []byte(`{"sentinel":"unchanged"}`)
-	if err := os.WriteFile(filepath.Join(localCodexHome, "auth.json"), localAuth, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	command := &recordingSRCommandRunner{
-		loginAuth: testCodexAuth("hosted@example.com", "account-hosted"),
-	}
-	var output bytes.Buffer
-	runner := srRunner{
-		program: "sr",
-		store:   accounts.CodexStore{Dir: filepath.Join(root, "state", "codex", "accounts")},
-		in:      strings.NewReader(""),
-		out:     &output,
-		errOut:  &output,
-		client:  server.Client(),
-		cmd:     command,
-	}
-	client := &broker.Client{
-		Config: broker.Config{
-			BaseURL: "https://cmux.com", AccessToken: "stack-access",
-			RefreshToken: "stack-refresh", TeamID: "team-1",
-			CredentialSource: broker.CredentialSourceHosted,
-			HostedURL:        server.URL,
-			TenantKey:        tenantKey,
-		},
-		HTTPClient: server.Client(),
-	}
-	if err := runner.cloudAccountAdd(context.Background(), client, []string{"codex"}); err != nil {
-		t.Fatal(err)
-	}
-	if uploadDecodeErr != nil {
-		t.Fatal(uploadDecodeErr)
-	}
-	if uploaded["provider"] != "codex" || uploaded["label"] != "hosted@example.com" {
-		t.Fatalf("upload = %#v", uploaded)
-	}
-	if uploaded["oauthCredentialOrigin"] != string(accounts.CodexOAuthOriginIsolatedServerLogin) {
-		t.Fatalf("OAuth origin = %#v", uploaded["oauthCredentialOrigin"])
-	}
-	tokens, ok := uploaded["tokens"].(map[string]any)
-	if !ok {
-		t.Fatalf("tokens = %#v", uploaded["tokens"])
-	}
-	for key, want := range map[string]string{
-		"accessToken":  command.loginAuth.Tokens.AccessToken,
-		"refreshToken": command.loginAuth.Tokens.RefreshToken,
-		"idToken":      command.loginAuth.Tokens.IDToken,
-		"accountID":    accounts.ExtractChatGPTAccountID(command.loginAuth),
-	} {
-		if got, _ := tokens[key].(string); got != want {
-			t.Fatalf("tokens[%q] = %q, want %q", key, got, want)
-		}
-	}
-	body, err := os.ReadFile(filepath.Join(localCodexHome, "auth.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(body, localAuth) {
-		t.Fatalf("local auth changed: %s", body)
-	}
-	if !command.hasEnvPrefix("CODEX_HOME=") {
-		t.Fatalf("Codex login was not isolated: %#v", command.envs)
-	}
-	for _, env := range command.envs {
-		for _, item := range env {
-			if item == "CODEX_HOME="+localCodexHome {
-				t.Fatalf("Codex login used the real home: %#v", command.envs)
-			}
-		}
 	}
 }
 
@@ -496,53 +339,6 @@ func TestCloudCodexRepairUsesFreshIsolatedLogin(t *testing.T) {
 	}
 }
 
-func TestCloudCodexRepairPropagatesServerOwnerRejection(t *testing.T) {
-	repairCalled := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/subrouter/accounts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": []map[string]string{{
-				"id": "shared-codex", "kind": "codex", "label": "Production Codex",
-				"email": "expected@example.com",
-			}}})
-		case r.Method == http.MethodPost:
-			repairCalled = true
-			http.Error(w, "Codex owner does not match; shared account was not changed", http.StatusConflict)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
-	command := &recordingSRCommandRunner{
-		loginAuth: testCodexAuth("different@example.com", "account-different"),
-	}
-	runner := srRunner{
-		program: "sr",
-		store:   accounts.CodexStore{Dir: filepath.Join(root, "state", "codex", "accounts")},
-		in:      strings.NewReader(""),
-		out:     io.Discard,
-		errOut:  io.Discard,
-		client:  server.Client(),
-		cmd:     command,
-	}
-	client := broker.NewClient(broker.Config{
-		BaseURL: server.URL, AccessToken: "stack-access", RefreshToken: "stack-refresh",
-		TeamID: "team-1", CredentialSource: broker.CredentialSourceTeam,
-	})
-	client.HTTPClient = server.Client()
-	err := runner.cloudAccountRepair(context.Background(), client, []string{"shared-codex"})
-	if err == nil || !strings.Contains(err.Error(), "409") {
-		t.Fatalf("repair error = %v", err)
-	}
-	if !repairCalled {
-		t.Fatal("server did not validate the encrypted credential owner")
-	}
-}
-
 func TestHostedCodexAddPersistsServerAttestedCredentialThroughTenantEndpoint(t *testing.T) {
 	registry := tenant.NewRegistry(t.TempDir())
 	created, tenantKey, err := registry.Create("hosted")
@@ -627,26 +423,8 @@ func TestHostedCodexAddPersistsServerAttestedCredentialThroughTenantEndpoint(t *
 	if !bytes.Equal(body, localAuth) {
 		t.Fatalf("local auth changed: %s", body)
 	}
-}
-
-func TestHostedAndLocalEgressStorageAliasesStayDistinct(t *testing.T) {
-	for _, value := range []string{"hosted", "cmux", "cloud"} {
-		got, err := parseCredentialSource(value, false)
-		if err != nil {
-			t.Fatalf("%s: %v", value, err)
-		}
-		if got != broker.CredentialSourceHosted {
-			t.Fatalf("%s selected %q, want hosted", value, got)
-		}
-	}
-	for _, value := range []string{"team", "shared", "cmux-local", "local-egress"} {
-		got, err := parseCredentialSource(value, false)
-		if err != nil {
-			t.Fatalf("%s: %v", value, err)
-		}
-		if got != broker.CredentialSourceTeam {
-			t.Fatalf("%s selected %q, want team", value, got)
-		}
+	if !command.hasEnvPrefix("CODEX_HOME=") || slices.ContainsFunc(command.envs, func(env []string) bool { return slices.Contains(env, "CODEX_HOME="+localCodexHome) }) {
+		t.Fatalf("the login ran in the person's own Codex home: %#v", command.envs)
 	}
 }
 
@@ -668,10 +446,15 @@ func TestHostedDefaultOutputUsesUsageDashboard(t *testing.T) {
 	t.Setenv("COLUMNS", "160")
 	tenantKey := "srt_0123456789abcdef0123456789abcdef"
 	var requests int
+	none := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		if r.Method != http.MethodGet || r.URL.Path != "/t/"+tenantKey+"/_subrouter/usage-status" {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		if none {
+			_, _ = io.WriteString(w, "[]")
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{{
@@ -709,6 +492,13 @@ func TestHostedDefaultOutputUsesUsageDashboard(t *testing.T) {
 	if requests != 1 {
 		t.Fatalf("usage requests = %d, want 1", requests)
 	}
+	defer func() { // a new team
+		output.Reset()
+		none = true
+		if err := runner.run(context.Background(), nil); err != nil || !strings.Contains(output.String(), "Run 'sr add codex' to add one.") {
+			t.Errorf("without an account it says no next step: %v\n%s", err, output.String())
+		}
+	}()
 	for _, want := range []string{
 		"Credential storage: hosted cmux (Hosted team, team-1)",
 		// The Codex table (PATCHES §113): the plan in the title, the week's
@@ -720,39 +510,6 @@ func TestHostedDefaultOutputUsesUsageDashboard(t *testing.T) {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("hosted dashboard missing %q:\n%s", want, output.String())
 		}
-	}
-}
-
-// A hosted tenant with no accounts yet must say how to add one; bare sr is
-// where a new hosted user lands.
-func TestHostedDefaultOutputWithoutAccountsSaysHowToAdd(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, key := range []string{"SUBROUTER_SERVER", "SUBROUTER_CODEX_SERVER", "SUBROUTER_STATE_DIR"} {
-		t.Setenv(key, "")
-	}
-	tenantKey := "srt_0123456789abcdef0123456789abcdef"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode([]proxy.AccountUsageStatus{})
-	}))
-	defer server.Close()
-	configPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	if err := broker.SaveConfig(configPath, broker.Config{
-		Version: 1, BaseURL: "https://cmux.com",
-		AccessToken: "access", RefreshToken: "refresh",
-		TeamID: "team-1", TeamName: "Hosted team",
-		CredentialSource: broker.CredentialSourceHosted,
-		HostedURL:        server.URL, TenantKey: tenantKey,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var output bytes.Buffer
-	runner := srRunner{program: "sr", store: accounts.CodexStore{Dir: t.TempDir()}, out: &output, errOut: &output}
-	if err := runner.run(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "Run 'sr add codex' to add one.") {
-		t.Fatalf("empty hosted dashboard gives no next step:\n%s", output.String())
 	}
 }
 

@@ -170,10 +170,10 @@ func TestTenantAccountStatusRefreshRequiresManageAccounts(t *testing.T) {
 	const tenantID = "status-scope"
 	const useKey = "srt_33333333333333333333333333333333"
 	const manageKey = "srt_44444444444444444444444444444444"
-	if _, err := registry.EnsureExternalRestricted(tenantID, "status", useKey, []tenant.Capability{tenant.CapabilityUse}); err != nil {
+	if _, err := registry.EnsureExternal(tenantID, "status", useKey, []tenant.Capability{tenant.CapabilityUse}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.EnsureExternalRestricted(tenantID, "status", manageKey, []tenant.Capability{tenant.CapabilityManageAccounts}); err != nil {
+	if _, err := registry.EnsureExternal(tenantID, "status", manageKey, []tenant.Capability{tenant.CapabilityManageAccounts}); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {

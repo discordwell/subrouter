@@ -1070,18 +1070,13 @@ func noTeamKimi(srRunner, context.Context, []string) error {
 	return errors.New("hosted Kimi profile management is not available yet; use 'sr storage local' or a box of your own")
 }
 
-func (r srRunner) cloudAccountAdd(
-	ctx context.Context,
-	client *broker.Client,
-	args []string,
-) error {
+// cloudAccountAdd signs an account in for hosted or team storage. The login goes there at once, and nothing of it stays here.
+func (r srRunner) cloudAccountAdd(ctx context.Context, client *broker.Client, args []string) error {
 	if len(args) == 0 {
 		return r.usageError("account add")
 	}
-	if client.Config.HostedReady() {
-		return r.hostedAccountAdd(ctx, client, args)
-	}
-	if args[0] == "codex" {
+	switch args[0] {
+	case "codex":
 		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args[1:])
 		if err != nil {
 			return err
@@ -1089,115 +1084,30 @@ func (r srRunner) cloudAccountAdd(
 		if err := r.hostedCodexAdd(ctx, client, deviceAuth, expectedEmail); err != nil {
 			return err
 		}
-		return restartInstalledDaemon()
-	}
-	if args[0] == "anthropic-key" {
-		reader := bufio.NewReader(r.in)
-		label, err := promptLine(r.out, reader, "Label (e.g. work, personal): ")
-		if err != nil {
-			return err
-		}
-		key, err := promptSecret(
-			r.out,
-			reader,
-			r.in,
-			"Anthropic API key (sk-ant-...): ",
-		)
-		if err != nil {
-			return err
-		}
-		if !strings.HasPrefix(strings.TrimSpace(key), "sk-ant-") {
-			return fmt.Errorf("Anthropic API key must start with sk-ant-")
-		}
-		if _, err := client.UploadAccount(ctx, broker.AccountUpload{
-			"provider": "anthropic-apikey",
-			"label":    label,
-			"apiKey":   strings.TrimSpace(key),
-		}); err != nil {
-			return err
-		}
-		fmt.Fprintf(r.out, "Added shared Anthropic API key: %s\n", label)
-		return restartInstalledDaemon()
-	}
-	before, err := localAccountUploads(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	beforeKeys := make(map[string]bool, len(before))
-	for _, upload := range before {
-		beforeKeys[sharedAccountKey(upload.kind, upload.label)] = true
-	}
-	switch args[0] {
-	case "claude":
-		if err := r.claude(ctx, append([]string{"add"}, args[1:]...)); err != nil {
-			return err
-		}
-	case "openai-key":
-		if err := r.addKey(ctx, nil); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf(
-			"unknown provider %q; use codex, claude, openai-key, or anthropic-key",
-			args[0],
-		)
-	}
-	after, err := localAccountUploads(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	var added []localAccountUpload
-	for _, upload := range after {
-		if !beforeKeys[sharedAccountKey(upload.kind, upload.label)] {
-			added = append(added, upload)
-		}
-	}
-	if len(added) == 0 {
-		return fmt.Errorf(
-			"authentication completed but no new local credential was found; use 'sr account repair' for an existing shared account",
-		)
-	}
-	if len(added) != 1 {
-		return fmt.Errorf(
-			"authentication created %d credentials; upload one canary with 'sr account import --only <label>'",
-			len(added),
-		)
-	}
-	selector := added[0].kind + ":" + added[0].label
-	return r.cloudAccountImport(ctx, client, []string{"--only", selector})
-}
-
-func (r srRunner) hostedAccountAdd(
-	ctx context.Context,
-	client *broker.Client,
-	args []string,
-) error {
-	switch args[0] {
-	case "codex":
-		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args[1:])
-		if err != nil {
-			return err
-		}
-		return r.hostedCodexAdd(ctx, client, deviceAuth, expectedEmail)
 	case "claude":
 		options, err := parseClaudeAddArgs(args[1:])
 		if err != nil {
 			return fmt.Errorf("usage: %s add claude [name] [--token <token|->] [--oauth]: %w", r.programOrSubrouter(), err)
 		}
-		return r.hostedClaudeAdd(ctx, client, options)
+		if err := r.hostedClaudeAdd(ctx, client, options); err != nil {
+			return err
+		}
 	case "openai-key", "anthropic-key":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: %s add %s", r.programOrSubrouter(), args[0])
 		}
-		return r.hostedAPIKeyAdd(ctx, client, args[0])
+		if err := r.hostedAPIKeyAdd(ctx, client, args[0]); err != nil {
+			return err
+		}
 	case "grok", "xai":
 		return fmt.Errorf("hosted Grok subscription accounts are not supported yet; use 'sr storage local' and then 'sr add grok'")
 	default:
-		return fmt.Errorf(
-			"unknown provider %q; use codex, claude, openai-key, or anthropic-key",
-			args[0],
-		)
+		return fmt.Errorf("unknown provider %q; use codex, claude, openai-key, or anthropic-key", args[0])
 	}
+	if client.Config.HostedReady() {
+		return nil
+	}
+	return restartInstalledDaemon() // it lends from the team, and may hold what the team had before
 }
 
 func (r srRunner) hostedCodexAdd(

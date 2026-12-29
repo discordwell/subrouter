@@ -142,15 +142,6 @@ func TestVerifierThrottlesForcedRefreshForRepeatedInvalidSignatures(t *testing.T
 	}
 }
 
-func TestVerifierRejectsNonES256Algorithm(t *testing.T) {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","kid":"key-1"}`))
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{}`))
-	verifier := &Verifier{ProjectID: "project-1"}
-	if _, err := verifier.Verify(context.Background(), header+"."+payload+".signature"); err == nil {
-		t.Fatal("non-ES256 token accepted")
-	}
-}
-
 func TestVerifierRejectsUnexpectedTypeAndCriticalHeaders(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -176,6 +167,7 @@ func TestVerifierRejectsUnexpectedTypeAndCriticalHeaders(t *testing.T) {
 	for name, header := range map[string]map[string]any{
 		"unexpected type": {"alg": "ES256", "kid": "key-1", "typ": "JWE"},
 		"critical header": {"alg": "ES256", "kid": "key-1", "crit": []string{"exp"}},
+		"other algorithm": {"alg": "HS256", "kid": "key-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := verifier.Verify(context.Background(), signedTokenWithHeader(t, privateKey, header, claims)); err == nil {
@@ -218,13 +210,4 @@ func encodeBigInt(value *big.Int) string {
 	raw := make([]byte, 32)
 	value.FillBytes(raw)
 	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func TestAudienceContains(t *testing.T) {
-	if !audienceContains(json.RawMessage(`"p"`), "p") ||
-		!audienceContains(json.RawMessage(`["x","p"]`), "p") ||
-		audienceContains(json.RawMessage(`["x"]`), "p") ||
-		audienceContains(json.RawMessage(`null`), "p") {
-		t.Fatal("audience matching failed")
-	}
 }

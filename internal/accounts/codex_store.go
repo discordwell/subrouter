@@ -724,8 +724,8 @@ const MigratedDirName = "migrated"
 // MigrateStoredAway moves a stored account out of the active store and into the
 // migrated directory, keeping it as a rollback record the daemon will not touch.
 // It returns the path the record now lives at.
-func (s CodexStore) MigrateStoredAway(identifier string) (string, bool, error) {
-	account, ok, err := s.FindStored(identifier)
+func (s CodexStore) MigrateStoredAway(key string) (string, bool, error) {
+	account, ok, err := s.FindStoredKey(key)
 	if err != nil || !ok {
 		return "", ok, err
 	}

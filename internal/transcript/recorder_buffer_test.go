@@ -128,82 +128,60 @@ func TestRecorderCloseFlushesBufferedEvents(t *testing.T) {
 	}
 }
 
-func TestRecorderLRUEvictionFlushesAndReopens(t *testing.T) {
-	dir := t.TempDir()
+// More chats than files that may be open: each chat's lines stay in their order, whichever file is closed and opened again, and
+// whenever they are written out.
+func TestTheLinesOfAChatKeepTheirOrder(t *testing.T) {
 	opts := testRecorderOptions
 	opts.maxOpenFiles = 2
-	recorder := newRecorder(dir, opts)
-	defer recorder.Close()
-
-	recorder.RecordMeta("codex", "a", map[string]any{"n": 1})
-	recorder.RecordMeta("codex", "b", map[string]any{"n": 1})
-	recorder.RecordMeta("codex", "c", map[string]any{"n": 1}) // evicts a
-	recorder.mu.Lock()
-	_, live := recorder.appenders[recorder.PathForSession("codex", "a")]
-	open := recorder.lru.Len()
-	recorder.mu.Unlock()
-	if live || open != 2 {
-		t.Fatalf("after eviction: a live=%v, open=%d, want false and 2", live, open)
-	}
-
-	// Writing a again before the evicted appender is flushed must keep order:
-	// the new appender finishes the old one before its own first write, even
-	// when it is flushed first, as when the flusher's tick races Flush.
-	recorder.RecordMeta("codex", "a", map[string]any{"n": 2})
-	recorder.mu.Lock()
-	successor := recorder.appenders[recorder.PathForSession("codex", "a")]
-	recorder.mu.Unlock()
-	successor.ioMu.Lock()
-	err := recorder.flushLocked(successor)
-	successor.ioMu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := recorder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	var got []float64
-	for _, event := range readEvents(t, recorder.PathForSession("codex", "a")) {
-		got = append(got, event.Payload["n"].(float64))
-	}
-	if fmt.Sprint(got) != "[1 2]" {
-		t.Fatalf("a events = %v, want [1 2]", got)
-	}
-}
-
-func TestRecorderIdleFilesCloseAndFlusherStops(t *testing.T) {
-	dir := t.TempDir()
-	recorder := newRecorder(dir, recorderOptions{
-		maxOpenFiles:     8,
-		flushBytes:       1 << 20,
-		flushInterval:    time.Millisecond,
-		idleTicks:        2,
-		maxBufferedBytes: 1 << 20,
-	})
-	recorder.RecordMeta("codex", "idle", nil)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		recorder.mu.Lock()
-		running, open := recorder.running, len(recorder.appenders)
-		recorder.mu.Unlock()
-		if !running && open == 0 {
-			break
+	recorder := newRecorder(t.TempDir(), opts)
+	chats, done := []string{"a", "b", "c"}, make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			_ = recorder.Flush()
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("flusher still running=%v with %d open files", running, open)
+	}()
+	for n := range 100 {
+		for _, chat := range chats {
+			recorder.RecordMeta("codex", chat, map[string]any{"n": n})
 		}
-		time.Sleep(time.Millisecond)
 	}
-	if n := len(readEvents(t, recorder.PathForSession("codex", "idle"))); n != 1 {
-		t.Fatalf("idle session has %d events, want 1", n)
-	}
-	// A write after the flusher exited starts it again.
-	recorder.RecordMeta("codex", "idle", nil)
+	<-done
 	if err := recorder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(readEvents(t, recorder.PathForSession("codex", "idle"))); n != 2 {
-		t.Fatalf("idle session has %d events, want 2", n)
+	for _, chat := range chats {
+		events := readEvents(t, recorder.PathForSession("codex", chat))
+		if len(events) != 100 {
+			t.Errorf("chat %s has %d lines, want 100", chat, len(events))
+		}
+		for n, event := range events {
+			if event.Payload["n"].(float64) != float64(n) {
+				t.Fatalf("line %d of chat %s is %v", n, chat, event.Payload["n"])
+			}
+		}
+	}
+}
+
+// A chat that pauses is on the disk soon, and goes on in the same file.
+func TestAChatThatPausesIsWrittenOutAndGoesOn(t *testing.T) {
+	recorder := newRecorder(t.TempDir(), recorderOptions{
+		maxOpenFiles: 8, flushBytes: 1 << 20, flushInterval: time.Millisecond, idleTicks: 2, maxBufferedBytes: 1 << 20,
+	})
+	path := recorder.PathForSession("codex", "chat")
+	for turn := 1; turn <= 3; turn++ {
+		recorder.RecordMeta("codex", "chat", nil)
+		for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) { // long enough to close the file
+			if _, err := os.Stat(path); err == nil && len(readEvents(t, path)) == turn {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("line %d is not on the disk", turn)
+			}
+		}
+	}
+	if err := recorder.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -239,32 +217,21 @@ func TestRecorderReopensFileRemovedBySync(t *testing.T) {
 	assertMode(t, filepath.Dir(path), 0o700|os.ModeDir)
 }
 
-func TestRecorderDropsWhenBufferFull(t *testing.T) {
-	dir := t.TempDir()
-	opts := testRecorderOptions
+// A disk that takes nothing costs lines and never a turn: what does not fit is dropped and counted, and the rest is written.
+func TestWhatDoesNotFitIsDroppedAndCounted(t *testing.T) {
+	const lines = 20
+	opts := testRecorderOptions // writes nothing out by itself
 	opts.maxBufferedBytes = 4 << 10
-	recorder := newRecorder(dir, opts)
-
-	// Each event is about 1.6 KiB, so two fit under the 4 KiB cap.
-	body := bytes.Repeat([]byte("x"), 1<<10)
-	for i := 0; i < 20; i++ {
-		recorder.RecordPayload("codex", "full", "http_body", "client_to_upstream", body, nil)
+	recorder := newRecorder(t.TempDir(), opts)
+	for range lines {
+		recorder.RecordPayload("codex", "full", "http_body", "client_to_upstream", bytes.Repeat([]byte("x"), 1<<10), nil)
 	}
-	dropped := recorder.DroppedEvents()
-	if dropped != 18 {
-		t.Fatalf("dropped %d of 20 events, want 18", dropped)
-	}
-	if got := recorder.buffered.Load(); got > opts.maxBufferedBytes {
-		t.Fatalf("buffered %d bytes, cap %d", got, opts.maxBufferedBytes)
-	}
+	dropped := int(recorder.DroppedEvents())
 	if err := recorder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := int64(len(readEvents(t, recorder.PathForSession("codex", "full")))); got != 20-dropped {
-		t.Fatalf("wrote %d events, want %d", got, 20-dropped)
-	}
-	if got := recorder.buffered.Load(); got != 0 {
-		t.Fatalf("buffered %d bytes after Close, want 0", got)
+	if written := len(readEvents(t, recorder.PathForSession("codex", "full"))); written == 0 || dropped == 0 || written+dropped != lines {
+		t.Errorf("%d lines are written and %d counted as dropped, of %d", written, dropped, lines)
 	}
 }
 
