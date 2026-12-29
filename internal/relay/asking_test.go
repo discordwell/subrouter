@@ -279,8 +279,9 @@ func TestASubagentBeginsAtTheBoxOfItsChat(t *testing.T) {
 	}
 }
 
-// A box whose account rests for a moment after too many requests says so to the
-// client. Only a request on a small model goes elsewhere for that.
+// A box whose account rests after too many requests, and that names no time to wait, says so to the client of a chat that lives
+// there. A request on a small model goes elsewhere for that, and so does a chat that is new to the box: until 2026-12-29 its agent
+// got the 503 while another account had room.
 // Only here: the model that the head names says that a request is a small one, and what a small one does at such a box.
 func TestAPausedAccountKeepsItsChat(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
@@ -291,6 +292,19 @@ func TestAPausedAccountKeepsItsChat(t *testing.T) {
 			t.Error("the chat itself:", got)
 		}
 		w.wants("a title on a small model", w.ask("s", "X-Subrouter-Model", "claude-haiku-5"), "here", 0, 0)
+	})
+	inWorld(t, "a b", func(w *world) {
+		w.box("a").says(refuses(ReasonPaused))
+		w.box("b").says(refuses(ReasonPaused))
+		if got := w.ask("new"); got.code != 503 || got.text != "refused: "+ReasonPaused || got.took > 0 {
+			t.Error("a new chat, and every account rests:", got)
+		}
+		for _, rests := range []string{"a", "b"} {
+			w.box("a").says(nil)
+			w.box("b").says(nil)
+			w.box(rests).says(refuses(ReasonPaused))
+			w.wants("a new chat, and "+rests+" rests", w.ask("new, "+rests), map[string]string{"a": "b", "b": "a"}[rests], 0, 0)
+		}
 	})
 }
 

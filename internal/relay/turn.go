@@ -496,7 +496,7 @@ func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
 		if reason == ReasonNotHeld {
 			return refused, errors.New(reason)
 		}
-	case slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable, ReasonAccountLimit, ReasonRefused}, reason), reason == ReasonPaused && t.small:
+	case slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable, ReasonAccountLimit, ReasonRefused}, reason), reason == ReasonPaused && (t.small || t.box != t.home):
 		return refused, errors.New(reason)
 	}
 	return answered, nil
