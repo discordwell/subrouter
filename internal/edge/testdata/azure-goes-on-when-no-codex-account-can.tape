@@ -15,6 +15,7 @@ Azure was asked: azure-key made-up.openai.azure.com/openai/v1/responses, azure-k
 Azure fails at a turn of the second chat: azure
   a turn costs money with azure-key
 and at the next one it is asked again, since nobody else is there: azure
+  provider responses as c1 (model gpt-5.6-codex; has x-api-key)
   a turn costs money with azure-key
   a turn costs money with azure-key
 after a restart the first chat is answered by azure, and the second by azure

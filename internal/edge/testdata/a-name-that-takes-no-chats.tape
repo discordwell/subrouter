@@ -4,8 +4,6 @@ a chat runs on crowded, which has 3% of its week left and takes no second one. T
 $ sr claude spent, on mac: subrouter: spent takes no new chats now (empty, rolls in 50h), so chats begin in the pool.
   provider messages as harbor (model claude-opus-5-6)
 turn s0 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
-  provider messages as spent (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as short (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   Claude Code starts with the login in short-f9b0078b5df596d2
 $ sr claude short, on mac: subrouter: short takes no new chats now (its 5-hour window is out, back in 2h29m), so chats begin in the pool.
   provider messages as harbor (model claude-opus-5-6)
