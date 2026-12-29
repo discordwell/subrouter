@@ -100,7 +100,7 @@ func (s Server) routeTable() []serverRoute {
 		// to see capacity to be rankable at all -- the cross-pool ranking reads usage-status,
 		// and without it a publicly-reached peer is invisible to the scheduler
 		// and would simply never be chosen. Privately these keep requireAdmin,
-		// so loopback tooling (srq, the board) is unchanged.
+		// so loopback tooling (the board) is unchanged.
 		//
 		// A named PEER token (PATCHES §43.1) reads usage-status, the roster
 		// its daemon ranks this pool on, here on the public listener, and

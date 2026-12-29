@@ -85,7 +85,7 @@ func targetAccountFromRequest(r *http.Request) string {
 // (PATCHES §31, D1), with `usable` as the same in one word.
 //
 // Computed on the scheduler SELECTION builds (selectionSchedulerFrom:
-// parked and live session counts, the owner's reserves). `srq`, `sr` and
+// parked and live session counts, the owner's reserves). `sr` and
 // claude-route read it, and no placement does.
 //
 // No machine term: the enforcing machine policy is judged per caller at request time

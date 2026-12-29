@@ -35,7 +35,7 @@ func autoResetRows(t *testing.T, server Server) map[string]*AutoResetStatus {
 	return out
 }
 
-// srq reads each row's auto_reset: the mode, the owner's condition, whether a
+// Each row's auto_reset has the mode, the owner's condition, whether a
 // claim runs now, and the last automatic decision. An account with no decision
 // carries the mode alone.
 func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {

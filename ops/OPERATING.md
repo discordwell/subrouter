@@ -8,13 +8,13 @@ This guide is for a Mac that runs the daemon as [GETTING-STARTED.md](GETTING-STA
 
 The daemon decides where a session goes, and it publishes that decision. Read it there:
 
-- `srq pool` shows each account's meters and the daemon's new-session verdict.
-- `srq serving` shows which account serves a session.
-- `GET /_subrouter/usage-status` is the JSON both commands read.
+- `sr status --why` shows every account in the router's order, whether it takes new chats, and why.
+- `sr status <session id>` shows which account serves a chat, since when and why. `sr status --chat` says it of the chat that runs it.
+- `GET /_subrouter/usage-status` has each account's meters and verdict as JSON.
 
 `sr status` is a view for the human at the terminal. It and `sr plot` show what this machine's daemon knows: its own accounts, and each box as the daemon's link to it last read it. They work nothing out themselves and ask no provider. `sr status --why` shows the router's order. [Read `sr status`](#read-sr-status) explains the columns.
 
-A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status`, `sr plot`, `srq pool` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
+A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status`, `sr plot` and the pool board name every account by its `label`, or by its ID when it has none. A command that takes an account takes either.
 
 ### Read `sr status`
 
@@ -109,15 +109,7 @@ A Codex row whose credential fails shows a footnote with its repair: `re-add wit
 
 `sr status` prints the router's own verdict in `Status`, and the JSON's `protected` is the same verdict. An account below the reserve or at its number of sessions is refused a new session, and still keeps the sessions it has. An account at 8% left can be the router's first pick for a new session, and so can an idle one at 100%.
 
-The router's verdict is `normalized.new_session` on each `usage-status` row. `srq pool` prints it as `new=`:
-
-| `new=` | Meaning |
-|---|---|
-| `yes` | Preferred for a new session. |
-| `fallback (<reason>)` | Takes a new session on this daemon only when nothing preferred is left. |
-| `NO (<reason>)` | Evicted. It takes no new session. |
-| `NO (pin_only)` | Takes pinned sessions only ([Keep an account for pinned sessions only](#keep-an-account-for-pinned-sessions-only)). It takes no new session from the pool. |
-| `?` | The daemon published no verdict. |
+The router's verdict is `normalized.new_session` on each `usage-status` row: `eligible`, the `reason`, `live_sessions` and `allowed_sessions`. `sr status --why` says it in words.
 
 The reasons are `eligible`, `exhausted`, `holdout`, `at_cap`, `short_floor`, `below_reserve`, `burn_projection`, `queue_closed`, and `pin_only`, plus `auth_invalid` for a login this daemon checked and found dead. A peer that refuses a forwarded turn names one of these, or `unknown_account`, `machine_policy`, or `not_oauth`. The order the router itself uses is `rank` and `reason` in `GET /_subrouter/pool.json`.
 
@@ -135,11 +127,11 @@ The reasons are `eligible`, `exhausted`, `holdout`, `at_cap`, `short_floor`, `be
 | Codex | `reached` | The limit is reached. |
 | Codex | `spend`, `spend/reached` | A usage-based seat's monthly spend cap (§42). |
 
-Prefer each row's `normalized` block, which is the scheduler's own reading: `headroom`, `short_headroom`, `weekly_headroom`, `seconds_to_weekly_reset`, `fresh` (§13), and `weekly_unstarted` (§86). `srq` already does this.
+Prefer each row's `normalized` block, which is the scheduler's own reading: `headroom`, `short_headroom`, `weekly_headroom`, `seconds_to_weekly_reset`, `fresh` (§13), and `weekly_unstarted` (§86).
 
 ### A missing window means unknown
 
-A window that is absent means the daemon has no reading. It never means unspent, and it never means spent. `srq pool` prints `??` for a value it does not have, and `-` for a window the provider does not send. A row with `"fresh": false` carries the last good reading past a failed fetch, and a row with `sweep_cut: true` was cut by the sweep's deadline (§18). Treat both as stale.
+A window that is absent means the daemon has no reading. It never means unspent, and it never means spent. A row with `"fresh": false` carries the last good reading past a failed fetch, and a row with `sweep_cut: true` was cut by the sweep's deadline (§18). Treat both as stale.
 
 ### Meters that mislead
 
@@ -149,7 +141,7 @@ A window that is absent means the daemon has no reading. It never means unspent,
 
 ### New sessions go where budget is lost first
 
-A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). Accounts whose weeks end in the same half of their last day share the new sessions by what each has left. An account takes 16 sessions as a rule and up to 64 when it has to be spent (§156), fewer on a smaller plan. A warm session stays. An API key, and a Codex seat that is billed by use, take a session only when no plan can. `srq pool --why` prints the order and the reason for each account. An idle account with a full week is not kept for its last day: two days from its roll it takes its number of sessions already (§110).
+A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). Accounts whose weeks end in the same half of their last day share the new sessions by what each has left. An account takes 16 sessions as a rule and up to 64 when it has to be spent (§156), fewer on a smaller plan. A warm session stays. An API key, and a Codex seat that is billed by use, take a session only when no plan can. `sr status --why` prints the order and the reason for each account. An idle account with a full week is not kept for its last day: two days from its roll it takes its number of sessions already (§110).
 
 ### An unstarted week is started at once
 
@@ -161,7 +153,7 @@ The router also gives such an account the next new session ahead of every other 
 
 To see it:
 
-- `srq pool` prints `unstarted` beside the account's roll, and `start sent HH:MM` beside that once the daemon sent its turn, in this machine's time. `x3` after it means the third send in a row. `srq pool --json` carries `weekly_unstarted`, `self_start_sent_at` and `self_start_sends`.
+- The account's `usage-status` row says `weekly_unstarted` in its `normalized` block, and once the daemon sent its turn `self_start`, with `sent_at` and `sends`, the number of tries in a row.
 - The account's `usage-status` row has `"weekly_unstarted": true` in `normalized`. A quota pool's entry has it for that pool's own week, such as the Spark pool's. It is left out when false. Once the daemon sent its turn, `normalized` also has `"self_start": {"sent_at": ..., "sends": N}`: the last send, to the second in UTC, and how many it has sent in a row. It is left out before the first send, and again once a reading shows the clock running.
 - `GET /_subrouter/pool.json` gives the row `"weekly_unstarted": true`, the state `pristine` and a PRISTINE fuse, and `self_start` as `usage-status` has it. Its `state_note` says, in words, whether the account's daemon sent its request and when, and that the next new session goes there. A peer's row says what the peer's daemon sent. Its `reason` is `its week has not started, and this session starts the clock` where that clause set its rank. The board at `/_subrouter/pool` shows `start sent HH:MM` beside the fuse.
 - Each send logs `weekly window not started; the daemon sent one request to start its clock` at Info, or `weekly window not started; the daemon's request to start its clock failed` at Warn. Both carry `account`, `model`, `status` (0 when no answer came), `sends` (the count in a row), `duration_ms`, `priority_off_until` and `next_send_after`, and a failure carries `error`.
@@ -199,7 +191,7 @@ In the owner's words, "yeah I would really like to have subagents placed separat
 - Each subagent placed on its own counts as a live session on its own account, for its number of sessions.
 - Only the daemon the client talks to places a subagent on its own.
 
-To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own row, whose `session_id` is its key, with `parent_session_id` and `agent_id`. `srq serving` still names the main thread's account. Each placement logs `claude subagent placed on its own` once, with `session`, `agent_id`, `agent_type`, `main_model`, `model`, `subagent_session`, `account` and, for a peer, `remote`.
+To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own row, whose `session_id` is its key, with `parent_session_id` and `agent_id`. `sr status <session id>` names the main thread's account, and how many of the chat's subagents are there too. Each placement logs `claude subagent placed on its own` once, with `session`, `agent_id`, `agent_type`, `main_model`, `model`, `subagent_session`, `account` and, for a peer, `remote`.
 
 ### Other work leaves the week that Fable needs, as soon as Fable runs short
 
@@ -213,7 +205,7 @@ Every 30 seconds each daemon compares what Fable spent in the last hour, or in t
 
 A chat in use stays where it is. A Haiku turn sees the whole week, because a chat often begins with one. A Fable turn goes where Fable is lost first, as before.
 
-`srq pool --why` says by how much Fable is short, in `scarce` of `/_subrouter/budget.json`.
+`scarce` in `sr status --why --json` says by how much Fable is short.
 
 ### A Fable turn goes where Fable is left before it becomes Opus
 
@@ -235,28 +227,19 @@ To see it, the `remote pool decision` line has `target_live_sessions`, the box a
 
 Burn says how fast the pool spends each weekly meter (§92.2). Each daemon keeps a history of its own accounts' meter readings, and from it each account's burn over the last hour, 6 hours and 24 hours: the rise in the meter's used fraction in that time, divided by that time's share of the week. 1.00 spends the budget exactly as fast as the week lasts, 2.00 twice as fast, and 0 not at all. A roll or a claim that gives budget back adds nothing. The meters are Claude's week, Claude's Fable meter and Codex's week. This is not `sr plot`'s burn pace, which divides what each week has spent so far by how much of it has passed: burn reads only the last hours, so a change in demand shows the same day.
 
-The pool figure is the mean over the accounts on this daemon and on every peer, each account weighing the same. Read it with `srq burn`, or one line at the end of `srq pool`:
-
-```text
-pool burn over 24 hours (1.00 = on pace): Claude week 0.80 (40% at the limit), Claude Fable 1.10, Codex week not enough history yet; srq burn says more
-```
+The pool figure is the mean over the accounts on this daemon and on every peer, each account weighing the same. Read it with `curl -fsS http://127.0.0.1:31415/_subrouter/burn.json`.
 
 - The trend compares the last 6 or 24 hours with the 6 or 24 hours before them. `up 0.20 on the 6 hours before` means the burn over the last 6 hours is 0.20 higher than over the 6 hours before.
 - The share at the limit is how much of the accounts' time was spent at 99.5% used or more. A spent account cannot take more work, so it burns 0 however much is sent to it. A low burn with a high share at the limit means the pool is short, not idle.
-- A figure needs readings over at least half its window: 30 minutes for the last hour, 3 hours for 6 hours and 12 hours for 24 hours. A trend needs 9 hours of history for 6 hours and 36 hours for 24 hours. Until then `srq burn` says `not enough history yet`, never 0.
+- A figure needs readings over at least half its window: 30 minutes for the last hour, 3 hours for 6 hours and 12 hours for 24 hours. A trend needs 9 hours of history for 6 hours and 36 hours for 24 hours. Until then the figure is `null`, never 0.
 - A peer that publishes no burn, a build from before §92 or one with the history off, is named as not counted. Its accounts are left out, not read as 0. So is a peer whose last answer is more than 15 minutes old.
 
-`srq burn` also says, under each meter, whether the pool needs its saved resets (§94.1):
-
-```text
-Claude week
-  resets needed  yes: the 24-hour pressure is 0.80, under 1.0, but the 6-hour pressure 0.95 plus its trend +0.20 is 1.15, at or above 1.1
-```
+burn.json also says, for each meter, whether the pool needs its saved resets (§94.1), in `need`, with the reason in words in `why`:
 
 - Pressure is the burn of the accounts that are not at their limit: the burn divided by the share of account-time not at the limit. A burn of 0.84 with 30% at the limit is a pressure of 1.20. When every counted account was at its limit the whole window, the pressure is `all at the limit`.
 - The answer is `yes` when the 24-hour pressure is 1.0 or more, or when the 6-hour pressure plus its trend (the change from the 6 hours before) is 1.1 or more. It is `no` otherwise. While the 24 hours have too little history, the 6-hour pressure alone decides at 1.0, then the 1-hour one. With no figure the answer is `not known yet`.
-- Once `yes`, the answer stays `yes` until the pressure that decides it falls under 0.9 (§96). So a pressure that sits at 1.0 does not turn the answer on and off with each reading. The held answer reads `resets needed  still yes: the 24-hour pressure is 0.96, and it turns no under 0.9`. With no figure at all, a `yes` holds for up to 30 minutes and then reads `not known yet`. Each daemon keeps this memory for itself, in memory only, so a daemon that has just started answers from the figures alone. burn.json and the automatic decision on one daemon read the same answer.
-- burn.json carries the same per meter as `need`: `answer`, `window`, `pressure` per window (a number, `"all_at_limit"` or null), `trend`, `why`, and `held: true` on a held `yes`. A daemon from before §94 has no `need`, and `srq burn` prints no line for it.
+- Once `yes`, the answer stays `yes` until the pressure that decides it falls under 0.9 (§96). So a pressure that sits at 1.0 does not turn the answer on and off with each reading. A held answer has `held: true`. With no figure at all, a `yes` holds for up to 30 minutes and then reads `not known yet`. Each daemon keeps this memory for itself, in memory only, so a daemon that has just started answers from the figures alone. burn.json and the automatic decision on one daemon read the same answer.
+- burn.json has it as `need` of each meter: `answer`, `window`, `pressure` per window (a number, `"all_at_limit"` or null), `trend`, `why`, and `held: true` on a held `yes`.
 - Automatic resets read it. Outside a reset's expiry window, its last chance and its last hour (§142), an automatic claim needs `yes` on the meter the reset gives back (§94.2, [Automatic resets](#automatic-resets)).
 
 What the figures cannot say. Each account weighs the same, because plan sizes are not known. A pool figure is only as good as each daemon's history: a daemon that was down has a gap, and the rise across it is spread evenly. A meter that reads in whole percents makes the 1-hour figure move in steps of about 1.7.
@@ -270,7 +253,7 @@ Tokenomics says, for each account, how many tokens of each kind it spent over th
 ```bash
 sr status <account>         # both windows of one account
 sr status <account> --json  # the same as JSON
-sr stats                    # all accounts by the week, in place of the old srq tokens
+sr stats                    # all accounts by the week
 ```
 
 The token kinds:
@@ -304,7 +287,7 @@ These commands change state that every running client depends on, or spend somet
 
 | Command | What it does | Instead |
 |---|---|---|
-| bare `sr` | Ends at a `Switch to (#):` prompt. A digit and Enter switch your active account. | `sr status </dev/null`, or `srq`. |
+| bare `sr` | Ends at a `Switch to (#):` prompt. A digit and Enter switch your active account. | `sr status`. |
 | `sr switch`, `sr g`, `sr gui`, `sr pick`, or the prompt's digit, on a Codex pool account | Exports that pool login into `~/.codex/auth.json`, which takes the record out of serving (§23). When `~/.codex` held another pool account's login, the switch first copies it into that account's record, unless that record's own login is newer, which takes that one out too. The switch prints a line for each record that stopped serving, the copied-over one even when the switch is then refused, unless this machine's daemon serves another account store or the CLI cannot tell (§136). | Leave pool accounts in the pool. Give a demoted one its own login with the `sr codex add <email>` its line names, or run `sr codex migrate-isolation` for several. |
 | `sr setup` | Installs the daemon, mints a proxy token, and can point Claude Code and Codex at the daemon in their config files. Those files override `claude-route`, and the `claude-route` launches they do not override get 401. | `install-daemon` and `claude-route`. See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup). |
 | `sr storage`, `sr login`, `sr logout` | Rewrite `cloud.json` or the Codex config that clients read. | Run them in an isolated home first (below). |
@@ -329,25 +312,21 @@ env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t
 
 ## Query the daemon
 
-### Use srq
+### Ask with `sr`
 
-`ops/bin/srq` answers the common questions and reads the daemon's own verdicts. A hand-written query is how five untouched Codex accounts were once reported as spent.
+A hand-written query is how five untouched Codex accounts were once reported as spent. `sr` prints the daemon's own verdicts, and changes nothing with these:
 
 | Command | Answer |
 |---|---|
-| `srq serving [<session-id>] [--json]` | The account that serves the session. With no ID, it reads `CLAUDE_CODE_SESSION_ID`. |
-| `srq pool --why [--json]` | What becomes of each account's budget, on this daemon and each peer, soonest lost first, with the sessions on it and the most it can pay for (§146.2). |
-| `srq pool [--local\|--remote] [--json]` | Each provider's accounts, meters, and `new=` verdicts, on this daemon and each peer. |
-| `srq dir <label>` | The profile directory of one account, from the daemon. |
-| `srq selftest` | The regression fixtures. It needs no daemon. |
-| `srq resets [--json]` | Every saved reset in the pool, soonest expiry first, with when each one's expiry window opens, then the totals per kind and expiry date (§91, §95). |
-| `srq burn [--json]` | How fast the pool spends each weekly meter, with the trend and the share at the limit (§92.2). |
+| `sr status <session id>`, `sr status --chat` | The account that serves the chat, the machine it is on, since when, why, and where the chat was before. With `--chat` it is the chat that runs the command. |
+| `sr status --why` | Every account of this machine and the boxes in the router's order, with the sessions on it, the most it can pay for, and why it takes new chats or not (§146.2). |
+| `sr status <account>` | One account: whether it takes new chats, its meters, its saved resets, the last decision on a claim, and its tokens. |
+| `sr reset` | Every saved reset and when it ends, the first to end first. It uses none. |
+| `sr plot`, `sr stats` | What is lost at the present pace, and what each account gave by the week. |
 
-`srq serving` prints `<account>` for a local session, and `<account> on <peer>  [remote]` for one a peer serves, with exit code 0. It prints `unassigned (session ...)` and exits 1 when the daemon has no row for the session. That happens before the session's first model turn, for a client that does not route through subrouter, and after a peer hold lapses.
+The three spellings of `sr status` take `--json`. The exit code is 0 for an answer, 3 when no daemon knows the chat or the account takes no new chats, and 1 when it could not be found out. No daemon knows a chat before its first model turn, or when its client does not route through subrouter.
 
 Do not derive the session ID from transcript file names. The newest file under `~/.claude/projects` belongs to whichever session wrote last.
-
-`srq` reads `SUBROUTER_ADDR` as a URL (default `http://127.0.0.1:31415`). The deploy scripts read the same variable as `host:port`. Set it for one command, and never export it. For a daemon that is not on loopback, set `SUBROUTER_ADMIN_TOKEN` or `SUBROUTER_ADMIN_TOKEN_FILE`.
 
 Another tool in `ops/bin`, `sr-triage`, explains, read-only, why `sr` does nothing.
 
@@ -356,10 +335,10 @@ To see whether the pool serves a turn, send one with the real Claude Code, and a
 ```bash
 sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
 claude -p "Reply with one word: ready" --model haiku --session-id "$sid"
-srq serving "$sid"
+sr status "$sid"
 ```
 
-`srq serving` does not list a pinned turn that a box served. The daemon's log does, as `serving from remote pool` with `served_account`.
+The daemon's log says of a turn that a box served `serving from remote pool`, with `served_account`.
 
 ### Read the JSON routes
 
@@ -438,13 +417,13 @@ For such an account, the daemon does these things:
 
 - It places no new session there, by its ranking or by any fallback. It moves no session there when another account is spent, evicted or refused, and none overflows there.
 - It moves a session that is already there without its pin, at that session's next turn.
-- It publishes the verdict `new=NO (pin_only)` (`eligible: false`, `reason: pin_only`), so no peer places a session there either.
+- It publishes the verdict `eligible: false` with the `reason` `pin_only`, so no peer places a session there either.
 - It claims none of the account's resets automatically (§93), never chooses the account for a reset (§95), and leaves the account out of the pool figures that need and the expiry windows read (§94, §96). The account's own `burn` stays on its row, and the usage history still records it. `sr claude reset` and `sr codex reset` still work.
 - It sends the account no paid Messages probe and no tiny turn to start a Codex week (§90).
 - Its sr auto-switch never makes the account the active Claude profile, which a bare `sr claude` launch would run on with no pin. It still reads the account's usage. `sr claude pick`, which you run by hand, does not read the verdict, so do not run it for such an account.
 - It serves a pinned session as before. When the account is spent or refused, the pin gets the provider's answer, or §89's, and never moves to another account.
 
-`srq pool` prints the account as `new=NO (pin_only)` with a legend line. Its `pool.json` row carries `"pin_only": true`, with a state note that says the account takes pinned sessions only.
+`sr status <account>` says that it is for pinned chats only. Its `pool.json` row carries `"pin_only": true`, with a state note that says the account takes pinned sessions only.
 
 To set it, run `sr config set accounts.<account>.pinned_only true`, and it counts with the next worker. Set it before you add the account, so that no new session reaches the account in between. An account that the daemon does not hold yet is harmless. To undo it, `sr config unset accounts.<account>.pinned_only`.
 
@@ -590,7 +569,7 @@ A box has one record on the laptop, in `config.json`. Turns go there and `sr` co
    ```
 
    It counts within two seconds, and nothing has to be restarted. `add` changes a box that is there already, and leaves what you do not name. With another address or pin it wants new tokens, or `--keep-tokens` when it is the same box. `sr box remove box` takes it out.
-4. `sr box` shows the boxes. It asks each of them, over Tailscale and at its address, whether it takes a command there, and says which has no second way in. `srq pool --remote` prints the boxes' accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each.
+4. `sr box` shows the boxes. It asks each of them, over Tailscale and at its address, whether it takes a command there, and says which has no second way in. `sr status` prints the boxes' accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each.
 
 `near` is the box's Tailscale address. While this Mac is on the tailnet, turns and commands go there first, on the port of `--address` and with the same pin, and to the address when no connection is made. A command never goes out twice. The box takes a command over the tailnet from any named `admin` token, and from the internet only with `public_admin`: `sr config set public_admin true` there. A leaked `admin` token then opens every admin route from anywhere until you revoke it.
 
@@ -731,7 +710,7 @@ A saved reset clears an account's meters once. Anthropic has granted Claude acco
 - `sr reset` alone lists every saved reset of this machine's accounts and the boxes', the first to end first, and uses none.
 - `sr reset <email>` redeems a Codex credit only for an account that is out of quota.
 
-`srq pool` marks each kind of saved reset an account holds with its count and its soonest expiry: `W1 12/10` for a week reset, `F2 3/9` for Fable resets, `R3 12/14` for Codex credits, and `U1` for a kind the daemon does not know (§91). The board shows the same marks, and its legend explains them.
+The pool board marks each kind of saved reset an account holds with its count and its soonest expiry: `W1 12/10` for a week reset, `F2 3/9` for Fable resets, `R3 12/14` for Codex credits, and `U1` for a kind the daemon does not know (§91). Its legend explains the marks.
 
 Each `usage-status` row lists every reset the account holds in `resets`, one entry per kind and expiry date (§91). An entry gives the `kind` (`week`, `fable`, `codex_rate_limits`, or `unknown`), the `count`, `expires_at`, what a claim gives back, whether a claim restarts the seven days (`measured_no` for a week reset, measured on 2026-11-23, and for a Fable reset, measured on 2026-11-24; `assumed_yes` for a Codex credit), whether it needs the limit reached, and its `order`, the order the provider uses them in. `expiry` says where the date came from: `read`, `last_good`, `not_read`, or `none_given`. A Codex reading carries only a count, so the daemon that holds the account reads the dates from the credit list Codex.app reads. It reads at most once an hour per account, and at once when the count changes. It never reads for a count of 0 or for a peer's account, and it never redeems. A failed read keeps the last good dates, shown as `last_good` with `expiry_age_seconds`. A kind the daemon does not know is listed as `unknown` with its `raw_type` and `manual_only: true`, and logs `saved reset of a kind this daemon does not know; shown, never claimed automatically` at Warn once an hour. `complimentary_reset` says beside it, of the reset that expires first, whether Anthropic lets it be used now (`usable_now`, absent when not known) and what stands in the way (`not_usable_why`, §160). Nothing ranks on the list. Automatic resets read it for the expiry window of each kind and date (§94.2), and for each account's next reset when they choose the accounts to run to their limit (§95.1).
 
@@ -739,16 +718,15 @@ Right after a claim the provider says it used, the daemon knows the account's sa
 
 When the claim's own read after it did not read the block, the daemon reads the account again by itself (§102.2). The read was refused, failed on the network, or carried no block. The daemon never reads while the provider holds the account's usage reads off, since a read then can only extend the hold. It reads within one 10-second pass of the end of the hold-off. After a failure that names no deadline, it reads within 30 seconds, and then waits twice as long after each failure in a row, up to 10 minutes. It makes the read the sweep makes, so a sweep that reads the account at the same moment shares it. When the usage answer carries no block, it reads the block with Claude Code's own query, which the sweep's hourly fallback leaves to it in the meantime. A Codex redeem whose read failed gets the same, and the daemon reads the account's credit list at once after the reading, not an hour later. These reads stop at the first reading of the block by any path, when the daemon drains, and two hours after the claim. At two hours the daemon logs `saved resets: no reading of the account's saved resets in the two hours since the claim; the daemon stops reading it for the claim` at Warn. The first reading after a claim, whichever read takes it, logs `saved resets: the first reading after a claim was taken` at Info, with the account's label, `after_seconds` and `read_by`: `claim` (the claim's own read), `follow_up`, `sweep`, `fallback` or `claim_route`.
 
-To see every saved reset in the pool, run `srq resets`. It prints one line per account, kind and expiry date, soonest first: when the reset expires and in how long, the kind, the count, the account's label, where the account lives, how much of its week and of its Fable meter is used, and when its week rolls. The last line totals each kind and date, such as `totals: 14 week resets expire 12/10; 3 Codex credits expire 12/14`. It reads this daemon and every peer that this daemon reads, through `/_subrouter/peers/usage-status`, so it needs no peer token. An account that two daemons hold is listed once, with both places.
+To see every saved reset in the pool, run `sr reset`. It prints a line for each account, kind and expiry, the first to end first, with the machine that has the account, for this machine's accounts and every box's. It uses none.
 
-- `expiry not read`, or `?` in a mark, means the daemon has not read that account's credit list yet. It never means that the credit does not expire.
-- `from the last good read, 3h 0m old`, or `*` after a date, is a date kept after a failed read of the credit list.
-- `its daemon gives no full list`, or `~` after the marks, is a daemon from before §91. The entries are what its `complimentary_reset` says, and a date that it does not give reads `no date given`.
-- `unknown <type>`, or `U`, is a kind that the daemon does not know. Nothing claims it automatically.
-- `^` after the marks, or after the count in `srq resets`, means that the account's daemon knows its saved resets from the claim just made, not from a reading: the last block it read, with the reset the claim used counted as used (§102). `0^` is a claim that used the last one. No automatic claim goes by them, and the mark goes with the first reading.
+- `its expiry was not read`, or `?` in a mark, means the daemon has not read that account's credit list yet. It never means that the credit does not expire.
+- `by an earlier reading`, or `*` after a date, is a date kept after a failed read of the credit list.
+- `of an unknown kind`, or `U`, is a kind that the daemon does not know. Nothing claims it automatically.
+- `^` after the marks, or in the `Resets` column of `sr status`, means that the account's daemon knows its saved resets from the claim just made, not from a reading: the last block it read, with the reset the claim used counted as used (§102). `0^` is a claim that used the last one. No automatic claim goes by them, and the mark goes with the first reading.
 - `measured_no` in `restarts_clock` was measured: one week reset, claimed by hand on 2026-11-23, kept the account's roll time. One Fable reset, claimed automatically on 2026-11-24, also kept the roll: it took the Fable meter from 100% used to 0 and the week from 97% to 47% (§103). `assumed_yes` (a Codex credit) is an assumption that no claim has settled yet.
 
-Each entry of a kind the daemon knows, with a date still ahead, also carries `expiry_window` on the rows of the daemon that holds the account (§94.1): `opens_at`, `lead_seconds` and `why`. The window opens before the expiry by 1.5 times the time the pool needs, at its present demand on that meter, to spend what the holders of that kind and date still have left. It is never under 24 hours and never longer than the time left. When the demand is not known, the lead is 24 hours. The holders and the demand are this daemon's accounts and each peer's as its last usage body gave them. The daemon's background pass reads a peer again when that body is more than 5 minutes old. A peer's rows, through `/_subrouter/peers/usage-status`, carry the peer's own windows. Inside the window an automatic claim needs only demand at the limit. `srq resets` shows each window in its `window` column, `opens 12/8 10:00 in 15d 2h` or `OPEN since 12/8 10:00` (§95.3).
+Each entry of a kind the daemon knows, with a date still ahead, also carries `expiry_window` on the rows of the daemon that holds the account (§94.1): `opens_at`, `lead_seconds` and `why`. The window opens before the expiry by 1.5 times the time the pool needs, at its present demand on that meter, to spend what the holders of that kind and date still have left. It is never under 24 hours and never longer than the time left. When the demand is not known, the lead is 24 hours. The holders and the demand are this daemon's accounts and each peer's as its last usage body gave them. The daemon's background pass reads a peer again when that body is more than 5 minutes old. A peer's rows, through `/_subrouter/peers/usage-status`, carry the peer's own windows. Inside the window an automatic claim needs only demand at the limit.
 
 pool.json carries each row's list in `resets` (`kind`, `count`, `expires_at`, `expiry`), with `resets_partial: true` for a daemon from before §91, and `resets_from_claim: true` while the list is known from a claim and not from a reading (§102). A daemon from before §102 sends no `resets_from_claim`, and every view reads its rows as before.
 
@@ -773,7 +751,7 @@ A reset about to expire is claimed whatever is left (§142). An unused reset is 
 
 The claim reads the account live and judges this again before it sends. In the last 20 minutes a Claude claim whose reading fails goes by the last answered one, up to 24 hours old, as a claim by hand does, and Anthropic's answer decides (§169). A page that answers without the resets, or calls them unavailable, counts as one that failed (§170.7). A reset that Anthropic gives only at a limit is tried all the same, since its refusal uses nothing. It holds back the next such try for 10 minutes and nothing else: a turn that meets the limit meanwhile has the reset used at once. A try that sends nothing, or that the provider answers with a definite no, is repeated after 10 minutes, so an hour holds six (§160.2, §170.1). A try that sent nothing does not hold off the first one in the last 20 minutes. After a claim whose answer got lost the next try asks the usage page (for Codex the list of credits) first: a reset that is gone was used, and one still listed ten minutes after the claim was not, so the same request goes out again. While no reading can be had nothing is sent (§170.4). Each daemon starts at most one such claim in a 10-second pass, so accounts that share an expiry are claimed one after another, and a slow or failed one holds up none of the others. Turns on an account that is not at its limit do not wait for the claim. Shadow mode logs these claims and `0` makes none. A pin-only account's reset stays yours to claim (§98).
 
-For an account that runs out, the owner's condition comes first, and nothing below changes it: a claim the condition refuses is not made then. After it, the daemon claims only when the claim is worth making (§94.2). In the owner's words, "only reset if we are over burn rate, or the second derivative is taking it well over 1.0 to 1.1". The daemon reads the pool's need and pressure on the meter the reset is claimed on, as `srq burn` shows them (§94.1), with each peer's figures from its last usage body, which the background pass keeps at most about 5 minutes old (§95.1), and then goes in this order:
+For an account that runs out, the owner's condition comes first, and nothing below changes it: a claim the condition refuses is not made then. After it, the daemon claims only when the claim is worth making (§94.2). In the owner's words, "only reset if we are over burn rate, or the second derivative is taking it well over 1.0 to 1.1". The daemon reads the pool's need and pressure on the meter the reset is claimed on, as burn.json has them (§94.1), with each peer's figures from its last usage body, which the background pass keeps at most about 5 minutes old (§95.1), and then goes in this order:
 
 1. The owner's 24-hour gate comes before the rest (§103). When the meter the reset gives back rolls in under 24 hours, it holds the claim back, unless the reset is in its last chance; the expiry window does not pass it. Otherwise the claim waits for the roll, which gives the meter back free, and the last hour before the expiry claims the reset (§142). In the owner's words (2026-11-24), "it shouldn't be firing automatically for anything with under 24 hours left". A roll that is not read claims nothing, inside the expiry window too. The account's week does not enter the gate: a Fable reset is claimed on an account out of Fable however little of its week is left, or with its week not read (§105). In the owner's words (2026-11-24), "it should not matter how much Opus is left. It's just: do we have a Fable reset, is Fable out, and is the week in a reasonable time?"
 2. Inside the reset's expiry window, or in its last chance, it claims at any value. The window opens before the reset expires by 1.5 times the time the pool needs, at its present demand, to spend what the holders of that kind and date have left, and never less than 24 hours before. A reset that expires before the roll is always in its last chance. One that expires in the week after the roll is in its last chance when less is lost by using it before the roll, should the work stop at an hour that nobody knows. The daemon works that out by itself, from how many chats run on this machine and what they spend: with 4 chats, 18 hours before the roll and 19 after claims, and 20.5 before and 61.5 after waits. Such an account is burned down for its reset from the start, however little is left of its week, and its `usage-status` row says `reset_next`. With several of them and few chats, one is emptied after the other. An account whose reset expires before the roll takes the usual number of chats to its end as well, in the last two days before the expiry. When the window is open too, the reason names last chance: `its last chance: less is lost when its fresh week is spent before the week rolls at ... than after that, before the reset expires at ...`.
@@ -800,8 +778,7 @@ grep -h 'auto reset:' ~/Library/Logs/subrouter.err.log* | tail
 
 See it without the log:
 
-- `srq pool` prints the mode once for each daemon, as `--- automatic resets @ local (§93): shadow, it logs what it would claim and claims nothing; the owner's under-1% condition is on; §94's rule decides whether a claim is worth it`. Beside an account it prints its last decision in a few words, in this machine's time: `auto=would claim week 14:05`, `auto=claiming week since 14:05`, `auto=claimed week 14:05`, `auto=CLAIM FAILED Fable 14:05`, `auto=MAY HAVE LANDED credit 14:05`, `auto=refused <1% week (2.0% left) 14:05`, `auto=no claim (never twice) 14:05`, or `auto=no claim (burn not known) 14:05`. A claim that the expiry window or last chance decided ends `(expiry window)` or `(last chance)`, as `auto=would claim week (expiry window) 14:05`, and one made because the reset was about to expire ends `(about to expire)`. In a peer's section they are the peer's own, and nothing here ranks on them. `srq pool --json` carries `auto_reset_mode`, `auto_reset_near_empty`, `auto_reset_worth`, `auto_reset_claiming`, `auto_reset_verdict`, `auto_reset_kind`, `auto_reset_at`, `auto_reset_left`, `auto_reset_reason`, `auto_reset_moment`, and what the rule used: `auto_reset_decided_by`, `auto_reset_need`, `auto_reset_pressure`, `auto_reset_value` and `auto_reset_hours_to_roll`.
-- A held-back line reads one of four ways. `auto=held back week (not needed, pressure 0.70) 14:05` means the pool does not need its saved resets on that meter: its pressure is 0.70, under 1.0, so the rest of the pool can carry the work. `auto=held back week (adds 0.21 wk, rolls in 30h) 14:05` means the pool needs them, but the account's week rolls in 30 hours and a claim now would add 0.21 of a week, under the floor of 0.25. `auto=held back Fable (rolls in 6h, under 24h) 14:05` is §103's gate: the meter rolls in under 24 hours and the reset is not in its last chance. `auto=held back credit (one at a time) 14:05` means no session is on the account and another one goes first, which the reason names (§157). A daemon built before §105 can still show `auto=held back Fable (week under 25%)` or `auto=no claim (week not read)`, from §103's Fable week room, which §105 removed; a rebuilt daemon never does. None claims, logs or holds a turn. The account is decided again at its next reading or wall.
+- `sr status <account>` shows the last decision on a claim for the account, with its reason.
 - Each `usage-status` row of an account the daemon holds has `"auto_reset": {"mode": ..., "near_empty": ..., "worth": ..., "claiming": ..., "last": {...}}`. `mode` is `off`, `shadow` or `real`. `worth` is whether §94's rule decides. `claiming` is there while a claim runs. `last` is the last decision, with `at`, `verdict` (`would_claim`, `refused_by_condition`, `held_back`, `no_claim`, `claimed`, `failed` or `may_have_landed`), `moment`, `kind`, `reset`, `left`, `reason`, `turn` and `rule`. It is left out before the first decision, and the daemon forgets it at a restart. A `held_back` reason says why: `held back: the pool does not need its saved resets on the Claude week (the 24-hour pressure is 0.70, under 1.0, ...)`, `held back: the roll is 30h away, and a claim would add 0.21 of a week, under the floor of 0.25`, or `held back: the Fable meter rolls in 6h23m, under 24h, and gives itself back then; that near the roll only a reset's last chance is claimed`. A `no_claim` whose reason says `the pool's burn on the Claude week is not known yet` is a pool with too little history for any figure.
 - `rule` is what §94's rule used, on a decision the rule made: `decided_by`, the step it stopped at (`expiry_window`, `last_chance`, `need`, `value`, §103's `roll_gate`, §157's `one_at_a_time`, or for no claim `unknown_clock` and `roll_unread`; a daemon built before §105 can also give `week_room`); `need` (`yes`, `no` or `unknown`); `pressure` and `window`, the pool's pressure over the window that decided need (null when need is unknown); `trend`, the 6-hour pressure trend; `value`, the share of a week a claim adds now; and `hours_to_roll`. `value` and `hours_to_roll` are null when the account's roll was not read. A decision with the rule off, one the owner's condition or another check of §93 stopped first, or one on a reset about to expire has no `rule`.
 - `/_subrouter/health` has `"auto_reset": {"mode": "shadow", "near_empty": true, "worth": true}`.
@@ -816,16 +793,16 @@ When a claim's record has a reading before and after it, the daemon compares it 
 
 ## Troubleshoot
 
-**A client gets `503 no accounts available`.** The daemon holds no account for the provider it picked. This is not a quota problem. An exhausted pool answers `no non-exhausted <provider> accounts available` instead. Run `srq pool`. If it prints no section for the client's provider, add an account, or run `curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts` if you added one since the daemon last read the store. If that section is there, the daemon picked the other provider for the request. The daemon picks the provider from the agent type, and the default is Codex. A request is Claude when `X-Subrouter-Agent` says `claude`, or when the header is absent and the request has one of these:
+**A client gets `503 no accounts available`.** The daemon holds no account for the provider it picked. This is not a quota problem. An exhausted pool answers `no non-exhausted <provider> accounts available` instead. Run `sr status`. If it prints no section for the client's provider, add an account, or run `curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts` if you added one since the daemon last read the store. If that section is there, the daemon picked the other provider for the request. The daemon picks the provider from the agent type, and the default is Codex. A request is Claude when `X-Subrouter-Agent` says `claude`, or when the header is absent and the request has one of these:
 
 - a `User-Agent` that contains `claude-cli` or `claude-code`;
 - `X-Claude-Session-ID`, `X-Claude-Code-Session-Id`, or `Anthropic-Conversation-ID`;
 - any `Anthropic-Version` or `Anthropic-Beta` header;
 - the path `/v1/messages` or one under it, `/v1/complete`, or `/api/hello`.
 
-**A hand-written request to `/v1/messages` gets `429 rate_limit_error` with `"message":"Error"`.** Anthropic refuses raw requests on subscription logins because they do not look like Claude Code. Test with a real client (`claude -p`) and check the pool with `srq pool`.
+**A hand-written request to `/v1/messages` gets `429 rate_limit_error` with `"message":"Error"`.** Anthropic refuses raw requests on subscription logins because they do not look like Claude Code. Test with a real client (`claude -p`) and check the pool with `sr status`.
 
-**Claude Code reports `no non-exhausted claude accounts available`.** Run `srq pool`. If an account shows headroom, it can still be refused after its 429 mark lapses, until a usage fetch for it succeeds. See "Left open by §44" in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+**Claude Code reports `no non-exhausted claude accounts available`.** Run `sr status`. If an account shows headroom, it can still be refused after its 429 mark lapses, until a usage fetch for it succeeds. See "Left open by §44" in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 **After `sr setup`, launches get `401 unauthorized`, or `claude local` refuses with `can't be honoured`.** See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup).
 
@@ -853,7 +830,7 @@ When a claim's record has a reading before and after it, the daemon compares it 
 
 **`sr claude addr` fails with `login finished but was saved outside this profile's credential store`.** A `claude` on your `PATH`, or `CLAUDE_SECURESTORAGE_CONFIG_DIR` in the environment, saved the login to another store (§73). The command removes a profile it created. Run `claude-route install` again to update the shims, then sign in again.
 
-**`srq pool` marks every Claude row from a peer `UNMEASURED (sweep cut before this row; not a verdict)`.** The rows carry `sweep_cut: true`. The peer's usage sweep hit its deadline before it checked those accounts, and they are fine (§18). Wait for the next sweep.
+**`sr status` says `not a fresh reading` of all Claude accounts of a box.** Their rows carry `sweep_cut: true`. The box's usage sweep hit its deadline before it checked those accounts, and they are fine (§18). Wait for the next sweep.
 
 **An agent cannot reach anything after a switch.** Run `claude-route off` and `claude-route codex off`, then quit and reopen the client. Running sessions keep their route, so a new launch is the fix.
 

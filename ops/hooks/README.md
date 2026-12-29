@@ -54,7 +54,7 @@ A trailer that names the commit's own author or committer, such as `Signed-off-b
 
 Each source is optional. If a source is missing or fails, the hooks use the others. A source that does not answer in time also counts as missing. The hooks wait up to 10 seconds for `tailscale`. For the daemon, they wait up to 1 second for a connection, then up to 5 seconds each for the accounts and for usage-status, and up to 8 seconds for the peers. With no values at all, the hooks pass and print nothing.
 
-`$SUBROUTER_ADDR` can be `host:port`, the form that the systemd environment file and the scripts in `ops/deploy/macos` use, or a URL, the form that `ops/bin/srq` reads.
+`$SUBROUTER_ADDR` can be `host:port`, the form that the systemd environment file and the scripts in `ops/deploy/macos` use, or a URL.
 
 | Source | Values |
 |---|---|

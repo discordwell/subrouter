@@ -271,9 +271,9 @@ ssh box-public "sudo journalctl -u subrouter --since '-10 min' --no-pager" | gre
 
 Claude answers `ready`, and the box's log has a line for that session with `account=work`. The word `work` pins the launch to that account. A pinned launch never moves to another account or to the person's own login, so the two together prove the box's record, the laptop's daemon and the login on the box. If it fails, the laptop's daemon has not been restarted since step 5, or the record is wrong: `sr box` says what it holds and whether the box answers.
 
-`~/.claude-route/bin/claude` is the shim that `claude-route install` makes, in [Get started](../../GETTING-STARTED.md#point-claude-code-and-codex-at-the-pool). Without it you cannot choose the account. `sr claude proxy -p 'Reply with one word: ready' --session-id "$sid"` then proves only that the laptop's daemon serves a turn, and `ops/bin/srq serving "$sid"` says from which account.
+`~/.claude-route/bin/claude` is the shim that `claude-route install` makes, in [Get started](../../GETTING-STARTED.md#point-claude-code-and-codex-at-the-pool). Without it you cannot choose the account. `sr claude proxy -p 'Reply with one word: ready' --session-id "$sid"` then proves only that the laptop's daemon serves a turn, and `sr status "$sid"` says from which account.
 
-`ops/bin/srq pool --remote` lists the box's accounts as the laptop sees them.
+`sr status` lists the box's accounts as the laptop sees them.
 
 Two things the box does only when it is told to. Ask the person, and run on the box what they want:
 
@@ -526,7 +526,7 @@ python3 ops/deploy/tests/lightsail_world.py run /tmp/rehearsal '<a command of th
 python3 ops/deploy/tests/lightsail_world.py load /tmp/rehearsal box 8
 ```
 
-The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip its restart in step 5, the turns of the real Claude Code in steps 7 and 10, and the commands `srq` and `claude-route`.
+The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip its restart in step 5, the turns of the real Claude Code in steps 7 and 10, and the commands `sr` and `claude-route`.
 
 ## Where the numbers come from
 

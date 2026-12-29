@@ -144,7 +144,7 @@ func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http
 //
 //   - Browser fetch metadata, on every admin request whatever authorizes it.
 //     A request the browser labels cross-site, or whose Origin is not its own
-//     Host, is refused. The sr CLI, srq,
+//     Host, is refused. The sr CLI,
 //     the peer fallthrough client and every SDK send neither header, so they
 //     are unaffected.
 //   - The Host header, only where loopback position is the credential. A

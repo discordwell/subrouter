@@ -77,7 +77,7 @@ var places = []Scenario{
 		}
 	}},
 	{"the-pool-list-names-who-comes-next", virtual, func(s *Stage) {
-		// srq pool --why says that new sessions go to the first open account.
+		// sr status --why says that new sessions go to the first open account.
 		for n, c := range []struct {
 			words        string
 			mine, theirs []*Account

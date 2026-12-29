@@ -622,7 +622,7 @@ def prove(check: bool) -> str:
     if not ok:
         raise Stop(f"the daemon did not serve a turn, so the cutover is NOT safe: {why}")
     say(f"  served:  a full turn -- {where}")
-    say("           That is from the daemon's log. `srq serving <session id>` says it for any later session.")
+    say("           That is from the daemon's log. `sr status <session id>` says it for any later session.")
     return where
 
 

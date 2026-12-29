@@ -296,7 +296,7 @@ func TestEachSourceEachHook(t *testing.T) {
 }
 
 // SUBROUTER_ADDR is host:port in the systemd environment file and in
-// ops/deploy/macos, and a URL in srq. The hooks read the daemon at either.
+// ops/deploy/macos, and some set a URL. The hooks read the daemon at either.
 func TestDaemonAddrWithoutScheme(t *testing.T) {
 	s := newSandbox(t, fixture{accounts: full.accounts})
 	s.env = append(s.env, "SUBROUTER_ADDR="+strings.TrimPrefix(s.addr, "http://"))

@@ -63,9 +63,8 @@
 # CLAUDE_ROUTE=pool-only (CODEX_ROUTE=pool-only) is pool without the fallback to your own login:
 # with no pool to use it launches nothing and exits 75. sr agent launches this way (PATCHES §144).
 #
-# Paths: ops/deploy/macos/deploy-laptop.sh from this script's real path in ops/bin (CLAUDE_ROUTE_DEPLOY),
-# and `srq serving <session-id>` beside it, which prints the pool account that served a session
-# (CLAUDE_ROUTE_SRQ), for check and test. A copy outside the checkout finds neither.
+# Paths: ops/deploy/macos/deploy-laptop.sh from this script's real path in ops/bin (CLAUDE_ROUTE_DEPLOY).
+# A copy outside the checkout does not find it.
 # CLAUDE_ROUTE_SOCKET, CLAUDE_ROUTE_TCP and CLAUDE_ROUTE_PLIST move the daemon, as they do for the shim.
 
 ROUTE_HOME="${CLAUDE_ROUTE_HOME:-$HOME/.claude-route}"
@@ -87,7 +86,6 @@ TCP="${CLAUDE_ROUTE_TCP:-http://127.0.0.1:31415}"
 PLIST="${CLAUDE_ROUTE_PLIST:-$HOME/Library/LaunchAgents/ai.manaflow.subrouter.plist}"
 HERE="$(dirname "$(/usr/bin/python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")")"
 DEPLOY="${CLAUDE_ROUTE_DEPLOY:-$HERE/../deploy/macos/deploy-laptop.sh}"
-SRQ="${CLAUDE_ROUTE_SRQ:-$HERE/srq}"
 PY=/usr/bin/python3
 GREP=/usr/bin/grep
 RC_FILES=("$HOME/.zshrc" "$HOME/.zprofile")
@@ -106,6 +104,20 @@ socket_owner() {
 }
 # A launch's route needs only an answer at the path; a stand-in's will do.
 socket_ok() { [ "$(socket_owner)" != down ]; }
+# The pool account that has session $1, by the daemon's own list: its ID, or "<ID> on <box>  [remote]" for one that a box
+# serves. 1: the daemon answered and has no such session. 2: it gave no list, which proves nothing.
+pool_account() {
+    probe "$TCP/_subrouter/sessions" | "$PY" -I -c 'import json, sys
+try: rows = json.load(sys.stdin) or []
+except ValueError: rows = None
+if not isinstance(rows, list): print("the daemon gave no list of its sessions"); sys.exit(2)
+rows = [r for r in rows if r.get("session_id") == sys.argv[1]]
+row = max(rows, key=lambda r: r.get("updated_at") or r.get("created_at") or "", default={})
+if row.get("served_by") == "remote":
+    print("%s on %s  [remote]" % (row.get("served_account") or "some account", row.get("served_peer") or "a box"))
+elif row.get("account_id"): print(row["account_id"])
+else: print("the daemon has no session " + sys.argv[1]); sys.exit(1)' "$1"
+}
 tcp_ok() { health_ok "$(probe "$TCP/_subrouter/health")"; }
 plist_get() { # <Key[:Sub]>
     "$PY" -I - "$PLIST" "$1" <<'PY'
@@ -1870,7 +1882,7 @@ cmd_check() {
     out=$(cd "$cwd" && perl -e 'alarm shift; exec @ARGV' 240 env "${CLEAN[@]}" PATH="$FRONT_PATH" \
         "$FRONT" -p "Reply with exactly one word, in lowercase: ready" --model haiku --session-id "$sid" 2>&1)
     route=$($GREP -F "sid=$sid" "$ROUTE_HOME/launch.log" 2>/dev/null | tail -1 | sed -n 's/.* route=\([a-z-]*\).*/\1/p')
-    acct=$("$SRQ" serving "$sid" 2>/dev/null) || acct=""   # srq prints a line for an unassigned session too
+    acct=$(pool_account "$sid") || acct=""
     echo "mode=$(mode_now)  route=${route:-?}  answer=${out:0:80}  pool account=${acct:-none (not through the pool)}"
     [[ "$out" == *ready* ]] || return 1
     [ "$(mode_now)" = off ] || [ -n "$acct" ]
@@ -1890,7 +1902,7 @@ cmd_check_codex() {
         "$FRONT" exec --skip-git-repo-check -o "$cwd/.codex-check-last.txt" "Reply with exactly one word, in lowercase: ready" </dev/null 2>&1)
     sid=$(printf '%s\n' "$out" | sed -n 's/^session id: //p' | head -1)
     last=$(cat "$cwd/.codex-check-last.txt" 2>/dev/null); rm -f "$cwd/.codex-check-last.txt"
-    acct=$([ -n "$sid" ] && "$SRQ" serving "$sid" 2>/dev/null) || acct=""
+    acct=$([ -n "$sid" ] && pool_account "$sid") || acct=""
     echo "codex: CODEX_HOME=${CODEX_HOME:-$HOME/.codex}  session=${sid:-?}  answer=${last:0:80}  pool account=${acct:-none (not through the pool)}"
     if [[ "$last" == *ready* ]] && [ -n "$acct" ]; then res=PASS; else res=FAIL; printf '%s\n' "$out" | tail -5 >&2; fi
     echo "$res $(date +%Y-%m-%d) $(date +%H:%M:%S) (${acct:-no pool account}; via $FRONT; CODEX_HOME=${CODEX_HOME:-$HOME/.codex})" > "$LAST_CODEX_CHECK"
@@ -1950,10 +1962,10 @@ cmd_test() {
         echo "[resume $sid] -> ${out:0:200}"
         [[ "$out" == *"$word"* ]]
     }
-    served() { # 0: the daemon's row, in SERVED_BY; 1: srq's own answer that the daemon lists none; 2: srq failed, which proves nothing
-        local a; if a=$("$SRQ" serving "$1" 2>&1); then echo "$1 served by: $a"; SERVED_BY="$a"; return 0; fi
-        if [[ "$a" == "unassigned (session $1): not listed by the daemon"* ]]; then echo "daemon has no row for $1: $a"; return 1; fi
-        echo "srq serving $1 failed: $a"; return 2
+    served() { # as pool_account, with the account in SERVED_BY
+        local a rc; a=$(pool_account "$1"); rc=$?
+        [ "$rc" = 0 ] && SERVED_BY="$a"
+        echo "$1: $a"; return "$rc"
     }
     unserved() { served "$1"; [ $? = 1 ]; }
     uuid() { uuidgen | tr '[:upper:]' '[:lower:]'; }

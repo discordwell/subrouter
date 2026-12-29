@@ -524,7 +524,7 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 		}
 	}
 	if t.box.Here == nil {
-		// Status lines, srq and the deploy scripts read this line by its words and names.
+		// Status lines and the deploy scripts read this line by its words and names.
 		t.front.logger.Info("serving from remote pool", "remote", t.box.Name, "agent", t.key.agent, "session", t.key.id(),
 			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "served_account", header.Get("X-Subrouter-Account"),
 			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds(), "out_ms", t.out.Sub(t.began).Milliseconds(),

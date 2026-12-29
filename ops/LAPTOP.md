@@ -13,7 +13,7 @@ Run every command below from the root of the checkout whose `ops/bin` is on your
 
 ## Use claude-route from the checkout
 
-`claude-route` finds `ops/deploy/macos/deploy-laptop.sh` and `ops/bin/srq` from its own real path. A copy outside the checkout finds neither, and `socket-on` and `socket-off` then refuse. If `~/bin/claude-route` is a copy, move it aside so that `PATH` finds `ops/bin/claude-route`:
+`claude-route` finds `ops/deploy/macos/deploy-laptop.sh` from its own real path. A copy outside the checkout does not, and `socket-on` and `socket-off` then refuse. If `~/bin/claude-route` is a copy, move it aside so that `PATH` finds `ops/bin/claude-route`:
 
 ```bash
 mv ~/bin/claude-route ~/bin/claude-route.bak-$(date +%Y%m%d)

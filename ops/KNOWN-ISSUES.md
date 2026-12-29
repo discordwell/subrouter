@@ -36,7 +36,7 @@ Fixed. Since PATCHES §155 no check in a deploy script reaches a provider. The l
 
 What it was: `verify()` probed `POST /v1/messages` and failed on 404 or 000. On a daemon that asked this machine's programs for no token the probe passed the token gate, so it was a real upstream request that walked the retry chain. With the weekly overage allowance gone, every account answered 429, the chain outlived `curl -m 10`, and curl reported 000, the same code as a missing route, so the deploy rolled back. On 2026-09-16 the same check failed 3 of 3 runs against the build already deployed.
 
-`srq pool` said nearly every local Claude account had headroom while all 429d: it read `5h`/`7d`, but the binding meter was `anthropic-ratelimit-unified-7d_oi`. Fixed in `srq` (PATCHES §40): Claude rows show `fable=` (`oauth-apps-weekly`), a spent one is flagged `FABLE-REFUSED`, and the header ends `!! Fable 0/N: no account takes a new Fable session`. The lead count is now the daemon's new-session verdict, which also ignores the Fable meter and would still say 10/10, so read the Fable part of the header. The identity probe also needed one usable account then, so a spent pool failed two checks at once.
+Nearly every local Claude account seemed to have headroom while all 429d: `5h` and `7d` had room, but the binding meter was `anthropic-ratelimit-unified-7d_oi` (PATCHES §40). `sr status` has it in the `Fable` column. The daemon's new-session verdict ignores the Fable meter, so read that column too. The identity probe also needed one usable account then, so a spent pool failed two checks at once.
 
 ## Targeted peer forwards (PATCHES §31): known gaps
 
@@ -165,7 +165,7 @@ A socket-mode session with a dead socket hangs for minutes with no fallback. Wat
 
 ## Before §36: `sr claude env` answers the active profile, `sr status` misdirects OAuth re-auth
 
-`sr claude env <name>` ignores the name and prints the ACTIVE profile's `CLAUDE_CONFIG_DIR`. On 2026-08-28 it printed main's directory for both seven-alpha and ten-alpha, and a `claude auth login` pointed there overwrites the account serving you. Re-auth in place with `sr claude addr <name>`, and get a profile's directory from the daemon with `srq dir <label>`.
+`sr claude env <name>` ignores the name and prints the ACTIVE profile's `CLAUDE_CONFIG_DIR`. On 2026-08-28 it printed main's directory for both seven-alpha and ten-alpha, and a `claude auth login` pointed there overwrites the account serving you. Re-auth in place with `sr claude addr <name>`, and read a profile's directory in `source` of its `/_subrouter/usage-status` row.
 
 `sr status` prints `(re-add with: sr add claude)` under every Claude `invalid_grant` or failed refresh. That is the one-year setup-token verb, which refuses without a name. Following it on 2026-09-27 minted setup tokens for accounts whose OAuth login had died. The OAuth repair is `sr claude addr <name>`, and only an expired setup token is `sr claude add <name>`. A pinned `sr claude proxy --account` refusal gave the same wrong advice. Delete this entry once no machine runs a pre-§36 binary.
 
@@ -228,9 +228,8 @@ On a pre-§39 build, check with `ls -lh ~/Library/Logs/subrouter.err.log` and fr
 ## Residual gaps §40 leaves open
 
 - **Box rows on the pool board have no rank.** `rank`/`reason` come from `Scheduler.Explain` over LOCAL accounts, so box rows in `pool.json` have no `rank` and sort after local rows. The real cross-pool rule is the spill line (`spill[].prefer_peer`, `account`), and the page labels box rows "on a box; not ranked here", but `pool.json` rows or row order alone read as a local-first ranking. Fixing it needs the board's rank to become the cross-pool one, which changes the local ranks.
-- **The ops-tools refresh only moves forward, to merged commits.** It moves a detached, clean tools checkout only when the deployed binary's commit is on its `origin/main` and ahead of HEAD. A deploy from a feature worktree reports the tools STALE and leaves them, so they can describe a different build until that work merges and main deploys. A checkout whose `origin/main` was never fetched, a branch or dirty checkout, a clone missing the commit, the script's own checkout, and a copied (not linked) `srq` are only reported. A binary outside any checkout is compared with the script's own tree, and the report says so.
+- **The ops-tools refresh only moves forward, to merged commits.** It moves a detached, clean tools checkout only when the deployed binary's commit is on its `origin/main` and ahead of HEAD. A deploy from a feature worktree reports the tools STALE and leaves them, so they can describe a different build until that work merges and main deploys. A checkout whose `origin/main` was never fetched, a branch or dirty checkout, a clone missing the commit, the script's own checkout, and a copied (not linked) skill are only reported. A binary outside any checkout is compared with the script's own tree, and the report says so.
 - **Pre-isolation leftovers are named, not removed.** Only `subrouter.bak-<stamp>` files are pruned. Anything else in `~/bin` (e.g. `subrouter.fable51`) is named once a Codex record is migrated. Hand-rolled swap scripts are not detected. Delete them by hand.
-- **`srq` shows only the account-wide and Fable verdicts.** Opus/Sonnet pools (published only when Anthropic reports those buckets, §24) have no column.
 
 ## Before §42: a usage-based Codex seat reads 100% left at 99% of its spend cap
 
@@ -277,7 +276,7 @@ Superset's own guard did not fire. Its daemon probes trustd (`security verify-ce
 
 Remedy: open a new Terminal.app (or other non-Superset) window, since logout quits every app. A new Superset tab, tmux window or screen window is no way out. For tmux start a new server (`tmux -L <name>`; plain `tmux` joins the old one), for screen a new session (`screen`, not `screen -r`). Superset's Settings > Terminal > Terminal daemon > **Restart daemon** closes every Superset terminal and host-service starts a new daemon in the current login. That is a person's call: an agent never signals the daemon pid, which ends every Superset terminal (so `sr` does not print the pid). Quitting and relaunching Superset is not enough (it adopts the same daemon). "Quit Completely" stops host-service and the v1 terminal host, not the v2 pty-daemon (read from source, not run). No setting turns adoption off.
 
-Left open (§47.7): pooled launches (`sr claude`, `sr codex`) are refused in such a shell, not served. On a team (cmux.com) credential source `sr status` still fails there with x509 (refusals point to `srq pool`). The quickstart script's `--peer` has no session check. The `Aqua` answer in a live GUI terminal was not observed from the shell this was built in.
+Left open (§47.7): pooled launches (`sr claude`, `sr codex`) are refused in such a shell, not served. On a team (cmux.com) credential source `sr status` still fails there with x509 (refusals point to `sr status --why`). The quickstart script's `--peer` has no session check. The `Aqua` answer in a live GUI terminal was not observed from the shell this was built in.
 
 ## Before §50: a Fable session's first turn on the peer runs on Opus, the rest on Fable
 
@@ -307,7 +306,7 @@ Fixed by [PATCHES.md §50](PATCHES.md). It affects every build before it with a 
 
 ## Residual gaps §103 leaves open
 
-- **A hold at the claim's last check reads as a failed claim.** When §103's gate holds a real claim just before it sends (the roll came under 24 hours), nothing is sent, but the decision's verdict is `failed` and `srq pool` shows `CLAIM FAILED`, as for the other last checks of §93.2. The reason says `nothing was sent: §103 holds it on the reading before the claim`.
+- **A hold at the claim's last check reads as a failed claim.** When §103's gate holds a real claim just before it sends (the roll came under 24 hours), nothing is sent, but the decision's verdict is `failed` and `sr status <account>` shows it so, as for the other last checks of §93.2. The reason says `nothing was sent: §103 holds it on the reading before the claim`.
 
 ## Residual gaps §105 leaves open
 
@@ -334,7 +333,7 @@ Fixed by [PATCHES.md §50](PATCHES.md). It affects every build before it with a 
 - **Subagents started in the same instant landed on a draining account past its allowance.** Fixed by §117: see *Before §117* below.
 - **The laptop ranked a box's accounts on the live counts the box last published.** Fixed by §117: it counts its own placements since the box's last body, so a fan-out started one subagent at a time spreads past the draining account in drain order.
 - **A large fan-out keeps the session store above its 512-record cap for an hour.** The store never drops a warm record, and every new placement rewrites the whole file.
-- **`srq serving` names the main thread's account only.** It lists no subagent placed on its own. Read `/_subrouter/sessions`, where such a row carries `parent_session_id` and `agent_id`.
+- **`sr status <session id>` names the main thread's account.** Of the subagents it says only how many are there too. For the place of each, read `/_subrouter/sessions`, where such a row carries `parent_session_id` and `agent_id`.
 
 ## Before §116: a Fable turn becomes Opus while a box has Fable left
 
@@ -364,7 +363,7 @@ Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Op
 ## Residual gaps of keeping week for Fable
 
 - **A pool short of week still loses Fable.** Nothing refuses an Opus turn for Fable, so where all accounts run out of week the rule changes little.
-- **The share is a constant, half a week.** If Anthropic changes what a full Fable meter costs of the week, `WeekShare` in `internal/models/table.go` has to follow. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30).
+- **The share is a constant, half a week.** If Anthropic changes what a full Fable meter costs of the week, `WeekShare` in `internal/models/table.go` has to follow. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `/_subrouter/burn.json` (0.48 to 0.57 on 2026-11-30).
 - **A daemon that has just started measures nothing for half an hour**, unless its history covers the last hour, and keeps nothing back for Fable until then.
 - **A family of Claude that nobody knows is taken for a small one.** Its turns go to accounts whose week is spent, as Haiku's do, until Anthropic's usage page shows a weekly limit under its name or somebody gives it a row in `internal/models/table.go`.
 
@@ -427,7 +426,7 @@ Fixed by [PATCHES.md §136](PATCHES.md). It affects every build before it. `sr c
 
 ## Before §142: a saved reset the pool did not reach in time expired unused
 
-An automatic claim needed under 1% left on the meter, so a reset on an account the pool did not empty before the expiry was lost, with nothing in the log. `srq resets` shows each expiry. On an older build, claim by hand with `sr claude reset <name>` before then.
+An automatic claim needed under 1% left on the meter, so a reset on an account the pool did not empty before the expiry was lost, with nothing in the log. `sr reset` shows each expiry. On an older build, claim by hand with `sr claude reset <name>` before then.
 
 ## Residual gaps §142 leaves open
 
