@@ -753,13 +753,20 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if wait, _ := strconv.Atoi(a.Header.Get("Retry-After")); wait > 60 && c.pin == "" {
 		broke(outageWaitedOut, "it is told to wait %d seconds", wait)
 	}
+	w.mu.Lock()
+	server := w.account(a.By)
+	pauses := warm && home != nil && began.Before(home.Pauses)
+	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2+w.underWay(server) && server.WeekRolls.Sub(now) > day
+	// The answer came from another machine, or this one's way to the providers was cut under it.
+	wayCut := server != nil && c.from != nil && (server.machine != c.from.id || w.lost(c.from.id, began))
+	w.mu.Unlock()
 	switch {
 	case a.Code == 200 && a.By == "" && failed == 0 && !busy:
 		broke(answerWhole, "answered, and no provider was asked")
 	case a.By != "" && a.Code != 200 && !mayRun && !cut:
 		broke(answerWhole, "%s, though %s answered it", a.said(), a.By)
-	case a.By != "" && !a.Whole && away && a.Err != nil && c.from != nil:
-		// The way to the provider or to the box was cut under its answer, and its agent sees that (world 46 of a-box, 2026-12-29).
+	case a.By != "" && !a.Whole && away && a.Err != nil && wayCut:
+		// Its agent sees that (world 46 of a-box, 2026-12-29).
 	case a.By != "" && !a.Whole && !cut && !mayRun:
 		broke(answerWhole, "it was cut, and %s sent all of it", a.By)
 	}
@@ -772,11 +779,6 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if c.pin != "" && a.By != "" && a.By != c.pin && !strings.HasPrefix(c.pin, "codex-owner-") { // that is one of OpenAI by its name inside
 		broke(pinServedOrRefused, "answered by %s", a.By)
 	}
-	w.mu.Lock()
-	server := w.account(a.By)
-	pauses := warm && home != nil && began.Before(home.Pauses)
-	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2+w.underWay(server) && server.WeekRolls.Sub(now) > day
-	w.mu.Unlock()
 	if c.pin == "" && pinnedOnly {
 		broke(pinnedOnlyUntouched, "answered by %s, which is kept for pinned sessions", a.By)
 	}
