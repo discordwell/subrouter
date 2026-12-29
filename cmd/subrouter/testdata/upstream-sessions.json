@@ -1,0 +1,85 @@
+[
+ {
+  "session": {
+   "agent": "claude",
+   "session_id": "2aa207d9-28b1-41d2-8c4f-8c2900f949d7",
+   "launch_id": "c523f3a23d3ccbed",
+   "server": "local",
+   "first_seen": "2026-12-29T17:01:18.72111613Z",
+   "last_seen": "2026-12-29T17:01:23.663431304Z",
+   "accounts": [
+    {
+     "account_id": "home",
+     "label": "home",
+     "from": "2026-12-29T17:01:18.729911377Z",
+     "to": "2026-12-29T17:01:23.663431304Z",
+     "input_tokens": 1300,
+     "output_tokens": 50,
+     "cost_usd": 0.42
+    }
+   ],
+   "last_counters": {
+    "input_tokens": 1300,
+    "output_tokens": 50,
+    "cost_usd": 0.42
+   },
+   "last_counters_launch": "c523f3a23d3ccbed",
+   "unattributed": {},
+   "checked_at": "2026-12-29T17:01:23.663431304Z"
+  },
+  "running": true,
+  "launch": {
+   "id": "c523f3a23d3ccbed",
+   "agent": "claude",
+   "pid": 157,
+   "server": "local",
+   "cwd": "/tmp/gl-ses-up/proj",
+   "started_at": "2026-12-29T17:01:18.637447299Z",
+   "sessions": [
+    "2aa207d9-28b1-41d2-8c4f-8c2900f949d7"
+   ]
+  }
+ },
+ {
+  "session": {
+   "agent": "claude",
+   "session_id": "e3904b27-b886-406d-a5fd-27ea04766f4f",
+   "launch_id": "333a3bd85e908fcf",
+   "server": "local",
+   "first_seen": "2026-12-29T17:01:16.165494759Z",
+   "last_seen": "2026-12-29T17:01:17.375299635Z",
+   "accounts": [
+    {
+     "account_id": "home",
+     "label": "home",
+     "from": "2026-12-29T17:01:16.173835862Z",
+     "to": "2026-12-29T17:01:16.173835862Z",
+     "input_tokens": 1300,
+     "output_tokens": 50,
+     "cost_usd": 0.42
+    }
+   ],
+   "last_counters": {
+    "input_tokens": 1300,
+    "output_tokens": 50,
+    "cost_usd": 0.42
+   },
+   "last_counters_launch": "333a3bd85e908fcf",
+   "unattributed": {},
+   "checked_at": "2026-12-29T17:01:16.173835862Z"
+  },
+  "running": false,
+  "launch": {
+   "id": "333a3bd85e908fcf",
+   "agent": "claude",
+   "pid": 126,
+   "server": "local",
+   "cwd": "/tmp/gl-ses-up/proj",
+   "started_at": "2026-12-29T17:01:16.083496602Z",
+   "ended_at": "2026-12-29T17:01:18.621387148Z",
+   "sessions": [
+    "e3904b27-b886-406d-a5fd-27ea04766f4f"
+   ]
+  }
+ }
+]

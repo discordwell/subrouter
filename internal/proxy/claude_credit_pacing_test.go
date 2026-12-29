@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -117,7 +118,41 @@ func TestAnAnswerIsChargedToTheCreditOfItsKey(t *testing.T) {
 	_, _ = io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	server.claudeCosts.loadedAt = time.Time{}
-	if _, credit := keyCredit(server, ""); credit.SpentUSD < 6.07 || credit.SpentUSD > 6.08 {
-		t.Fatalf("spent $%v, want $6.075: 3 new, 0.375 and 1.20 written, 1.50 answered", credit.SpentUSD)
+	if _, credit := keyCredit(server, ""); credit.SpentUSD < 6.07 || credit.SpentUSD > 6.08 || credit.BurnPerHour != 1.01 {
+		t.Fatalf("spent $%v at $%v an hour, want $6.075: 3 new, 0.375 and 1.20 written, 1.50 answered, and a sixth of it an hour", credit.SpentUSD, credit.BurnPerHour)
 	}
+}
+
+// `sr key-credit`, upstream's too, says how fast a key's credit goes and whether it will be spent before it expires. No chat goes to a
+// key for that: keys come after every plan.
+func TestAKeysCreditSaysItsPace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "costs.json")
+		says := func(after time.Duration, usd float64) string {
+			time.Sleep(after)
+			server := keyServer(t, file, 0.9)
+			if usd > 0 {
+				server.claudeCosts.pending = map[string]float64{"claude:k": usd}
+			}
+			_, credit := keyCredit(server, "")
+			if got := newClaudeChat(t, server, "chat"); got != "plan" {
+				t.Errorf("a chat goes to %q while a plan has room", got)
+			}
+			return fmt.Sprintf("$%v an hour, %s", credit.BurnPerHour, credit.Pace)
+		}
+		const day = 24 * time.Hour
+		if code, _ := keyCredit(keyServer(t, file, 0), `{"account_id":"claude:k","amount_usd":300,"expires_at":"`+time.Now().UTC().Add(30*day).Format(time.RFC3339)+`"}`); code != http.StatusOK {
+			t.Fatalf("setting the credit answered %d", code)
+		}
+		for _, step := range []struct {
+			after time.Duration
+			usd   float64
+			want  string
+		}{{day, 0, "$0 an hour, on schedule"}, {5 * day, 0, "$0 an hour, behind"}, {0, 6, "$1 an hour, on pace"}, {6 * time.Hour, 0, "$0.37 an hour, behind"},
+			{23 * day, 0, "$0 an hour, final 48h"}, {0, 300, "$50 an hour, metered out"}} {
+			if got := says(step.after, step.usd); got != step.want {
+				t.Errorf("%s on: %s, want %s", step.after, got, step.want)
+			}
+		}
+	})
 }
