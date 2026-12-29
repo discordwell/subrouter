@@ -611,6 +611,11 @@ func (r srRunner) cloudTeam(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		config.AccessToken = tokens.AccessToken
+		config.RefreshToken = tokens.RefreshToken
+		if err := broker.SaveConfig(path, config); err != nil {
+			return fmt.Errorf("persist refreshed Stack session: %w", err)
+		}
 		exchange, err := stackauth.ExchangeTenant(
 			ctx, r.client, hostedExchangeURL(config), tokens.AccessToken,
 			tokens.RefreshToken,
@@ -619,8 +624,6 @@ func (r srRunner) cloudTeam(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		config.AccessToken = tokens.AccessToken
-		config.RefreshToken = tokens.RefreshToken
 		config.TeamID = team.ID
 		config.TeamName = team.DisplayName
 		config.TenantKey = exchange.TenantKey
