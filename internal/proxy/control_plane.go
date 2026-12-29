@@ -217,7 +217,6 @@ func controlPlaneIdentityFix(state string, cause error) string {
 // writeControlPlaneIdentityUnavailable answers a refused control-plane call.
 // No body names an account: the log line does.
 func (s Server) writeControlPlaneIdentityUnavailable(w http.ResponseWriter, r *http.Request, agentType, sessionID string, refusal *controlPlaneIdentityError) {
-	markTrafficErrorClass(r.Context(), controlPlaneIdentityReason)
 	if s.Logger != nil {
 		fields := []any{
 			"agent", agentType,

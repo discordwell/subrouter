@@ -236,7 +236,7 @@ func TestBrokerRetryAfterReachesBodyToken(t *testing.T) {
 	requireRetryAfter(t, response, 30*time.Minute)
 }
 
-func TestExhaustedPoolIsClassifiedInTrafficAndReasonHeader(t *testing.T) {
+func TestExhaustedPoolIsNamedInTheReasonHeader(t *testing.T) {
 	now := time.Now()
 	id := "a@example.com"
 	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
@@ -261,7 +261,6 @@ func TestExhaustedPoolIsClassifiedInTrafficAndReasonHeader(t *testing.T) {
 		}},
 		SchedulerRef: schedulerRef,
 		MaxBodyBytes: 1 << 20,
-		Traffic:      NewTrafficStats(now.Add(-time.Minute)),
 	}.Handler()
 	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -274,11 +273,6 @@ func TestExhaustedPoolIsClassifiedInTrafficAndReasonHeader(t *testing.T) {
 	}
 	if got := response.Header().Get(subrouterReasonHeader); got != "pool_exhausted" {
 		t.Fatalf("%s = %q, want pool_exhausted", subrouterReasonHeader, got)
-	}
-	snapshot := trafficSnapshotFrom(t, handler)
-	if len(snapshot.Failures) != 1 || snapshot.Failures[0].Status != http.StatusServiceUnavailable ||
-		snapshot.Failures[0].ErrorClass != "pool_exhausted" {
-		t.Fatalf("failures = %+v, want one 503 classed pool_exhausted", snapshot.Failures)
 	}
 }
 

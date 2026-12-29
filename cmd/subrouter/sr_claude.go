@@ -2535,9 +2535,6 @@ func proxyClaudeLaunchSettings(baseURL, proxyToken, configDir, accountID string)
 	if client := srClientName(); client != "" {
 		customHeaders += "\n" + clientNameHeader + ": " + client
 	}
-	if version := srClientVersion(); version != "" {
-		customHeaders += "\n" + clientVersionHeader + ": " + version
-	}
 	if accountID != "" {
 		customHeaders += "\nX-Subrouter-Account-ID: " + accountID
 	}

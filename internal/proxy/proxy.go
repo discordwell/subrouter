@@ -713,13 +713,10 @@ func (s Server) proxyHandler() http.Handler {
 					writePinnedAccountUnusable(w, r, requestProvider, forcedAccountID, err)
 					return
 				}
-				// Nothing upstream was tried, so without this the 503 reaches the
-				// traffic sample with no account and no class, and the log has no
-				// line for it at all (#614). writeAccountSelectionUnavailable
-				// carries a broker's Retry-After as before, and a spent pool's
-				// next reset (#530).
+				// Nothing upstream was tried, so without this the log has no line
+				// for the 503 (#614). writeAccountSelectionUnavailable carries a
+				// broker's Retry-After, and a spent pool's next reset (#530).
 				reason := accountSelectionFailureReason(err)
-				markTrafficErrorClass(r.Context(), reason)
 				if s.Logger != nil {
 					s.Logger.Warn("account selection failed",
 						"agent", sessionAgentType,
@@ -786,7 +783,6 @@ func (s Server) proxyHandler() http.Handler {
 			http.Error(w, "session lease account binding is unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		markTrafficAccount(r.Context(), account.ID)
 
 		auth := account.AuthorizationHeader()
 		if auth == "" {
@@ -1206,7 +1202,6 @@ func (s Server) proxyHandler() http.Handler {
 			// ReverseProxy writes this response's status next. A
 			// ModifyResponse error below never reaches here, so it still
 			// counts as subrouter's own 502.
-			markTrafficUpstreamStatus(r.Context(), response.StatusCode)
 			defer markUpstreamResponse(r.Context(), true)
 			// Name the account that actually answered: after a failover that
 			// is not the one this handler started with, and blaming the
@@ -1353,7 +1348,6 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 			markUpstreamResponse(r.Context(), false)
-			markTrafficErrorClass(r.Context(), trafficErrorClass(err))
 			if admissionRejected(err) {
 				// The gate turned the request away before anything was sent,
 				// on the account the error names (a failover may have moved

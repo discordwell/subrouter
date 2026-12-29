@@ -63,7 +63,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, up socket
 		long := time.Until(ends) > socketWaits
 		if long || !ends.IsZero() && s.cacheAt(up.agent, up.session) != up.account.ID {
 			if next, err := s.freeForSocket(r, up, long); err == nil {
-				s.opensOn(r, &up, next, "")
+				s.opensOn(&up, next, "")
 			}
 		}
 	}
@@ -120,8 +120,7 @@ func (s Server) freeForSocket(r *http.Request, up socketUpgrade, long bool) (nex
 
 // opensOn has the socket open on another account. why is the reason for which the chat leaves its own, and ""
 // where that one only pauses. Then a chat with a cache stays, and one without lives where it is served.
-func (s Server) opensOn(r *http.Request, up *socketUpgrade, account accounts.Account, why accountMoveReason) {
-	markTrafficAccount(r.Context(), account.ID)
+func (s Server) opensOn(up *socketUpgrade, account accounts.Account, why accountMoveReason) {
 	if why == "" && !up.moves && s.cacheAt(up.agent, up.session) == "" {
 		why = accountMovePlacement
 	}
@@ -208,7 +207,7 @@ func (s Server) openSocket(w http.ResponseWriter, r *http.Request, up *socketUpg
 			if reason != "" && handsBack(w, r, string(reason)) {
 				return nil, false
 			}
-			s.opensOn(r, up, other, reason)
+			s.opensOn(up, other, reason)
 			return nil, true
 		}
 		if reason == accountMoveCredential {
