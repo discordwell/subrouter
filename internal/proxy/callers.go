@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 )
@@ -14,6 +15,7 @@ import (
 //
 //	place                          turns                        administration
 //	this machine                   no token, unless one is set  yes, with the browser's Host and origin checked
+//	  a web page on it             a token                      no
 //	the private address, from      a token                      an administrator's token; without one ever made, anybody
 //	  another machine                                           (owner decision 8, 2026-09-24)
 //	the public address, over the   a peer's or a client's token a named administrator's token
@@ -61,17 +63,69 @@ func (s Server) needsNoToken(r *http.Request) bool {
 	switch {
 	case s.publicSurface || strings.TrimSpace(s.LocalProxyToken) != "":
 		return false
-	case s.AllowUnauthenticatedProxy || s.tenantControlAuthorized:
+	case s.tenantControlAuthorized:
 		return true
 	}
 	if _, leased, err := s.resolveSessionLease(r); leased && err == nil {
 		return true // the lease that an administrator gave a sandbox is its token
 	}
-	if !s.here(r) || s.MachineTokens == nil {
+	switch {
+	case s.mayBeAWebPage(r):
+		return false
+	case s.AllowUnauthenticatedProxy:
+		return true
+	case !s.here(r) || s.MachineTokens == nil:
 		return s.here(r)
 	}
 	asked, _ := s.MachineTokens()
 	return !asked
+}
+
+// mayBeAWebPage reports a turn that a page in a browser may have sent, by what commands ask (adminRequestRejection): the browser's
+// marks, and over loopback the Host. No browser opens the Claude socket.
+func (s Server) mayBeAWebPage(r *http.Request) bool {
+	return !adminBrowserSignalsAllowed(r) ||
+		isLoopbackRemote(r.RemoteAddr) && !claudeSocketRequest(r) && !s.loopbackAdminHostAllowed(r.Host) && !hostOfNoPage(r)
+}
+
+// hostOfNoPage reports a Host that no page's author can own: an address, a name of this machine, one that a container has for it
+// (host.docker.internal), or a provider's, which a local proxy or a bridged socket passes on. Whoever runs a network can answer for
+// some of these, so none counts beside an Origin, and a browser puts one on every POST.
+func hostOfNoPage(r *http.Request) bool {
+	name := normalizedHostname(r.Host)
+	if r.Header.Get("Origin") != "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(name); err == nil || strings.HasSuffix(name, ".localhost") || strings.HasSuffix(name, ".internal") ||
+		slices.Contains([]string{"api.anthropic.com", "api.openai.com", "chatgpt.com"}, name) {
+		return true
+	}
+	self, _ := os.Hostname()
+	self = normalizedHostname(self)
+	own, _, _ := strings.Cut(self, ".")
+	label, domain, _ := strings.Cut(name, ".")
+	return name == self || label == own && (domain == "" || domain == "local" || strings.HasSuffix(domain, ".ts.net"))
+}
+
+// refuseTurn answers a caller that has to show a token. A web page gets a 403 that says so, since Claude Code takes a 401 for the
+// end of its own login. The public address tells nobody more than 401.
+func (s Server) refuseTurn(w http.ResponseWriter, r *http.Request) {
+	method := r.Header.Get("Access-Control-Request-Method")
+	switch {
+	case s.publicSurface:
+	case r.Method == http.MethodOptions && method != "":
+		// A browser asks this before a page's request, and shows the page's token only with that.
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", method)
+		w.Header().Set("Access-Control-Allow-Headers", r.Header.Get("Access-Control-Request-Headers"))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case s.mayBeAWebPage(r):
+		http.Error(w, "subrouter serves a web page, or a request for a host name that is not this machine's, only with a token: "+
+			"make one with \"subrouter token mint <name> --role membership\" and send it as \"Authorization: Bearer <token>\"", http.StatusForbidden)
+		return
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 // showsMachineToken reports whether a caller on this machine shows a token of the machine's own.

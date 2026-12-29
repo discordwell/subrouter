@@ -97,7 +97,7 @@ func TestATurnWhoseClientLeavesDuringRefreshEndsThere(t *testing.T) {
 	logs := &logRecords{}
 	p.server.Logger = slog.New(logs)
 	request := claudeMessagesRequest().WithContext(ctx)
-	request.RemoteAddr = "127.0.0.1:50000"
+	request.RemoteAddr, request.Host = "127.0.0.1:50000", "127.0.0.1:31415"
 	request.Header.Set("X-Subrouter-Agent", "claude")
 	request.Header.Set("X-Subrouter-Session", "s1")
 	p.server.Handler().ServeHTTP(httptest.NewRecorder(), request)

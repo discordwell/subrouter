@@ -71,6 +71,10 @@ func (s Server) bedrockHandler() http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if cfg.GatewayToken == "" && !s.localProxyAuthorized(r) {
+			s.refuseTurn(w, r)
+			return
+		}
 
 		upstreamPath := strings.TrimPrefix(r.URL.Path, "/bedrock")
 		if upstreamPath == "" || upstreamPath == "/" {

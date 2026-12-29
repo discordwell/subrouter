@@ -46,7 +46,7 @@ func TestBedrockHandlerSignsAndForwards(t *testing.T) {
 	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt}}
 	h := s.bedrockHandler()
 
-	req := httptest.NewRequest(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
+	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer client-token-should-be-dropped")
 	rec := httptest.NewRecorder()
@@ -94,7 +94,7 @@ func TestBedrockHandlerRoutesClaudeCodeAutoClassifierToFable(t *testing.T) {
 	})
 	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt}}
 
-	req := httptest.NewRequest(
+	req := requestFromHere(
 		http.MethodPost,
 		"/bedrock/model/us.anthropic.claude-opus-5%5B1m%5D/invoke",
 		strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`),
@@ -112,7 +112,7 @@ func TestBedrockHandlerRoutesClaudeCodeAutoClassifierToFable(t *testing.T) {
 		t.Fatalf("upstream path = %q, want Fable classifier path", got)
 	}
 
-	req = httptest.NewRequest(
+	req = requestFromHere(
 		http.MethodPost,
 		"/bedrock/model/us.anthropic.claude-opus-5/invoke",
 		strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`),
@@ -144,7 +144,7 @@ func TestBedrockHandlerRoutesResolvedClaudeCodeAutoClassifierToFable(t *testing.
 	})
 	s := Server{Bedrock: &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: rt}}
 
-	req := httptest.NewRequest(
+	req := requestFromHere(
 		http.MethodPost,
 		"/bedrock/model/us.anthropic.claude-opus-5/invoke",
 		strings.NewReader(`{
@@ -215,7 +215,7 @@ func TestBedrockHandlerRequiresGatewayToken(t *testing.T) {
 	h := s.bedrockHandler()
 
 	// Missing token -> 401, never forwarded.
-	req := httptest.NewRequest(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}"))
+	req := requestFromHere(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}"))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -226,7 +226,7 @@ func TestBedrockHandlerRequiresGatewayToken(t *testing.T) {
 	}
 
 	// Correct bearer token -> forwarded.
-	req = httptest.NewRequest(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}"))
+	req = requestFromHere(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}"))
 	req.Header.Set("Authorization", "Bearer secret-token")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -268,7 +268,7 @@ func TestBedrockHandlerRetriesNextSourceOnThrottle(t *testing.T) {
 		Transport: rt,
 	}}
 
-	req := httptest.NewRequest(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
+	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
 	rec := httptest.NewRecorder()
 	s.bedrockHandler().ServeHTTP(rec, req)
 
@@ -311,7 +311,7 @@ func TestBedrockHandlerRetriesNextRegionOnThrottle(t *testing.T) {
 		Transport: rt,
 	}}
 
-	req := httptest.NewRequest(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
+	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
 	rec := httptest.NewRecorder()
 	s.bedrockHandler().ServeHTTP(rec, req)
 
@@ -363,7 +363,7 @@ func TestBedrockHandlerRoundRobinStartsAcrossRegionSourcePairs(t *testing.T) {
 	}}
 
 	for i := 0; i < 4; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
+		req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
 		rec := httptest.NewRecorder()
 		s.bedrockHandler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -415,7 +415,7 @@ func TestBedrockHandlerLogsClientAttributionOnThrottle(t *testing.T) {
 		},
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
+	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
 	req.Header.Set("User-Agent", "sr claude-aws")
 	rec := httptest.NewRecorder()
 	s.bedrockHandler().ServeHTTP(rec, req)
@@ -432,7 +432,7 @@ func TestBedrockHandlerLogsClientAttributionOnThrottle(t *testing.T) {
 func TestBedrockHandlerDisabledWithoutConfig(t *testing.T) {
 	s := Server{}
 	rec := httptest.NewRecorder()
-	s.bedrockHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}")))
+	s.bedrockHandler().ServeHTTP(rec, requestFromHere(http.MethodPost, "/bedrock/model/x/invoke", strings.NewReader("{}")))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503 when bedrock not configured", rec.Code)
 	}
@@ -471,7 +471,7 @@ func TestBedrockHandlerRetriesNextSourceOn5xx(t *testing.T) {
 		Transport: rt,
 	}}
 
-	req := httptest.NewRequest(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
+	req := requestFromHere(http.MethodPost, "/bedrock/model/us.anthropic.claude-fable-5/invoke", strings.NewReader(`{"anthropic_version":"bedrock-2023-05-31"}`))
 	rec := httptest.NewRecorder()
 	s.bedrockHandler().ServeHTTP(rec, req)
 

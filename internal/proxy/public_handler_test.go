@@ -331,7 +331,7 @@ func TestNobodyIsLocalOnThePublicAddress(t *testing.T) {
 
 	// Same request, both surfaces: loopback, no credential.
 	newReq := func() *http.Request {
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}"))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", strings.NewReader("{}"))
 		req.RemoteAddr = "127.0.0.1:5555"
 		return req
 	}

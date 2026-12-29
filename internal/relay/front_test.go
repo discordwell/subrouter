@@ -862,3 +862,33 @@ func TestWhatNeverWaits(t *testing.T) {
 		}
 	})
 }
+
+// Until 2026-12-28 a page in a browser on a machine with a relay spent the machine's token at the boxes. Claude Code comes to the
+// relay by a bridged socket too, with Anthropic's Host.
+func TestARelayServesNoWebPage(t *testing.T) {
+	_, address := someBoxes(t, func(_ http.ResponseWriter, in *http.Request) { _, _ = io.Copy(io.Discard, in.Body) })
+	for _, c := range []struct {
+		name, host, origin, site string
+		want                     int
+	}{
+		{"Claude Code by a socket", "api.anthropic.com", "", "", http.StatusOK},
+		{"another site's page", "", "https://page.example", "cross-site", http.StatusForbidden},
+		{"a page whose name leads here", "page.example:31415", "http://page.example:31415", "", http.StatusForbidden},
+	} {
+		request, _ := http.NewRequest(http.MethodPost, address+"/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+		request.Host = c.host
+		for name, value := range map[string]string{"Origin": c.origin, "Sec-Fetch-Site": c.site} {
+			if value != "" {
+				request.Header.Set(name, value)
+			}
+		}
+		answer, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = answer.Body.Close()
+		if answer.StatusCode != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, answer.StatusCode, c.want)
+		}
+	}
+}

@@ -117,7 +117,7 @@ func TestAnAgentOnTheLaptopPrefersTheLaptopsAccount(t *testing.T) {
 		{"127.0.0.1:5000", "elsewhere", "theirs"}, // It is warm there.
 		{"127.0.0.1:5000", "here", "ours"},
 	} {
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(e2eModelTurn))
+		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", strings.NewReader(e2eModelTurn))
 		request.RemoteAddr = turn.from
 		request.Header.Set("X-Subrouter-Agent", "claude")
 		request.Header.Set("X-Subrouter-Session", turn.chat)

@@ -375,6 +375,10 @@ func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Re
 			return
 		}
 		if identity, ok := s.authorizeTailnet(r); ok {
+			if reason := s.adminRequestRejection(r); reason != "" { // a page has the identity of the machine that it is open on
+				http.Error(w, reason, http.StatusForbidden)
+				return
+			}
 			// Name who onboarded an account. A tailnet identity is the one
 			// thing a shared token could never tell us.
 			if s.Logger != nil {

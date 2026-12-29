@@ -294,7 +294,7 @@ func TestABadNamedTokenDoesNotCloseThisMachine(t *testing.T) {
 	open := Server{AccessTokens: checker}
 	for _, token := range []string{"", fixture.membership, "anything"} {
 		req := proxyGateRequest(token)
-		req.RemoteAddr = "127.0.0.1:5555"
+		req.RemoteAddr, req.Host = "127.0.0.1:5555", "127.0.0.1:31415"
 		if !open.localProxyAuthorized(req) {
 			t.Errorf("a daemon with no proxy token refused %q on its own machine", token)
 		}

@@ -240,7 +240,7 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 	if s.needsNoToken(r) {
 		return requestCaller{label: callerOpen}, true
 	}
-	// Every caller of this gate answers false with a 401.
+	// Every caller of this gate refuses the request (refuseTurn).
 	if named.Verdict == accesstoken.VerdictValid && s.publicSurface && s.PublicAdmin &&
 		named.Token.Role == accesstoken.RoleAdmin {
 		s.logTokenRefused(named.Token, "admin_token_spends_privately_only")

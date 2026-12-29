@@ -240,7 +240,7 @@ func TestWithoutAProxyTokenOnlyThisMachineIsServed(t *testing.T) {
 		{"a tenant, whose key the path carried", tenant, "198.51.100.7:5555", true},
 		{"loopback, with a token set", withToken, "127.0.0.1:5555", false},
 	} {
-		r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", nil)
 		r.RemoteAddr = c.from
 		// A header is no place: whoever stands elsewhere can write one.
 		r.Header.Set("X-Forwarded-For", "127.0.0.1")
@@ -508,6 +508,6 @@ func TestAnAdministratorOverTheTailnetNeedsNoPublicAdmin(t *testing.T) {
 // need a token.
 func requestFromHere(method, target string, body io.Reader) *http.Request {
 	r := httptest.NewRequest(method, target, body)
-	r.RemoteAddr = "127.0.0.1:50000"
+	r.RemoteAddr, r.Host = "127.0.0.1:50000", "127.0.0.1:31415"
 	return r
 }
