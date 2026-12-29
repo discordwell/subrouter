@@ -700,6 +700,7 @@ func TestSRQwenRemovalKeepsAccountWhenConsoleCredentialCannotBeRemoved(t *testin
 }
 
 // `sr usage` says what each API key cost, which is what README and the help promise of it. It fetched the sums and printed none.
+// OpenAI writes an amount as a number or as text.
 func TestUsageSaysWhatAKeyCost(t *testing.T) {
 	sandboxHostConfig(t)
 	store := accounts.DefaultCodexStore()
@@ -710,7 +711,7 @@ func TestUsageSaysWhatAKeyCost(t *testing.T) {
 	openAI := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		body := `{"data":[]}`
 		if strings.HasSuffix(req.URL.Path, "/costs") {
-			body = fmt.Sprintf(`{"data":[{"start_time":%d,"results":[{"amount":{"value":123.45,"currency":"usd"}}]}]}`, time.Now().UTC().Truncate(24*time.Hour).Unix())
+			body = fmt.Sprintf(`{"data":[{"start_time":%d,"results":[{"amount":{"value":100,"currency":"usd"}},{"amount":{"value":"23.4500000000000000000000","currency":"usd"}}]}]}`, time.Now().UTC().Truncate(24*time.Hour).Unix())
 		}
 		return srJSONResponse(req, http.StatusOK, body), nil
 	})}
