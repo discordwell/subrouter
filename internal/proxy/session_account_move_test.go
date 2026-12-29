@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -37,17 +36,16 @@ func TestAFullDiskCostsNoAnswer(t *testing.T) {
 	var log syncBuffer
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-	path := filepath.Join(t.TempDir(), "sessions.json")
-	store, err := session.NewStore(path)
-	if err != nil {
+	// A save first writes a copy beside the file, and that one's name would be too long here. So nothing is saved, for root either,
+	// and all else works, as on a full disk.
+	path := filepath.Join(t.TempDir(), strings.Repeat("x", 245))
+	const chats = `{"claude:moves":{"agent_type":"claude","session_id":"moves","account_id":"one@example.com"},
+		"claude:stays":{"agent_type":"claude","session_id":"stays","account_id":"two@example.com"}}`
+	if err := os.WriteFile(path, []byte(chats), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for chat, on := range map[string]string{"moves": "one@example.com", "stays": "two@example.com"} {
-		if _, err := store.Put("claude", chat, on, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := errors.Join(os.Remove(path+".lock"), os.MkdirAll(filepath.Join(path+".lock", "in the way"), 0o700)); err != nil { // nothing is written any more
+	store, err := session.NewStore(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	server, _, _ := opusPoolServer(t, 1, 1)
