@@ -43,7 +43,13 @@ func (s Score) offer(now time.Time) (offer budget.Offer, most int) {
 	}
 	holds := *s.Budget
 	holds.Sessions, holds.Kept = s.LiveSessions, s.Reserve*holds.Meters[0].Size
-	return holds.Unclaimed(s.quotaPool, now), holds.Most(s.quotaPool, now)
+	offer, most = holds.Unclaimed(s.quotaPool, now), holds.Most(s.quotaPool, now)
+	if offer.Standing == budget.Spent && s.quotaPool == claudeOtherPoolKey && !s.exhausted() {
+		// Its week is spent for the large models alone. This one goes on there, once no
+		// other account has room.
+		offer.Standing, offer.Room = budget.Crowded, s.WeeklyHeadroom*holds.Meters[0].Size
+	}
+	return offer, most
 }
 
 // gate is why the account may take no new session whatever its budget, as a
