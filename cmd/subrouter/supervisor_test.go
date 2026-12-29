@@ -156,8 +156,6 @@ func runFakeWorker() {
 		defer lock.Close()
 	}
 	mux := http.NewServeMux()
-	retired := make(chan struct{})
-	var retiredOnce sync.Once
 	mux.HandleFunc("/_subrouter/ready", func(w http.ResponseWriter, _ *http.Request) {
 		if os.Getenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY") == "1" {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -171,24 +169,10 @@ func runFakeWorker() {
 			"env":  os.Getenv("SUBROUTER_TEST_LAUNCH_ENV"),
 		})
 	})
-	mux.HandleFunc("/_subrouter/test-private-data-router", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, os.Getenv("SUBROUTER_PRIVATE_DATA_ROUTER"))
-	})
 	pid := strconv.Itoa(os.Getpid())
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Fake-Worker-Pid", pid)
 		_, _ = w.Write([]byte("fake-worker"))
-	})
-	mux.HandleFunc("/refuse", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Fake-Worker-Pid", pid)
-		http.Error(w, `{"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked"}}`, http.StatusUnauthorized)
-	})
-	mux.HandleFunc("/_subrouter/test-claude-socket-guard", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(claudeSock.socketGuard().Status())
-	})
-	mux.HandleFunc("/_subrouter/test-peer", func(w http.ResponseWriter, request *http.Request) {
-		w.Header().Set("X-Fake-Worker-Pid", pid)
-		_, _ = io.WriteString(w, request.RemoteAddr)
 	})
 	mux.HandleFunc("/stream", func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("X-Fake-Worker-Pid", pid)
@@ -205,12 +189,6 @@ func runFakeWorker() {
 			}
 		}
 		_, _ = io.WriteString(w, "second\n")
-	})
-	mux.HandleFunc("/hold", func(w http.ResponseWriter, request *http.Request) {
-		w.Header().Set("X-Fake-Worker-Pid", pid)
-		_, _ = io.Copy(io.Discard, request.Body)
-		<-retired
-		_, _ = io.WriteString(w, "released")
 	})
 	// While the file SUBROUTER_TEST_FAKE_WORKER_HANG_FILE names holds this
 	// worker's pid, no handler answers: the worker is alive, accepts
@@ -264,7 +242,6 @@ func runFakeWorker() {
 	signal.Notify(signals, syscall.SIGTERM, retireSignal)
 	go func() {
 		for sig := range signals {
-			retiredOnce.Do(func() { close(retired) })
 			if sig == syscall.SIGTERM {
 				_ = server.Shutdown(context.Background())
 				if path := os.Getenv("SUBROUTER_TEST_FAKE_WORKER_RENEWS"); path != "" { // a login, and the provider takes its time
@@ -649,8 +626,6 @@ type supervisorControlStatus struct {
 	Worker       activeWorkerView `json:"active_worker"`
 	Version      string           `json:"version"`
 	ClaudeSocket string           `json:"claude_socket"`
-
-	ClaudeSocketRebinds int `json:"claude_socket_rebinds"`
 
 	ClaudeSocketYield     *claudeSocketYieldView `json:"claude_socket_yield"`
 	ClaudeSocketExitGuard exitGuardView          `json:"claude_socket_exit_guard"`
