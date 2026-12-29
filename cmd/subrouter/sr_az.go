@@ -40,15 +40,23 @@ func (r srRunner) azStatus(ctx context.Context) error {
 		fmt.Fprintln(r.out, "Set SUBROUTER_AZURE_CODEX_ENDPOINT and SUBROUTER_AZURE_CODEX_API_KEY on the daemon, then restart it.")
 		return nil
 	}
-	fmt.Fprintf(r.out, "Azure fallback is ON at %s\n", baseURL)
+	on := "ON"
+	if health.AzureCodexOff {
+		on = "set up and OFF"
+	}
+	fmt.Fprintf(r.out, "Azure fallback is %s at %s\n", on, baseURL)
 	for _, endpoint := range health.AzureCodex {
 		fmt.Fprintf(r.out, "  %s\n", endpoint)
+	}
+	if health.AzureCodexOff {
+		fmt.Fprintf(r.out, "It costs money, so no turn goes there by itself. This has turns go there once no plan has room: %s\n", strings.Replace(proxy.PayHow, "sr", r.programOrSubrouter(), 1))
 	}
 	return nil
 }
 
 type azHealthResponse struct {
 	AzureCodex             []string `json:"azure_codex"`
+	AzureCodexOff          bool     `json:"azure_codex_off"`
 	AzureCodexModels       []string `json:"azure_codex_models"`
 	CodexProviderSelection bool     `json:"codex_provider_selection"`
 }

@@ -59,7 +59,7 @@ func (w *worker) readFallbacks() (err error) {
 	if w.azureCodexConfig != nil {
 		w.azureCodexConfig.CostLogPath = filepath.Join(filepath.Dir(*w.sessionPath), "azure-codex-cost.jsonl")
 		w.azureCodexConfig.PinStorePath = filepath.Join(filepath.Dir(*w.sessionPath), "azure-codex-pins.json")
-		slog.Info("azure codex fallback enabled", "endpoints", azureCodexEndpointNames(w.azureCodexConfig))
+		slog.Info("azure codex fallback is set up", "endpoints", azureCodexEndpointNames(w.azureCodexConfig))
 	}
 	return nil
 }

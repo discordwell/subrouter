@@ -16,13 +16,17 @@ he said: sr config set pay_when_plans_are_spent on
   a turn costs money with fable-key
   one of Fable: fable-key
   one of OpenRouter, for which a key is the only way: sk-or-own
+  a turn costs money with sk-ant-own
+turn y3 claude-opus-5-6 -> 200 hello from sk-ant-own (x-subrouter-account claude:sk-ant-own; x-subrouter-pool local)
 both plans have room again
-  provider responses as c1 (model gpt-5.6-codex; changed input; without instructions; without store; has x-api-key)
+  provider responses as c1 (model gpt-5.6-codex; changed input; changed model; without max_tokens; without messages; has x-api-key)
   a turn of Codex: c1
-  provider messages as a1 (model any Opus; changed messages; changed model; without input; without instructions; without store)
+  provider messages as a1 (model claude-opus-5-6; changed messages; without max_tokens)
   one of Claude Code: a1
-  provider messages as a1 (model any Fable; changed messages; changed model; without input; without instructions; without store)
+  provider messages as a1 (model any Fable; changed messages; changed model; without max_tokens)
   one of Fable: a1
   one of OpenRouter, for which a key is the only way: sk-or-own
+  provider messages as a1 (model claude-opus-5-6)
+turn y3 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
 off, and sr status says nothing of it: true
 read usage: a1 c1

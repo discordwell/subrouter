@@ -18,9 +18,8 @@ import (
 //
 //  1. plan: Claude Max/Pro subscription quota (OAuth and setup-token
 //     profiles). Already paid for.
-//  2. api-credits: Anthropic API keys. Each is expected to belong to a
-//     Console organization funded by free monthly credits, so it costs no
-//     money until its balance is spent.
+//  2. api-credits: Anthropic API keys, which cost money by use, and serve
+//     only where pay_when_plans_are_spent is on.
 //
 // With both spent the pool answers its own 503. A subscription's paid extra
 // usage is never selected or retried onto (nothing spends money unasked), and a
@@ -34,7 +33,7 @@ const (
 )
 
 // ClaudeCostOrder is the human form of the order above, for status output.
-const ClaudeCostOrder = "plan > API credits > 503 (paid extra usage is never used)"
+const ClaudeCostOrder = "plan > API key, with pay_when_plans_are_spent on > 503 (paid extra usage is never used)"
 
 // claudeCreditExhaustionHold is how long a key whose credit balance is spent
 // stays out of routing before one request probes it again. Anthropic does not
