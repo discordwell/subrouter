@@ -166,24 +166,14 @@ func applyClaudeTTLEnvCase(t *testing.T, tc claudeTTLEnvCase) {
 	}
 }
 
-// The detector agrees with the writer in every state: a routed file without the
-// key is configured exactly when the user has decided, and after setup's own
-// write it is configured either way, so the `~` item is never offered forever
-// and never hidden while the file lacks 1h. `sr setup` skips items marked "=":
-// else users from before the TTL would never get it. Subagents stay on 5m by
-// design: a 1h write costs 2x base, 5m 1.25x.
-func TestClaudeCacheTTLDetectorCountsAnExportedDecision(t *testing.T) {
+// Setup writes the settings after each answer, so users from before the cache time get it with their next run, unless they decided.
+// Subagents stay on 5m by design: a 1h write costs 2x base, 5m 1.25x.
+func TestSetupWritesTheCacheTimeUnlessTheUserDecided(t *testing.T) {
 	for _, tc := range claudeTTLEnvCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			applyClaudeTTLEnvCase(t, tc)
 			path := filepath.Join(sandboxHostConfig(t), ".claude", "settings.json")
-			root := codexProxyRootURL(localBaseURL())
-			// Tool search is decided in the file, so configured turns on the
-			// TTL alone.
-			writeClaudeSettingsForTest(t, path, `{"env":{"ANTHROPIC_BASE_URL":"`+root+`","ANTHROPIC_AUTH_TOKEN":"subrouter","ENABLE_TOOL_SEARCH":"true"`+tc.file+`}}`)
-			if routed, configured := claudeSettingsForLocal(path, root); !routed || configured != (tc.want != "1h") {
-				t.Fatalf("before setup's write: routed=%v configured=%v", routed, configured)
-			}
+			writeClaudeSettingsForTest(t, path, `{"env":{"ANTHROPIC_BASE_URL":"`+codexProxyRootURL(localBaseURL())+`","ANTHROPIC_AUTH_TOKEN":"subrouter"`+tc.file+`}}`)
 			if _, err := writeClaudeProxyEnvForLocal(); err != nil {
 				t.Fatal(err)
 			}
@@ -191,48 +181,28 @@ func TestClaudeCacheTTLDetectorCountsAnExportedDecision(t *testing.T) {
 			if env[claudePromptCacheTTLEnv] != tc.want || env["CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"] != nil {
 				t.Fatalf("setup's write: want the TTL %v, and none for subagents:\n%s", tc.want, body)
 			}
-			if routed, configured := claudeSettingsForLocal(path, root); !routed || !configured {
-				t.Fatalf("after setup's own write: routed=%v configured=%v, want both:\n%s", routed, configured, body)
-			}
 		})
 	}
 }
 
-// "Routed" is what env.ANTHROPIC_BASE_URL says, not whether the local URL
-// appears somewhere in the file: a permission rule naming the local status
-// page routes nothing, and must not earn a `~` cache item.
-func TestClaudeCacheTTLDetectorReadsTheBaseURLNotTheText(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
+// Where Claude Code goes is what env.ANTHROPIC_BASE_URL says, and not whether the local address stands somewhere in the file: setup
+// takes no file for its own that sends the client elsewhere or that it cannot read, and writes over none.
+func TestSetupReadsWhereClaudeCodeGoes(t *testing.T) {
 	path := filepath.Join(sandboxHostConfig(t), ".claude", "settings.json")
 	root := codexProxyRootURL(localBaseURL())
-	for base, want := range map[string]bool{"https://box.example.com:31415": false, "http://localhost:" + urlPort(root): true} {
-		writeClaudeSettingsForTest(t, path, `{"permissions":{"allow":["Bash(curl -s `+root+`/_subrouter/status)"]},"env":{"ANTHROPIC_BASE_URL":"`+base+`","ANTHROPIC_AUTH_TOKEN":"tok"}}`)
-		routed, configured := claudeSettingsForLocal(path, root)
-		if routed != want || configured {
-			t.Fatalf("%s: routed=%v configured=%v, want routed=%v and not configured (no TTL)", base, routed, configured, want)
-		}
-		in := emptyPoolInput()
-		in.LocalCodexAccounts, in.LocalClaudeAccounts = 1, 1
-		in.ClaudeRouted, in.ClaudeConfigured = routed, configured
-		if item, ok := buildSetupPlan(in).find(actionConfigClaude); !ok || (item.Change == "~") != want {
-			t.Fatalf("%s: Change %q Summary %q: the cache-only item belongs to routed files only", base, item.Change, item.Summary)
-		}
-	}
-}
-
-// A file that routes but cannot be parsed keeps its old answer, "configured":
-// the writer refuses to rewrite a file it cannot parse, so selecting the item
-// would fail setup over a key it can never add.
-func TestClaudeCacheTTLDetectorKeepsTheOldAnswerForAnUnparsableFile(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	path := filepath.Join(sandboxHostConfig(t), ".claude", "settings.json")
-	root := codexProxyRootURL(localBaseURL())
-	for base, want := range map[string]bool{root: true, "https://api.anthropic.com": false} {
-		writeClaudeSettingsForTest(t, path, `{"env":{"ANTHROPIC_BASE_URL":"`+base+`"}} trailing garbage`)
-		if routed, configured := claudeSettingsForLocal(path, root); routed != want || configured != want {
-			t.Fatalf("%s: routed=%v configured=%v, want both %v", base, routed, configured, want)
+	rule := `{"permissions":{"allow":["Bash(curl -s ` + root + `/_subrouter/status)"]}`
+	for text, want := range map[string]route{
+		rule + `}`: itsOwnWay,
+		rule + `,"env":{"ANTHROPIC_BASE_URL":"https://box.example.com:31415"}}`:          elsewhere,
+		rule + `,"env":{"ANTHROPIC_BASE_URL":"http://localhost:` + urlPort(root) + `"}}`: throughUs,
+		`{"env":{"ANTHROPIC_BASE_URL":"` + root + `"}} trailing garbage`:                 elsewhere,
+	} {
+		writeClaudeSettingsForTest(t, path, text)
+		if got, why := claudeRoute(path); got != want {
+			t.Errorf("%s: %v (%s), want %v", text, got, why, want)
 		}
 	}
+	writeClaudeSettingsForTest(t, path, `{} trailing garbage`)
 	if _, err := writeClaudeProxyEnvForLocal(); err == nil {
 		t.Fatal("the writer rewrote an unparsable settings.json")
 	}

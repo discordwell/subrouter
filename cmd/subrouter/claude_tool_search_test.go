@@ -63,8 +63,7 @@ func TestClaudeToolSearchReachesTheLaunchedClaude(t *testing.T) {
 // The user's own config dir (defaultClaudeConfigDir) is what a plain `claude`
 // reads, and client-config writers there are a known brick class, so until the
 // owner signs off on the routed-session canary no cutover writer puts
-// ENABLE_TOOL_SEARCH there and setup does not report its absence as pending
-// (claudeRoutedToolSearch). Only the `sr claude` launch environment
+// ENABLE_TOOL_SEARCH there (claudeRoutedToolSearch). Only the `sr claude` launch environment
 // (withClaudeToolSearch, above) and Subrouter profile directories carry it.
 func TestClaudeToolSearchStaysOutOfTheUserClaudeConfig(t *testing.T) {
 	clearToolSearchEnv(t)
@@ -79,8 +78,5 @@ func TestClaudeToolSearchStaysOutOfTheUserClaudeConfig(t *testing.T) {
 	}
 	if _, ok := env[toolSearchKeyForTest]; ok {
 		t.Fatalf("setup put %s into the settings.json plain `claude` reads:\n%s", toolSearchKeyForTest, body)
-	}
-	if routed, missing := claudeRoutedSettingsForLocal(path, root); !routed || len(missing) != 0 {
-		t.Fatalf("routed=%v missing=%v, want nothing missing: setup would re-open every finished cutover", routed, missing)
 	}
 }

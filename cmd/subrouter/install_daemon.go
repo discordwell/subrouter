@@ -73,12 +73,19 @@ func installDaemonForSetup(out io.Writer) error {
 	return installDaemonReporting(nil, out)
 }
 
+// defaultLaunchAgent is the plist that setup would write over the one that is there.
+func defaultLaunchAgent(home string) (string, error) {
+	existing, err := existingLaunchAgentEnvironment(launchAgentPath(home, defaultDaemonLabel))
+	if err != nil {
+		return "", err
+	}
+	program := filepath.Join(home, "bin", "subrouter")
+	return launchAgentPlist(daemonConfig{Label: defaultDaemonLabel, InstallPath: program, LogDir: filepath.Join(home, "Library", "Logs"), WorkingDirectory: home,
+		SRSwitchInterval: "10m", Path: defaultDaemonPath(program), KeepEnvironment: launchAgentKeptEnvironment(existing)}, home)
+}
+
 func installDaemonReporting(args []string, foreignShimWarn io.Writer) error {
 	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
@@ -90,7 +97,7 @@ func installDaemonReporting(args []string, foreignShimWarn io.Writer) error {
 	flags.StringVar(&config.InstallPath, "install-path", defaultInstallPath, "subrouter binary install path")
 	flags.StringVar(&config.TranscriptsDir, "transcripts", "", "local transcript directory; empty disables transcript recording")
 	flags.StringVar(&config.LogDir, "log-dir", filepath.Join(home, "Library", "Logs"), "daemon log directory")
-	flags.StringVar(&config.WorkingDirectory, "working-directory", cwd, "daemon working directory")
+	flags.StringVar(&config.WorkingDirectory, "working-directory", home, "daemon working directory")
 	flags.StringVar(&config.SRSwitchInterval, "sr-switch-interval", "10m", "sr auto-switch interval; 0 disables")
 	flags.StringVar(&config.SRSwitchInterval, "cx-switch-interval", "10m", "compatibility alias for --sr-switch-interval")
 	flags.StringVar(&config.Path, "path", defaultDaemonPath(defaultInstallPath), "PATH for the daemon")

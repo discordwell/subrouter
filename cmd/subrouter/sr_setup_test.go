@@ -124,6 +124,10 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, login := range []string{"grok/oauth.json", "kimi/work/credentials.json", "qwen-console/a.json"} {
+		putFile(t, filepath.Join(home, ".subrouter", login), "{}")
+	}
+
 	var out bytes.Buffer
 	if err := runCleanupWith(&fakeController{present: true}, store, true, false, &out); err != nil {
 		t.Fatal(err)
@@ -151,15 +155,10 @@ func TestCleanupPreservesCredentialsUnlessPurge(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".codex-accounts")); !os.IsNotExist(err) {
 		t.Fatalf("--purge should have deleted legacy credentials, stat err = %v", err)
 	}
-	// No token stays on a Mac that somebody gives away, and what the boxes gave it is good there until they revoke it.
-	left, err := os.ReadDir(filepath.Join(home, ".subrouter"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range left {
-		if text, _ := os.ReadFile(filepath.Join(home, ".subrouter", file.Name())); len(text) > 0 {
-			t.Errorf("--purge leaves %s", file.Name())
-		}
+	// Nothing of it stays on a machine that somebody gives away, a login of whatever provider least of all, and what the boxes gave it is
+	// good there until they revoke it.
+	if left, err := os.ReadDir(filepath.Join(home, ".subrouter")); !os.IsNotExist(err) {
+		t.Errorf("--purge leaves %v (%v)", left, err)
 	}
 	if said := out.String(); !strings.Contains(said, "one") || !strings.Contains(said, "token revoke") || strings.Contains(said, "srk_") {
 		t.Errorf("--purge does not say that the tokens of the box stay good there:\n%s", said)

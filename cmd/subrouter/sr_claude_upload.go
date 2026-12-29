@@ -573,8 +573,9 @@ func writeClaudeProxyEnvCanonical(configDir, baseURL, authToken string, profileO
 	if env == nil {
 		env = map[string]any{}
 	}
+	routed := ownClaudeEnv(env)
 	env["ANTHROPIC_BASE_URL"] = strings.TrimRight(baseURL, "/")
-	customHeaders := "X-Subrouter-Agent: claude"
+	customHeaders := claudeAgentHeader
 	if client := srClientName(); client != "" {
 		customHeaders += "\n" + clientNameHeader + ": " + client
 	}
@@ -609,8 +610,12 @@ func writeClaudeProxyEnvCanonical(configDir, baseURL, authToken string, profileO
 		}
 	}
 	settings.value["env"] = env
+	settings.noCopy = routed // the copy is of the person's own file, which cleanup puts back
 	return settings.write()
 }
+
+// claudeAgentHeader is the mark of a Claude Code that this program pointed at a daemon.
+const claudeAgentHeader = "X-Subrouter-Agent: claude"
 
 // claudeConfigFile is a read snapshot of one of Claude Code's JSON config
 // files (settings.json, .claude.json), carried alongside the raw bytes it was
@@ -620,6 +625,7 @@ type claudeConfigFile struct {
 	raw    []byte
 	exists bool
 	value  map[string]any
+	noCopy bool // write makes none beside it
 }
 
 // readClaudeConfigFile loads path for a merge-and-rewrite. A missing file is a
@@ -669,5 +675,9 @@ func (f claudeConfigFile) write() error {
 	if f.exists && bytes.Equal(f.raw, out) {
 		return nil
 	}
-	return replaceUserConfig(f.path, f.raw, out)
+	before := f.raw
+	if f.noCopy {
+		before = nil
+	}
+	return replaceUserConfig(f.path, before, out)
 }

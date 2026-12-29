@@ -41,11 +41,6 @@ func startNativeProxyRelay(targetRoot string, spec nativeProxySpec, sessionID, p
 	return startProxyRelay(targetRoot, spec.route, spec.agent, sessionID, proxyToken, forcedAccountID, "", "", transport)
 }
 
-func claudeSettingsForLocal(path, root string) (routed, configured bool) {
-	routed, missing := claudeRoutedSettingsForLocal(path, root)
-	return routed, routed && len(missing) == 0
-}
-
 // emptyClaudeProfile lists an account that has a folder and no login.
 func emptyClaudeProfile(t *testing.T, store claude.Store, name string) string {
 	t.Helper()

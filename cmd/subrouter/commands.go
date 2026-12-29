@@ -285,15 +285,18 @@ It asks first when more than 10% of the week is left, or the week rolls within a
 			box:  notAtABox("import", "copying a local refresh-token chain to a server is unsafe; use sr codex add <email>"),
 			team: teamImport},
 	}}, {"This machine", []command{
-		{words: "setup", about: "Install and start the daemon, and point Claude Code and Codex at it", marks: daily,
-			more: `--plan            only show what it would change
---yes             change it without asking
---storage WHERE   where credentials are kept: local or hosted
---no-login        do not sign in to cmux.com
---no-install      leave the daemon as it is: only start it and try it
---no-background   do not start it
---no-config       do not touch the settings of Claude Code and Codex`,
-			run: srRunner.cloudSetup},
+		{words: "setup", args: "[claude|codex]", about: "Do what this machine still needs, until Claude Code and Codex answer through Subrouter", marks: daily,
+			store: accounts.DefaultCodexStoreForReadOnlyInspection, // it writes nothing before somebody agreed
+			more: `It lists what is missing and does it after one Enter: the daemon in the background, a sign-in where a client has no account
+yet, and one answer of Claude Code and of Codex through Subrouter, after which they go there by themselves. A client that
+you name is the only one that it is about. Run it again at any time.
+
+--plan            print the list and change nothing
+--yes             agree to the list without a question; no browser is opened
+--no-config       the daemon alone
+--no-background   the daemon in this terminal, while it is open; the settings of Claude Code and Codex stay as they are
+--storage WHERE   where logins are kept: local or hosted`,
+			run: srRunner.setup},
 		{words: "doctor", about: "Say what is wrong with logins, daemon and connections", marks: daily | loggedOut,
 			run: func(r srRunner, ctx context.Context, _ []string) error { return runDoctor(ctx, r.store, r.out) }},
 		{words: "config", about: "Show the settings and where each comes from", marks: daily | loggedOut, run: srRunner.config},
@@ -318,8 +321,10 @@ serves again, and sr status says why. A command that was cut off can be given ag
 		{words: "daemon logs", also: "daemon logs -f|daemon logs --follow", about: "Follow the daemon's log", marks: loggedOut,
 			run: func(r srRunner, ctx context.Context, _ []string) error { return followDaemonLogs(ctx, r.out, r.errOut) }},
 		{words: "cleanup", about: "Take the daemon away. Without an option it only says what it would do",
-			more: `--yes     do it
---purge   the accounts and their logins too`,
+			more: `Claude Code and Codex go their own way again first, with their settings as they were.
+
+--yes     do it
+--purge   every login, setting and record too`,
 			run: func(r srRunner, _ context.Context, args []string) error { return runCleanup(r.store, args, r.out) }},
 		{words: "completion", args: "zsh|bash", about: "Print a script that makes Tab know these commands", marks: loggedOut,
 			run: func(r srRunner, _ context.Context, args []string) error {

@@ -5,219 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
-// setupWaitTimeout bounds how long `sr setup` waits for the daemon to answer
-// after starting it. Installation is fast; anything slower is a real failure.
-const setupWaitTimeout = 15 * time.Second
-
-// runSetup brings this machine to a working state and is safe to re-run. It
-// installs the supervised daemon if missing, starts it, waits for health, and
-// then reports the single most useful next step.
-func runSetup(ctx context.Context, store accounts.CodexStore, args []string, source broker.CredentialSource, out io.Writer) error {
-	flags := optionsOf("setup")
-	var skipInstall bool
-	var planOnly, assumeYes, noBackground, noConfig bool
-	flags.BoolVar(&skipInstall, "no-install", false, "")
-	flags.BoolVar(&planOnly, "plan", false, "")
-	flags.BoolVar(&assumeYes, "yes", false, "")
-	flags.BoolVar(&noBackground, "no-background", false, "")
-	flags.BoolVar(&noConfig, "no-config", false, "")
-	if err := parseFlagsNoPositionals(flags, args); err != nil {
-		return err
-	}
-
-	plan, err := planForSetup(ctx, store, setupPlanOptions{
-		wantBackground:   !noBackground,
-		wantConfig:       !noConfig,
-		credentialSource: source,
-	})
-	if err != nil {
-		return err
-	}
-	if planOnly {
-		renderSetupPlan(plan, out)
-		return nil
-	}
-	if !assumeYes {
-		if in := setupStdin(); in != nil {
-			confirmed, reviewed := reviewSetupPlan(plan, in, out)
-			if !reviewed {
-				return nil
-			}
-			plan = confirmed
-		} else {
-			// No human is available to approve a change set, and silence is not
-			// consent. Print what would happen and change nothing.
-			renderSetupPlan(plan, out)
-			fmt.Fprintf(out, "\nnoninteractive terminal: re-run with --yes to apply\n")
-			return nil
-		}
-	}
-	if !plan.selected(actionBackground) {
-		skipInstall = true
-	}
-
-	controller, err := newServiceController()
-	if err != nil {
-		return err
-	}
-
-	if !skipInstall {
-		switch runtime.GOOS {
-		case "darwin":
-			fmt.Fprintln(out, "installing the local daemon...")
-			if err := installDaemonForSetup(out); err != nil {
-				return fmt.Errorf("install daemon: %w", err)
-			}
-		case "linux":
-			fmt.Fprintln(out, "installing the local user daemon...")
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return err
-			}
-			if err := installUserSystemd(
-				home,
-				commandRunner{},
-				out,
-			); err != nil {
-				return fmt.Errorf("install user daemon: %w", err)
-			}
-		case "windows":
-			fmt.Fprintln(out, "installing the per-user scheduled task...")
-			localAppData := os.Getenv("LOCALAPPDATA")
-			if strings.TrimSpace(localAppData) == "" {
-				return errors.New("LOCALAPPDATA is not set; cannot install the per-user daemon")
-			}
-			paths := newWindowsPaths(localAppData)
-			if err := installWindowsTask(paths, windowsTaskConfig{
-				TaskName:         defaultWindowsTaskName,
-				Addr:             "127.0.0.1:31415",
-				SRSwitchInterval: "10m",
-			}, commandRunner{}); err != nil {
-				return fmt.Errorf("install scheduled task: %w", err)
-			}
-			if user := os.Getenv("USERNAME"); strings.TrimSpace(user) != "" {
-				if err := secureWindowsCredentialDir(paths.StateDir, user, commandRunner{}); err != nil {
-					return fmt.Errorf("lock credential directory: %w", err)
-				}
-			}
-		default:
-			return fmt.Errorf("daemon installation is not supported on %s", runtime.GOOS)
-		}
-	}
-
-	if !controller.installed() {
-		return fmt.Errorf("no local daemon installed after setup; run '%s install-daemon' manually", programBase())
-	}
-
-	fmt.Fprintf(out, "starting %s...\n", controller.describe())
-	if err := controller.start(); err != nil {
-		return fmt.Errorf("start %s: %w", controller.describe(), err)
-	}
-
-	local := localBaseURL()
-	if !waitForHealth(ctx, local, setupWaitTimeout) {
-		return fmt.Errorf("daemon did not become healthy at %s within %s; check '%s daemon logs'", local, setupWaitTimeout, programBase())
-	}
-	fmt.Fprintf(out, "daemon healthy at %s\n", local)
-
-	// The review screen offers to route Codex and Claude Code through Subrouter,
-	// so setup has to actually do it. Applying it only after the health check
-	// keeps a client from being pointed at a daemon that never came up.
-	if plan.selected(actionConfigCodex) {
-		path, err := writeCodexConfigForLocal()
-		if err != nil {
-			return fmt.Errorf("configure Codex: %w", err)
-		}
-		fmt.Fprintf(out, "configured Codex in %s\n", path)
-	}
-	if plan.selected(actionConfigClaude) {
-		path, err := writeClaudeProxyEnvForLocal()
-		if err != nil {
-			return fmt.Errorf("configure Claude Code: %w", err)
-		}
-		fmt.Fprintf(out, "configured Claude Code in %s\n", path)
-	}
-
-	cloudConfig, err := cloudModeConfig()
-	if err != nil {
-		return err
-	}
-	if cloudConfig.TeamModeReady() {
-		shared, err := broker.NewClient(cloudConfig).ListAccounts(ctx)
-		if err != nil {
-			return fmt.Errorf("list shared team accounts: %w", err)
-		}
-		if len(shared) == 0 {
-			fmt.Fprintf(
-				out,
-				"\nNo shared accounts yet. Start with one canary:\n  %s account import --only <label> --dry-run\n",
-				programBase(),
-			)
-			return nil
-		}
-		fmt.Fprintf(
-			out,
-			"\n%d shared account(s) available from %s. Try:\n  %s codex\n  %s claude\n",
-			len(shared),
-			cloudConfig.TeamName,
-			programBase(),
-			programBase(),
-		)
-		return nil
-	}
-
-	list, err := store.List()
-	if err != nil {
-		return err
-	}
-	if len(list) == 0 {
-		fmt.Fprintf(
-			out,
-			"\nNo accounts yet, so Codex and Claude Code were left pointing at their providers.\nAdd an account, then re-run setup to route them here:\n  %s add\n  %s setup\n",
-			programBase(),
-			programBase(),
-		)
-		return nil
-	}
-	fmt.Fprintf(out, "\n%d account(s) available. Try:\n  %s codex\n  %s claude\n", len(list), programBase(), programBase())
-	return nil
-}
-
-// waitForHealth polls a base URL until it answers or the deadline passes.
-func waitForHealth(ctx context.Context, baseURL string, timeout time.Duration) bool {
-	client := fallbackHTTPClient()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if serverHealthy(ctx, client, baseURL) {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-	return false
-}
-
-// runCleanup removes this machine's daemon. Credentials are preserved unless
-// --purge is passed, because losing a refresh-token chain means re-running OAuth
-// for every account.
+// runCleanup takes Subrouter off this machine: Claude Code and Codex first, or they would go on asking a daemon that is gone, and then
+// the service. Logins stay unless --purge is given, since a lost one means signing in again.
 func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 	flags := optionsOf("cleanup")
 	var yes, purge bool
@@ -226,10 +32,9 @@ func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
 	}
-
 	controller, err := newServiceController()
-	if err != nil {
-		return err
+	if err != nil { // no service manager here, and so no service
+		controller = nil
 	}
 	return runCleanupWith(controller, store, yes, purge, out)
 }
@@ -238,24 +43,28 @@ func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
 // depend on what this machine happens to have installed.
 func runCleanupWith(controller serviceController, store accounts.CodexStore, yes, purge bool, out io.Writer) error {
 	plan := []string{}
-	stateDir := storepath.StateDir()
-	tokenFiles := append(config.Files(stateDir), accesstoken.PathIn(stateDir))
-	if controller.installed() {
+	if names := clientsHere(); len(names) > 0 {
+		plan = append(plan, "have "+strings.Join(names, " and ")+" go their own way again, on the login of their own")
+	}
+	installed := controller != nil && controller.installed()
+	if installed {
 		plan = append(plan, fmt.Sprintf("stop and remove %s", controller.describe()))
 	}
+	var folders []string
+	cloudPath, err := broker.DefaultConfigPath()
+	if err != nil {
+		return err
+	}
 	if purge {
-		plan = append(plan, fmt.Sprintf("delete %s (all stored accounts and credentials)", store.StoreDir()))
-		legacyDir := storepath.LegacyCodexDir()
-		if filepath.Clean(legacyDir) != filepath.Clean(store.StoreDir()) {
-			plan = append(plan, fmt.Sprintf("delete %s (legacy stored accounts and credentials)", legacyDir))
+		if folders, err = purgedFolders(store); err != nil {
+			return err
 		}
-		if cloudPath, err := broker.DefaultConfigPath(); err == nil {
-			plan = append(
-				plan,
-				fmt.Sprintf("revoke and delete the cmux.com session in %s", cloudPath),
-			)
+		for _, folder := range folders {
+			plan = append(plan, "delete "+folder+" with all that is in it: every login, the settings with their tokens, and the records")
 		}
-		plan = append(plan, "delete "+strings.Join(tokenFiles, ", ")+" (the settings, with the tokens of this machine and of its boxes)")
+		if _, err := os.Lstat(cloudPath); err == nil {
+			plan = append(plan, fmt.Sprintf("revoke and delete the cmux.com session in %s", cloudPath))
+		}
 	}
 	if len(plan) == 0 {
 		fmt.Fprintln(out, "nothing to clean up")
@@ -271,7 +80,10 @@ func runCleanupWith(controller serviceController, store accounts.CodexStore, yes
 		return nil
 	}
 
-	if controller.installed() {
+	if err := takeClientsBack(func(said string) { fmt.Fprintln(out, said) }); err != nil {
+		return fmt.Errorf("the daemon was left alone, since a client still needs it: %w", err)
+	}
+	if installed {
 		description := controller.describe()
 		if err := controller.stop(); err != nil {
 			// A daemon that is already stopped is not a failure worth aborting on.
@@ -282,64 +94,81 @@ func runCleanupWith(controller serviceController, store accounts.CodexStore, yes
 		}
 		fmt.Fprintf(out, "removed %s\n", description)
 	}
-	if purge {
-		cloudPath, err := broker.DefaultConfigPath()
-		if err != nil {
-			return err
-		}
-		cloudConfig, loadErr := broker.LoadConfig(cloudPath)
-		if loadErr == nil && cloudConfig.LoggedIn() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			var logoutErr error
-			if cloudConfig.StackProjectID != "" &&
-				cloudConfig.StackPublishable != "" {
-				logoutErr = nativeStackClient(cloudConfig, nil).SignOut(
-					ctx,
-					cloudConfig.AccessToken,
-					cloudConfig.RefreshToken,
-				)
-			} else {
-				fmt.Fprintln(
-					out,
-					"warning: this legacy session cannot be revoked because its retired auth endpoint no longer exists; revoke it in the cmux.com dashboard",
-				)
+	if !purge {
+		return nil
+	}
+	if err := endCloudSession(cloudPath, out); err != nil {
+		return err
+	}
+	settings, _, _, _ := config.Load(storepath.StateDir())
+	if logins := claude.DefaultStore(); runtime.GOOS == "darwin" { // one of a build before may lie in the Keychain
+		for _, profile := range logins.ListProfiles() {
+			if _, err := logins.RemoveProfile(profile.Name); err != nil {
+				fmt.Fprintf(out, "warning: the Keychain may still hold the login of %s: %v\n", profile.Name, err)
 			}
-			cancel()
-			if logoutErr != nil {
-				return fmt.Errorf(
-					"revoke cmux.com session before purge: %w",
-					logoutErr,
-				)
-			}
-		}
-		if err := broker.DeleteConfig(cloudPath); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "deleted %s\n", cloudPath)
-		if err := os.RemoveAll(store.StoreDir()); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "deleted %s\n", store.StoreDir())
-		legacyDir := storepath.LegacyCodexDir()
-		if filepath.Clean(legacyDir) != filepath.Clean(store.StoreDir()) {
-			if err := os.RemoveAll(legacyDir); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "deleted %s\n", legacyDir)
-		}
-		settings, _, _, _ := config.Load(stateDir)
-		for _, path := range tokenFiles {
-			if err := os.Remove(path); err == nil {
-				fmt.Fprintf(out, "deleted %s\n", path)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		for _, box := range settings.Boxes {
-			fmt.Fprintf(out, "the tokens that %s gave this machine stay good there until they are revoked: subrouter token list and subrouter token revoke, there\n", box.Name)
 		}
 	}
+	for _, folder := range folders {
+		if err := os.RemoveAll(folder); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "deleted %s\n", folder)
+	}
+	for _, box := range settings.Boxes {
+		fmt.Fprintf(out, "the tokens that %s gave this machine stay good there until they are revoked: subrouter token list and subrouter token revoke, there\n", box.Name)
+	}
 	return nil
+}
+
+// clientsHere names the clients whose settings send them to this machine's daemon.
+func clientsHere() (names []string) {
+	if dir, err := defaultClaudeConfigDir(); err == nil {
+		if at, _ := claudeRoute(filepath.Join(dir, "settings.json")); at == throughUs {
+			names = append(names, "Claude Code")
+		}
+	}
+	if path, err := defaultCodexConfigPath(); err == nil {
+		if at, _ := codexRoute(path); at == throughUs {
+			names = append(names, "Codex")
+		}
+	}
+	return names
+}
+
+// purgedFolders is where a login can lie. Whole folders, and no list of what is in them: a provider that somebody adds has its login
+// in there too, and once three kinds stayed on a machine that was given away.
+func purgedFolders(store accounts.CodexStore) (folders []string, err error) {
+	home, _ := os.UserHomeDir()
+	for _, folder := range []string{storepath.StateDir(), storepath.LegacyCodexDir(), store.StoreDir()} {
+		folder, err := filepath.Abs(folder)
+		if err != nil {
+			return nil, err
+		}
+		if inside, err := filepath.Rel(folder, home); err == nil && !strings.HasPrefix(inside, "..") {
+			return nil, fmt.Errorf("the state folder is %s, which has your home folder in it, so nothing was deleted. Look at SUBROUTER_STATE_DIR", folder)
+		}
+		if _, err := os.Lstat(folder); err != nil || slices.ContainsFunc(folders, func(outer string) bool { return strings.HasPrefix(folder+"/", outer+"/") }) {
+			continue
+		}
+		folders = append(folders, folder)
+	}
+	return folders, nil
+}
+
+// endCloudSession revokes the login to cmux.com, which would stay good without the file, and deletes it.
+func endCloudSession(path string, out io.Writer) error {
+	if session, err := broker.LoadConfig(path); err == nil && session.LoggedIn() {
+		if session.StackProjectID == "" || session.StackPublishable == "" {
+			fmt.Fprintln(out, "warning: this legacy session cannot be revoked because its retired auth endpoint no longer exists; revoke it in the cmux.com dashboard")
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := nativeStackClient(session, nil).SignOut(ctx, session.AccessToken, session.RefreshToken); err != nil {
+				return fmt.Errorf("revoke cmux.com session before purge: %w", err)
+			}
+		}
+	}
+	return broker.DeleteConfig(path)
 }
 
 // doctorCheck is one diagnosed condition. Status is "ok", "warn" or "fail".
@@ -388,7 +217,7 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 	case source == broker.CredentialSourceLocal:
 		checks = append(checks, doctorCheck{"ok", "credential storage", fmt.Sprintf("local (%s)", store.StoreDir())})
 	default:
-		checks = append(checks, doctorCheck{"warn", "credential storage", "legacy remote server"})
+		checks = append(checks, doctorCheck{"ok", "credential storage", fmt.Sprintf("local (%s), and what its boxes have", store.StoreDir())})
 	}
 
 	err := controllerErr
@@ -495,15 +324,7 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 			checks = append(checks, codexIsolationDoctorChecks(store, programBase())...)
 		}
 
-		list, listErr := store.List()
-		switch {
-		case listErr != nil:
-			checks = append(checks, doctorCheck{"fail", "accounts", listErr.Error()})
-		case len(list) == 0:
-			checks = append(checks, doctorCheck{"fail", "accounts", fmt.Sprintf("none stored; run '%s add'", programBase())})
-		default:
-			checks = append(checks, doctorCheck{"ok", "accounts", fmt.Sprintf("%d stored", len(list))})
-		}
+		checks = append(checks, accountsDoctorCheck(ctx))
 	}
 
 	// Claude Code's own settings.json, the file setup writes: the first-party
@@ -526,6 +347,27 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 		return errors.New("doctor found a blocking problem")
 	}
 	return nil
+}
+
+// accountsDoctorCheck counts what this machine can serve anybody with. One login of any provider is a pool.
+func accountsDoctorCheck(ctx context.Context) doctorCheck {
+	clients, others, err := findClients(ctx)
+	if err != nil {
+		return doctorCheck{"fail", "accounts", err.Error()}
+	}
+	var said []string
+	for _, c := range clients {
+		if c.accounts > 0 {
+			said = append(said, fmt.Sprintf("%d for %s", c.accounts, c.name))
+		}
+	}
+	for _, provider := range slices.Sorted(maps.Keys(others)) {
+		said = append(said, fmt.Sprintf("%d for %s", others[provider], provider))
+	}
+	if len(said) == 0 {
+		return doctorCheck{"fail", "accounts", fmt.Sprintf("none stored; run '%s setup'", programBase())}
+	}
+	return doctorCheck{"ok", "accounts", strings.Join(said, ", ")}
 }
 
 // remoteAccountImportChecks runs the same preflight `sr add` runs, so doctor

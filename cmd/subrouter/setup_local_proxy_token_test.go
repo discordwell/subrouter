@@ -93,41 +93,15 @@ func TestUnenforcedDaemonStillGetsTheDummyToken(t *testing.T) {
 	}
 }
 
-// Setup gives a new machine a token of its own, once. A machine that has a config.json without one keeps it so, and one from before
-// keeps the token that it had.
-func TestSetupGivesANewMachineAToken(t *testing.T) {
-	stateDir := settingsHome(t)
-	if err := beginWithToken(); err != nil {
-		t.Fatal(err)
-	}
-	first := clientToken()
-	if err := beginWithToken(); err != nil || len(first) < 20 || clientToken() != first {
-		t.Fatalf("the token is %d letters long, and other the second time: %v (%v)", len(first), clientToken() != first, err)
-	}
-	putFile(t, config.PathIn(stateDir), `{"turns_per_account":7}`)
-	if err := beginWithToken(); err != nil || clientToken() != "" {
-		t.Fatalf("a machine without a token got one (%v)", err)
-	}
-	for _, path := range config.Files(stateDir) {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	putFile(t, filepath.Join(stateDir, "cloud.json"), `{"version":1,"localProxyToken":"own-token"}`)
-	if err := beginWithToken(); err != nil || clientToken() != "own-token" { // the clients' files have that one
-		t.Fatalf("the token from before is gone (%v)", err)
-	}
-}
-
 // A cloud.json that says only what a machine without one does closes the way back: the builds from before config.json do not start
 // on one without a token in it. So none is begun, and one that is there keeps its token.
 func TestNoCloudConfigIsBegunToSayNothing(t *testing.T) {
-	commands := map[string][]string{"setup": {"setup", "--storage", "local", "--yes", "--no-config", "--no-background"}, "storage": {"storage", "local"}, "logout": {"logout"}}
+	commands := map[string][]string{"storage": {"storage", "local"}, "logout": {"logout"}}
 	for name, args := range commands {
 		t.Run(name, func(t *testing.T) {
 			stateDir := settingsHome(t)
 			path := os.Getenv("SUBROUTER_CLOUD_CONFIG")
-			run := func() { // setup ends with an error, since no daemon is installed here
+			run := func() {
 				_ = srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.run(t.Context(), args)
 			}
 			run()
@@ -151,55 +125,5 @@ func TestNoCloudConfigIsBegunToSayNothing(t *testing.T) {
 				t.Errorf("beside a box nobody had chosen, and now it says %q (%v)", stored.CredentialSource, err)
 			}
 		})
-	}
-}
-
-// A Codex login says nothing about whether Claude Code can be served: the two
-// draw from separate stores. Counting them as one pool is what let setup point
-// Claude Code at a daemon holding no Claude credential.
-func TestCodexAccountDoesNotUnblockClaudeClientConfig(t *testing.T) {
-	in := basePlanInput()
-	in.CredentialSource = broker.CredentialSourceLocal
-	in.TeamModeReady = false
-	in.LocalCodexAccounts = 1
-	in.LocalClaudeAccounts = 0
-
-	plan := buildSetupPlan(in)
-
-	if !plan.selected(actionConfigCodex) {
-		t.Error("Codex stayed blocked despite having a Codex account")
-	}
-	if plan.selected(actionConfigClaude) {
-		t.Error("a Codex account unblocked Claude Code; that is the cross-provider bug")
-	}
-	item, ok := plan.find(actionConfigClaude)
-	if !ok {
-		t.Fatal("no Claude client item in the plan")
-	}
-	if item.Blocked == "" {
-		t.Fatal("Claude item carries no blocked reason")
-	}
-	// The reason has to name the provider, or it sends someone to `sr add`
-	// without saying which login is missing.
-	if want := "Claude"; !strings.Contains(item.Blocked, want) {
-		t.Errorf("blocked reason %q does not name %q", item.Blocked, want)
-	}
-}
-
-// The mirror case: a Claude login must not unblock Codex.
-func TestClaudeAccountDoesNotUnblockCodexClientConfig(t *testing.T) {
-	in := basePlanInput()
-	in.CredentialSource = broker.CredentialSourceLocal
-	in.TeamModeReady = false
-	in.LocalCodexAccounts = 0
-	in.LocalClaudeAccounts = 1
-
-	plan := buildSetupPlan(in)
-
-	if plan.selected(actionConfigCodex) {
-		t.Error("a Claude account unblocked Codex")
-	}
-	if !plan.selected(actionConfigClaude) {
-		t.Error("Claude stayed blocked despite having a Claude account")
 	}
 }
