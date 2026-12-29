@@ -1257,447 +1257,111 @@ func linkSharedDirectoryWhenAbsent(source, target string) error {
 	return nil
 }
 
+// migrateDirectoryToShared makes source a link to target, after moving what is
+// in it there.
 func migrateDirectoryToShared(source, target string) error {
-	// The shared-state root is created by prepareSharedState, but keep this
-	// helper safe for direct callers and first-run migrations as well.
-	if err := validateMigrationSourceParents(filepath.Dir(source)); err != nil {
-		return fmt.Errorf("validate profile parent path: %w", err)
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		return err
 	}
-	sourceParent, err := openMigrationDirectoryRoot(filepath.Dir(source), false)
+	shared, err := os.Stat(target)
 	if err != nil {
-		return fmt.Errorf("open profile parent root: %w", err)
+		return err
 	}
-	defer sourceParent.Close()
-	// The user's shared directory may itself link to an older history store.
-	// Resolve that configured destination once, then keep all migration writes
-	// anchored to its directory handle, just as for a direct shared directory.
-	targetRoot, err := openMigrationDirectoryRoot(target, true)
-	if err != nil {
-		return fmt.Errorf("open shared state root: %w", err)
-	}
-	defer targetRoot.Close()
-	sourceName := filepath.Base(source)
-
-	if info, err := sourceParent.Lstat(sourceName); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		current, readErr := sourceParent.Readlink(sourceName)
-		if readErr != nil {
-			return readErr
+	for range 10 {
+		info, err := os.Lstat(source)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := os.Symlink(target, source); !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			continue // another launch, or a Claude Code, made it meanwhile
 		}
-		currentPath := current
-		if !filepath.IsAbs(currentPath) {
-			currentPath = filepath.Join(filepath.Dir(source), currentPath)
+		if err != nil {
+			return err
 		}
-		if sameConfigPath(currentPath, target) {
+		// The shared folder itself, by a link or because the profile's folder is
+		// one to ~/.claude. A move would find each file there already and delete it.
+		if here, err := os.Stat(source); err == nil && os.SameFile(here, shared) {
 			return nil
 		}
-		return fmt.Errorf("existing symlink points to %s", current)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else if err == nil && info.Mode()&os.ModeIrregular != 0 {
-		return errors.New("existing profile state is an unsupported reparse point")
-	}
-	if info, err := sourceParent.Lstat(sourceName); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			elsewhere, _ := os.Readlink(source)
+			return fmt.Errorf("existing symlink points to %s", elsewhere)
+		}
 		if !info.IsDir() {
 			return errors.New("existing profile state is not a directory")
 		}
-		sourceRoot, err := sourceParent.OpenRoot(sourceName)
-		if err != nil {
-			return fmt.Errorf("open profile state root: %w", err)
-		}
-		sourceRootClosed := false
-		defer func() {
-			if !sourceRootClosed {
-				_ = sourceRoot.Close()
-			}
-		}()
-		if err := mergeDirectoryPreservingConflicts(sourceRoot, targetRoot, source, targetRoot.Name()); err != nil {
+		if err := moveInto(source, target); err != nil {
 			return err
 		}
-		if err := removeRootContents(sourceRoot); err != nil {
+		if err := removeIfEmpty(source); err != nil {
 			return err
 		}
-		if err := sourceRoot.Close(); err != nil {
-			return fmt.Errorf("close migrated profile state: %w", err)
-		}
-		sourceRootClosed = true
-		if err := sourceParent.Remove(sourceName); err != nil {
-			return fmt.Errorf("remove migrated profile state: %w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
-	if err := sourceParent.Symlink(target, sourceName); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		// A launcher outside this process may have published the same link
-		// without using Subrouter's lock. Treat only the exact intended link as
-		// an idempotent success; every other replacement remains fail-closed.
-		info, statErr := sourceParent.Lstat(sourceName)
-		if statErr != nil || info.Mode()&os.ModeSymlink == 0 {
-			return err
-		}
-		current, readErr := sourceParent.Readlink(sourceName)
-		if readErr != nil {
-			return readErr
-		}
-		currentPath := current
-		if !filepath.IsAbs(currentPath) {
-			currentPath = filepath.Join(filepath.Dir(source), currentPath)
-		}
-		if sameConfigPath(currentPath, target) {
-			return nil
-		}
-		return err
-	}
-	return nil
+	return fmt.Errorf("%s is being written to", source)
 }
 
-func sameConfigPath(left, right string) bool {
-	leftAbs, leftErr := filepath.Abs(left)
-	rightAbs, rightErr := filepath.Abs(right)
-	if leftErr != nil || rightErr != nil {
-		return false
-	}
-	if filepath.Clean(leftAbs) == filepath.Clean(rightAbs) {
-		return true
-	}
-	leftInfo, leftErr := os.Stat(leftAbs)
-	rightInfo, rightErr := os.Stat(rightAbs)
-	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
-}
-
-func validateMigrationSourceParents(path string) error {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	current := filepath.Clean(abs)
-	for {
-		info, statErr := os.Lstat(current)
-		if statErr == nil {
-			if info.Mode()&os.ModeIrregular != 0 {
-				return fmt.Errorf("profile parent %q is a reparse point", current)
-			}
-			if info.Mode()&os.ModeSymlink != 0 && filepath.Clean(current) != string(filepath.Separator)+"var" {
-				return fmt.Errorf("profile parent %q is a symbolic link", current)
-			}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return statErr
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return nil
-		}
-		current = parent
-	}
-}
-
-func openMigrationDirectoryRoot(path string, create bool) (*os.Root, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	path = filepath.Clean(absolute)
-	var suffix []string
-	for {
-		if _, statErr := os.Lstat(path); statErr == nil {
-			resolved, resolveErr := filepath.EvalSymlinks(path)
-			if resolveErr != nil {
-				return nil, resolveErr
-			}
-			for index := len(suffix) - 1; index >= 0; index-- {
-				resolved = filepath.Join(resolved, suffix[index])
-			}
-			path = resolved
-			break
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return nil, statErr
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			if !create {
-				return nil, os.ErrNotExist
-			}
-			break
-		}
-		suffix = append(suffix, filepath.Base(path))
-		path = parent
-	}
-	volume := filepath.VolumeName(path)
-	rootPath := volume + string(filepath.Separator)
-	root, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return nil, err
-	}
-	relative, err := filepath.Rel(rootPath, path)
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	if relative == "." {
-		return root, nil
-	}
-	for _, part := range strings.Split(relative, string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		info, statErr := root.Lstat(part)
-		if errors.Is(statErr, os.ErrNotExist) && create {
-			if statErr = root.Mkdir(part, 0o700); statErr == nil {
-				info, statErr = root.Lstat(part)
-			}
-		}
-		if statErr != nil {
-			root.Close()
-			return nil, statErr
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			root.Close()
-			return nil, fmt.Errorf("migration parent component %q is not a directory", part)
-		}
-		next, openErr := root.OpenRoot(part)
-		root.Close()
-		if openErr != nil {
-			return nil, openErr
-		}
-		root = next
-	}
-	return root, nil
-}
-
-func mergeDirectoryPreservingConflicts(source, target *os.Root, sourceAbsolute, targetAbsolute string) error {
-	return mergeRootDirectory(source, target, ".", ".", sourceAbsolute, targetAbsolute)
-}
-
-func mergeRootDirectory(source, target *os.Root, sourceRelative, targetRelative, sourceAbsolute, targetAbsolute string) error {
-	entries, err := readRootDirectory(source, sourceRelative)
+// moveInto moves what is in from into to and writes over nothing: what has a
+// name that is taken gets another. A file is linked and not copied, so one that
+// is being written goes on at its new place. It can be stopped anywhere and run
+// again.
+func moveInto(from, to string) error {
+	entries, err := os.ReadDir(from)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		sourcePath := entry.Name()
-		if sourceRelative != "." {
-			sourcePath = filepath.Join(sourceRelative, sourcePath)
+		source, target := filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name())
+		err := moveEntry(entry.Type(), source, target)
+		for index := 1; errors.Is(err, os.ErrExist); index++ {
+			err = moveEntry(entry.Type(), source, fmt.Sprintf("%s.subrouter-legacy-%d", target, index))
 		}
-		destination := entry.Name()
-		if targetRelative != "." {
-			destination = filepath.Join(targetRelative, destination)
+		if err != nil {
+			return fmt.Errorf("move %s: %w", source, err)
 		}
-		info, err := source.Lstat(sourcePath)
+	}
+	return nil
+}
+
+// moveEntry answers os.ErrExist when target is something else already.
+func moveEntry(kind os.FileMode, source, target string) error {
+	switch kind {
+	case os.ModeDir:
+		if err := os.Mkdir(target, 0o700); err != nil {
+			if info, statErr := os.Lstat(target); statErr != nil || !info.IsDir() {
+				return err
+			}
+		}
+		if err := moveInto(source, target); err != nil {
+			return err
+		}
+		return removeIfEmpty(source)
+	case os.ModeSymlink:
+		link, err := os.Readlink(source)
 		if err != nil {
 			return err
 		}
-		isLink := info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0
-		isDirectory := !isLink && info.IsDir()
-		if targetInfo, err := target.Lstat(destination); err == nil {
-			if !isDirectory || !targetInfo.IsDir() {
-				if !isDirectory && info.Mode().IsRegular() && targetInfo.Mode().IsRegular() {
-					equal, compareErr := rootFilesEqual(source, target, sourcePath, destination, info)
-					if compareErr != nil {
-						return compareErr
-					}
-					if equal {
-						current, statErr := source.Lstat(sourcePath)
-						if statErr != nil {
-							return statErr
-						}
-						if os.SameFile(info, current) && info.Size() == current.Size() && info.ModTime().Equal(current.ModTime()) && info.Mode().Perm() == targetInfo.Mode().Perm() && info.ModTime().Equal(targetInfo.ModTime()) && os.SameFile(info, targetInfo) {
-							if removeErr := source.Remove(sourcePath); removeErr != nil {
-								return fmt.Errorf("remove already migrated file %q: %w", sourcePath, removeErr)
-							}
-							continue
-						}
-					}
-				}
-				destination, err = availableRootPath(target, destination)
-				if err != nil {
-					return err
-				}
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if err := os.Symlink(link, target); err != nil {
 			return err
 		}
-		if isDirectory {
-			if err := target.MkdirAll(destination, 0o700); err != nil {
+	case 0:
+		if err := os.Link(source, target); err != nil {
+			here, hereErr := os.Lstat(source)
+			there, thereErr := os.Lstat(target)
+			if hereErr != nil || thereErr != nil || !os.SameFile(here, there) {
 				return err
-			}
-			if err := mergeRootDirectory(source, target, sourcePath, destination, sourceAbsolute, targetAbsolute); err != nil {
-				return err
-			}
-			if err := source.Remove(sourcePath); err != nil {
-				return fmt.Errorf("remove migrated directory %q: %w", sourcePath, err)
-			}
-			continue
+			} // else a move that was stopped has linked it
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			link, err := source.Readlink(sourcePath)
-			if err != nil {
-				return err
-			}
-			if err := target.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-				return err
-			}
-			if err := target.Symlink(link, destination); err != nil {
-				return err
-			}
-			if err := source.Remove(sourcePath); err != nil {
-				return fmt.Errorf("remove migrated symlink %q: %w", sourcePath, err)
-			}
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("unsupported profile state entry %q", sourcePath)
-		}
-		if err := linkRootFile(source, target, sourcePath, destination, sourceAbsolute, targetAbsolute); err != nil {
-			return err
-		}
+	default:
+		return errors.New("neither a file, a folder nor a link")
 	}
-	return nil
+	return os.Remove(source)
 }
 
-func rootFilesEqual(source, target *os.Root, sourcePath, targetPath string, sourceInfo os.FileInfo) (bool, error) {
-	targetInfo, err := target.Stat(targetPath)
-	if err != nil {
-		return false, err
-	}
-	if sourceInfo.Size() != targetInfo.Size() {
-		return false, nil
-	}
-	input, err := source.Open(sourcePath)
-	if err != nil {
-		return false, err
-	}
-	defer input.Close()
-	output, err := target.Open(targetPath)
-	if err != nil {
-		return false, err
-	}
-	defer output.Close()
-	left := make([]byte, 32*1024)
-	right := make([]byte, len(left))
-	for {
-		leftN, leftErr := input.Read(left)
-		rightN, rightErr := output.Read(right)
-		if leftN != rightN || !bytes.Equal(left[:leftN], right[:rightN]) {
-			return false, nil
-		}
-		if leftErr == io.EOF || rightErr == io.EOF {
-			return leftErr == io.EOF && rightErr == io.EOF, nil
-		}
-		if leftErr != nil {
-			return false, leftErr
-		}
-		if rightErr != nil {
-			return false, rightErr
-		}
-	}
-}
-
-func readRootDirectory(root *os.Root, relative string) ([]os.DirEntry, error) {
-	directory, err := root.Open(relative)
-	if err != nil {
-		return nil, err
-	}
-	defer directory.Close()
-	return directory.ReadDir(-1)
-}
-
-func availableRootPath(root *os.Root, path string) (string, error) {
-	for index := 1; ; index++ {
-		candidate := fmt.Sprintf("%s.subrouter-legacy-%d", path, index)
-		if _, err := root.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate, nil
-		} else if err != nil {
-			return "", err
-		}
-	}
-}
-
-func linkRootFile(source, target *os.Root, sourcePath, targetPath, sourceAbsolute, targetAbsolute string) error {
-	if err := target.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+// removeIfEmpty leaves a folder in which a Claude Code that is running has begun
+// a chat meanwhile: the next look moves that one too.
+func removeIfEmpty(folder string) error {
+	if err := os.Remove(folder); !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	volume := filepath.VolumeName(sourceAbsolute)
-	if volume != filepath.VolumeName(targetAbsolute) {
-		return fmt.Errorf("cannot migrate file %q across filesystem volumes", sourcePath)
-	}
-	rootPath := volume + string(filepath.Separator)
-	volumeRoot, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return err
-	}
-	defer volumeRoot.Close()
-	sourcePathAbsolute := filepath.Join(sourceAbsolute, sourcePath)
-	targetPathAbsolute := filepath.Join(targetAbsolute, targetPath)
-	sourceRelative, err := filepath.Rel(rootPath, sourcePathAbsolute)
-	if err != nil {
-		return err
-	}
-	targetRelative, err := filepath.Rel(rootPath, targetPathAbsolute)
-	if err != nil {
-		return err
-	}
-	if _, err := volumeRoot.Lstat(targetRelative); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			return errors.New("target file appeared during migration")
-		}
-		return err
-	}
-	temporaryRelative := targetRelative + ".subrouter-migrating"
-	for index := 1; ; index++ {
-		if _, statErr := volumeRoot.Lstat(temporaryRelative); errors.Is(statErr, os.ErrNotExist) {
-			break
-		} else if statErr != nil {
-			return statErr
-		}
-		temporaryRelative = fmt.Sprintf("%s-%d", targetRelative+".subrouter-migrating", index)
-	}
-	if err := volumeRoot.Link(sourceRelative, temporaryRelative); err != nil {
-		if renameErr := volumeRoot.Rename(sourceRelative, targetRelative); renameErr != nil {
-			return fmt.Errorf("link migrated file: %w (rename fallback: %v)", err, renameErr)
-		}
-		return nil
-	}
-	removeTemporary := true
-	defer func() {
-		if removeTemporary {
-			_ = volumeRoot.Remove(temporaryRelative)
-		}
-	}()
-	if err := volumeRoot.Link(temporaryRelative, targetRelative); err != nil {
-		return err
-	}
-	info, err := volumeRoot.Lstat(sourceRelative)
-	if err != nil {
-		return err
-	}
-	targetInfo, err := volumeRoot.Lstat(targetRelative)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(info, targetInfo) {
-		return errors.New("source and target files differ after linking")
-	}
-	if err := volumeRoot.Remove(temporaryRelative); err != nil {
-		return fmt.Errorf("remove temporary migration link: %w", err)
-	}
-	removeTemporary = false
-	if err := source.Remove(sourcePath); err != nil {
-		return fmt.Errorf("remove migrated file %q: %w", sourcePath, err)
-	}
-	return nil
-}
-
-func removeRootContents(root *os.Root) error {
-	entries, err := readRootDirectory(root, ".")
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err := root.RemoveAll(entry.Name()); err != nil {
-			return err
-		}
 	}
 	return nil
 }
