@@ -338,6 +338,14 @@ func (s Server) refuseLogin(account accounts.Account, refusal loginRefusal) {
 	}
 }
 
+// turnServed takes in a turn that was answered with 200 for a request sent at asked. A stream can begin so and then refuse the turn,
+// and a pinned turn has nobody who looked: where a refusal stands, the first event says whether the login works.
+func (s Server) turnServed(account accounts.Account, asked time.Time, path string, response *http.Response) {
+	if _, refused := s.logins().of(account); refused && !(claudeMessagesPath(path) && claudeStreamRefusal(response) != "") {
+		s.logins().works(account, asked, byTurn)
+	}
+}
+
 // restingLogin is the account as a sweep may ask the provider with it, or why it may not: its login is refused for good, or was
 // a while ago and is not sent again. Another process may have given it another login since, which the store then holds.
 func (r *AccountRef) restingLogin(ctx context.Context, account accounts.Account) (accounts.Account, loginRefusal, bool) {

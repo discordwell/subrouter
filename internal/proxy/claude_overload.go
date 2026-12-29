@@ -25,6 +25,7 @@ const (
 	claudeStreamOverloaded = "overloaded_error"
 	claudeStreamDenied     = "permission_error" // for the whole organization
 	claudeStreamNoCredit   = "credit_exhausted"
+	claudeStreamFailed     = "error" // in any other words, which go to the client as they are
 )
 
 // claudeSSEPeek is the result of reading a Claude SSE stream up to its first
@@ -95,6 +96,7 @@ func claudeSSELineDecision(line []byte) (decided bool, refusal string) {
 		case claudeCreditExhaustedMessage(body):
 			return true, claudeStreamNoCredit
 		}
+		return true, claudeStreamFailed
 	}
 	return true, ""
 }
