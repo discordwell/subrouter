@@ -84,7 +84,7 @@ func TestFromWhenAResetGoesAtTheNextLimit(t *testing.T) {
 		}
 		for i := range holders {
 			if holders[i].ID, holders[i].Provider = cmp.Or(holders[i].ID, strconv.Itoa(i)), accounts.ProviderClaude; rate >= 0 {
-				holders[i].Burn = UsageBurn{usageMeterWeek: week}
+				holders[i].Burn = UsageBurn{usageMeterWeek: week, "fable": {"24h": {Burn: figure(4 * rate), Covered: 1}}}
 			}
 		}
 		page, _ := json.Marshal(holders[1:])
@@ -104,8 +104,11 @@ func TestFromWhenAResetGoesAtTheNextLimit(t *testing.T) {
 		return row
 	}
 	const unread, spent = -1, 100
-	half, same := before(1, holds(50, 1)), holds(50, 1)
+	half, same, fable := before(1, holds(50, 1)), holds(50, 1), holds(50, 1)
+	fable.Resets[0].Kind = accounts.ResetKindClaudeFable
 	same.ID = "0"
+	both := holds(50, 1)
+	both.Resets = append(both.Resets, accounts.HeldReset{Kind: accounts.ResetKindClaudeFable, Count: 1, ExpiresAt: ends.Format(time.RFC3339), Expiry: accounts.ResetExpiryRead})
 	if half != 126*time.Hour {
 		t.Errorf("half a week is left, and goes in half a week: %v before it ends, want half as much again", half)
 	}
@@ -117,6 +120,8 @@ func TestFromWhenAResetGoesAtTheNextLimit(t *testing.T) {
 		"it holds two":             {before(1, holds(50, 2)), half, 20 * burnDay},
 		"nobody has read its week": {before(1, holds(unread, 1)), half, 20 * burnDay},
 		"a box holds one with more left, and spends as fast": {before(1, holds(50, 1), holds(10, 1)), half, 20 * burnDay},
+		"it holds one for Fable too":                         {before(1, both), half - 1, half + 1},
+		"one for Fable, which goes four times as fast":       {before(1, fable), 24 * time.Hour, half},
 		"a box has the same account":                         {before(1, holds(50, 1), same), half - 1, half + 1},
 		"nothing is spent":                                   {before(0, holds(50, 1)), 20*burnDay - 1, 20*burnDay + 1},
 	} {

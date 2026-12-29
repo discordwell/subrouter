@@ -191,9 +191,19 @@ func TestAPoolNeedsItsResetsByWhoCanStillSpend(t *testing.T) {
 			ref.accounts = append(ref.accounts, accounts.Account{ID: strconv.Itoa(i), Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth})
 			seedSeries(h, ref.accounts[i], now, span, 0, codexRising(used, fixedRoll(now.Add(3*burnDay))))
 		}
+		other := accounts.Account{ID: "other", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}
+		ref.accounts = append(ref.accounts, other)
+		seedSeries(h, other, now, span, 0, func(ago time.Duration, _ time.Time) []accounts.UsageWindow {
+			return claudeWeek(100*line(0.10, 0.95, span)(ago), now.Add(3*burnDay))
+		})
 		ref.SetUsageHistory(h)
-		if need := poolMeter(t, burnReport(t, Server{AccountRef: ref}), "codex", usageMeterWeek).Need; need == nil || need.Answer != c.want {
+		burnReport(t, Server{AccountRef: ref}) // after a yes the bar is lower, for the pool that needs them
+		report := burnReport(t, Server{AccountRef: ref})
+		if need := poolMeter(t, report, "codex", usageMeterWeek).Need; need == nil || need.Answer != c.want {
 			t.Errorf("%s: %+v, want %s", name, need, c.want)
+		}
+		if need := poolMeter(t, report, "claude", usageMeterWeek).Need; need == nil || need.Answer != ResetNeedNo {
+			t.Errorf("%s: the pool of the other provider needs %+v", name, need)
 		}
 	}
 }

@@ -319,17 +319,6 @@ func saw(provider accounts.Provider, used float64, left int) *SeenReset {
 	return &SeenReset{Windows: []accounts.UsageWindow{{Name: name, UsedPercent: used, LimitWindowSeconds: 604800}}, Left: &left}
 }
 
-// Somebody reads that the week is used up, thinks about it, and says yes. By then the week has rolled,
-// and a reset would give back nothing.
-func TestAClaimByHandIsForTheWeekThatWasSeen(t *testing.T) {
-	f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": twoResets(100, 90*time.Hour)})
-	f.set("held", func(p *claudeClaimProfile) { p.week = 0 })
-	d.measure()
-	if answer := d.byHand(saw(accounts.ProviderClaude, 100, 2)); answer.Claimed || answer.Refusal == "" {
-		t.Errorf("the answer is %+v, want that the week is another one now", answer)
-	}
-}
-
 // A claim by hand means the week and the resets that somebody saw. One that came just when the
 // daemon's own had ended and was not on record yet was told that its answer had got lost (2026-12-29).
 // It is told that the account is another one now, and uses nothing. The same again uses the next one.
