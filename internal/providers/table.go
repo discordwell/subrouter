@@ -54,19 +54,21 @@ func grokPrepare(h http.Header, a account.Account, model string) {
 	}
 }
 
-// kimiRead: a 401 can mean that the plan lacks the model, a 402 that Kimi could not look the plan up,
-// and a 429 that Kimi is busy, whoever asks.
+// kimiRead goes by the words: at Kimi a 429 is a spent plan, too many turns at once or no room, and a 403 a plan
+// without the model or a membership that Kimi could not look up (kimi.com/code/docs/en/kimi-code/error-reference.html).
 func kimiRead(a Answer) Reading {
 	r, _, words := common(a)
 	switch {
-	case a.Status == 401 && has(words, "your current subscription does not have access to", "your current plan supports only"):
+	case has(words, "your current subscription does not have access to", "your current plan supports only"):
 		r.Says = WrongModel
-	case a.Status == 402:
+	case has(words, "unable to verify your membership"):
 		r.Says = Yours
-	case a.Status == 403 && has(words, "concurrent request limit"):
+	case has(words, "concurrent request limit"):
 		r.Says = Burst
-	case a.Status == 429:
+	case has(words, "engine is currently overloaded"):
 		r.Says = Overloaded
+	case has(words, "extra usage"): // that of an organization is used up; the other sentences name it as what to buy
+		r.Says = Spent
 	}
 	return r
 }
@@ -75,8 +77,10 @@ func kimiRead(a Answer) Reading {
 func zaiRead(a Answer) Reading {
 	r, code, _ := common(a)
 	switch code {
-	case "1113", "1308", "1309", "1310": // no balance, a limit reached, the plan ended, the week or month spent
+	case "1113", "1308", "1309", "1310", "1314": // no balance, a limit reached, the plan ended, the week or month spent, a company's plan ended
 		r.Says = Spent
+	case "1315": // a key for another kind of plan
+		r.Says = LoginEnded
 	case "1305":
 		r.Says = Overloaded
 	case "1311":
