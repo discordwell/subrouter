@@ -99,32 +99,43 @@ func (o oldPlaces) tenants() bool { return truthy(o.flags["multi-tenant"]) }
 
 var errBegun = errors.New("somebody else began it")
 
-// begin writes a first config.json from what the old places say. taken are the keys that it has from them, and left is what a person has
-// to look at, a sentence each. A machine that has the file, or whose old places say nothing, stays as it is.
-func (o oldPlaces) begin() (taken, left []string, err error) {
-	says := o.say()
-	if len(says) == 0 && o.unread == "" || config.Exists(o.stateDir) {
-		return nil, nil, nil
-	}
+// silent reports a machine that has the file already, or whose old places say nothing.
+func (o oldPlaces) silent() bool {
+	return config.Exists(o.stateDir) || len(o.say()) == 0 && o.unread == ""
+}
+
+// into puts what the old places say into settings. taken are the keys that it has from them, and left is what a person has to look at,
+// a sentence each.
+func (o oldPlaces) into(settings *config.Settings) (taken, left []string) {
 	if o.unread != "" {
 		left = append(left, o.unread+" cannot be read, so nothing of it was taken over")
+	}
+	says := o.say()
+	for _, name := range slices.Sorted(maps.Keys(says)) {
+		key, value := movedTo[name], says[name]
+		if key == "" {
+			left = append(left, name+": "+movedAway[name])
+			continue
+		}
+		if err := o.take(settings, name, key, value); err != nil {
+			left = append(left, fmt.Sprintf("%s: %v", name, err))
+		} else if !slices.Contains(taken, key) {
+			taken = append(taken, key)
+		}
+	}
+	return taken, left
+}
+
+// begin writes a first config.json from what the old places say (into), where they say something and there is none.
+func (o oldPlaces) begin() (taken, left []string, err error) {
+	if o.silent() {
+		return nil, nil, nil
 	}
 	err = config.Change(o.stateDir, "", func(settings *config.Settings) error {
 		if config.Exists(o.stateDir) {
 			return errBegun
 		}
-		for _, name := range slices.Sorted(maps.Keys(says)) {
-			key, value := movedTo[name], says[name]
-			if key == "" {
-				left = append(left, name+": "+movedAway[name])
-				continue
-			}
-			if err := o.take(settings, name, key, value); err != nil {
-				left = append(left, fmt.Sprintf("%s: %v", name, err))
-			} else if !slices.Contains(taken, key) {
-				taken = append(taken, key)
-			}
-		}
+		taken, left = o.into(settings)
 		return nil
 	})
 	if errors.Is(err, errBegun) {
@@ -184,10 +195,15 @@ func (o oldPlaces) beginTelling(out io.Writer) error {
 	if len(taken) > 0 {
 		fmt.Fprintf(out, "%s has these settings of before now: %s\n", config.PathIn(o.stateDir), strings.Join(taken, ", "))
 	}
+	tellLeft(out, left)
+	return err
+}
+
+// tellLeft is read by a script too: a deploy to a laptop refuses a build that would leave its boxes behind (laptop-deploy-lib.sh, not_moved).
+func tellLeft(out io.Writer, left []string) {
 	for _, one := range left {
 		fmt.Fprintln(out, "Not taken over: "+one)
 	}
-	return err
 }
 
 // flagWord is a flag as a command line has it.

@@ -63,6 +63,28 @@ func aMac(t *testing.T) *launchd {
 	return &launchd{label: "test.subrouter.install", home: t.TempDir(), runner: &recordingRunner{}}
 }
 
+// Boxes, accounts to hold back and shared tokens of before December 2026 have no place in config.json, and an install says so when it is
+// done. A deploy to a laptop has to know it first: it asks a dry run and reads these words (laptop-deploy-lib.sh, not_moved).
+func TestADryRunSaysWhatAnInstallWouldLeave(t *testing.T) {
+	mac := aMac(t)
+	state := filepath.Join(mac.home, ".subrouter")
+	putFile(t, filepath.Join(state, "peers.json"), "[]")
+	dry := func() string {
+		var said strings.Builder
+		if err := install(mac, installation{start: true, dryRun: true, out: io.Discard, errOut: &said}); err != nil {
+			t.Fatal(err)
+		}
+		return said.String()
+	}
+	if said := dry(); !strings.HasPrefix(said, "Not taken over: peers.json: ") || !strings.Contains(said, "sr box add") || config.Exists(state) {
+		t.Errorf("a dry run says %q, and config.json is there: %v", said, config.Exists(state))
+	}
+	putFile(t, config.PathIn(state), "{}")
+	if said := dry(); said != "" {
+		t.Errorf("with a config.json a dry run says %q", said)
+	}
+}
+
 func quietly(how installation) installation {
 	how.out, how.errOut = io.Discard, io.Discard
 	return how
