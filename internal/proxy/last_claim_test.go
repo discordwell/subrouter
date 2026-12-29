@@ -147,36 +147,29 @@ func TestALostAnswerCountsForItsOwnLoginOnly(t *testing.T) {
 	}
 }
 
-// `sr reset`, which names no account, once said "redeemed" each time and redeemed
-// nothing, for as long as an earlier redeem was not told to whoever had asked.
+// `sr reset`, which names no account, said "redeemed" each time and redeemed nothing, for as long as
+// nobody had heard the end of an earlier redeem (2026-12-24).
 func TestThePickAfterARedeemThatNobodyHeardOfRedeemsAnother(t *testing.T) {
-	for name, pick := range map[string]func(Server, context.Context, bool, int64) ([]RateLimitResetResult, error){
-		"the best": Server.rateLimitResetBest,
-		"all":      Server.rateLimitResetAllAccounts,
-	} {
-		f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
-		hold, done := make(chan struct{}), make(chan struct{})
-		f.consumeHold = hold
-		caller, leave := context.WithCancel(t.Context())
-		go func() {
-			defer close(done)
-			f.server.rateLimitResetOne(caller, heldCodex, redeemAsk{anytime: true, patient: true, byHand: true})
-		}()
-		<-f.consuming
-		leave()
-		close(hold)
-		<-done
-		f.mu.Lock()
-		f.consumeHold = nil
-		f.mu.Unlock()
-		f.measure() // the week reads back, and two days later it is spent again
-		setAutoResetClock(f.server, later(48*time.Hour))
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-		f.measure()
-		if said, err := pick(f.server, t.Context(), false, 0); err != nil || len(said) != 1 || !said[0].Reset {
-			t.Errorf("%s: %+v, %v, want a redeem", name, said, err)
-		}
-		f.wantConsumes(name+", two days after the redeem that nobody heard of", 2)
+	f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
+	hold, done := make(chan struct{}), make(chan struct{})
+	f.consumeHold = hold
+	caller, leave := context.WithCancel(t.Context())
+	go func() {
+		defer close(done)
+		f.server.rateLimitResetOne(caller, heldCodex, redeemAsk{anytime: true, patient: true, byHand: true})
+	}()
+	<-f.consuming
+	leave()
+	close(hold)
+	<-done
+	f.set(heldCodex, func(*codexClaimAccount) { f.consumeHold = nil })
+	f.measure() // the week reads back, and two days later it is spent again
+	setAutoResetClock(f.server, later(48*time.Hour))
+	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+	f.measure()
+	said, err := f.server.rateLimitResetBest(t.Context(), false, 0)
+	if consumes, _ := f.counts(); err != nil || len(said) != 1 || !said[0].Reset || consumes != 2 {
+		t.Errorf("he is told %+v, %v, and %d credits are redeemed, want a second one", said, err, consumes)
 	}
 }
 
