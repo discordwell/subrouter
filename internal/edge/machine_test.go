@@ -269,14 +269,12 @@ func (l *Lab) machine(name string, env ...string) *Machine {
 	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id)), turn: make(chan struct{}, 1)}
 	m.keychain = map[string]string{}
 	m.another()
-	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
+	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_AUTO_RESET": "1"}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		m.env[k] = v
 	}
-	// The key without which a build from before 2026-12-24 has no other machines.
 	must(os.MkdirAll(filepath.Join(m.home, ".subrouter/codex"), 0o700))
-	must(os.WriteFile(filepath.Join(m.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
 	m.log = must1(os.Create(filepath.Join(m.home, "log")))
 	m.args = []string{"serve", "--addr", door, "--sessions", filepath.Join(m.home, ".subrouter/sessions.json"), "--shutdown-timeout", "20s"}
 	l.net.mu.Lock()
@@ -308,7 +306,7 @@ func must1[T any](v T, err error) T {
 	return v
 }
 
-// security is the three commands of macOS's own tool that the program runs: a build from before 2026-12-26 writes items too.
+// security is the two commands of macOS's own tool that the program runs.
 func (m *Machine) security(c *exec.Cmd) (int, error) {
 	flags := map[string]string{}
 	for i := 2; i+1 < len(c.Args); i++ {
@@ -327,8 +325,6 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 	defer m.lab.mu.Unlock()
 	secret, found := m.keychain[item]
 	switch {
-	case c.Args[1] == "add-generic-password":
-		m.keychain[item] = flags["-w"]
 	case !found:
 		if c.Stderr != nil {
 			fmt.Fprintln(c.Stderr, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.")
@@ -731,8 +727,7 @@ func (m *Machine) box() *Machine {
 	return m
 }
 
-// writes changes config.json, by which the newest version goes. An older one goes by the environment, the arguments and the
-// lists of boxes, which say the same.
+// writes changes config.json, by which the daemon goes.
 func (m *Machine) writes(change func(set map[string]any)) {
 	path := filepath.Join(m.home, ".subrouter/config.json")
 	if m.relays {
@@ -824,22 +819,12 @@ func (m *Machine) token(name, role string) string {
 
 func (m *Machine) address() string { return "https://" + m.ip + ":" + publicPort }
 
-// knows lists other machines as the peers of this one, as sr peer add does.
-func (m *Machine) knows(peers ...*Machine) {
-	type entry struct {
-		Name        string `json:"name"`
-		URL         string `json:"url"`
-		Token       string `json:"token"`
-		Fingerprint string `json:"fingerprint"`
-	}
-	var list []entry
-	for _, p := range peers {
-		list = append(list, entry{p.name, p.address(), p.token("for-"+m.name, "peer"), p.says("fingerprint", "--sessions", p.sessions())})
-	}
-	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
-	m.told = peers
-	for _, p := range list {
-		m.hasBox(p.Name, map[string]any{"address": p.URL, "token": p.Token, "pin": p.Fingerprint, "shares_clients": m.shares(p.Name)})
+// knows tells this machine of its boxes, as sr box add does.
+func (m *Machine) knows(boxes ...*Machine) {
+	m.told = boxes
+	for _, b := range boxes {
+		token := b.token("for-"+m.name, "peer")
+		m.hasBox(b.name, map[string]any{"address": b.address(), "token": token, "pin": b.says("fingerprint", "--sessions", b.sessions()), "shares_clients": m.shares(b.name)})
 	}
 	time.Sleep(time.Minute) // a daemon reads the file again by itself, and then asks each peer for its accounts
 }

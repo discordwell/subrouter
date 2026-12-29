@@ -117,15 +117,13 @@ func (c *Chat) refusalHelps() {
 	}
 }
 
-// servedBy has this machine give boxes commands: by their public address, over the tailnet, or by both. An older version has them
-// in servers.json.
+// servedBy has this machine give boxes commands: by their public address, over the tailnet, or by both.
 func (m *Machine) servedBy(public, tailnet bool, boxes ...*Machine) {
 	if m.tailnet = nil; tailnet {
 		m.joins().tailnet = func() string { return "" }
 	}
-	var servers []any
 	for _, b := range boxes {
-		pin, token, near := b.says("fingerprint", "--sessions", b.sessions()), adminToken, ""
+		pin, near := b.says("fingerprint", "--sessions", b.sessions()), ""
 		address := "https://" + b.private() + ":" + publicPort
 		if public {
 			address = b.address()
@@ -133,10 +131,8 @@ func (m *Machine) servedBy(public, tailnet bool, boxes ...*Machine) {
 				near = b.private()
 			}
 		}
-		servers = append(servers, map[string]any{"name": b.name, "url": address, "publicUrl": address, "fingerprint": pin, "publicAdminToken": token})
-		m.hasBox(b.name, map[string]any{"address": address, "pin": pin, "near": near, "admin_token": token})
+		m.hasBox(b.name, map[string]any{"address": address, "pin": pin, "near": near, "admin_token": adminToken})
 	}
-	must(os.WriteFile(filepath.Join(m.home, ".subrouter/codex/servers.json"), must1(json.Marshal(map[string]any{"servers": servers})), 0o600))
 }
 
 func (m *Machine) private() string { return fmt.Sprint(private, m.id) }
@@ -206,12 +202,15 @@ var toldToRun = regexp.MustCompile(`claude (?:move|addr) [a-z0-9-]+(?: (?:box|on
 // browser is Claude Code or Codex as sr starts it. At a sign-in it writes the new login down.
 func (m *Machine) browser(c *exec.Cmd) (int, error) {
 	env := func(key string) string {
+		if c.Env == nil {
+			return m.env[key]
+		}
 		for _, kv := range slices.Backward(c.Env) {
 			if value, ok := strings.CutPrefix(kv, key+"="); ok {
 				return value
 			}
 		}
-		return m.env[key]
+		return ""
 	}
 	// Where Claude Code 2.1.329 looks for its login. Without a word it is the home of whoever started it.
 	home := cmp.Or(env("CLAUDE_SECURESTORAGE_CONFIG_DIR"), env("CLAUDE_CONFIG_DIR"), filepath.Join(m.home, ".claude"))
@@ -1047,63 +1046,42 @@ var logins = []Scenario{
 			}
 		}
 	}},
-	{"an-account-on-hold", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		a1 := liked("a1")
-		a1.LoginFor = 65 * time.Minute
-		d.hold(a1, disliked("a2"))
-		d.chat("s1", opus).turn()
-		s.set("a1", func(a *Account) { a.OnHold = true })
-		s.say("Anthropic puts a1 on hold, and then its token runs out")
-		time.Sleep(66 * time.Minute)
-		d.chat("s2", opus).turn()
-		d.chat("s3", opus).turn()
-	}},
 	{"a-login-ends-while-its-account-is-spent", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 40, FiveRolls: time.Now().Add(150 * time.Minute)})
-		c := d.chat("s1", opus)
-		c.turn()
-		s.set("a1", func(a *Account) { a.Five = 100 })
-		c.turn()
-		s.set("a1", func(a *Account) { a.Dead = true })
-		s.say("a1 waits for its five hours, and its login ends")
-		for range 9 {
-			time.Sleep(20 * time.Minute)
+		for n, what := range []string{"its login ends", "Anthropic puts it on hold, and then its token runs out"} {
+			d := s.daemon(fmt.Sprintf("mac%d", n))
+			a := &Account{Name: fmt.Sprintf("a%d", n), Week: 40, LoginFor: 65 * time.Minute, FiveRolls: time.Now().Add(170 * time.Minute)}
+			d.hold(a)
+			c := d.chat(fmt.Sprintf("s%d", n), opus)
 			c.turn()
+			s.set(a.Name, func(a *Account) { a.Five = 100 })
+			c.turn()
+			s.set(a.Name, func(a *Account) { a.Dead, a.OnHold = n == 0, n == 1 })
+			s.say("%s waits for its five hours, and %s", a.Name, what)
+			time.Sleep(66 * time.Minute)
+			for range 5 {
+				c.turn()
+				time.Sleep(30 * time.Minute)
+			}
+			d.(*Machine).leaves()
 		}
 	}},
 	{"only-an-account-on-hold-has-room", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		a1 := liked("a1")
 		a1.LoginFor = 65 * time.Minute
-		a2 := disliked("a2")
-		a2.Week = 100
-		d.hold(a1, a2)
+		d.hold(a1, disliked("a2"))
 		c := d.chat("s1", opus)
 		c.turn()
 		s.set("a1", func(a *Account) { a.OnHold = true })
-		s.say("a2 has used up its week. Anthropic puts a1 on hold, and then its token runs out")
+		s.say("Anthropic puts a1 on hold, and then its token runs out")
 		time.Sleep(66 * time.Minute)
+		c.turn()
+		d.chat("s2", opus).turn()
+		s.set("a2", func(a *Account) { a.Week = 100 })
+		s.say("a2 has used up its week")
 		for range 6 {
 			c.turn()
 			time.Sleep(7 * time.Minute)
-		}
-	}},
-	{"a-spent-account-is-put-on-hold", virtual, func(s *Stage) {
-		d := s.daemon("mac")
-		a1 := &Account{Name: "a1", Week: 40, LoginFor: 65 * time.Minute, FiveRolls: time.Now().Add(170 * time.Minute)}
-		d.hold(a1)
-		c := d.chat("s1", opus)
-		c.turn()
-		s.set("a1", func(a *Account) { a.Five = 100 })
-		c.turn()
-		s.set("a1", func(a *Account) { a.OnHold = true })
-		s.say("a1 waits for its five hours. Anthropic puts it on hold, and then its token runs out")
-		time.Sleep(66 * time.Minute)
-		for range 20 {
-			c.turn()
-			time.Sleep(4 * time.Minute)
 		}
 	}},
 	{"claude-code-renews-first", virtual, func(s *Stage) {

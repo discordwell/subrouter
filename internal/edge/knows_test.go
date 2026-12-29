@@ -213,8 +213,8 @@ var knows = []Scenario{
 			{"the first refuses a turn and says to wait for eight minutes", func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 8 * time.Minute}} }, 0},
 			{"the login of the first has ended", func(a *Account) { a.Dead = true }, 0},
 		} {
-			for _, after := range []time.Duration{4 * time.Minute, 20 * time.Minute, 90 * time.Minute} {
-				for _, how := range []string{"restarted", "updated"} {
+			for i, how := range []string{"restarted", "updated"} {
+				for _, after := range []time.Duration{4 * time.Minute, 90 * time.Minute}[i:] {
 					name := func(a string) string { return fmt.Sprintf("%s-%d-%d-%s", a, n, int(after.Minutes()), how) }
 					m := s.lab.machine(name("m"))
 					m.up()

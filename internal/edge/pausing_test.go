@@ -50,6 +50,10 @@ func (s *Stage) goesAgain(c *Chat, what string, most int64) {
 
 const longChat = 4 << 20 // of pictures, which cross at three quarters
 
+// claudeCode is the headers of Claude Code 2.1.354 on a token.
+var claudeCode = []string{"User-Agent", "claude-cli/2.1.354 (external, cli)", "Anthropic-Beta", "claude-code-20250219,context-1m-2025-08-07", "X-App", "cli",
+	"X-Stainless-Lang", "js", "X-Stainless-Retry-Count", "0", "Accept", "application/json", "Anthropic-Dangerous-Direct-Browser-Access", "true"}
+
 var pausing = []Scenario{
 	{"a-long-chat-pauses", virtual, func(s *Stage) {
 		mac, box := s.thin()
@@ -78,6 +82,11 @@ var pausing = []Scenario{
 		must(json.Unmarshal(page, &health))
 		s.say("an hour later the box keeps %d bytes", health.Bodies.Later)
 		s.goesAgain(c, "so all of it goes", 1_200_000)
+		c = s.lab.rented("rented", box).chat("s3", opus)
+		c.sees(longChat)
+		s.goesAgain(c, "from a rented machine, the first time", 3_400_000)
+		time.Sleep(10 * time.Minute)
+		s.goesAgain(c, "after ten minutes", 200_000)
 	}},
 	{"the-line-breaks-in-a-long-send", virtual, func(s *Stage) {
 		mac, _ := s.thin()
@@ -137,8 +146,6 @@ var pausing = []Scenario{
 		mac.up()
 		mac.hold(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)}, &Account{Name: "mx", Codex: true, Week: 100, WeekRolls: hours(90)})
 		mac.knows(one, two)
-		claudeCode := []string{"User-Agent", "claude-cli/2.1.354 (external, cli)", "Anthropic-Beta", "claude-code-20250219,context-1m-2025-08-07", "X-App", "cli",
-			"X-Stainless-Lang", "js", "X-Stainless-Retry-Count", "0", "Accept", "application/json", "Anthropic-Dangerous-Direct-Browser-Access", "true"}
 		codex := []string{"User-Agent", "codex_cli_rs/0.177.4 (Linux; x86_64) xterm", "Originator", "codex_cli_rs", "Openai-Beta", "responses=experimental", "Accept", "text/event-stream"}
 		for _, m := range []*Machine{plain, mac, s.lab.rented("rented", one, two)} {
 			s.quietly(func() {
@@ -166,14 +173,5 @@ var pausing = []Scenario{
 			s.tape.line("of a turn that its agent sends as %s a provider sees\n    %s", h.kind, strings.ReplaceAll(h.home, "\n", "\n    "))
 		}
 		s.tape.line("%d turns came through a box, and to the provider as the same ones do without", s.held)
-	}},
-	{"a-long-chat-on-a-rented-machine", virtual, func(s *Stage) {
-		one, _ := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
-		rented := s.lab.rented("rented", one)
-		c := rented.chat("s1", opus)
-		c.sees(longChat)
-		s.goesAgain(c, "the first time", 3_400_000)
-		time.Sleep(10 * time.Minute)
-		s.goesAgain(c, "after ten minutes", 200_000)
 	}},
 }

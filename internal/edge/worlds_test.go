@@ -28,6 +28,7 @@ import (
 
 var (
 	worlds = flag.Int("worlds", 5, "how many made-up worlds of each kind. With -short only the third is played")
+	begin  = flag.Int("from", 1, "the number of the first one. Others than yesterday's find what those did not")
 	seed   = flag.Int("seed", 0, "play this one world and keep its tape and logs in the folder that is printed")
 	kind   = flag.String("kind", "", "worlds of this kind only")
 	_      = flag.Bool("update", false, "write the tapes anew")
@@ -659,11 +660,11 @@ func TestWorlds(t *testing.T) {
 		}
 		t.Run(k.name, func(t *testing.T) {
 			t.Parallel() // free holds how many worlds play at a time
-			first, last := 1, *worlds
+			first, last := *begin, *begin+*worlds-1
 			if *seed != 0 {
 				first, last = *seed, *seed
 			} else if testing.Short() { // the third takes 2 to 24 seconds, whatever the kind. The first takes two minutes of late-answers
-				first, last = 3, 3
+				first, last = *begin+2, *begin+2
 			}
 			played := make([]Played, last+1)
 			var all sync.WaitGroup

@@ -65,7 +65,6 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 	revoked := ""
 	when := func(ago time.Duration) string { return at(time.Now().Add(-ago)) }
 	m.quietly(func() {
-		put("admission.json", `{"limit":6,"per_account":{"spent-`+m.name+`":4}}`)
 		m.writes(func(set map[string]any) {
 			set["accounts"].(map[string]any)["spent-"+m.name] = map[string]any{"turns": 4}
 		})
@@ -461,11 +460,9 @@ var updating = []Scenario{
 		}{{one, 0, "box one is updated"}, {two, 0, "box two is updated"}, {mac, 0, "the laptop is updated"},
 			{mac, 1, "the laptop goes back"}, {one, 1, "box one goes back"}, {mac, 0, "the laptop is updated again"}, {one, 0, "box one is updated again"}} {
 			time.Sleep(25 * time.Minute)
-			copied := func() bool { return exists(filepath.Join(step.who.home, ".subrouter/codex/claude.json.last")) }
-			before := copied()
 			step.who.goes(step.on)
 			step.who.deploy()
-			s.say("%s. The copy of the list of profiles, which only the newer version writes, was there: %v, is there: %v", step.what, before, copied())
+			s.say("%s", step.what)
 			everyone()
 			time.Sleep(6 * time.Minute)
 			everyone()

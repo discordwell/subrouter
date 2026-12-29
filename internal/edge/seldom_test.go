@@ -242,6 +242,7 @@ var seldom = []Scenario{
 			{"its five hours are used up", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(4*time.Hour) }, ""},
 			{"its login has ended", func(a *Account) { a.Dead = true }, ""},
 			{"its owner keeps a fifth of its week", func(a *Account) { a.Week, a.Keeps = 85, 20 }, "SUBROUTER_RESERVED_ACCOUNTS=a1-%[1]d=0.2,a2-%[1]d=0.2,a3-%[1]d=0.2"},
+			{"it refuses turns for its week, though its usage page reads well", func(a *Account) { a.Next = []Answer{{Wall: "7d"}, {Wall: "7d"}} }, ""},
 		} {
 			if c.env != "" {
 				c.env = fmt.Sprintf(c.env, n)
@@ -257,8 +258,8 @@ var seldom = []Scenario{
 			s.set(first, c.hits)
 			m.chat(fmt.Sprintf("m%d-c", n), opus).turn()
 			seen := []string{}
-			for range 3 {
-				time.Sleep(25 * time.Minute)
+			for range 6 {
+				time.Sleep(12 * time.Minute)
 				now := m.active()
 				if len(seen) == 0 || seen[len(seen)-1] != now {
 					seen = append(seen, now)
@@ -270,7 +271,7 @@ var seldom = []Scenario{
 				}
 				s.mu.Unlock()
 			}
-			s.say("a bare claude starts on %s, and %s. Within 75 minutes: %s", first, c.words, strings.Join(seen, ", then "))
+			s.say("a bare claude starts on %s, and %s. Within 72 minutes: %s", first, c.words, strings.Join(seen, ", then "))
 			m.leaves()
 		}
 	}},
