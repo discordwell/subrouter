@@ -39,27 +39,9 @@ type accountPlace struct {
 func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) error {
 	budget := r.startBudgetRead(ctx)
 	r.detail = true
-	boxes := r.startBoxReads(ctx)
-	rows, notice, err := r.localRows(ctx)
+	places, unread, err := r.accountPlaces(ctx)
 	if err != nil {
 		return err
-	}
-	<-boxes.done
-	places := []accountPlace{{warning: notice, pool: localPool, rows: rows}}
-	var unread []string
-	for _, box := range boxes.boxes {
-		if !box.held {
-			unread = append(unread, box.name+": "+box.reason)
-			continue
-		}
-		place := accountPlace{heading: box.heading(), pool: box.name, rows: usageRowsFromServerUsageStatuses(box.statuses, box.name)}
-		if !box.current {
-			place.warning, _ = box.silence()
-		}
-		places = append(places, place)
-	}
-	if boxes.err != nil {
-		unread = append(unread, "the boxes: "+boxes.err.Error())
 	}
 
 	found, whole := findAccount(places, selector)
@@ -104,6 +86,32 @@ func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) e
 		return nil
 	}
 	return found[0].rows[0].answer()
+}
+
+// accountPlaces is every account that this machine's daemon knows, by machine, and what it could not read.
+func (r srRunner) accountPlaces(ctx context.Context) (places []accountPlace, unread []string, err error) {
+	boxes := r.startBoxReads(ctx)
+	rows, notice, err := r.localRows(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	<-boxes.done
+	places = []accountPlace{{warning: notice, pool: localPool, rows: rows}}
+	for _, box := range boxes.boxes {
+		if !box.held {
+			unread = append(unread, box.name+": "+box.reason)
+			continue
+		}
+		place := accountPlace{heading: box.heading(), pool: box.name, rows: usageRowsFromServerUsageStatuses(box.statuses, box.name)}
+		if !box.current {
+			place.warning, _ = box.silence()
+		}
+		places = append(places, place)
+	}
+	if boxes.err != nil {
+		unread = append(unread, "the boxes: "+boxes.err.Error())
+	}
+	return places, unread, nil
 }
 
 // oneAccountJSON is the account's entry of `sr status --json`, with its machine and all else that its page shows.
@@ -206,6 +214,88 @@ func heldResetWords(reset accounts.HeldReset) string {
 		expiry = "its expiry is not known"
 	}
 	return fmt.Sprintf("%d %s, %s", reset.Count, kind, expiry)
+}
+
+// savedResets lists every saved reset with its account, the first to end first. It uses none. server is the box that the
+// command goes to, nil for this machine's daemon, which knows the accounts of the boxes too.
+func (r srRunner) savedResets(ctx context.Context, server *srServerConfig) error {
+	var places []accountPlace
+	var unread []string
+	if server == nil {
+		var err error
+		if places, unread, err = r.accountPlaces(ctx); err != nil {
+			return err
+		}
+	} else {
+		statuses, available, err := r.fetchServerUsageStatuses(ctx, *server)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return fmt.Errorf("server %s does not say how its accounts stand; update it", server.Name)
+		}
+		places = []accountPlace{{pool: server.Name, rows: usageRowsFromServerUsageStatuses(statuses, server.Name)}}
+	}
+
+	type saved struct {
+		ends    time.Time
+		account string
+		words   string
+	}
+	var held []saved
+	var unknown []string
+	width := 0
+	for _, place := range places {
+		on := ""
+		switch {
+		case len(places) == 1:
+		case place.pool == localPool:
+			on = " (this machine)"
+		default:
+			on = " (" + place.pool + ")"
+		}
+		if place.warning != "" {
+			fmt.Fprintf(r.out, "%s%s\n", place.warning, on)
+		}
+		for _, row := range place.rows {
+			account := displayUsageAccountName(row) + on
+			info := row.complimentaryReset
+			if row.authMode == accounts.AuthModeOAuth && (info == nil || !info.Known) &&
+				(usageProvider(row) == accounts.ProviderClaude || usageProvider(row) == accounts.ProviderCodex) {
+				unknown = append(unknown, account)
+			}
+			for _, reset := range row.resets {
+				ends, _ := reset.Expires()
+				held = append(held, saved{ends, account, heldResetWords(reset)})
+				width = max(width, runewidth.StringWidth(account))
+			}
+		}
+	}
+	slices.SortStableFunc(held, func(a, b saved) int {
+		if a.ends.IsZero() != b.ends.IsZero() { // one without a date goes last
+			return b.ends.Compare(a.ends)
+		}
+		return a.ends.Compare(b.ends)
+	})
+	if len(held) == 0 {
+		fmt.Fprintln(r.out, "No saved resets.")
+	} else {
+		fmt.Fprintln(r.out, style(colorEnabled(r.out), ansiBold+ansiDim, "Saved resets, the first to end first"))
+	}
+	for _, reset := range held {
+		fmt.Fprintf(r.out, "  %s  %s\n", pad(reset.account, width), reset.words)
+	}
+	if len(held) > 0 {
+		program := r.programOrSubrouter()
+		fmt.Fprintf(r.out, "To use one: %s claude reset <account>, %s codex reset <account>\n", program, program)
+	}
+	if len(unknown) > 0 {
+		fmt.Fprintf(r.out, "Not known, since their readings say nothing of saved resets: %s\n", strings.Join(unknown, ", "))
+	}
+	for _, box := range unread {
+		fmt.Fprintf(r.out, "Not read: %s\n", box)
+	}
+	return nil
 }
 
 // spendingWindows are the windows of a daemon's token counts, as the page

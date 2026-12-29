@@ -236,14 +236,14 @@ It asks first when more than 10% of the week is left, or the week rolls within a
 
 It asks first when more than 10% of the week is left, or the week rolls within a day.`,
 			run: srRunner.codexReset},
-		{words: "reset", args: "[<email>]", about: "Use a Codex reset where it helps most",
+		{words: "reset", args: "[<email>]", about: "List every saved reset and when it ends, or use one of a Codex account whose week is spent", marks: loggedOut,
 			more: `--all          each account whose week is spent and that has one. It asks first
 --yes          with --all, do not ask
 --gto          by how long a wait each saves, the longest first
 -n N           with --gto, how many (1)
 --min-wait D   leave out accounts whose week comes back by itself within this time: 1d, 12h
 --candidates   only show who would come into question
---list         only show every saved reset and when it ends
+--list         only show each Codex account's saved resets
 --local        this machine's accounts, also when the environment names a box`,
 			run: func(r srRunner, ctx context.Context, args []string) error { return r.reset(ctx, args, localDaemon()) },
 			box: func(r srRunner, ctx context.Context, server srServerConfig, args []string) error {
