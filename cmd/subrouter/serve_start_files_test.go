@@ -96,6 +96,10 @@ func TestServeStartsWhateverOneOfItsFilesLooksLike(t *testing.T) {
 		child.answers(t)
 		child.stop(t, syscall.SIGTERM, time.Minute)
 	}
+	// Serve writes the counts of tokens every three minutes, and those since then when it ends, or each update would lose some.
+	if counts, err := os.ReadFile(filepath.Join(home, "state", "token-usage.jsonl")); err != nil || !strings.Contains(string(counts), `"provider":"claude"`) || !strings.Contains(string(counts), `"provider":"codex"`) {
+		t.Errorf("the turns of a moment ago are not in the counts: %s, %v", counts, err)
+	}
 
 	var found []string
 	_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
