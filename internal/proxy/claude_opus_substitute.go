@@ -247,14 +247,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	}
 	// The Fable window is spent, a forced switch (P8): the session follows the
 	// account that serves it (§25), but only once the answer completes.
-	if err := s.commitSuccessfulHTTPResponse(resp, agentType, sessionID, expectedAccountID, account.ID, userEmail); err != nil {
-		if s.Logger != nil {
-			s.Logger.Warn("claude opus substitution could not record the session move; returning the pool's own error",
-				"agent", agentType, "session", sessionID, "account", account.ID, "error", err)
-		}
-		_ = resp.Body.Close()
-		return nil, false
-	}
+	s.commitSuccessfulHTTPResponse(resp, agentType, sessionID, expectedAccountID, account.ID, userEmail)
 	if s.Logger != nil {
 		s.Logger.Warn("substituting claude opus for exhausted fable pool",
 			"agent", agentType, "session", sessionID, "account", account.ID,

@@ -76,7 +76,7 @@ func (s *Store) edit(within time.Duration, change func(now time.Time) bool) erro
 	s.mu.Lock()
 	if !s.behind {
 		s.mu.Unlock()
-		return s.saveWith(change)
+		return s.said(s.saveWith(change))
 	}
 	defer s.mu.Unlock()
 	s.refreshLocked()
@@ -121,12 +121,19 @@ func (s *Store) saveWithinLocked(within time.Duration) {
 	s.timer.Reset(within)
 }
 
+// said is what a save came to. The log has a failure once, until a save works
+// again: one turn changes its chat's record several times, and none fails over it.
+func (s *Store) said(err error) error {
+	if failing := err != nil; s.failing.Swap(failing) != failing && failing {
+		slog.Warn("sessions not saved; this process goes on and tries again", "path", s.path, "error", err)
+	}
+	return err
+}
+
 func (s *Store) saveOnTimer() {
-	err := s.saveWith(nil)
-	if err == nil {
+	if s.said(s.saveWith(nil)) == nil {
 		return
 	}
-	slog.Warn("sessions not saved; this process keeps them and tries again", "path", s.path, "error", err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.saveAt = time.Time{}

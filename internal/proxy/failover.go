@@ -746,12 +746,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			if claudeThirdPartyRedirected && commitAttempt < 2 {
 				commitAttempt = 2
 			}
-			if err := t.commitSuccessfulFailover(response, commitAttempt, accountID, firstLeave, outerMoved, commitReason); err != nil {
-				if response.Body != nil {
-					_ = response.Body.Close()
-				}
-				return nil, err
-			}
+			t.commitSuccessfulFailover(response, commitAttempt, accountID, firstLeave, outerMoved, commitReason)
 			return response, nil
 		}
 		progressOf(req.Context()).isLetDown() // also by an answer that began with 200

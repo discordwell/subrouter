@@ -1149,9 +1149,7 @@ func (s Server) proxyHandler() http.Handler {
 				}
 			}
 			if pendingSessionCommit && !usageFailoverInstalled && response.StatusCode >= 200 && response.StatusCode < 300 {
-				if err := s.commitSuccessfulHTTPResponseWithReason(response, sessionAgentType, sessionID, pendingSessionExpectedAccount, account.ID, userEmail, pendingSessionMoveReason); err != nil {
-					return fmt.Errorf("persist successful session reassignment: %w", err)
-				}
+				s.commitSuccessfulHTTPResponseWithReason(response, sessionAgentType, sessionID, pendingSessionExpectedAccount, account.ID, userEmail, pendingSessionMoveReason)
 			}
 			// ReverseProxy writes this response's status next. A
 			// ModifyResponse error below never reaches here, so it still

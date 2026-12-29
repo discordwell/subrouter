@@ -377,9 +377,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 				// request's original account, so it is a no-op when the
 				// layer below already committed the same move. Upstream #389;
 				// the fork committed at the 2xx headers before.
-				if err := t.server.commitSuccessfulHTTPResponse(response, t.agent, t.session, t.account, accountID, t.userEmail); err != nil && t.server.Logger != nil {
-					t.server.Logger.Warn("codex overload failover could not commit session reassignment", "session", t.session, "account", accountID, "error", err)
-				}
+				t.server.commitSuccessfulHTTPResponse(response, t.agent, t.session, t.account, accountID, t.userEmail)
 			}
 			return response, nil
 		}

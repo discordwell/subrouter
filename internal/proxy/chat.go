@@ -99,9 +99,7 @@ func (s Server) chose(agentType, sessionID, account, peer, reason string) {
 // noteChosen writes a choice into the chat's record. It decides nothing, so a store
 // that cannot be written fails no turn over it.
 func (s Server) noteChosen(agentType, sessionID string, to session.Chosen) {
-	if err := s.Sessions.Choose(agentType, sessionID, to); err != nil && s.Logger != nil {
-		s.Logger.Warn("where a session went was not saved", "agent", agentType, "session", sessionID, "error", err)
-	}
+	_ = s.Sessions.Choose(agentType, sessionID, to) // the store itself tells the log what it could not save
 }
 
 // saidOf is what the turn in flight that places a session says of its choice.
