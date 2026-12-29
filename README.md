@@ -8,7 +8,7 @@ Subrouter is a local AI coding-agent proxy. It routes traffic across Codex accou
 
 - Run fast on a Mac Mini.
 - Forward requests with normal Go reverse-proxy behavior, including headers and streaming responses.
-- Support subscription accounts first, API keys second. A key that costs money by use serves only once you allow it (`pay_when_plans_are_spent`).
+- Support subscription accounts first, API keys second. Beside a plan, a key that costs money by use serves only once you allow it (`pay_when_plans_are_spent`).
 - Keep each conversation pinned to one account.
 - Pick a fresh account for a new conversation based on available rate-limit headroom.
 - Provide the Codex account manager and daemon in one Go binary.

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/session"
@@ -31,22 +30,21 @@ const PayHow = "sr config set pay_when_plans_are_spent on"
 // PaidWaysOff names what is set up here for turns of provider on model and costs money by use, while no turn goes there by itself.
 // Without a provider it names all of it.
 func (s Server) PaidWaysOff(provider accounts.Provider, model string) (ways []string) {
-	if config.InForce().Pays() {
-		return nil
-	}
 	_, scarce := models.StandIn(model)
+	off := func(of accounts.Provider) bool { return (provider == "" || provider == of) && !s.pays(of) }
 	set := func(name string, here bool) {
 		if here && !slices.Contains(ways, name) {
 			ways = append(ways, name)
 		}
 	}
-	set("Azure", s.AzureCodex.configured() && (provider == "" || provider == accounts.ProviderCodex))
-	set("Bedrock", s.Bedrock.configured() && (provider == "" || scarce))
-	set("the key for Fable", s.ClaudeFableAPIKey != "" && (provider == "" || scarce))
+	codex, claude := off(accounts.ProviderCodex), off(accounts.ProviderClaude)
+	set("Azure", codex && s.AzureCodex.configured())
+	set("Bedrock", claude && s.Bedrock.configured() && (provider == "" || scarce))
+	set("the key for Fable", claude && s.ClaudeFableAPIKey != "" && (provider == "" || scarce))
 	for _, account := range s.accountList() {
 		of := accountProviderOrCodex(account)
-		set(map[accounts.Provider]string{accounts.ProviderCodex: "an API key of OpenAI", accounts.ProviderClaude: "an API key of Anthropic"}[of],
-			providers.PaidKey(account) && (provider == "" || provider == of))
+		set("an API key of OpenAI", codex && of == accounts.ProviderCodex && providers.PaidKey(account))
+		set("an API key of Anthropic", claude && of == accounts.ProviderClaude && providers.PaidKey(account))
 	}
 	return ways
 }

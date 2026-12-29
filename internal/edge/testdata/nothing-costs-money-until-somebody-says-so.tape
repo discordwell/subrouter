@@ -1,6 +1,6 @@
   provider renews c1
 sr status: Set up here and not used, since it costs money by use: Azure, the key for Fable, an API key of OpenAI, an API key of Anthropic. `subrouter config set pay_when_plans_are_spent on` has turns go there once no plan and no credit has room, and `off` in place of `on` ends this line.
-the log: 2 line
+the log: 1 line
   provider responses as c1 (model gpt-5.6-codex; has x-api-key)
   a turn of Codex: 429 "{\"error\":{\"message\":\"The usage limit has been reached\",\"resets_in_seconds\":289799,\"type\":\"usage_limit_reached\"},\"type\":\"error\"}\n"
   one of Claude Code: 503 "no non-exhausted claude accounts available; next account frees up in 3d8h (retry after Ns); set up here and not used, since it costs money by use: an API key of Anth"

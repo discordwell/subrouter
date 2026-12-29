@@ -16,7 +16,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
-	"github.com/discordwell/subrouter/internal/config"
 )
 
 // AzureCodexEndpoint is one Azure OpenAI resource that can serve Codex
@@ -689,7 +688,7 @@ type azureCodexFallbackTransport struct {
 }
 
 // azurePays is whether Azure may answer a turn that nobody has sent there on purpose.
-func (s Server) azurePays() bool { return config.InForce().Pays() && s.AzureCodex.configured() }
+func (s Server) azurePays() bool { return s.AzureCodex.configured() && s.pays(accounts.ProviderCodex) }
 
 // staysAtAzure is whether the turn of a chat that Azure answered last goes there before any account is asked: the plans have refused
 // this very turn, on a socket, or nobody has room for less by now.
