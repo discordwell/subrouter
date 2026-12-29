@@ -741,8 +741,7 @@ func newCodexClaimFake(t *testing.T, held map[string]*codexClaimAccount) *codexC
 		CodexOverloadFailover: withoutCapacityRetry(),
 		Logger:                slogJSON(f.logs),
 	}.normalized()
-	f.proxy = httptest.NewServer(f.server.Handler())
-	t.Cleanup(f.proxy.Close)
+	f.proxy = newProxyTestServer(t, f.server.Handler())
 	f.measure()
 	return f
 }

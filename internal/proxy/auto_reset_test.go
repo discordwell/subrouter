@@ -626,8 +626,7 @@ func newAutoResetCodex(t *testing.T, held map[string]*autoResetCodexAccount) *au
 		CodexOverloadFailover: withoutCapacityRetry(),
 		Logger:                slogJSON(d.logs),
 	}.normalized()
-	d.proxy = httptest.NewServer(d.server.Handler())
-	t.Cleanup(d.proxy.Close)
+	d.proxy = newProxyTestServer(t, d.server.Handler())
 	d.measure()
 	return d
 }

@@ -113,7 +113,7 @@ func TestSegmentTranscriptsRebuildEveryBodyExactly(t *testing.T) {
 		MaxBodyBytes: 32 << 20,
 		Transcripts:  recorder,
 	}.Handler()
-	subrouter := httptest.NewServer(handler)
+	subrouter := newProxyTestServer(t, handler)
 	defer subrouter.Close()
 
 	// A conversation that grows each turn, with an edit in the middle (the
