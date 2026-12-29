@@ -159,7 +159,7 @@ func TestRemotePoolSourceFilter(t *testing.T) {
 func TestRemotePoolStageRunsAtMostOnce(t *testing.T) {
 	calls := 0
 	var mu sync.Mutex
-	stage := onceRemotePoolStage(func(string) (*http.Response, bool) {
+	stage := onceStage(func(string) (*http.Response, bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++

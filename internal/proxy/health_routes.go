@@ -93,13 +93,11 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	if s.CodexOverloadFailover.enabled() {
 		payload["codex_overload_failover"] = true
 	}
-	if held := s.overloadHeld.snapshot(); held != nil {
+	if s.overloadHeld != nil {
 		// Requests currently waiting out an overload on their own account.
-		payload["overload_retry_held"] = held
+		payload["overload_retry_held"] = map[string]int64{"codex": s.overloadHeld.Load()}
 	}
-	if counters := s.recoveryCounters.snapshot(time.Now()); len(counters) > 0 {
-		payload["recovery_counters"] = counters
-	}
+	payload["recovery_counters"] = map[string]RecoveryCounters{"codex": s.recoveryCounters.snapshot(time.Now())}
 	writeJSON(w, payload)
 }
 

@@ -147,7 +147,7 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 				// (A quota event normally never gets here: the filter below
 				// applies the same rule to it before delivery.)
 				if failureClass == codexFailureServer && s.CodexOverloadFailover.enabled() && !keptForSize {
-					s.markAccountOverloadedReason(accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), codexCapacityReason(body, "websocket"), s.CodexOverloadFailover.capacityMarkTTL(codexRetryHintJSON(body)))
+					s.markAccountOverloadedReason(accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), codexCapacityReason(body, "websocket"), codexCapacityMarkTTL(codexRetryHintJSON(body)))
 				}
 				if s.Logger != nil {
 					s.Logger.Warn("codex websocket turn failed after output was forwarded; passing the failure through",
@@ -179,7 +179,7 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 						// (§27): with the failover on, never a size-kept
 						// conversation.
 						if s.CodexOverloadFailover.enabled() && !keptForSize {
-							s.markAccountOverloadedReason(accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), codexCapacityReason(body, "websocket"), s.CodexOverloadFailover.capacityMarkTTL(codexRetryHintJSON(body)))
+							s.markAccountOverloadedReason(accountID, webSocketTurnModel(modelState, poolModel), modelState.currentTier(), codexCapacityReason(body, "websocket"), codexCapacityMarkTTL(codexRetryHintJSON(body)))
 						}
 						s.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
 						if s.Logger != nil {

@@ -683,19 +683,3 @@ func (s Server) handAcrossPools(r *http.Request, ranking *crossPoolRanking, firs
 		placement, err = ranking.recompute()
 	}
 }
-
-// onceRemotePoolStage asks the boxes once per client request.
-// replayablePostRetryTransport wraps usageLimitRetryTransport on the OUTSIDE, so
-// a network error replays the whole RoundTrip on the same transport value; the
-// Opus stage needs the same guard for the same reason.
-func onceRemotePoolStage(stage func(reason string) (*http.Response, bool)) func(string) (*http.Response, bool) {
-	var once sync.Once
-	return func(reason string) (*http.Response, bool) {
-		first := false
-		once.Do(func() { first = true })
-		if !first {
-			return nil, false
-		}
-		return stage(reason)
-	}
-}

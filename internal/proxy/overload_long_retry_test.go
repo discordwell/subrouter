@@ -4,15 +4,13 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// The Codex same-account capacity wait is long by default (4m), capped in
-// wall-clock time, unbounded with max-wait 0, and visible: a gauge of held
-// requests. Clocks and sleeps are injected; nothing here really waits.
-// Upstream manaflow-ai/subrouter #389 (overload_long_retry_test.go as at
-// c9303d3), Codex tests only (PATCHES section 27).
+// The Codex same-account capacity wait. Clocks and sleeps are injected; nothing
+// here really waits.
 
 // fakeOverloadClock is an injected clock that the fake sleep advances.
 type fakeOverloadClock struct {
@@ -33,7 +31,7 @@ func codexStayTransport(config *CodexOverloadFailoverConfig, clock *fakeOverload
 		calls++
 		return codexOverloadedResponse(), nil
 	})
-	server := &Server{CodexOverloadFailover: config, overloadHeld: newOverloadHeldGauge()}
+	server := &Server{CodexOverloadFailover: config, overloadHeld: new(atomic.Int64)}
 	transport := codexOverloadFailoverTransport{
 		base: base, server: server, account: "codex-account-0", poolModel: "gpt-6-astra",
 		now: clock.Now,
@@ -68,47 +66,23 @@ func TestCodexCapacityRefusalIsRetriedForMinutesThenPassedOn(t *testing.T) {
 		t.Errorf("the client got status %d, want the provider's %d", response.StatusCode, want)
 	}
 	waited := clock.now.Sub(started)
-	if waited < time.Minute || waited > codexCapacityDefaultStayMaxWait || *tries < int(waited/(20*time.Second)) || *tries > int(waited/(5*time.Second)) {
-		t.Errorf("%d tries in %v, want a few each minute until %v", *tries, waited, codexCapacityDefaultStayMaxWait)
+	if waited < time.Minute || waited > codexCapacityStayMaxWait || *tries < int(waited/(20*time.Second)) || *tries > int(waited/(5*time.Second)) {
+		t.Errorf("%d tries in %v, want a few each minute until %v", *tries, waited, codexCapacityStayMaxWait)
 	}
 }
 
-// StayMaxWait sets the Codex cap; StayUnbounded runs until the client
-// cancels, and the cancel returns promptly and releases the gauge.
-func TestCodexCapacityStayMaxWaitAndUnbounded(t *testing.T) {
-	clock := newFakeOverloadClock()
-	started := clock.now
-	transport, _, _ := codexStayTransport(&CodexOverloadFailoverConfig{StayMaxWait: 30 * time.Second}, clock, nil)
-	response, err := transport.RoundTrip(codexStayRequest(context.Background()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	if elapsed := clock.now.Sub(started); elapsed > 30*time.Second || elapsed < 15*time.Second {
-		t.Fatalf("ladder waited %v, want it capped at 30s", elapsed)
-	}
-
-	clock = newFakeOverloadClock()
-	started = clock.now
-	ctx, cancel := context.WithCancel(context.Background())
+// A client that leaves during the wait is not counted as waiting any longer.
+func TestCodexCapacityWaitEndsWithTheClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	retries := 0
-	var server *Server
-	transport, server, _ = codexStayTransport(&CodexOverloadFailoverConfig{StayUnbounded: true}, clock, func(ctx context.Context, _ time.Duration) bool {
-		retries++
-		if retries == 500 { // well over an hour of simulated waiting
-			cancel()
-		}
+	transport, server, tries := codexStayTransport(&CodexOverloadFailoverConfig{}, newFakeOverloadClock(), func(ctx context.Context, _ time.Duration) bool {
+		cancel()
 		return ctx.Err() == nil
 	})
-	response, _ = transport.RoundTrip(codexStayRequest(ctx))
-	if response != nil && response.Body != nil {
+	if response, _ := transport.RoundTrip(codexStayRequest(ctx)); response != nil {
 		response.Body.Close()
 	}
-	if retries != 500 || clock.now.Sub(started) < time.Hour {
-		t.Fatalf("retries = %d over %v, want 500 retries past an hour until the cancel", retries, clock.now.Sub(started))
-	}
-	if got := server.overloadHeld.codex.Load(); got != 0 {
-		t.Fatalf("gauge after cancel = %d, want 0", got)
+	if held := server.overloadHeld.Load(); held != 0 || *tries != 1 {
+		t.Fatalf("%d tries, and %d still count as waiting", *tries, held)
 	}
 }

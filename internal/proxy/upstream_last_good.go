@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -32,11 +31,11 @@ import (
 // address that is publicly routable is remembered, so a captive portal's or a
 // fake-IP proxy's private answer is never dialed later in place of a real one.
 
-// DefaultStickyDNSMaxAge is how old a remembered address may be and still be
+// stickyDNSMaxAge is how old a remembered address may be and still be
 // dialed when a lookup fails: a laptop closed over a long weekend still has
 // one. Anthropic's and OpenAI's front doors keep their addresses for far
 // longer, and TLS refuses one that moved.
-const DefaultStickyDNSMaxAge = 7 * 24 * time.Hour
+const stickyDNSMaxAge = 7 * 24 * time.Hour
 
 // dialFunc is net.Dialer.DialContext's shape, which http.Transport and the
 // websocket dialer both take.
@@ -44,9 +43,6 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // lastGoodAddrs is the address each upstream host last connected on.
 type lastGoodAddrs struct {
-	// maxAge, in nanoseconds; zero or less turns the fallback off. Remembering
-	// goes on regardless, so turning it back on needs no warm-up.
-	maxAge atomic.Int64
 	// now is the age clock; nil is time.Now. Tests move it.
 	now func() time.Time
 	// logger nil is slog.Default(), which serve configures.
@@ -67,13 +63,7 @@ type lastGoodAddr struct {
 // upstreamLastGood is the one memory every upstream dialer of this process
 // shares: the outbound transports (NewOutboundTransport) and the Codex
 // websocket dialer (outboundWebSocketDialer).
-var upstreamLastGood = newLastGoodAddrs(DefaultStickyDNSMaxAge)
-
-func newLastGoodAddrs(maxAge time.Duration) *lastGoodAddrs {
-	m := &lastGoodAddrs{hosts: map[string]lastGoodAddr{}}
-	m.maxAge.Store(int64(maxAge))
-	return m
-}
+var upstreamLastGood = &lastGoodAddrs{hosts: map[string]lastGoodAddr{}}
 
 func (m *lastGoodAddrs) clock() time.Time {
 	if m.now != nil {
@@ -152,13 +142,8 @@ func (m *lastGoodAddrs) note(host string, ip netip.Addr, at time.Time) {
 	m.mu.Unlock()
 }
 
-// lookup is host's remembered address and its age, when the fallback is on
-// and the address is young enough.
+// lookup is host's remembered address and its age, when it is young enough.
 func (m *lastGoodAddrs) lookup(host string) (netip.Addr, time.Duration, bool) {
-	maxAge := time.Duration(m.maxAge.Load())
-	if maxAge <= 0 {
-		return netip.Addr{}, 0, false
-	}
 	m.mu.Lock()
 	last, ok := m.hosts[host]
 	m.mu.Unlock()
@@ -166,7 +151,7 @@ func (m *lastGoodAddrs) lookup(host string) (netip.Addr, time.Duration, bool) {
 		return netip.Addr{}, 0, false
 	}
 	age := m.clock().Sub(last.at)
-	if age > maxAge {
+	if age > stickyDNSMaxAge {
 		return netip.Addr{}, 0, false
 	}
 	return last.ip, age, true

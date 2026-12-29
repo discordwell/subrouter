@@ -265,13 +265,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 	// follows -- is that layer's to judge (commitSuccessfulFailover).
 	outerMoved := false
 	selected := a.current()
-	if selected.ID == "" || selected.ID == accountID {
-		// A layer that still names its switch on the context (upstream #371's
-		// hand-off) is read the same way.
-		if moved, ok := attemptAccount(req.Context()); ok {
-			selected = moved
-		}
-	}
 	if selected.ID != "" && selected.ID != accountID {
 		// An outer layer (Codex overload failover) already moved this request
 		// to another account and set its auth headers. Keep the original out
@@ -362,7 +355,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 	// probeSent: the attempt in flight is the recovery probe, the turn's last
 	// resort. Whatever it answers is returned.
 	probeSent := false
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		// A turn for an account whose automatic claim is running waits for it
 		// first, in place (PATCHES §93.2).
 		if t.autoResetWaitsInPlace(req) {
@@ -409,6 +402,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					attemptReq = nextReq
 					quotaFailedOver = true
 					failoverReason = accountMoveCredential
+					attempt-- // nothing was sent, and tried only grows
 					continue
 				}
 			}
@@ -586,26 +580,15 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		// client yet, so it is retried exactly like a 529 (upstream #372). The
 		// same peek reads a stream that opens with a permission or credit
 		// error (upstream #585, #598).
-		claudeStreamOverload := false
-		claudeStreamDenial := false
-		claudeStreamCredit := false
+		streamRefusal := ""
 		if t.provider == accounts.ProviderClaude {
-			claudeStreamOverload = claudeStreamOverloaded(response)
-			claudeStreamDenial = claudeStreamPersistentAuthorizationDenied(response)
-			claudeStreamCredit = claudeStreamCreditExhausted(response)
-			if t.server != nil {
-				switch {
-				case claudeStreamOverload:
-					t.server.recordStreamFailure(attemptReq, a, addressed, "overloaded_error")
-				case claudeStreamDenial:
-					t.server.recordStreamFailure(attemptReq, a, addressed, "permission_error")
-				case claudeStreamCredit:
-					t.server.recordStreamFailure(attemptReq, a, addressed, "credit_exhausted")
-				}
+			streamRefusal = claudeStreamRefusal(response)
+			if t.server != nil && streamRefusal != "" {
+				t.server.recordStreamFailure(attemptReq, a, addressed, streamRefusal)
 			}
 		}
 		claudeOverload := t.provider == accounts.ProviderClaude && !claudeResponseRejectedForPool(response.Header, t.poolModel) &&
-			(claudeOverloadStatus(response.StatusCode) || claudeStreamOverload)
+			(claudeOverloadStatus(response.StatusCode) || streamRefusal == claudeStreamOverloaded)
 		kimiOverload := t.provider == accounts.ProviderKimi && response.StatusCode == http.StatusTooManyRequests
 		if claudeOverload || kimiOverload {
 			if overloadRetries >= providerOverloadMaxRetries {
@@ -718,8 +701,8 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 		}
 		usageLimited, exhausted, credentialFailure := false, false, false
-		persistentAuthorizationDenial := claudeStreamDenial
-		claudeCreditExhausted := claudeStreamCredit ||
+		persistentAuthorizationDenial := streamRefusal == claudeStreamDenied
+		claudeCreditExhausted := streamRefusal == claudeStreamNoCredit ||
 			!modelUnsupported && t.provider == accounts.ProviderClaude && responseClaudeCreditExhausted(response)
 		if claudeCreditExhausted {
 			// A spent API credit balance is quota exhaustion for that key,
@@ -1095,9 +1078,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			t.logger.Warn("retrying replayable upstream request after usage limit", "agent", t.agent, "session", t.session, "previous_account", previousAccount, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "attempt", attempt+1, "max_attempts", maxAttempts)
 		}
 	}
-	addressed := accounts.Account{ID: accountID, Provider: t.provider, CredentialVersion: accountCredential}
-	response, err := a.send(base, attemptReq, addressed)
-	return tagFailoverLeave(tagRoutedResponseAccount(response, addressed), firstLeave), err
 }
 
 // withoutSealedReasoning rebuilds a request that the upstream refused for

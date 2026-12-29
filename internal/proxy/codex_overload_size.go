@@ -46,13 +46,9 @@ const (
 	codexInputBytesPerToken = 4
 )
 
-// failoverMaxInput is the input-token cap on a failover switch, zero when
-// unlimited.
+// failoverMaxInput is the input-token cap on a failover switch.
 func (c *CodexOverloadFailoverConfig) failoverMaxInput() int64 {
-	if c == nil || c.FailoverMaxInputUnlimited {
-		return 0
-	}
-	if c.FailoverMaxInput > 0 {
+	if c != nil && c.FailoverMaxInput > 0 {
 		return c.FailoverMaxInput
 	}
 	return codexOverloadDefaultFailoverMaxInput
@@ -63,8 +59,7 @@ func (c *CodexOverloadFailoverConfig) failoverMaxInput() int64 {
 // capacity failures then take the failover-off path, keeping its prompt
 // cache. An unknown estimate (zero) may switch, as before the cap existed.
 func (c *CodexOverloadFailoverConfig) failoverKeepsAccount(estimate int64) bool {
-	limit := c.failoverMaxInput()
-	return c.enabled() && limit > 0 && estimate > limit
+	return c.enabled() && estimate > c.failoverMaxInput()
 }
 
 // codexInputTokensFromBytes estimates input tokens from a decoded request

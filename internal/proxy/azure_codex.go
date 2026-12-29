@@ -191,9 +191,6 @@ type attemptBudget struct {
 	// whole pool, while transport and overload retries keep the request-wide
 	// bounded budget above.
 	quotaRemaining atomic.Int64
-	// quotaPerPass is restored only after the outer autonomous loop starts
-	// another pass. A reset wake must get the full, bounded pool allowance.
-	quotaPerPass int64
 	// claudeTransient429Rerouted records the one alternate account already
 	// used for a transient Claude throttle. It is request-wide so nested
 	// transport replays cannot fan one burst out across the whole pool.
@@ -209,7 +206,7 @@ func newAttemptBudget(retries int) *attemptBudget {
 }
 
 func newAttemptBudgetWithQuota(retries, quotaRetries int) *attemptBudget {
-	budget := &attemptBudget{quotaPerPass: int64(quotaRetries)}
+	budget := &attemptBudget{}
 	budget.remaining.Store(int64(retries))
 	budget.quotaRemaining.Store(int64(quotaRetries))
 	return budget
@@ -247,19 +244,6 @@ func (b *attemptBudget) consumeQuota() bool {
 			return true
 		}
 	}
-}
-
-// replenish restores both retry allowances for the outer autonomous loop.
-// A Claude quota pass uses its separate pool-sized budget; without restoring it,
-// a pass after a provider-reset wait could not fail over to another account.
-// Reset instead of adding quota allowance, so unused slots cannot accumulate
-// into unbounded failover attempts across repeated autonomous passes.
-func (b *attemptBudget) replenish(retries int) {
-	if b == nil || retries <= 0 {
-		return
-	}
-	b.remaining.Add(int64(retries))
-	b.quotaRemaining.Store(b.quotaPerPass)
 }
 
 // azureCodexSticky pins a Codex session to an Azure endpoint. Prompt caching is
@@ -1029,9 +1013,7 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 	if !served {
 		return response, err
 	}
-	if t.server.recoveryCounters != nil {
-		t.server.recoveryCounters.add(accounts.ProviderCodex, "handoff_503", time.Now())
-	}
+	t.server.recoveryCounters.add("handoff_503", time.Now())
 	t.server.azureCodexSessions.pin(t.sessionKey, endpoint)
 	if t.server.Logger != nil {
 		t.server.Logger.Warn("serving codex via azure fallback",

@@ -33,33 +33,6 @@ func TestStripClaudeUnsupportedFields(t *testing.T) {
 	}
 }
 
-func TestClaudeFableRequestDetection(t *testing.T) {
-	s := Server{MaxBodyBytes: 1 << 20, ClaudeFableAPIKey: "sk-ant-fable-key"}
-	fable := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-fable-5","messages":[]}`))
-	fable.Header.Set("Content-Type", "application/json")
-	if !s.claudeFableRequest(fable) {
-		t.Fatal("fable messages POST should be detected")
-	}
-	// The body must survive the probe for the normal proxy path.
-	b, _ := io.ReadAll(fable.Body)
-	if !strings.Contains(string(b), "claude-fable-5") {
-		t.Fatalf("request body not restored after probe: %q", b)
-	}
-	opus := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
-	opus.Header.Set("Content-Type", "application/json")
-	if s.claudeFableRequest(opus) {
-		t.Fatal("opus must NOT be detected as fable")
-	}
-	b, _ = io.ReadAll(opus.Body)
-	if !strings.Contains(string(b), "claude-opus-4-8") {
-		t.Fatalf("request body not restored for non-fable: %q", b)
-	}
-	get := httptest.NewRequest(http.MethodGet, "/v1/messages", nil)
-	if s.claudeFableRequest(get) {
-		t.Fatal("GET must not be detected as fable")
-	}
-}
-
 func TestServeClaudeFableFallbackViaAPIKey(t *testing.T) {
 	var captured *http.Request
 	var capturedBody string

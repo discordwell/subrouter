@@ -18,9 +18,7 @@ func codexVisibilityServer(t *testing.T, failToken func(string) bool, failover b
 	t.Helper()
 	poolURL, _ := codexCapacityPool(t, func(token, _ string, _ int) bool { return failToken(token) })
 	server := codexOverloadServer(t, poolURL, 2, failover)
-	if failover {
-		server.CodexOverloadFailover.MarkTTL = 20 * time.Second
-	} else {
+	if !failover {
 		// With the failover off the fork waits a capacity failure out on the
 		// session's account (the stay ladder, PATCHES §27; upstream's tests
 		// opt out with its #505 retry-policy header instead). A disabled

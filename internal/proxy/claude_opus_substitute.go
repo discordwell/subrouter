@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -125,22 +124,6 @@ func (s Server) rewriteRequestToClaudeOpus(r *http.Request) (from, to string, un
 		}
 	}
 	return from, to, undo, true
-}
-
-// onceOpusSubstitute bounds an Opus substitution to a single attempt per client
-// request. replayablePostRetryTransport wraps usageLimitRetryTransport on the
-// OUTSIDE, so a network error replays the whole RoundTrip on the same transport
-// value; without this one client request could burn several Opus attempts.
-func onceOpusSubstitute(substitute func(reason string) (*http.Response, bool)) func(string) (*http.Response, bool) {
-	var once sync.Once
-	return func(reason string) (*http.Response, bool) {
-		first := false
-		once.Do(func() { first = true })
-		if !first {
-			return nil, false
-		}
-		return substitute(reason)
-	}
 }
 
 // claudeOpusSubstituteResponseAcross is the last stage of the Fable fallback chain: it

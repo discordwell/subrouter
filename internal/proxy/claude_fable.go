@@ -26,15 +26,6 @@ func (s Server) claudeFableEnabled() bool {
 	return s.Bedrock != nil && s.Bedrock.configured()
 }
 
-// claudeFableRequest reports whether this is a Claude Messages call for a Fable
-// model. ExtractModel restores the request body after probing it.
-func (s Server) claudeFableRequest(r *http.Request) bool {
-	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/v1/messages") {
-		return false
-	}
-	return claudeFableModel(session.ExtractModel(r, s.MaxBodyBytes))
-}
-
 // serveClaudeFableBedrockPrimary serves a Fable request from AWS Bedrock before
 // the subscription pool is consulted (FableBedrockPrimary mode). It streams the
 // response only on a 2xx from Bedrock; on any non-2xx status or a Bedrock error

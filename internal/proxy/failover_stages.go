@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -68,6 +69,19 @@ func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, a
 	// rejected response, so prevent passive response capture from attributing
 	// the fallback result to that account.
 	return tagRoutedResponseAccount(fallback, accounts.Account{Provider: t.provider}), true
+}
+
+// onceStage lets a stage run once per client request. replayablePostRetryTransport
+// wraps usageLimitRetryTransport on the OUTSIDE, so a network error replays the
+// whole RoundTrip on the same transport value.
+func onceStage(stage func(reason string) (*http.Response, bool)) func(string) (*http.Response, bool) {
+	var ran atomic.Bool
+	return func(reason string) (*http.Response, bool) {
+		if ran.Swap(true) {
+			return nil, false
+		}
+		return stage(reason)
+	}
 }
 
 // forcedSwitchToPeer is owner rule P8 inside local failover: the account this
