@@ -100,7 +100,7 @@ func identityServer(t *testing.T, upstream *url.URL, pin string, socket bool) Se
 		IdentityAccountID:   pin,
 		IdentityPinRequired: socket,
 		claudeCosts:         newClaudeCostStore(filepath.Join(dir, "claude-cost-state.json")),
-	}
+	}.normalized() // the record of logins comes with it
 }
 
 type identityReply struct {
@@ -406,7 +406,7 @@ func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 		if blocked() {
 			t.Fatalf("a %d on /api/* marked the identity out of inference", answer.status)
 		}
-		if server.claudeCredentialDead()(server.Accounts[0]) {
+		if server.loginDead(server.Accounts[0]) {
 			t.Fatalf("a %d with no death message recorded the credential dead", answer.status)
 		}
 	}

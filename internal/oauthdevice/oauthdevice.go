@@ -328,6 +328,14 @@ func (err *endpointStatusError) Error() string {
 	return fmt.Sprintf("device flow request to %s failed: %s", err.endpoint, err.status)
 }
 
+// Unauthorized reports that the endpoint answered 401. To a refresh that is no
+// for the refresh token, in whatever words: the providers' own clients have the
+// user sign in again.
+func Unauthorized(err error) bool {
+	var answer *endpointStatusError
+	return errors.As(err, &answer) && answer.statusCode == http.StatusUnauthorized
+}
+
 type endpointTransportError struct {
 	err error
 }

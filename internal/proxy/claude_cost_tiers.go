@@ -261,15 +261,6 @@ func (s Server) withClaudeCostOverlay(base selectacct.Scheduler) selectacct.Sche
 	return base
 }
 
-// claudeCostStore returns the server's Claude cost store, falling back to
-// the account ref's shared one.
-func (s Server) claudeCostStore() *claudeCostStore {
-	if s.claudeCosts != nil {
-		return s.claudeCosts
-	}
-	return s.AccountRef.claudeCostStore()
-}
-
 // claudeCostStore returns the ref's shared Claude cost store, creating it
 // under the store dir on first use so a sweep that starts before Handler
 // still sees revoked credentials. Nil when the ref has no store dir.

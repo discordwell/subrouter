@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/oauthdevice"
 )
 
 // loginRefusedReason is X-Subrouter-Reason when no account took the turn, the
@@ -101,7 +102,7 @@ func refusedByProvider(cause error) bool {
 	var earlier *accounts.CodexStoredRefreshFailureError
 	var probe *agentclaude.ProbeError
 	var usage *accounts.UsageStatusError
-	if cause == nil || errors.As(cause, &renewal) || errors.As(cause, &earlier) || errors.As(cause, &probe) || errors.As(cause, &usage) {
+	if cause == nil || errors.As(cause, &renewal) || errors.As(cause, &earlier) || errors.As(cause, &probe) || errors.As(cause, &usage) || oauthdevice.Unauthorized(cause) {
 		return true
 	}
 	said := strings.ToLower(cause.Error())

@@ -81,11 +81,9 @@ func (s Server) identityAccount(available []accounts.Account) (accounts.Account,
 //     current credential is recorded dead are each a 503 on /api/*, never
 //     another account. Without a socket the deterministic fallback stays, minus
 //     dead credentials, and health and the startup warning say the pin lost.
-//   - A credential recorded dead is never picked: one that Anthropic refused to
-//     renew (terminalCredFailure), or the revoked overlay
-//     (claude_credential_health.go), set by Anthropic's 401 "has been revoked" or
-//     403 "OAuth authentication is currently not allowed for this organization".
-//     Both are keyed to that credential, so a re-login clears them.
+//   - A login recorded dead is never picked. The record is the one that a turn and
+//     sr status go by too (loginBook), so a new sign-in ends it, and so does an
+//     answer that shows that the login works.
 //   - A refresh verdict against the identity never fails over to another account
 //     (refreshSelectedAccount): the call is a 503.
 //   - A control-plane answer is not inference evidence: its 401, 403 or 429 sets
@@ -131,52 +129,42 @@ type claudeIdentity struct {
 // accountForSessionProviderWithOptions).
 func (s Server) claudeControlPlaneIdentity(available []accounts.Account) claudeIdentity {
 	candidates := oauthAccounts(available)
-	dead := s.claudeCredentialDead()
 	if pin := strings.TrimSpace(s.IdentityAccountID); pin != "" {
 		identity := claudeIdentity{State: identityMissing}
 		if account, ok := findAccount(candidates, pin); ok {
-			if !dead(account) {
+			if !s.loginDead(account) {
 				return claudeIdentity{Account: account, Pinned: account, State: identityPinned}
 			}
 			identity = claudeIdentity{Pinned: account, State: identityDead}
 		}
 		if !s.IdentityPinRequired {
-			identity.Account, _ = lowestLiveAccount(candidates, dead)
+			identity.Account, _ = s.lowestLiveAccount(candidates)
 		}
 		return identity
 	}
 	if s.IdentityPinRequired {
 		return claudeIdentity{State: identityUnpinned}
 	}
-	if account, ok := lowestLiveAccount(candidates, dead); ok {
+	if account, ok := s.lowestLiveAccount(candidates); ok {
 		return claudeIdentity{Account: account, State: identityDefault}
 	}
 	return claudeIdentity{State: identityNone}
 }
 
-// claudeCredentialDead reports whether an account's current login is over:
-// Anthropic refused its access token, or refused to renew it.
-func (s Server) claudeCredentialDead() func(accounts.Account) bool {
-	var file claudeCostStateFile
-	if costs := s.claudeCostStore(); costs != nil {
-		file = costs.snapshot()
-	}
-	return func(account accounts.Account) bool {
-		if _, refused := s.AccountRef.terminalCredFailure(account); refused {
-			return true
-		}
-		_, revoked := claudeRevokedSince(file, account.ID, account.CredentialIdentity())
-		return revoked
-	}
+// loginDead reports that the login of an account was refused, or cannot be
+// used here, and that nothing has shown since that it works.
+func (s Server) loginDead(account accounts.Account) bool {
+	_, refused := s.logins().of(account)
+	return refused
 }
 
 // lowestLiveAccount is the deterministic pick: the lowest account ID whose
-// credential is not recorded dead.
-func lowestLiveAccount(candidates []accounts.Account, dead func(accounts.Account) bool) (accounts.Account, bool) {
+// login is not recorded dead.
+func (s Server) lowestLiveAccount(candidates []accounts.Account) (accounts.Account, bool) {
 	var best accounts.Account
 	found := false
 	for _, account := range candidates {
-		if dead(account) {
+		if s.loginDead(account) {
 			continue
 		}
 		if !found || account.ID < best.ID {

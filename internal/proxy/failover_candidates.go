@@ -38,7 +38,7 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 		// A Claude control-plane call is never answered from a credential
 		// recorded dead (control_plane.go). Read after the refresh, which may
 		// have found a new sign-in in the store.
-		if claudeControlPlaneRequest(provider, r) && session.ExtractAccountID(r) == "" && s.claudeCredentialDead()(refreshed) {
+		if claudeControlPlaneRequest(provider, r) && session.ExtractAccountID(r) == "" && s.loginDead(refreshed) {
 			return refreshed, false, &controlPlaneIdentityError{State: identityDead, Account: refreshed.ID}
 		}
 		return refreshed, false, nil

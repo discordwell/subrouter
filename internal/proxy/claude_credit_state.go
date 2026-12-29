@@ -361,16 +361,6 @@ func (s *claudeCostStore) refusals() map[string]loginRefusal {
 	return s.cache.Revoked
 }
 
-// claudeRevokedSince reports whether accountID's current credential is the one
-// recorded as revoked.
-func claudeRevokedSince(file claudeCostStateFile, accountID, credentialIdentity string) (time.Time, bool) {
-	state, ok := file.Revoked[accountID]
-	if !ok || credentialIdentity == "" || state.Login != loginFingerprint(credentialIdentity) {
-		return time.Time{}, false
-	}
-	return state.FirstSeen, true
-}
-
 // rollClaudeCreditPeriod advances an expired period by whole months: unused
 // credit is gone, spend and any spent-balance hold reset.
 func rollClaudeCreditPeriod(state *claudeCreditKeyState, now time.Time) {

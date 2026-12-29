@@ -178,6 +178,12 @@ func TestEveryDoorSaysTheSameOfALogin(t *testing.T) {
 		d.turn = works
 		d.all("taken again", true)
 	})
+	t.Run("its setup token has expired", func(t *testing.T) {
+		d := newLoginDoors(t)
+		writeClaudeCredential(t, d.ref.claudeStore.ClaudeConfigDir("a"), agentclaude.CredentialInfo{AccessToken: "old-a", ExpiresAt: time.Now().Add(-time.Hour).UnixMilli()})
+		d.start()
+		d.all("expired", false)
+	})
 	t.Run("a later turn is refused inside a stream that began with 200", func(t *testing.T) {
 		for status, words := range map[int]string{http.StatusUnauthorized: anthropicRevokedBodyWithID, http.StatusForbidden: anthropicOrgOAuthOffBody} {
 			d, tried := newLoginDoors(t), 0
@@ -328,23 +334,30 @@ func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
 	key := func(value string) accounts.StoredCodexAccount {
 		return accounts.StoredCodexAccount{Email: "qwen-token:work", Provider: accounts.ProviderQwenToken, Auth: accounts.CodexAuthFile{OpenAIAPIKey: value}}
 	}
+	kimiSignIn := func(login string, expires time.Time) error {
+		_, err := kimis.SaveManagedCredential("work", kimi.CredentialInfo{AccessToken: login, RefreshToken: login + "-refresh", OAuthDeviceID: "device", ExpiresAt: expires})
+		return err
+	}
 	for _, provider := range []struct {
 		name, path, command string
 		signIn              func(login string, expires time.Time) error
+		status              int
 		renewal             string // what the refused renewal is answered, "" for a key, whose turn hears the provider itself
+		sent                int32  // how often its refresh token goes out in all, before a restart and after it
 	}{
+		{"kimi", "/kimi/v1/chat/completions", "sr add kimi work", kimiSignIn, http.StatusBadRequest, `{"error":"invalid_grant"}`, 1},
+		// Words that nobody knows may not be final: it is asked again after an hour, or a restart.
 		{"kimi", "/kimi/v1/chat/completions", "sr add kimi work", func(login string, expires time.Time) error {
-			_, err := kimis.SaveManagedCredential("work", kimi.CredentialInfo{AccessToken: login, RefreshToken: login + "-refresh", OAuthDeviceID: "device", ExpiresAt: expires})
-			return err
-		}, `{"error":"invalid_grant"}`},
+			return kimiSignIn("silent-"+login, expires)
+		}, http.StatusUnauthorized, `{"message":"unauthorized"}`, 2},
 		{"grok", "/grok/v1/chat/completions", "sr add grok", func(login string, expires time.Time) error {
 			_, err := grok.SaveCredential(agentgrok.CredentialInfo{AccessToken: login, RefreshToken: login + "-refresh", ExpiresAt: expires})
 			return err
-		}, `{"error":"invalid_grant"}`},
+		}, http.StatusBadRequest, `{"error":"invalid_grant"}`, 1},
 		{"codex", "/v1/responses", "sr add codex", func(login string, expires time.Time) error {
 			return stored.SaveStored(proxyStoredOAuthAccount("work@example.com", login, expires.Add(-time.Minute)))
-		}, words},
-		{"qwen", "/qwen-token/v1/chat/completions", "sr add-key --provider qwen-token", func(login string, _ time.Time) error { return stored.SaveStored(key(login)) }, ""},
+		}, http.StatusBadRequest, words, 1},
+		{"qwen", "/qwen-token/v1/chat/completions", "sr add-key --provider qwen-token", func(login string, _ time.Time) error { return stored.SaveStored(key(login)) }, 0, "", 0},
 	} {
 		t.Run(provider.name, func(t *testing.T) {
 			t.Setenv("CODEX_HOME", t.TempDir())
@@ -358,7 +371,7 @@ func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
 					body = `{"device_authorization_endpoint":"https://auth.x.ai/device","token_endpoint":"https://auth.x.ai/token"}`
 				case strings.HasSuffix(r.URL.Path, "/token"):
 					renewals.Add(1)
-					status, body = http.StatusBadRequest, provider.renewal
+					status, body = provider.status, provider.renewal
 				}
 				return &http.Response{StatusCode: status, Status: fmt.Sprint(status, " ", http.StatusText(status)), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 			})}
@@ -416,8 +429,8 @@ func TestEveryProvidersLoginIsRefusedOnce(t *testing.T) {
 					t.Errorf("%s nobody is called to %s: %s", when, provider.command, page)
 				}
 			}
-			if sent := renewals.Load(); provider.renewal != "" && sent != 1 {
-				t.Errorf("the refresh token was sent %d times, want once", sent)
+			if sent := renewals.Load(); sent != provider.sent {
+				t.Errorf("the refresh token was sent %d times, want %d", sent, provider.sent)
 			}
 			ended.Store(false)
 			if err := provider.signIn("second", later); err != nil {
