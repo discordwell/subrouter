@@ -5,8 +5,6 @@ package skills
 
 import (
 	"fmt"
-	"go/scanner"
-	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,7 +56,7 @@ type tree struct {
 	root     string
 	source   string // non-test Go, Python and shell sources, ops/bin, and the Makefile
 	cli      string // non-test Go under cmd/subrouter
-	usage    string // the string literals in cli, where its help and usage text lives
+	sr       string // the program, which says itself whether it has a command
 	patches  string
 	srq      string
 	makefile string
@@ -110,12 +108,15 @@ func loadTree(t *testing.T) *tree {
 		root:     root,
 		source:   source.String(),
 		cli:      cli.String(),
-		usage:    stringLiterals(cli.String()),
+		sr:       filepath.Join(t.TempDir(), "sr"),
 		patches:  read("ops/PATCHES.md"),
 		srq:      read("ops/bin/srq"),
 		makefile: read("Makefile"),
 		sections: map[string]bool{},
 		guessed:  guessedRoutes,
+	}
+	if out, err := exec.Command("go", "build", "-C", root, "-o", tr.sr, "./cmd/subrouter").CombinedOutput(); err != nil {
+		t.Fatalf("build sr: %v\n%s", err, out)
 	}
 	for _, m := range headingRE.FindAllStringSubmatch(tr.patches, -1) {
 		tr.sections[m[1]] = true
@@ -244,15 +245,14 @@ func (tr *tree) spanProblem(span string) string {
 			if !plainWordRE.MatchString(word) {
 				break
 			}
-			if !strings.Contains(tr.cli, `"`+word+`"`) {
-				return fmt.Sprintf("%s has no %q verb", head, word)
-			}
 			path = append(path, word)
 		}
-		// The dispatch is nested switches, so a verb path is checked against
-		// the help and usage text that names it.
-		if len(path) > 1 && !tr.cliNamesVerbPath(path) {
-			return fmt.Sprintf("no help or usage text in cmd/subrouter names `%s %s`", head, strings.Join(path, " "))
+		if len(path) > 0 {
+			ask := exec.Command(tr.sr, append([]string{"help"}, path...)...)
+			ask.Env = []string{"HOME=" + filepath.Dir(tr.sr)}
+			if said, err := ask.CombinedOutput(); err != nil {
+				return strings.TrimSpace(string(said))
+			}
 		}
 		return ""
 	case head == "srq":
@@ -274,34 +274,6 @@ func (tr *tree) spanProblem(span string) string {
 		}
 	}
 	return ""
-}
-
-// cliNamesVerbPath reports whether a string literal in cmd/subrouter starts a
-// line with the verb path, as a help listing does, or gives it after "usage:".
-// A comment, an error message, or a generated header that mentions it does not
-// count.
-func (tr *tree) cliNamesVerbPath(path []string) bool {
-	phrase := regexp.QuoteMeta(strings.Join(path, " "))
-	return regexp.MustCompile(`(?m)(?:^\s*|[Uu]sage:\s*)(?:sr|subrouter) ` + phrase + `(?:[^\w-]|$)`).MatchString(tr.usage)
-}
-
-// stringLiterals returns the values of the string literals in Go source, one
-// per line.
-func stringLiterals(src string) string {
-	var s scanner.Scanner
-	fset := token.NewFileSet()
-	s.Init(fset.AddFile("", fset.Base(), len(src)), []byte(src), nil, 0)
-	var b strings.Builder
-	for {
-		_, tok, lit := s.Scan()
-		if tok == token.EOF {
-			return b.String()
-		}
-		if value, err := strconv.Unquote(lit); tok == token.STRING && err == nil {
-			b.WriteString(value)
-			b.WriteByte('\n')
-		}
-	}
 }
 
 func isTreeCommand(word string) bool {

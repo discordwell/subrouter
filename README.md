@@ -437,9 +437,7 @@ Every Codex account command in the table below can be spelled
 `sr codex`, an account word is read in any letter case, and the aliases `ls`,
 `rm`, `use` and `addr` are the commands they stand for. A command that names
 both providers, such as `sr codex remove claude work`, is refused and runs
-nothing. The answer names the command under each provider that takes it, a
-Codex add only with an email or no account, or, for a `--server` spelling of
-any verb but `reset`, says only to name one.
+nothing. The answer names the command under each provider that has it.
 
 With `SUBROUTER_CODEX_SERVER=<box>`, `add`, `list`, `usage`, `pick` and `remove`
 act on that box's pool. `switch` with an account and `import` refuse, and
@@ -624,7 +622,7 @@ sr stats
 
 `sr status` prints one table per provider. The Claude and Codex tables give each account's week and Fable meter as percent left, the time to its weekly roll, its saved resets, and one Status cell, which prints the router's own verdict. Every figure is this machine's daemon's, for its own accounts and for the boxes that it reaches. `sr status <account>` shows one account with its tokens by kind and what they would cost at list prices. `sr stats` says what each account gave over the last weeks, what was used, what was lost to resets and to weeks that rolled, what a week of a plan is worth at API prices, and what moving chats between accounts cost ([how it counts](ops/OPERATING.md#read-what-the-accounts-gave)). The plan, with its monthly price, is in the title of `sr status` when every account shares it. [ops/OPERATING.md](ops/OPERATING.md#read-sr-status) explains each column (PATCHES §113).
 
-[The table above](#codex-accounts) lists the Codex account commands. The older `subrouter cx <command>` form remains as a compatibility alias.
+`sr help` shows the commands of every day, `sr help all` each one, and `sr <command> --help` one with its options. [The table above](#codex-accounts) lists the Codex account commands. `cx`, the program's first name, is another name of `sr`.
 
 ### Claude profiles
 

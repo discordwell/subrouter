@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -40,9 +41,12 @@ func (r srRunner) help(ctx context.Context, args []string) error {
 		fmt.Fprintf(r.out, "%s <command> --help shows one with its options.\n", program)
 		return nil
 	}
-	c, _, err := readLine(program, args)
+	c, more, err := readLine(program, args)
 	if err != nil {
 		return err
+	}
+	if takes := strings.Split(strings.Trim(c.args, "[]"), "|"); len(more) > 0 && !asksForHelp(c, more) && !slices.Contains(takes, more[0]) && (c.words != "codex" || !isKnownCodexCommand(more[0])) {
+		return unknownCommand(program, c, more[0]) // sr help claude kill
 	}
 	return r.printPage(ctx, c)
 }
