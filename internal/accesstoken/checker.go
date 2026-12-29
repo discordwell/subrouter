@@ -61,8 +61,11 @@ type Checker struct {
 	// (Token.Problem), which tokens leaves out.
 	unusable int
 	// hadAdmin is set by the first administrator's row that this process sees, and stays.
-	hadAdmin   bool
-	lastLogged map[string]time.Time
+	hadAdmin bool
+	// looked and shared: whether the file was read, and whether it has a row of a secret without Prefix. Nobody adds one while a
+	// daemon runs, so where there is none, such a secret costs no look at the disk.
+	looked, shared bool
+	lastLogged     map[string]time.Time
 }
 
 // NewChecker reads the store at path. A nil logger logs nothing.
@@ -78,18 +81,23 @@ func (c *Checker) Path() string {
 	return c.path
 }
 
-// Check classifies a presented credential. Anything without the srk_ prefix
-// is VerdictUnknown without touching the disk: the static tokens and the
-// placeholder every local client sends never cost a stat.
+// Check classifies a presented credential. Without a row of a secret from
+// before (Shared), anything without the srk_ prefix is VerdictUnknown and
+// touches no disk: the static tokens and the placeholder every local client
+// sends never cost a stat.
 func (c *Checker) Check(presented string) Result {
 	presented = strings.TrimSpace(presented)
-	if c == nil || !strings.HasPrefix(presented, Prefix) {
+	if c == nil || presented == "" {
 		return Result{Verdict: VerdictUnknown}
 	}
+	named := strings.HasPrefix(presented, Prefix)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !named && c.looked && !c.shared {
+		return Result{Verdict: VerdictUnknown}
+	}
 	tokens, ok := c.loadLocked()
-	if !ok {
+	if !ok && named {
 		return Result{Verdict: VerdictUnreadable}
 	}
 	token, found := match(tokens, presented)
@@ -212,6 +220,7 @@ func (c *Checker) Summary() (Counts, error) {
 // ok is false when the file exists and cannot be used; a missing file is an
 // empty store, not a failure.
 func (c *Checker) loadLocked() ([]Token, bool) {
+	c.looked = true
 	info, err := os.Stat(c.path)
 	if errors.Is(err, os.ErrNotExist) {
 		c.info, c.tokens, c.unusable = nil, nil, 0
@@ -238,7 +247,9 @@ func (c *Checker) loadLocked() ([]Token, bool) {
 	// A row this build cannot honour refuses that token alone (see decode).
 	tokens := make([]Token, 0, len(all))
 	for i, token := range all {
-		c.hadAdmin = c.hadAdmin || token.Role == RoleAdmin || token.Problem() != nil
+		// A token for imports counts too: it must not be the only bar before commands, so whoever made one closed them (upstream's rule).
+		c.hadAdmin = c.hadAdmin || token.Role == RoleAdmin || token.Role == RoleImport || token.Problem() != nil
+		c.shared = c.shared || token.IsShared()
 		if problem := token.Problem(); problem != nil {
 			if c.logger != nil {
 				c.logger.Warn("named access token entry not honoured by this build; that token is refused",

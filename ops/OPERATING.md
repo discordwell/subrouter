@@ -549,6 +549,7 @@ The token is shown once.
 | Role | Can |
 |---|---|
 | `peer` | Spend the pool and read `usage-status` on the public listener. It is for a daemon's peer link. |
+| `import` | Add and remove accounts on the private listener, and nothing else. |
 | `membership` | Spend the pool, and nothing else. |
 | `admin` | Admin routes. On the public listener over the tailnet always, and from the internet only with `public_admin`. |
 

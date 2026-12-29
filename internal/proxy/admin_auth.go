@@ -341,10 +341,11 @@ func (s Server) requireLoopback(next func(http.ResponseWriter, *http.Request)) h
 func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c := s.pageCaller(r)
+		importer := s.who(r, presentedCredential(r, "X-Subrouter-Account-Import-Token"))
 		switch {
 		case c.place == atPublic && !(c.admin && adminBrowserSignalsAllowed(r)):
 			// No other grant counts there (PATCHES §43.1).
-		case c.admin, s.who(r, presentedCredential(r, "X-Subrouter-Account-Import-Token")).by&importToken != 0:
+		case c.admin, importer.by&importToken != 0, importer.role == accesstoken.RoleImport:
 			s.logAdminCredentialUse(r)
 			next(w, r)
 			return

@@ -108,6 +108,26 @@ internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- sha
 internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
 this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
 this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+== shared tokens taken over as rows, public_admin on
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURIC import=TALURIC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== an import token taken over as a row, alone
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURIC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
 
 Every door, each set of tokens and settings, and callers with two credentials. First what is granted, then what is refused and how.
 T POST /v1/responses

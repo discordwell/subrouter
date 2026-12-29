@@ -23,10 +23,12 @@ import (
 // ages out on its own.
 const defaultTokenExpiry = 90 * 24 * time.Hour
 
+const roleWords = "import (bring accounts in and take them out), membership (spend the pool only), peer (spend and read usage-status: a deciding daemon's peer link) or admin"
+
 // tokenCommand manages this server's NAMED access tokens (PATCHES §43), in the
 // provider-first grammar: the noun, then the verb.
 //
-//	subrouter token mint <name> --role membership|peer|admin [--expires 90d]
+//	subrouter token mint <name> --role import|membership|peer|admin [--expires 90d]
 //	subrouter token list
 //	subrouter token revoke <name>
 //
@@ -58,7 +60,7 @@ func tokenCommand(args []string, out, errOut io.Writer, now func() time.Time) er
 	}
 	switch verb {
 	case "mint":
-		role := flags.String("role", "", "membership (spend the pool only), peer (spend and read usage-status: a deciding daemon's peer link) or admin")
+		role := flags.String("role", "", roleWords)
 		expires := flags.String("expires", "90d", "lifetime (90d, 36h) or an absolute RFC3339 time or YYYY-MM-DD date")
 		name, err := parseFlagsOneName(flags, rest, usage)
 		if err != nil {
@@ -68,7 +70,7 @@ func tokenCommand(args []string, out, errOut io.Writer, now func() time.Time) er
 			// No default role: which one a caller gets is the decision this
 			// command exists to make, and the wrong default is either useless
 			// or a roster leak.
-			return fmt.Errorf("--role is required: membership (spend the pool only), peer (spend and read usage-status: a deciding daemon's peer link) or admin")
+			return errors.New("--role is required: " + roleWords)
 		}
 		parsedRole, err := accesstoken.ParseRole(*role)
 		if err != nil {
