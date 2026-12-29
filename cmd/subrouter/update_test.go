@@ -74,6 +74,8 @@ func runBuild() bool {
 	switch {
 	case args[0] == "version":
 		fmt.Printf("subrouter %s (commit 0123, built today, go)\n", version)
+	case args[0] == "supervise" && fault == "0.2.0":
+		err = errors.New("flag provided but not defined: -check")
 	case args[0] == "supervise" && fault == "noflag":
 		err = errors.New("flag provided but not defined: -worker-stop-grace")
 	case args[0] == "supervise" && os.Getenv("SUBROUTER_TEST_SUPERVISOR_BEFORE") != "":
@@ -649,6 +651,7 @@ func TestUpdate(t *testing.T) {
 		m.refused(t, "no build from before is kept here", "previous") ||
 		m.refused(t, still+"worker exited before readiness: exit status 1", m.build(t, "v9.9.2", "dead")) ||
 		m.refused(t, still+"it could not be the supervisor of this machine: exit status 1: flag provided but not defined: -worker-stop-grace", m.build(t, "v9.9.2", "noflag")) ||
+		m.refused(t, still+"it is from before a build could take over while another one serves. "+backByHand(), m.build(t, "v0.2.0", "0.2.0")) ||
 		m.refused(t, still+fewer, m.build(t, "v9.9.2", "fewer")) {
 		t.Fatal("another worker serves after a build that never served")
 	}
