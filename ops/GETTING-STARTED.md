@@ -1,208 +1,80 @@
-# Get started with subrouter on a Mac
+# Every `claude` and `codex` on the pool, on a Mac
 
-In this tutorial we set up subrouter on a Mac. At the end, a daemon on `127.0.0.1:31415` holds your Claude Max and ChatGPT Pro logins. Claude Code and Codex send their requests through it, and each conversation stays on one account, so its prompt cache stays warm. The last part adds an optional Linux box as a second daemon.
+`sr setup` sends plain `claude` and `codex` to the pool ([the front page](../README.md)). This page is for somebody who works from a clone of this repository and wants more: each `claude` and `codex` chooses its way when it starts, the pool or your own login, and Claude Code keeps all of its own features on the pool. No file that a running agent reads is changed, so you can switch back at any time.
 
-Plan on about 30 minutes, most of it browser logins.
+You need Go 1.26, the Xcode command-line tools (`xcode-select --install`), Claude Code from its own installer (`~/.local/bin/claude`), and the accounts that you want in the pool. Type everything in Terminal, signed in at the screen and not over ssh. It takes about 30 minutes, most of them browser logins.
 
-One rule holds the whole way through. Add accounts before you point a client at the daemon. A client pointed at an empty pool fails every request, and it has no login of its own to fall back to.
-
-[OPERATING.md](OPERATING.md) is the day-to-day guide once this works.
-
-## Before you start
-
-You need these:
-
-- A Mac where you are signed in at the screen. Run every command in Terminal.app. The deploy scripts refuse to restart the daemon from ssh, or from a terminal that outlived a logout (PATCHES §47).
-- The Xcode command-line tools (`xcode-select --install`), for `git`, `codesign`, `/usr/bin/python3`, and the C compiler that `make build` uses.
-- Go 1.26 or newer. `go.mod` names `go 1.26.0`. Go 1.21 or newer downloads that toolchain on the first build, unless `GOTOOLCHAIN=local` is set.
-- Claude Code from its native installer, at `~/.local/bin/claude`, signed in with your own login. `claude-route` looks for it there.
-- The Codex CLI on your `PATH`, if you use Codex.
-- One or more Claude Max or ChatGPT Pro subscriptions.
-
-## Build subrouter
-
-We build from source, because later steps run tools from this clone's `ops/bin`:
+## 1. Build it and start it
 
 ```bash
 git clone https://github.com/discordwell/subrouter.git
 cd subrouter
 make build
-```
-
-`make build` writes `bin/subrouter` and signs it ad hoc. Stay in this directory. Every later command runs from the root of this clone.
-
-To install only the binaries, without the clone, run `curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh`. It installs this fork's latest release to `~/bin`. The `subrouter` packages on npm and PyPI install upstream's build, not this fork's.
-
-## Start the daemon
-
-Install the daemon as a LaunchAgent:
-
-```bash
 ./bin/subrouter install-daemon
-```
-
-This copies the build to `~/bin/subrouter`, links `~/bin/sr` and `~/bin/cx` to it, writes `~/Library/LaunchAgents/ai.manaflow.subrouter.plist`, and starts the job. The job runs `~/bin/subrouter supervise`, which listens on `127.0.0.1:31415`, so only this Mac can reach it. Claude Code and Codex settings are not touched.
-
-Check that the daemon answers:
-
-```bash
-curl -fsS http://127.0.0.1:31415/_subrouter/health
-```
-
-The JSON answer includes `"ok": true`.
-
-We use `install-daemon` and not `sr setup`. `sr setup` is for whoever does without `claude-route`: it writes the daemon's address into the clients' own config files, which override the `claude-route` that we set up below. [OPERATING.md](OPERATING.md) has the fix if you already ran it.
-
-## Put the tools on your PATH
-
-`sr` is in `~/bin`, and the operator tools are in this clone's `ops/bin`. macOS puts neither on `PATH`. Add both to `~/.zshrc`:
-
-```bash
 echo "export PATH=\"\$HOME/bin:$PWD/ops/bin:\$PATH\"" >> ~/.zshrc
 ```
 
-Open a new Terminal window, `cd` back into the clone, and check:
+`install-daemon` puts the program into `~/bin` and starts it as the LaunchAgent `ai.manaflow.subrouter`. Take that and not `sr setup`, which writes the daemon's address into the clients' own files. Those go before `claude-route`. If you have typed it already, `sr cleanup --yes` puts the files back, and `install-daemon` starts the daemon again.
+
+Open a new window, go back into the clone, and look whether it runs:
 
 ```bash
+curl -fsS http://127.0.0.1:31415/_subrouter/health
 command -v sr claude-route
 ```
 
-The first path is `~/bin/sr`. The other is in this clone's `ops/bin`.
+The first says `"ok": true` among other things. The second prints two paths, one in `~/bin` and one in `ops/bin`.
 
-Run `sr` only with a subcommand. Bare `sr` ends at an interactive `Switch to (#):` prompt, and a stray digit and Enter switch your active account.
+## 2. Add the accounts
 
-Tab completion is optional. `sr completion zsh` prints a completion script for zsh, the macOS shell. Save it in a folder of your own:
-
-```bash
-mkdir -p ~/.zfunc
-sr completion zsh > ~/.zfunc/_sr
-```
-
-Then add these lines at the end of `~/.zshrc`:
+Do this before anything points at the daemon. An agent in front of an empty pool fails with every request.
 
 ```bash
-fpath=(~/.zfunc $fpath)
-autoload -Uz compinit && compinit
-compdef _sr sr
-```
-
-The last line gives `sr` its own completion when `compinit` already ran earlier in the file. zsh ships a completion for `surfraw` that also claims the name `sr`.
-
-Open a new Terminal window, type `sr ` and press Tab: it lists the commands. It completes the commands, Claude profile names, Codex accounts by their login email and the add options. Once you add a box, it completes server names, and once the laptop peers with the box, the box's account names, when this Mac's daemon runs a build that publishes them. In bash, save `sr completion bash` to a file and source that file from `~/.bash_profile`; [README.md](../README.md#tab-completion) says why macOS's bash 3.2 needs a file.
-
-## Add your accounts
-
-Add each ChatGPT Pro account by its login email:
-
-```bash
-sr codex add <email>
-```
-
-Give the address alone, such as `alice@example.com`. Codex runs its login in a throwaway `CODEX_HOME`. Sign in as that account in the browser. A login as any other account is refused, and nothing is stored. The command ends with three lines:
-
-```
-Added Codex account <email> (<plan>) to this machine's pool.
-Your own Codex login (~/.codex) was not touched.
-See it with: sr status
-```
-
-The plan in parentheses is the one the login names. Your own `~/.codex` login does not change. Never run `sr switch` or `sr g` on a pool account. Either one makes it your own login, and the pool stops serving it.
-
-Add each Claude Max account:
-
-```bash
-sr claude addr <name>
-```
-
-`<name>` is a label you choose, such as `work`. Without it, the profile is named after the account's email. If the name is one character from a profile you already have, the command asks `Did you mean "<existing>"? [Y/n]` before the browser opens: answer `n` to make the new profile, or add `--new` to the command. Sign in as that account in the browser, and finish the steps the terminal prints. The command prints `Added Claude profile "<name>".`, followed by the account's email and plan. The login stays on this Mac. Once you add a box, a login under a name the box already holds moves there instead (§109).
-
-Type `addr`, not `add`. `sr claude add <name>` stores a one-year setup token with no refresh token.
-
-Now ask the daemon what it holds:
-
-```bash
+sr claude addr home
+sr codex add you@example.com
 sr status
 ```
 
-You see a table for each provider, with what each account has left. The names here are placeholders:
+Type `addr` and not `add`: `sr claude add` stores a token for a year, which cannot show or use saved resets. [Logins](../docs/logins.md) has the rest. If an account is missing a minute later: `curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts`.
 
-```
-Codex · Pro 200 · % left
-Account          Week  Rolls
-───────────────  ────  ─────
-you@example.com   92%  4d14h
+## 3. Give Claude Code its socket
 
-Claude · Max · % left
-Account   Week  Fable  Rolls
-────────  ────  ─────  ─────
-work       88%    97%  4d
-personal   60%    90%  20h
-```
-
-`sr status --why` says in which order new chats take the accounts. `personal` rolls within a day, so it goes first. If an account is missing a minute after you add it, reload the pool:
+Over a Unix socket Claude Code behaves as with Anthropic's own address. One account answers what it asks about its login. Without one it goes without WebFetch:
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:31415/_subrouter/reload-accounts
-```
-
-## Turn on the Claude socket
-
-`claude-route` runs Claude Code over the daemon's Unix socket. Over the socket, Claude Code keeps its first-party features, such as deferred tool search (PATCHES §30).
-
-With the socket on, Claude Code's account calls (profile, organization, policy limits) need one fixed Claude account to answer them. Without one, they fail and Claude Code withholds WebFetch. Name one of your Claude profiles, then turn the socket on:
-
-```bash
-sr config set identity <name>
+sr config set identity home
 claude-route socket-on --restart-supervisor
 ```
 
-The first writes the daemon's `config.json` ([Settings](OPERATING.md#settings)). The second writes the socket there too, and runs `ops/deploy/macos/deploy-laptop.sh`. It edits the LaunchAgent's environment under a lock, restarts the job, checks the daemon's routes, and puts the old plist and binary back if a check fails. It ends with `DEPLOY OK`, and then `socket: serving` and the socket path.
+The second command restarts the daemon once, checks it, and puts everything back if a check fails. It ends with `DEPLOY OK` and `socket: serving`. `claude_socket` in the health page is `owned_by_supervisor` then, and `control_plane_identity` names the account. Leave that account on this Mac when you move others to a box.
 
-Check both settings:
-
-```bash
-curl -fsS http://127.0.0.1:31415/_subrouter/health | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["claude_socket"], d["control_plane_identity"])'
-```
-
-The answer is `owned_by_supervisor {'id': '<name>', 'state': 'pinned'}`.
-
-## Point Claude Code and Codex at the pool
-
-Install the launch shims:
+## 4. Point Claude Code and Codex at the pool
 
 ```bash
 claude-route install
 ```
 
-This puts `claude` and `codex` shims in `~/.claude-route/bin` and adds a PATH line to `~/.zshrc` and `~/.zprofile`. Each shim picks a route once, when a client starts. It never edits `~/.claude/settings.json`, the Keychain, or `~/.codex`. The mode starts as `off`, which means your own login.
-
-Open a new Terminal window, then run the wet test:
+This puts two small programs called `claude` and `codex` in front of the real ones, in `~/.claude-route/bin`. They choose the way once, at the start. Until you switch, that is your own login. Open a new window and try it out. This makes some real, tiny requests:
 
 ```bash
 claude-route test
+claude-route check codex
 ```
 
-It makes real launches with Haiku, a few tokens each, on the pool and on your own login, and checks each one against the daemon's session table. The last line counts the results, as in `== claude: <n> passed, 0 failed;  codex: <n> passed, 0 failed ==`.
+The last line of the first counts the results. A check that is skipped counts as neither.
 
-Its first lines say how it launches. The launches that a new session would make go through Paradev's wrapper in `~/.paradev/bin` when the Paradev app is installed. Without Paradev, they go through the shim, as a new Terminal window does, and the checks of Paradev's wrapper print `SKIP`. A skipped check counts as neither a pass nor a failure.
-
-Switch new launches to the pool:
+Then switch:
 
 ```bash
 claude-route pool
-claude-route check codex
 claude-route codex pool
 ```
 
-`claude-route pool` refuses until `claude-route test` has passed today. `claude-route check codex` makes one real Codex launch through the pool with your own `~/.codex` config. `claude-route codex pool` refuses until it and the Codex checks of `claude-route test` have passed today.
+Agents that run already keep their way, so start them anew. `claude-route off` and `claude-route codex off` switch back. `claude local` starts one on your own login. `claude work` starts one on a certain account.
 
-A switch changes only new launches. A Claude Code session that is already running keeps its route, so quit Claude Code and start it again. To go back, run `claude-route off` and `claude-route codex off`. For one launch on your own login, type `claude local`.
+A pooled Claude Code has no advisor tool, until you type `claude-route advisor on`. [Use claude-route](OPERATING.md#use-claude-route) says what that costs, and what `claude-route flags` does.
 
-Pool launches have no advisor tool by default. Your own login has it. To add it to new pool launches, run `claude-route advisor on`. To remove it, run `claude-route advisor off`. "Use claude-route" in [OPERATING.md](OPERATING.md) says what it costs. Pool launches also name the Max plan that every pooled account has, as your own Max login does. Before each pool launch, the shim also writes the feature flags Anthropic serves the daemon's identity account into Claude Code's config. A pool session's model gates then read that login's answer and not a copy another process saved. `claude-route flags off` stops that.
-
-## Check that it works
-
-Start a one-line Claude session with a known session ID, and ask the daemon which account served it:
+## 5. See that it works
 
 ```bash
 sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
@@ -210,47 +82,10 @@ claude -p "Reply with one word: ready" --model haiku --session-id "$sid"
 sr status "$sid"
 ```
 
-Claude answers `ready`, and `sr status` names the Claude profile that the chat is on, and why. Inside a Claude Code session, `sr status --chat` says it of the session itself.
+Claude says `ready`, and `sr status` names one of your accounts, and why. Inside a chat, `sr status --chat` says it of the chat itself. For Codex, `codex exec --skip-git-repo-check "Reply with one word: ready"` prints the id of its chat near the top.
 
-Do the same for Codex:
+## Then
 
-```bash
-codex exec --skip-git-repo-check "Reply with one word: ready"
-```
-
-Codex prints `session id: <id>` near the top. `sr status <id>` names one of your ChatGPT accounts.
-
-Watch requests arrive in the daemon's log:
-
-```bash
-tail -f ~/Library/Logs/subrouter.err.log | grep --line-buffered 'proxy request'
-```
-
-Each line names `agent=claude` or `agent=codex`, the `session=`, and the `account=` that paid. The account differs between conversations and stays the same within one.
-
-The daemon's JSON routes answer this Mac with no token. `/_subrouter/usage-status` has each account's meters, `/_subrouter/sessions` maps sessions to accounts, and `/_subrouter/accounts` lists the pool. [OPERATING.md](OPERATING.md) explains how to read them.
-
-## Deploy a new build
-
-The job runs `subrouter supervise`, which holds the port and the socket. A deploy starts a new worker beside the old one, which ends its replies, and restarts nothing (PATCHES §69):
-
-```bash
-git pull
-make build
-sr update bin/subrouter
-```
-
-It says which build serves now, and `sr update previous` goes back. A daemon that was installed before 2026-12-27 runs `serve` and has no supervisor: `./bin/subrouter install-daemon` gives it one, and restarts it once. [LAPTOP.md](LAPTOP.md) covers the deploy scripts and recovery.
-
-## Add a box
-
-A box is a cheap Linux machine on your tailnet that runs a second daemon. The laptop ranks the box's accounts beside its own and sends a turn there when one of them is the better pick, or when the laptop cannot reach the provider (PATCHES §31, §59).
-
-1. Create the box and install subrouter on it with [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md). You can give that guide to your coding agent. It also covers steps 2 and 3.
-2. Give the laptop the box with `sr box add`, as "Give the laptop a box" in [OPERATING.md](OPERATING.md#give-the-laptop-a-box) shows. Turns and `sr` commands go there by that one record.
-3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `identity` in `config.json` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
-4. Run `sr status` again. It now prints a section for the box's accounts as well.
-
-Never keep one account on both daemons. Each login refresh rotates the refresh token, and the daemon that did not refresh holds a dead copy for good. `sr claude move` uploads the login, checks that the box can use it, and only then removes the local copy.
-
-To sign an account on the box in again, run `sr claude addr <name>` on the laptop. When the box is the only one that holds that name, the new login moves there the same way. With two or more holders, nothing is sent and the command prints the move to each (§109).
+- A new build: `git pull && make build && sr update bin/subrouter`. No answer is cut. `sr update previous` goes back. A daemon that runs `serve` without a supervisor, as one from before 27 December 2026 does, gets one by `./bin/subrouter install-daemon`, which restarts it once. [LAPTOP.md](LAPTOP.md) has the deploy scripts.
+- A second machine: [Several machines](../docs/machines.md), or [a server on AWS](deploy/lightsail/GUIDE.md).
+- Every switch of `claude-route`, the log and the figures: [Operate subrouter](OPERATING.md).

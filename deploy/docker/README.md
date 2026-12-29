@@ -14,7 +14,7 @@ Make the folders and the tokens, then start local-account mode:
 ./deploy/docker/compose.sh local up -d
 ```
 
-An agent sends the first token, and whoever adds accounts the second. The settings of the daemon are in `deploy/docker/state/local/config.json` (ops/OPERATING.md, "The settings of a machine").
+An agent sends the first token, and whoever adds accounts the second. The settings of the daemon are in `deploy/docker/state/local/config.json` ([the table of settings](../../docs/running.md#settings)).
 
 Import Codex or Claude credentials through the authenticated `GET` and `POST /_subrouter/account-import` flow. The container never needs SSH access or a host credential directory mount.
 

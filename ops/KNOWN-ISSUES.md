@@ -1,6 +1,6 @@
 # Known issues (condensed)
 
-Problems, gotchas, and meters that mislead, each with its status. A heading that starts with "Before §N" describes a build older than that `PATCHES.md` section. This copy is condensed.
+[Known issues](../docs/known-issues.md) has what a user meets today. This page is for whoever runs the tools in `ops/` or an older build: problems, gotchas, and meters that mislead, each with its status. A heading that starts with "Before §N" describes a build older than that `PATCHES.md` section. This copy is condensed.
 
 ## Fixed here, still open upstream: the router refuses traffic while every account has quota
 
