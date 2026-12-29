@@ -2,483 +2,283 @@ package selectacct
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
 )
 
-// finishBegunRefresh completes the refresh a test began with
-// BeginRefreshIfStale, at the account generation that refresh began with.
-func finishBegunRefresh(t *testing.T, ref *SchedulerRef, scheduler Scheduler, update bool) bool {
+const fable = "claude-fable"
+
+// seen is what a usage page says of a Claude account: how much of it is left, for Fable too, and when that rolls.
+func seen(id string, left float64, rolls time.Duration, at time.Time) Score {
+	score := Score{AccountID: id, Provider: account.ProviderClaude, Headroom: left, ShortHeadroom: left, ShortResetAfterSeconds: int64(rolls / time.Second), Fresh: true, MeasuredAt: at}
+	model := score
+	score.ModelScores = map[string]Score{ModelKey(fable): model}
+	return score
+}
+
+// publishRefresh is the daemon's scheduled refresh from its beginning to its end. One that did not work publishes nothing.
+func publishRefresh(t *testing.T, ref *SchedulerRef, scheduler Scheduler, worked bool) {
 	t.Helper()
-	ref.mu.RLock()
-	generation := ref.refreshGeneration
-	ref.mu.RUnlock()
-	return ref.FinishRefreshForAccountGeneration(scheduler, update, generation)
-}
-
-// publishRefresh runs one complete begin/finish refresh cycle at the current
-// account generation, the way the proxy's usage refresh publishes scores.
-func publishRefresh(t *testing.T, ref *SchedulerRef, scheduler Scheduler, update bool) {
-	t.Helper()
-	ref.mu.RLock()
-	generation := ref.accountGeneration
-	ref.mu.RUnlock()
 	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, generation) {
-		t.Fatal("refresh did not begin")
-	}
-	if !ref.FinishRefreshForAccountGeneration(scheduler, update, generation) {
-		t.Fatal("refresh was not published")
+	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) || !ref.FinishRefreshForAccountGeneration(scheduler, worked, 0) {
+		t.Fatal("the refresh was not published")
 	}
 }
 
-func TestSchedulerRefAllowsOnlyOneStaleRefresh(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
+// publishing is each way on which a reading gets to the choice of an account.
+var publishing = map[string]func(t *testing.T, ref *SchedulerRef, scores ...Score) bool{
+	"the refresh": func(t *testing.T, ref *SchedulerRef, scores ...Score) bool {
+		publishRefresh(t, ref, NewScheduler(scores), true)
+		return true
+	},
+	"a page that somebody reads": func(_ *testing.T, ref *SchedulerRef, scores ...Score) bool {
+		return ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(NewScheduler(scores), 0, ref.ScoreRevision())
+	},
+	"the sweep of one provider": func(_ *testing.T, ref *SchedulerRef, scores ...Score) bool {
+		_, published := ref.MergeScoresForAccountGenerationAtScoreRevision(scores, 0, ref.ScoreRevision())
+		return published
+	},
+	"a reload of the accounts": func(_ *testing.T, ref *SchedulerRef, scores ...Score) bool {
+		return ref.SetForAccountGenerationAtScoreRevision(NewScheduler(scores), 0, ref.ScoreRevision())
+	},
+}
 
-	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
-		t.Fatal("first stale refresh should begin")
+// An account that has refused a turn gets none until a page says otherwise that was read after the refusal. Pages are published
+// long after they are read: one from before a refusal wiped it, and the next turn met it again (PATCHES §29).
+func TestWhatAPageSaysAfterARefusal(t *testing.T) {
+	const refused, silent = 5 * time.Hour, "it has room, and nothing of the model"
+	carried := func(left float64) Score {
+		score := seen("a", left, 0, time.Time{})
+		score.Fresh, score.ModelScores = false, nil
+		return score
 	}
-	if ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
-		t.Fatal("second stale refresh should be suppressed while refresh is running")
-	}
-
-	finishBegunRefresh(t, ref, NewScheduler([]Score{{AccountID: "fresh", Headroom: 1, ShortHeadroom: 1}}), true)
-	if ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
-		t.Fatal("freshly completed refresh should not immediately restart")
+	for how, publish := range publishing {
+		for _, model := range []string{"", fable} { // what was refused: everything, or the model alone
+			for _, c := range []struct {
+				name string
+				page func(now time.Time) Score // of a refusal a minute ago
+				want time.Duration             // how long it is held back, 0 for no longer
+			}{
+				{"it has room", func(now time.Time) Score { return seen("a", 0.9, 0, now) }, 0},
+				{"it had room before that", func(now time.Time) Score { return seen("a", 0.9, 0, now.Add(-2*time.Minute)) }, refused},
+				{"it is spent for longer", func(now time.Time) Score { return seen("a", 0, 9*time.Hour, now) }, 9 * time.Hour},
+				{"it is spent for less", func(now time.Time) Score { return seen("a", 0, time.Hour, now) }, refused},
+				{"nobody could read it, and it had room before", func(time.Time) Score { return carried(0.5) }, refused},
+				{"nobody could read it, and it was spent before", func(time.Time) Score { return carried(0) }, refused},
+				{silent, func(now time.Time) Score {
+					score := seen("a", 0.9, 0, now)
+					score.ModelScores = nil
+					return score
+				}, 0},
+				{"it is not on it", func(now time.Time) Score { return seen("b", 0.9, 0, now) }, refused},
+			} {
+				if c.name == silent && model != "" {
+					c.want = refused
+				}
+				synctest.Test(t, func(t *testing.T) {
+					ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0.5, 0, time.Now())}))
+					time.Sleep(time.Hour)
+					ref.MarkExhaustedUntil(account.ProviderClaude, "a", model, time.Now().Add(time.Minute+refused))
+					time.Sleep(time.Minute)
+					if now := time.Now(); !publish(t, ref, c.page(now), seen("other", 1, 0, now)) {
+						t.Fatalf("%s: not published", how)
+					}
+					until, held := ref.BlockedUntilFor(account.ProviderClaude, "a", fable, time.Now())
+					if held != (c.want > 0) || held && until.Sub(time.Now()) != c.want {
+						t.Errorf("%q was refused, and %s says that %s: held back %v for %s, want %s", model, how, c.name, held, until.Sub(time.Now()), c.want)
+					}
+					if ref.Get().ForModel(fable).Exhausted(account.ProviderClaude, "a") != held {
+						t.Errorf("%q was refused, and %s says that %s: a turn and a lease go by two answers", model, how, c.name)
+					}
+				})
+			}
+		}
 	}
 }
 
-func TestSchedulerRefExplicitGuardIgnoresMissingPoolScoreButHonorsMarks(t *testing.T) {
-	now := time.Now()
-	provider := account.ProviderClaude
-	ref := NewSchedulerRef(NewScheduler([]Score{
-		{
-			AccountID: "oauth", Provider: provider, Headroom: 1, ShortHeadroom: 1,
-			ModelScores: map[string]Score{
-				"claude-opus-4": {AccountID: "oauth", Provider: provider, Headroom: 1, ShortHeadroom: 1},
-			},
-		},
-		{AccountID: "api-key", Provider: provider, Headroom: 1, ShortHeadroom: 1},
-	}))
-	called := false
-	if _, published := ref.RunIfAccountNotExplicitlyBlocked(
-		provider, "api-key", "claude-opus-4", now, func() { called = true },
-	); !published || !called {
-		t.Fatal("missing subscription pool score blocked API-key publication")
+// What holds an account back, and for which model. A page with room lifts a limit and nothing else: it says nothing of a model that
+// the plan does not have, or of an organization that lets nobody in. A refusal names a time only where a limit rolls then. A key has
+// no limits by model, and is held back by the same.
+func TestWhatHoldsAnAccountBack(t *testing.T) {
+	const claude, other = account.ProviderClaude, "claude-opus"
+	for name, c := range map[string]struct {
+		mark         func(ref *SchedulerRef, id string, until time.Time)
+		fable, other bool // held back for it
+		named, lifts bool
+	}{
+		"nothing":              {func(*SchedulerRef, string, time.Time) {}, false, false, true, true},
+		"its limit":            {func(ref *SchedulerRef, id string, until time.Time) { ref.MarkExhaustedUntil(claude, id, "", until) }, true, true, true, true},
+		"the limit of a model": {func(ref *SchedulerRef, id string, until time.Time) { ref.MarkExhaustedUntil(claude, id, fable, until) }, true, false, true, true},
+		"a model that it has not": {func(ref *SchedulerRef, id string, until time.Time) {
+			ref.MarkModelIncompatibleUntil(claude, id, fable, until)
+		}, true, false, false, false},
+		"its organization": {func(ref *SchedulerRef, id string, until time.Time) {
+			ref.MarkAccountUnavailableUntil(claude, id, until)
+		}, true, true, false, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ref := NewSchedulerRef(NewScheduler([]Score{seen("plan", 0.9, 0, time.Now())}))
+			until := time.Now().Add(time.Hour)
+			c.mark(ref, "plan", until)
+			c.mark(ref, "key", until)
+			ask := func(when string, forFable, forOther bool) {
+				t.Helper()
+				for model, want := range map[string]bool{fable: forFable, other: forOther} {
+					_, plan := ref.RunIfAccountNotBlocked(claude, "plan", model, time.Now(), func() {})
+					_, key := ref.RunIfAccountNotExplicitlyBlocked(claude, "key", model, time.Now(), func() {})
+					if plan == want || key == want {
+						t.Errorf("%s, %s: %s is served by the plan %v and by the key %v, want %v", name, when, model, plan, key, !want)
+					}
+				}
+			}
+			ask("at first", c.fable, c.other)
+			if rolls, named := ref.LimitRollsAt(claude, "plan", fable, time.Now()); named != c.named || named && c.fable != rolls.Equal(until) {
+				t.Errorf("%s: a refusal names %v (%v), want a time: %v", name, rolls, named, c.named && c.fable)
+			}
+			time.Sleep(time.Minute)
+			publishRefresh(t, ref, NewScheduler([]Score{seen("plan", 0.9, 0, time.Now()), seen("key", 0.9, 0, time.Now())}), true)
+			ask("and a page shows room", c.fable && !c.lifts, c.other && !c.lifts)
+			time.Sleep(time.Hour)
+			ask("an hour later", false, false)
+		})
 	}
-	want := now.Add(time.Hour)
-	ref.MarkAccountUnavailableUntil(provider, "api-key", want)
-	called = false
-	until, published := ref.RunIfAccountNotExplicitlyBlocked(
-		provider, "api-key", "claude-opus-4", now, func() { called = true },
-	)
-	if published || called || !until.Equal(want) {
-		t.Fatalf("explicit mark: published=%v called=%v until=%v want=%v", published, called, until, want)
+	// Spark has a limit of its own on a plan of Codex, and a key none at all.
+	score := ScoreFromLimitWindowsAt("plan", 0, codexWindows(10, 300000), time.Now())
+	score.Provider = account.ProviderCodex
+	ref := NewSchedulerRef(NewScheduler([]Score{score, {AccountID: "key", Provider: account.ProviderCodex, Headroom: 1, ShortHeadroom: 1}}))
+	if _, serves := ref.RunIfAccountNotExplicitlyBlocked(account.ProviderCodex, "key", "gpt-5.3-codex-spark", time.Now(), func() {}); !serves {
+		t.Error("a key does not serve Spark, since a plan has a limit for it")
 	}
 }
 
-func TestSchedulerRefInterleavedRefreshesAcrossGenerationBumpPublishNewest(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0) {
-		t.Fatal("refresh A did not begin")
-	}
-	ref.AdvanceAccountGeneration(1)
-	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-		t.Fatal("refresh B did not begin after the generation bump")
-	}
-	fresh := NewScheduler([]Score{{
-		AccountID: "acct", Provider: account.ProviderCodex, Headroom: 0.8, ShortHeadroom: 0.8,
-	}})
-	stale := NewScheduler([]Score{{
-		AccountID: "acct", Provider: account.ProviderCodex, Headroom: 0.1, ShortHeadroom: 0.1,
-	}})
-	if !ref.FinishRefreshForAccountGeneration(fresh, true, 1) {
-		t.Fatal("current-generation refresh B was rejected")
-	}
-	if ref.FinishRefreshForAccountGeneration(stale, true, 0) {
-		t.Fatal("old-generation refresh A was published")
-	}
-	if got := ref.Get().ScoreFor(account.ProviderCodex, "acct").Headroom; got != 0.8 {
-		t.Fatalf("stale refresh from the old generation won: headroom = %v, want 0.8", got)
-	}
+// A limit has rolled, and the last page still reads spent, since nobody could read a newer one: one turn tries the account, or its
+// quota lies there unused for hours. The next waits for what that one hears.
+func TestOneTurnTriesAnAccountWhoseTimeIsOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const claude = account.ProviderClaude
+		ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0, 0, time.Now())}))
+		ref.MarkExhaustedUntil(claude, "a", "", time.Now().Add(time.Hour))
+		time.Sleep(time.Hour)
+		_ = ref.Get()
+		if _, published := ref.MergeScoresForAccountGeneration([]Score{{AccountID: "c", Provider: account.ProviderCodex, Headroom: 1, ShortHeadroom: 1}}, 0); !published { // which says nothing of it
+			t.Fatal("Codex's page is not published")
+		}
+		for turn := range 2 {
+			if _, serves := ref.RunIfAccountNotBlocked(claude, "a", "", time.Now(), func() {}); serves != (turn == 0) {
+				t.Errorf("turn %d after the roll goes there: %v", turn, serves)
+			}
+		}
+	})
 }
 
-func TestSchedulerRefCodexOverlayDoesNotClobberConcurrentProviderRefresh(t *testing.T) {
-	newRef := func() *SchedulerRef {
-		ref := NewSchedulerRef(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.2, ShortHeadroom: 0.2},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.3, ShortHeadroom: 0.3},
-		}))
-		ref.AdvanceAccountGeneration(1)
+// Readings are under way beside each other: the refresh, a page that somebody looks at, the sweep of a command, a claim. What was
+// read later stays, whichever ends first, and there is one refresh at a time. Whoever reads the page often does not put it off
+// (2026-09-28), and one that lost begins again at once.
+func TestTheLaterReadingStays(t *testing.T) {
+	left := func(headroom float64) Scheduler {
+		return NewScheduler([]Score{{AccountID: "a", Provider: account.ProviderClaude, Headroom: headroom, ShortHeadroom: headroom}, {AccountID: "c", Provider: account.ProviderCodex, Headroom: headroom, ShortHeadroom: headroom}})
+	}
+	codex := []Score{{AccountID: "c", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9}}
+	due := func() *SchedulerRef {
+		ref := NewSchedulerRef(left(0.5))
+		ref.SetUpdatedAt(time.Now().Add(-time.Hour))
 		return ref
 	}
+	begins := func(ref *SchedulerRef, generation uint64) bool {
+		return ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, generation)
+	}
+	for _, c := range []struct {
+		name        string
+		beside      func(ref *SchedulerRef, revision uint64) (published bool) // while the refresh reads
+		generation  uint64
+		claude, cdx float64 // what is left in the end
+		stale       bool    // and whether another refresh is due
+	}{
+		{"nothing", func(*SchedulerRef, uint64) bool { return true }, 0, 0.7, 0.7, false},
+		{"somebody reads the page", func(ref *SchedulerRef, revision uint64) bool {
+			return ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(left(0.6), 0, revision)
+		}, 0, 0.7, 0.7, false},
+		{"a command reads Codex", func(ref *SchedulerRef, revision uint64) bool {
+			_, published := ref.MergeScoresForAccountGenerationAtScoreRevision(codex, 0, revision)
+			return published
+		}, 0, 0.5, 0.9, true},
+		{"the accounts are read anew", func(ref *SchedulerRef, revision uint64) bool {
+			return ref.SetForAccountGenerationAtScoreRevision(left(0.8), 0, revision)
+		}, 0, 0.8, 0.8, false},
+		{"an account comes", func(ref *SchedulerRef, _ uint64) bool { ref.AdvanceAccountGeneration(1); return true }, 1, 0.5, 0.5, true},
+	} {
+		ref := due()
+		ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(left(0.5), 0, ref.ScoreRevision()) // somebody has just read the page
+		revision := ref.ScoreRevision()
+		if !begins(ref, 0) || begins(ref, 0) {
+			t.Fatalf("%s: there is not one refresh", c.name)
+		}
+		if !c.beside(ref, revision) {
+			t.Errorf("%s: not published", c.name)
+		}
+		lost := c.stale || c.claude == 0.8
+		if c.generation == 0 && begins(ref, 0) {
+			t.Errorf("%s: a second refresh begins before the first has ended", c.name)
+		}
+		if ref.FinishRefreshForAccountGeneration(left(0.7), true, 0) == lost {
+			t.Errorf("%s: the refresh was published: %v", c.name, !lost)
+		}
+		s := ref.Get()
+		if claude, cdx := s.ScoreFor(account.ProviderClaude, "a").Headroom, s.ScoreFor(account.ProviderCodex, "c").Headroom; claude != c.claude || cdx != c.cdx {
+			t.Errorf("%s: %v of Claude and %v of Codex are left, want %v and %v", c.name, claude, cdx, c.claude, c.cdx)
+		}
+		if again := begins(ref, c.generation); again != c.stale {
+			t.Errorf("%s: another refresh begins at once: %v", c.name, again)
+		}
+		// Whoever read before all that comes last.
+		if c.name != "nothing" && c.generation == 0 {
+			if _, published := ref.MergeScoresForAccountGenerationAtScoreRevision([]Score{{AccountID: "c", Provider: account.ProviderCodex}}, 0, revision); published {
+				t.Errorf("%s: an older reading of a command is published", c.name)
+			}
+			if ref.SetForAccountGenerationAtScoreRevision(left(0.1), 0, revision) {
+				t.Errorf("%s: an older reading of all is published", c.name)
+			}
+		}
+	}
+}
 
-	t.Run("stale account generation is rejected", func(t *testing.T) {
-		ref := newRef()
-		ref.AdvanceAccountGeneration(2)
-		if !ref.SetForAccountGenerationAtScoreRevision(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), 2, ref.ScoreRevision()) {
-			t.Fatal("full-provider refresh was rejected")
-		}
-		if _, ok := ref.MergeScoresForAccountGeneration([]Score{{
-			AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-		}}, 1); ok {
-			t.Fatal("stale account generation was published")
-		}
-		if got := ref.Get().ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.8 {
-			t.Fatalf("Claude headroom = %v, want concurrent refresh value 0.8", got)
-		}
-	})
-
-	t.Run("same account generation preserves concurrent provider refresh", func(t *testing.T) {
-		ref := newRef()
-		seedRevision := ref.ScoreRevision()
-		staleAutoSwitchSeed := ref.Get()
-		if got := staleAutoSwitchSeed.ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.3 {
-			t.Fatalf("stale auto-switch seed = %v, want 0.3", got)
-		}
-		if !ref.SetForAccountGenerationAtScoreRevision(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), 1, ref.ScoreRevision()) {
-			t.Fatal("full-provider refresh was rejected")
-		}
-		if _, ok := ref.MergeScoresForAccountGenerationAtScoreRevision([]Score{{
-			AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-		}}, 1, seedRevision); ok {
-			t.Fatal("older Codex measurement overwrote a concurrent full refresh")
-		}
-		if got := ref.Get().ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.8 {
-			t.Fatalf("Claude headroom = %v, want concurrent refresh value 0.8", got)
-		}
-		if got := ref.Get().ScoreFor(account.ProviderCodex, "codex").Headroom; got != 0.4 {
-			t.Fatalf("Codex headroom = %v, want concurrent refresh value 0.4", got)
-		}
-	})
-
-	t.Run("older direct full refresh is rejected", func(t *testing.T) {
-		ref := newRef()
-		seedRevision := ref.ScoreRevision()
-		if _, ok := ref.MergeScoresForAccountGeneration([]Score{{
-			AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-		}}, 1); !ok {
-			t.Fatal("Codex publication was rejected")
-		}
-		if ref.SetForAccountGenerationAtScoreRevision(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), 1, seedRevision) {
-			t.Fatal("older direct full refresh overwrote a newer score merge")
-		}
-		if got := ref.Get().ScoreFor(account.ProviderCodex, "codex").Headroom; got != 0.9 {
-			t.Fatalf("Codex headroom = %v, want newer merged value 0.9", got)
-		}
-	})
-
-	t.Run("newer score merge invalidates older full refresh", func(t *testing.T) {
-		ref := newRef()
-		ref.SetUpdatedAt(time.Time{})
-		if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-			t.Fatal("full-provider refresh did not begin")
-		}
-		if _, ok := ref.MergeScoresForAccountGeneration([]Score{{
-			AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-		}}, 1); !ok {
-			t.Fatal("Codex publication was rejected")
-		}
-		if ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-			t.Fatal("replacement refresh started before the invalidated attempt was consumed")
-		}
-		if ref.FinishRefreshForAccountGeneration(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), true, 1) {
-			t.Fatal("older full-provider refresh overwrote a newer score merge")
-		}
-		if got := ref.Get().ScoreFor(account.ProviderCodex, "codex").Headroom; got != 0.9 {
-			t.Fatalf("Codex headroom = %v, want newer merged value 0.9", got)
-		}
-		if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-			t.Fatal("replacement full-provider refresh was not immediately eligible")
-		}
-		if !ref.FinishRefreshForAccountGeneration(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.85, ShortHeadroom: 0.85},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		}), true, 1) {
-			t.Fatal("replacement full-provider refresh was rejected")
-		}
-		if got := ref.Get().ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.8 {
-			t.Fatalf("Claude headroom = %v, want replacement refresh value 0.8", got)
-		}
-	})
-
-	t.Run("newer direct publication invalidates older full refresh", func(t *testing.T) {
-		ref := newRef()
-		ref.SetUpdatedAt(time.Time{})
-		if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-			t.Fatal("full-provider refresh did not begin")
+// A command's reading that says no hour is as old as its beginning, and an account that has refused a turn since stays refused.
+func TestAReadingWithoutAnHourIsAsOldAsItsBeginning(t *testing.T) {
+	for _, since := range []bool{true, false} {
+		ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0.5, 0, time.Now())}))
+		if !since {
+			ref.MarkExhausted(account.ProviderClaude, "a", "")
 		}
 		revision := ref.ScoreRevision()
-		if !ref.SetForAccountGenerationAtScoreRevision(NewScheduler([]Score{
-			{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9},
-			{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.7, ShortHeadroom: 0.7},
-		}), 1, revision) {
-			t.Fatal("newer direct publication was rejected")
+		if since {
+			ref.MarkExhausted(account.ProviderClaude, "a", "")
 		}
-		if ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-			t.Fatal("replacement refresh started before the invalidated attempt was consumed")
+		_, published := ref.MergeScoresForAccountGenerationAtScoreRevision([]Score{seen("a", 0.9, 0, time.Time{})}, 0, revision)
+		if held := ref.Get().Exhausted(account.ProviderClaude, "a"); !published || held != since {
+			t.Errorf("refused since it began %v: published %v, and held back %v", since, published, held)
 		}
-		if ref.FinishRefreshForAccountGeneration(NewScheduler([]Score{{
-			AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.4, ShortHeadroom: 0.4,
-		}}), true, 1) {
-			t.Fatal("older full-provider refresh overwrote the direct publication")
+	}
+}
+
+// The accounts are read anew when one comes or goes. What is known of the others is old then and not gone, so no turn waits for a
+// page (PATCHES §44). What was held against the one that went goes with it, or it comes back refused.
+func TestAnAccountThatComesOrGoes(t *testing.T) {
+	ref := NewSchedulerRef(NewScheduler([]Score{seen("stays", 0.9, 0, time.Now()), seen("goes", 0.9, 0, time.Now())}))
+	for _, id := range []string{"stays", "goes"} {
+		ref.MarkExhausted(account.ProviderClaude, id, "")
+	}
+	ref.AdvanceAccountGenerationWithAccounts(1, []account.Account{oauth(account.ProviderClaude, "stays")})
+	if !ref.Stale(time.Minute) || !ref.Scored() {
+		t.Errorf("after a reload the readings are due again: %v, and serve until then: %v", ref.Stale(time.Minute), ref.Scored())
+	}
+	for id, want := range map[string]bool{"stays": true, "goes": false} {
+		if ref.Get().Exhausted(account.ProviderClaude, id) != want {
+			t.Errorf("the refusal of the one that %s stands: %v", id, !want)
 		}
-		if got := ref.Get().ScoreFor(account.ProviderCodex, "codex").Headroom; got != 0.9 {
-			t.Fatalf("Codex headroom = %v, want newer direct value 0.9", got)
-		}
-	})
-}
-
-func TestSchedulerRefScoreMergePreservesExhaustionAndStaleness(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{
-		{AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.5, ShortHeadroom: 0.5},
-		{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8},
-		{AccountID: "claude-recovery", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-	}))
-	ref.AdvanceAccountGeneration(1)
-	expires := time.Now().Add(time.Hour)
-	ref.MarkExhaustedUntil(account.ProviderClaude, "claude", "", expires)
-	ref.MarkExhaustedUntil(account.ProviderClaude, "claude-recovery", "", time.Now().Add(-time.Second))
-	_ = ref.Get()
-	recoveryKey := poolScopedExhaustionKey(account.ProviderClaude, "claude-recovery", "")
-	if _, ready := ref.recoveryProbeReady[recoveryKey]; !ready {
-		t.Fatal("test setup did not create Claude recovery probe")
 	}
-	oldUpdatedAt := time.Now().Add(-time.Hour)
-	ref.SetUpdatedAt(oldUpdatedAt)
-
-	merged, ok := ref.MergeScoresForAccountGeneration([]Score{{
-		AccountID: "codex", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-	}}, 1)
-	if !ok {
-		t.Fatal("score merge was rejected")
-	}
-	if got := merged.score(account.ProviderCodex, "codex").Headroom; got != 0.9 {
-		t.Fatalf("Codex headroom = %v, want 0.9", got)
-	}
-	if !ref.Get().Exhausted(account.ProviderClaude, "claude") {
-		t.Fatal("score merge cleared another provider's exhaustion overlay")
-	}
-	if got, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "claude", ""); !ok || !got.Equal(expires) {
-		t.Fatalf("exhaustion expiry = %v, %v; want %v, true", got, ok, expires)
-	}
-	if _, ready := ref.recoveryProbeReady[recoveryKey]; !ready {
-		t.Fatal("score merge cleared another provider's recovery probe")
-	}
-	if !ref.Stale(time.Minute) {
-		t.Fatal("partial score merge made the full-provider snapshot look fresh")
-	}
-	ref.mu.RLock()
-	gotUpdatedAt := ref.updatedAt
-	ref.mu.RUnlock()
-	if !gotUpdatedAt.Equal(oldUpdatedAt) {
-		t.Fatalf("updatedAt = %v, want retained age %v", gotUpdatedAt, oldUpdatedAt)
-	}
-}
-
-func TestMarkExhaustedUntilAccountWideStillExhaustsEveryPool(t *testing.T) {
-	const fable = "claudefable"
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID:     "a@example.com",
-		Provider:      account.ProviderClaude,
-		Headroom:      1,
-		ShortHeadroom: 1,
-		ModelScores: map[string]Score{
-			fable: {AccountID: "a@example.com", Provider: account.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		},
-	}}))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "a@example.com", "", time.Now().Add(time.Hour))
-
-	s := ref.Get()
-	if !s.Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("account-wide mark should exhaust the base score")
-	}
-	if !s.ForModel(fable).Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("account-wide mark should exhaust model pools")
-	}
-}
-
-// TestFreshZeroReanchorsExpiry: a successful usage fetch that re-confirms
-// exhaustion must re-anchor the mark's expiry to that newest evidence, so an
-// older request-time expiry cannot lapse a freshly-observed zero back to
-// optimistic. Expiries only extend, never shorten.
-func TestFreshZeroReanchorsExpiry(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	// Old request-time mark about to lapse.
-	ref.MarkExhaustedUntil(account.ProviderClaude, "confirmed@example.com", "", time.Now().Add(time.Millisecond))
-	// Fresh refresh re-confirms exhaustion with a 2h window reset.
-	publishRefresh(t, ref, NewScheduler([]Score{
-		{AccountID: "confirmed@example.com", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0, ShortResetAfterSeconds: 7200, Fresh: true},
-	}), true)
-	until, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "confirmed@example.com", "")
-	if !ok || time.Until(until) < 90*time.Minute {
-		t.Fatalf("fresh zero should re-anchor expiry to its reset (~2h), got %v (in %v)", until, time.Until(until))
-	}
-	if ref.Get().Exhausted(account.ProviderClaude, "confirmed@example.com") != true {
-		t.Fatal("freshly-confirmed exhausted account must stay exhausted")
-	}
-
-	// A fresh zero must never SHORTEN a longer authoritative expiry.
-	ref2 := NewSchedulerRef(NewScheduler(nil))
-	long := time.Now().Add(72 * time.Hour)
-	ref2.MarkExhaustedUntil(account.ProviderClaude, "weekly@example.com", "", long)
-	publishRefresh(t, ref2, NewScheduler([]Score{
-		{AccountID: "weekly@example.com", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0, ShortResetAfterSeconds: 3600, Fresh: true},
-	}), true)
-	got, _ := ref2.ExhaustedUntilFor(account.ProviderClaude, "weekly@example.com", "")
-	if !got.Equal(long) {
-		t.Fatalf("fresh zero shortened authoritative expiry: got %v want %v", got, long)
-	}
-}
-
-func TestPoolScopedRecoveredRefreshDropsExpiry(t *testing.T) {
-	const fable = "claudefable"
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "recovered@example.com", fable, time.Now().Add(time.Hour))
-	publishRefresh(t, ref, NewScheduler([]Score{{
-		AccountID:     "recovered@example.com",
-		Provider:      account.ProviderClaude,
-		Headroom:      1,
-		ShortHeadroom: 1,
-		ModelScores: map[string]Score{
-			fable: {AccountID: "recovered@example.com", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8, Fresh: true},
-		},
-	}}), true)
-
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "recovered@example.com", fable); ok {
-		t.Fatal("fresh recovered pool score should drop the pool mark")
-	}
-	if ref.Get().ForModel(fable).Exhausted(account.ProviderClaude, "recovered@example.com") {
-		t.Fatal("fresh recovered pool score should be routable")
-	}
-}
-
-// A republication of the cached usage sweep (every usage-status and pool-board
-// read) is not the scheduled refresh, and must not act like one in either
-// direction: it may not make the snapshot look fresh -- that postponed the
-// refresh for as long as somebody kept reading -- and it may not cancel a refresh
-// already in flight, or a fast reader does so each time. Set keeps both behaviors (see
-// "newer direct publication invalidates older full refresh"); this is the
-// publication the usage-status path uses instead. PATCHES.md §26.
-func TestSchedulerRefRepublicationNeitherPostponesNorCancelsTheRefresh(t *testing.T) {
-	scores := func(headroom float64) Scheduler {
-		return NewScheduler([]Score{{AccountID: "claude", Provider: account.ProviderClaude, Headroom: headroom, ShortHeadroom: headroom}})
-	}
-	ref := NewSchedulerRef(scores(0.9))
-	ref.AdvanceAccountGeneration(1)
-	stale := time.Now().Add(-time.Hour)
-	ref.SetUpdatedAt(stale)
-
-	if !ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scores(0.8), 1, ref.ScoreRevision()) {
-		t.Fatal("republication at the current generation and score revision was rejected")
-	}
-	if got := ref.Get().ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.8 {
-		t.Fatalf("republished headroom = %v, want 0.8", got)
-	}
-	if !ref.Stale(time.Minute) {
-		t.Fatal("a republication made the snapshot look fresh, postponing the refresh")
-	}
-
-	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-		t.Fatal("the scheduled refresh did not begin after a republication")
-	}
-	if !ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scores(0.7), 1, ref.ScoreRevision()) {
-		t.Fatal("republication during a refresh was rejected")
-	}
-	if !ref.FinishRefreshForAccountGeneration(scores(0.85), true, 1) {
-		t.Fatal("a republication landing mid-sweep cancelled the scheduled refresh")
-	}
-	if got := ref.Get().ScoreFor(account.ProviderClaude, "claude").Headroom; got != 0.85 {
-		t.Fatalf("headroom = %v after the refresh, want its 0.85", got)
-	}
-	if ref.Stale(time.Minute) {
-		t.Fatal("the scheduled refresh did not restart the refresh clock")
-	}
-
-	// The guards are Set's: a publication computed before a newer score or
-	// account generation landed is still refused.
-	old := ref.ScoreRevision()
-	if _, ok := ref.MergeScoresForAccountGeneration([]Score{{AccountID: "claude", Provider: account.ProviderClaude, Headroom: 0.6, ShortHeadroom: 0.6}}, 1); !ok {
-		t.Fatal("score merge was rejected")
-	}
-	if ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scores(0.1), 1, old) {
-		t.Fatal("a republication overwrote a newer score merge")
-	}
-	if ref.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scores(0.1), 0, ref.ScoreRevision()) {
-		t.Fatal("a republication from an older account generation was accepted")
-	}
-}
-
-// Scored is "there are scores to route on while a refresh runs", not "the
-// refresh clock is set": an account reload makes the scores stale and keeps
-// them, so only an explicit SetUpdatedAt(time.Time{}) or a ref that never held
-// a scheduler reads unscored (PATCHES section 44).
-func TestSchedulerRefScoredSurvivesAnAccountReload(t *testing.T) {
-	if (&SchedulerRef{}).Scored() {
-		t.Fatal("a zero SchedulerRef reads scored")
-	}
-	ref := NewSchedulerRef(NewScheduler([]Score{{AccountID: "a", Headroom: 0.9, ShortHeadroom: 0.9}}))
-	if !ref.Scored() {
-		t.Fatal("a ref built with scores reads unscored")
-	}
-	ref.AdvanceAccountGeneration(1)
-	if !ref.Stale(time.Minute) {
-		t.Fatal("precondition: an account reload leaves the scores stale")
-	}
-	if !ref.Scored() {
-		t.Fatal("an account reload made the ref read unscored; its scores are stale, not absent")
-	}
-	ref.SetUpdatedAt(time.Time{})
-	if ref.Scored() {
-		t.Fatal("SetUpdatedAt(time.Time{}) must ask for a re-score before routing")
-	}
-	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 1) {
-		t.Fatal("could not claim the refresh")
-	}
-	ref.FinishRefreshForAccountGeneration(Scheduler{}, false, 1)
-	if !ref.Scored() {
-		t.Fatal("a finished refresh, even one with no fresh scores, leaves the ref unscored")
-	}
-	fresh := &SchedulerRef{}
-	fresh.Set(NewScheduler(nil))
-	if !fresh.Scored() {
-		t.Fatal("a publish leaves the ref unscored")
-	}
-}
-
-// A mark that lapses only so that the account is tried again names no time.
-func TestOnlyALimitHasATimeAtWhichItRolls(t *testing.T) {
-	now := time.Now()
-	rolls := now.Add(time.Hour)
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", rolls)
-	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "gpt", now); !known || !at.Equal(rolls) {
-		t.Fatalf("a spent limit rolls at %v (known %t), want %v", at, known, rolls)
-	}
-	ref.MarkModelIncompatible(account.ProviderCodex, "a", "gpt")
-	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "gpt", now); known {
-		t.Fatalf("an account without the model has a time: %v", at)
-	}
-	if _, known := ref.LimitRollsAt(account.ProviderCodex, "a", "other", now); !known {
-		t.Fatal("another model lost its time")
-	}
-	ref.MarkAccountUnavailableUntil(account.ProviderCodex, "a", rolls)
-	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "other", now); known {
-		t.Fatalf("an account that is refused has a time: %v", at)
+	if ref.SetUpdatedAt(time.Time{}); ref.Scored() || (&SchedulerRef{}).Scored() {
+		t.Error("turns go by readings that somebody has thrown away, or that nobody ever made")
 	}
 }
