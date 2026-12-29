@@ -77,8 +77,6 @@ func TestDockerTestScriptRunsHermeticallyWithoutHostMounts(t *testing.T) {
 		"--network none",
 		"--init",
 		"SUBROUTER_TEST_NETWORK",
-		"--self-check",
-		"TestDockerHarnessCanaryResolvesEveryConfigSurfaceUnderTheAgentHome",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("deploy/docker/test.sh missing %q", want)

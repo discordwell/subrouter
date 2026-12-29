@@ -8,7 +8,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, held turns, saved resets, troubleshooting. |
 | `bin/sr-times` | Says from the log where the time to the first byte of a turn goes: to subrouter, the line or the provider. |
 | `bin/sr-triage` | Explains, read-only, why `sr` does nothing. |
-| `bin/sr-local-ci` | Runs the Go suite locally, isolated from the live pool, logins, and keychain. |
+| `bin/sr-local-ci` | Runs the Go tests that need a Mac, out of reach of the live pool, the logins and the Keychain. |
 | `bin/claude-route` | Switches new Claude Code and Codex launches between the pool and your own login, and turns the daemon's Claude socket on and off. |
 | `bin/subrouter-quickstart` | Takes a Mac from nothing to a laptop daemon every client uses, and points no client at it until a separate process has proved a real turn through it. It can peer the laptop with your box. |
 | `bin/subrouter-unbrick` | Finds and undoes client settings that point Claude Code or Codex at a daemon that does not answer. |
@@ -40,7 +40,7 @@ Put `ops/bin` from a detached checkout of `origin/main` on `PATH`. After a deplo
 The deploy cases drive scripts that call `launchctl`, kept from the real one by stubs on `PATH`. A stopped plain `go test ./...` in `ops/` on a Mac once left a detached `deploy-laptop.sh` running after its stubs were deleted, and it unloaded the developer's live service (PATCHES §76). The cases now use a label of their own, and a stopped test kills its detached runs. Still, run them in Docker, or on a Mac only in a sandbox. On macOS plain `go test` refuses them, and so does the harness run by itself; with a sandbox named, the harness first checks that the sandbox refuses exec of `launchctl` (PATCHES §76.6).
 
 ```bash
-ops/bin/sr-local-ci --docker deploy                # every deploy case, on Linux in Docker
+deploy/docker/test.sh ops ./deploy/tests           # every deploy case, on Linux in Docker
 ops/bin/sr-local-ci deploy                         # the same on this Mac, sandboxed
 (cd ops && DEPLOY_TESTS_SANDBOX=1 go test -count=1 ./deploy/tests)    # through go test, each script sandboxed
 DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh   # the cases alone, each script sandboxed
@@ -48,25 +48,17 @@ bash ops/deploy/tests/rehearse-laptop-supervisor.sh <build-a> <build-b> <scratch
 bash ops/deploy/tests/rehearse-watchdog.sh <scratch-dir>        # the watchdog on real launchd, scratch jobs
 bash ops/deploy/tests/rehearse-box-handover.sh <old-linux-build> <new-linux-build>   # a box's deploy on real systemd, in a container
 bash ops/deploy/tests/rehearse-standby.sh <scratch-dir> <subrouter binary> <token-dir> <config.json>   # the stand-in on real launchd, scratch jobs
-docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
-  -v "$PWD:/src" -w /src/ops golang:1.26-bookworm go test -count=1 ./...   # the whole ops module on Linux, as CI runs it
+deploy/docker/test.sh ops                          # all of ops/ on Linux in Docker
 python3 ops/skills/revive-workflow-agents/test_wf_revive.py
 node --test ops/skills/revive-workflow-agents/test_wf_prefix.mjs
 node --test internal/proxy/pool_ui_page_test.mjs   # the pool board page; go test ./internal/proxy runs it too
-ops/bin/sr-local-ci --selftest
 ```
 
 `ops/` is its own Go module, so `go test ./...` at the repo root does not run the deploy tests. They belong to the big tier (`.github/workflows/big.yml`): with `-short` they are skipped.
 
-To run the whole Go suite on this Mac, isolated from the live pool, logins, and keychain, run `ops/bin/sr-local-ci` from the checkout. It also runs the deploy tests. Name packages to run only those, as in `ops/bin/sr-local-ci ./internal/proxy`. Use `--docker` for the same run on Linux, and `--help` for every option.
+The Go suite runs on Linux: at GitHub on each push, and here in Docker with `deploy/docker/test.sh`. Some of it needs a Mac: launchd, codesign, the Keychain, the process table. `ops/bin/sr-local-ci` runs those packages on a Mac that serves a live pool, behind a fence, and names them at its top. The net, `go test ./internal/edge`, has a fence of its own.
 
-On a Mac whose Docker runs in Colima, `--docker` needs its output folder under your home folder. Colima shares only the home folder with its virtual machine, so a folder anywhere else, such as the default `/tmp/sr-local-ci-<time>.XXXX`, is not the folder the container gets: it gets a directory inside the virtual machine that the test user cannot write, and the run stops with `the output directory is not writable by uid <uid> in the container`. Pass `--out` with a new folder under your home folder:
-
-```bash
-ops/bin/sr-local-ci --docker deploy --out "$HOME/sr-local-ci-out"
-```
-
-The checkout is mounted the same way, so keep it under your home folder too.
+Docker on a Mac may share only your home folder with its virtual machine, as Colima does. Keep the checkout there.
 
 ## Not here
 
