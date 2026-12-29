@@ -60,6 +60,7 @@ type World struct {
 	// comesNow is whether a connection to a machine went on just now that had stood still since then. What was on it comes, and
 	// nobody can call it back. w.mu is held.
 	comesNow func(machine int32, since, now time.Time) bool
+	keys     keyBook                  // what its turns by key are answered
 	pictures atomic.Int64             // that its chats have seen
 	bodies   []sentTurn               // what agents sent, as they sent it
 	heads    []head                   // how turns came to the providers
@@ -551,6 +552,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			w.mu.Lock()
 		}
 		reply(status, v)
+		return
+	}
+	if w.byKey(rw, r, path, body) {
 		return
 	}
 	w.leaks(path, r.Header)
