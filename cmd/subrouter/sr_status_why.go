@@ -44,10 +44,10 @@ type budgetKey struct {
 const localPool = "local"
 
 func (r srRunner) startBudgetRead(ctx context.Context) *budgetRead {
-	read := &budgetRead{done: make(chan struct{}), entries: map[budgetKey]proxy.BudgetedEntry{}}
+	read, fetch := &budgetRead{done: make(chan struct{}), entries: map[budgetKey]proxy.BudgetedEntry{}}, fetchBudget // now, as in startBoxReads
 	go func() {
 		defer close(read.done)
-		report, _, _ := fetchBudget(r, ctx)
+		report, _, _ := fetch(r, ctx)
 		for _, entry := range report.Accounts {
 			read.entries[budgetKey{entry.Pool, entry.Provider, entry.ID}] = entry
 		}
