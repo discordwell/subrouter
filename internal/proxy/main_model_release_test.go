@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -225,7 +224,7 @@ func heldModelChangeLaptop(t *testing.T, peers ...*RemotePool) *crossPoolLaptop 
 	laptop.server.RemotePeers = peers
 	laptop.server.AdminToken = "admin"
 	for _, peer := range peers {
-		peer.AdminGet(context.Background(), remotePoolUsagePath)
+		peer.usageForDecision(time.Now().Add(5 * time.Second))
 	}
 	return laptop
 }

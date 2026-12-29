@@ -197,11 +197,10 @@ const (
 	// half-open tailnet connection that answers and then stalls its body would block the
 	// read for good, inside a handler of the daemon.
 	remotePoolAdminTimeout = 3 * time.Second
-	// remotePoolBackgroundReadTimeout is the same bound on the usage read a
-	// routing decision starts. No decision waits longer than
-	// remotePoolDecisionFetchBudget for it, and cut at 3 s a slow network never
-	// delivered the 310 kB body of a box with 19 accounts: on 2026-12-22 the
-	// laptop ranked without them from its restart on (PATCHES §149).
+	// remotePoolBackgroundReadTimeout is the same bound on the read of a usage
+	// page. Whoever asks for the page waits for less, or not at all. Cut at 3 s a
+	// slow network never delivered the 310 kB body of a box with 19 accounts: on
+	// 2026-12-22 the laptop ranked without them from its restart on (PATCHES §149).
 	remotePoolBackgroundReadTimeout = 15 * time.Second
 	// remotePoolAdminTTL keeps an open board from hammering the peer's
 	// daemon. Shared across page loads, so N tabs cost the same as one.
@@ -250,34 +249,8 @@ type AdminSnapshot struct {
 	Failing time.Time
 }
 
-// AdminGet reads an admin path from the peer, cached and last-good-retaining.
-//
-// The bearer token never leaves this package: callers name a path and get bytes.
-func (p *RemotePool) AdminGet(ctx context.Context, path string) AdminSnapshot {
-	if p == nil || p.URL == nil {
-		return AdminSnapshot{Err: "no peer configured"}
-	}
-	p.admin.mu.Lock()
-	if p.admin.entries == nil {
-		p.admin.entries = map[string]remotePoolAdminEntry{}
-	}
-	cached, hasCached := p.admin.entries[path]
-	if hasCached && time.Since(cached.at) < remotePoolAdminTTL && cached.err == "" {
-		p.admin.mu.Unlock()
-		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: true}
-	}
-	p.admin.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
-	defer cancel()
-	body, err := p.adminFetch(ctx, path)
-	return p.admin.store(path, body, err)
-}
-
-// store records one fetch's result under the last-good rule and returns what
-// a reader now sees. Shared by AdminGet and the decision path's background
-// fetch, so both write the one cache the same way.
-func (c *remotePoolAdminCache) store(path string, body []byte, err error) AdminSnapshot {
+// store records one fetch's result under the last-good rule.
+func (c *remotePoolAdminCache) store(path string, body []byte, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -293,12 +266,10 @@ func (c *remotePoolAdminCache) store(path string, body []byte, err error) AdminS
 			cached.failing = cached.tried
 		}
 		c.entries[path] = cached
-		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: false, Err: err.Error(), Failing: cached.failing}
+		return
 	}
 	now := time.Now()
-	entry := remotePoolAdminEntry{body: body, at: now, tried: now}
-	c.entries[path] = entry
-	return AdminSnapshot{Body: entry.body, At: entry.at, Reachable: true}
+	c.entries[path] = remotePoolAdminEntry{body: body, at: now, tried: now}
 }
 
 // adminFetch reads an admin path from the peer. The client has no timeout of its

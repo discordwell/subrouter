@@ -22,7 +22,7 @@ import (
 func usagePeer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != poolPeerUsagePath {
+		if r.URL.Path != remotePoolUsagePath {
 			http.NotFound(w, r)
 			return
 		}
@@ -348,7 +348,7 @@ func TestPeersUsageStatusReadOutlivesTheCaller(t *testing.T) {
 	server.Handler().ServeHTTP(rec, req)
 
 	pool.admin.mu.Lock()
-	entry := pool.admin.entries[poolPeerUsagePath]
+	entry := pool.admin.entries[remotePoolUsagePath]
 	pool.admin.mu.Unlock()
 	if entry.err != "" || len(entry.body) == 0 {
 		t.Fatalf("a caller that hung up left the peer cache holding err=%q body=%q", entry.err, entry.body)
@@ -357,9 +357,8 @@ func TestPeersUsageStatusReadOutlivesTheCaller(t *testing.T) {
 
 // A failing peer is dialled once per remotePoolAdminTTL, not once per `sr`:
 // in between, the route answers from the cache with the last good body and
-// the failure, as the routing path does. Reading it through AdminGet instead
-// re-dialled on every call, and a black-holed peer made each `sr` wait out
-// the read timeout.
+// the failure. A read on every call had each `sr` wait out the timeout of a
+// black-holed peer.
 func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 	const body = `[{"id":"box-codex","provider":"codex"}]`
 	var hits atomic.Int32
@@ -385,10 +384,10 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 	}
 	// The body ages past the TTL, and the peer goes down.
 	pool.admin.mu.Lock()
-	entry := pool.admin.entries[poolPeerUsagePath]
+	entry := pool.admin.entries[remotePoolUsagePath]
 	entry.at = entry.at.Add(-2 * remotePoolAdminTTL)
 	entry.tried = entry.at
-	pool.admin.entries[poolPeerUsagePath] = entry
+	pool.admin.entries[remotePoolUsagePath] = entry
 	pool.admin.mu.Unlock()
 	idle := httptest.NewRecorder() // a chat that only stands open asks like this
 	server.Handler().ServeHTTP(idle, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?snapshot=1", ""))

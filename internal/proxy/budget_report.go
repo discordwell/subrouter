@@ -276,22 +276,22 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	report := BudgetReport{GeneratedAt: now.UTC(), Routing: true, Judged: true, Scarce: s.scarcity()}
-	report.Accounts, report.UnreadPeers = s.poolBudgets(now, callerIsHere(r))
+	report.Accounts, report.UnreadPeers = s.poolBudgets(now, now.Add(peerViewReadWait), callerIsHere(r))
 	report.Paces = paces(report.Accounts, s.Lends, now)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, report)
 }
 
 // poolBudgets is every account that a new chat can go to from here, as it was read last, in the
-// router's order for an agent here or elsewhere, and why a box has none.
-func (s Server) poolBudgets(now time.Time, here bool) (entries []BudgetedEntry, unread map[string]string) {
+// router's order for an agent here or elsewhere, and why a box has none. A box's older
+// figures are read anew, and waited for until then.
+func (s Server) poolBudgets(now, until time.Time, here bool) (entries []BudgetedEntry, unread map[string]string) {
 	entries, unread = append([]BudgetedEntry{}, s.ownBudgets(now)...), map[string]string{}
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))
-	deadline := now.Add(peerViewReadWait)
 	var wg sync.WaitGroup
 	for i, p := range peers {
-		wg.Go(func() { bodies[i] = p.usageForDecision(deadline) })
+		wg.Go(func() { bodies[i] = p.usageForDecision(until) })
 	}
 	wg.Wait()
 	for i, p := range peers {

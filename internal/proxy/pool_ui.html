@@ -211,7 +211,6 @@ input.filter:focus{border-color:rgba(59,233,199,.5)}
   <div class="card" id="card-box">
     <h3><span class="dot" id="d-box"></span> BOX <span id="l-box" style="color:var(--faint)"></span></h3>
     <div class="row">
-      <div><div class="lbl">in flight</div><div class="big" id="box-active">—</div></div>
       <div><div class="lbl">ready</div><div class="big" id="box-ready">—</div></div>
       <div><div class="lbl">as of</div><div class="big" id="box-age">—</div></div>
     </div>
@@ -315,10 +314,7 @@ function renderHeader(){
   $("c-ready").innerHTML = "claude <b>"+ru.claude+"</b> &middot; codex <b>"+ru.codex+"</b>";
 
   $("l-local").textContent = b.local.label||"";
-  // null = not read, which is not 0: a box on its public listener never serves
-  // drain-status, and "0 in flight" there described an idle box that was not.
-  const inflight = (p) => (p.active_proxy_requests===null||p.active_proxy_requests===undefined) ? "–" : p.active_proxy_requests;
-  $("local-active").textContent = inflight(b.local);
+  $("local-active").textContent = b.local.active_proxy_requests ?? "–";
   $("local-ready").textContent  = ru.ready_local+"/"+ru.total_local;
   $("local-pins").textContent   = b.local.pins;
   $("local-orph").textContent   = ru.orphaned_pins;
@@ -326,7 +322,6 @@ function renderHeader(){
 
   const box=b.box;
   $("l-box").textContent = box.present ? (box.label||"") : "not configured";
-  $("box-active").textContent = box.present ? inflight(box) : "–";
   $("box-ready").textContent  = box.present ? (ru.ready_box+"/"+ru.total_box) : "–";
   const ageS = box.as_of ? (Date.now()-new Date(box.as_of).getTime())/1000 : null;
   $("box-age").textContent = box.present && ageS!==null ? dur(ageS)+" ago" : "–";

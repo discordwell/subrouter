@@ -12,7 +12,7 @@ package proxy
 // box FROM the browser is blocked twice over. Exactly one topology works:
 // served from the local daemon, with the peer fetched server-side through the
 // already-configured RemotePool. That also means the peer token never reaches
-// the page -- callers here name a path and get bytes back (RemotePool.AdminGet).
+// the page: RemotePool.usageForDecision gives the bytes of the peer's page alone.
 //
 // WHAT THIS FILE REFUSES TO DO
 //
@@ -56,13 +56,6 @@ var poolPageHTML string
 const (
 	poolNameLocal = "local"
 	poolNameBox   = "box"
-
-	// poolPeerUsagePath and poolPeerDrainPath are the only two peer endpoints
-	// the board reads. Both are GET + requireAdmin and both accept a bearer
-	// token. Drain itself has taken the admin token too since PATCHES §38, but
-	// the board only reads from the peer and never offers to drain it.
-	poolPeerUsagePath = "/_subrouter/usage-status"
-	poolPeerDrainPath = "/_subrouter/drain-status"
 )
 
 // Row states. Ordered here roughly worst-to-best for the legend's sake.
@@ -157,19 +150,13 @@ type poolPanel struct {
 	// board can say "40s old" instead of implying it is current.
 	AsOf     time.Time `json:"as_of"`
 	Draining bool      `json:"draining"`
-	// ActiveProxyRequests is nil when nobody read it, which publishes null and
-	// renders "–". It was an int64, so an unread count went out as 0 -- an idle
-	// box. The box's comes from its drain-status, and a box reached through its
-	// public listener never has one: that listener 404s drain-status for every
-	// token (TestPublicListenerCredentialSplit) -- and with public_admin it
-	// opens only to a named admin token, which the peer link never holds
-	// (PATCHES §43.1) -- so every https peer read as "0 in flight" however busy
-	// it was.
+	// ActiveProxyRequests is nil for a box, which tells it to nobody but an
+	// administrator.
 	ActiveProxyRequests *int64 `json:"active_proxy_requests"`
 	// LiveKnown is false for the peer: per-account concurrency is not on any
-	// HTTP surface, only the pool-wide active_proxy_requests. The tempting
-	// substitute -- the peer's /_subrouter/sessions -- is LIFETIME assignments
-	// and must never be shown as load.
+	// HTTP surface that this machine may read. The tempting substitute -- the
+	// peer's /_subrouter/sessions -- is LIFETIME assignments and must never be
+	// shown as load.
 	LiveKnown bool   `json:"live_known"`
 	StartedAt string `json:"started_at,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -608,12 +595,18 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	now := time.Now()
 	board := poolBoard{GeneratedAt: now}
 
-	// Local, through the exact pipeline handleUsageStatus serves, so the board
-	// and the JSON API can never show different numbers.
+	// The page shows what is known, of this machine's accounts and of the boxes', and has it
+	// read anew behind the answer: an open page asks again in five seconds. Only what nobody
+	// has read yet is waited for.
 	var localStatuses []AccountUsageStatus
+	var ago time.Duration // since the accounts here were read
 	if s.AccountRef != nil {
-		localStatuses = s.AccountRef.UsageStatuses(ctx)
-		s.updateSchedulerFromUsageStatusesContext(ctx, localStatuses)
+		var known bool
+		if localStatuses, known = s.AccountRef.UsageStatusSnapshot(); known {
+			ago, _ = s.readBehind(usageStatusCacheTTL)
+		} else {
+			localStatuses, _ = s.readUsage(ctx, s.AccountRef.UsageStatusesAvailable)
+		}
 		localStatuses = s.withHeldResets(s.withNormalizedUsage(s.withRequestTimeExhaustionWindows(localStatuses)))
 	}
 	localAccounts := s.accountListContext(ctx)
@@ -637,7 +630,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 		Label:     "127.0.0.1",
 		Present:   true,
 		Reachable: true,
-		AsOf:      now,
+		AsOf:      now.Add(-ago),
 		LiveKnown: true,
 	}
 	if s.Lifecycle != nil {
@@ -662,7 +655,10 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	if box := s.firstPeer(); box != nil {
 		board.Box.Present = true
 		board.Box.Label = box.URL.Host
-		usage := box.AdminGet(ctx, poolPeerUsagePath)
+		usage := box.usageForDecision(time.Time{})
+		if usage.At.IsZero() && usage.Err == "" {
+			usage = box.usageForDecision(now.Add(peerViewReadWait))
+		}
 		board.Box.Reachable = usage.Reachable
 		board.Box.AsOf = usage.At
 		board.Box.Error = usage.Err
@@ -675,31 +671,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 				boxStatuses = nil
 			}
 		}
-		if drain := box.AdminGet(ctx, poolPeerDrainPath); len(drain.Body) > 0 {
-			var status struct {
-				Draining bool   `json:"draining"`
-				Active   *int64 `json:"active_proxy_requests"`
-				Started  string `json:"started_at"`
-			}
-			if json.Unmarshal(drain.Body, &status) == nil {
-				board.Box.Draining = status.Draining
-				board.Box.StartedAt = status.Started
-				// The in-flight count is an instant. A failed read hands back the
-				// last good body, and its count is some earlier instant printed
-				// as now, so only a current read supplies one.
-				if drain.Reachable {
-					board.Box.ActiveProxyRequests = status.Active
-				}
-			}
-		}
 	}
-	// Per-account concurrency does not exist on the peer's HTTP surface -- only
-	// the pool-wide active_proxy_requests from drain-status, and only on its
-	// private listener (see poolPanel.ActiveProxyRequests). The peer's
-	// /_subrouter/sessions is LIFETIME assignments and would report load that
-	// is off by an order of magnitude, so it is deliberately not consulted.
-	board.Box.LiveKnown = false
-
 	// The peer publishes windows and a normalized block, but not its internal
 	// debits, so its scores are rebuilt from the windows it did publish -- with
 	// the same scoreFromUsageWindows the local daemon uses on its own fetch.
@@ -1158,7 +1130,7 @@ func (s Server) poolSpills(now time.Time) (out []poolSpill) {
 	if len(s.peers()) == 0 {
 		return nil
 	}
-	entries, _ := s.poolBudgets(now, true)
+	entries, _ := s.poolBudgets(now, time.Time{}, true)
 	for _, best := range entries { // sorted by provider, those that take no chat last
 		if best.TakesChats && !slices.ContainsFunc(out, func(known poolSpill) bool { return known.Provider == best.Provider }) {
 			out = append(out, poolSpill{best.Provider, best.Pool != poolNameLocal, best.Pool, best.ID, best.Pool + "/" + best.ID + ": " + best.Why})
