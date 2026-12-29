@@ -11,7 +11,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 type usageLimitRetryTransport struct {
@@ -773,7 +772,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 			return response, nil
 		}
-		exhaustionPool := selectacct.ModelKey(t.poolModel)
+		exhaustionPool := t.poolModel
 		if t.provider == accounts.ProviderCodex && usageLimited {
 			// Codex usage_limit_reached exhausts the subscription account, not
 			// only the model named by this request. Model compatibility errors
@@ -806,12 +805,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					!t.commitFirstSuccess && firstLeave.Kind != switchForced && !t.placement.ranked())
 			if !exhausted {
 				t.opusSubstitute = nil // it does not say that no Fable is left
-			}
-			if exhausted && claudeRejectionIsExplicitlyAccountWide(response.StatusCode, response.Header) {
-				// Account-wide Claude windows apply across every model pool. The
-				// direct retry path sees the headers before passive response
-				// capture, so it must use the same scope as markAccountExhausted.
-				exhaustionPool = ""
 			}
 		}
 		if exhausted && !credentialFailure && !modelUnsupported && t.server != nil && autoResetOn() {

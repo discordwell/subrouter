@@ -104,7 +104,7 @@ Held by `what-uses-up-a-saved-reset` and `the-last-hour-of-a-saved-reset`, for a
 
 Haiku goes on where the week is spent for the big models.
 
-Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`.
+Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`, and for an account whose five hours are used up by `haiku-is-refused-once-by-a-full-account`.
 
 ### Week spent to the end
 

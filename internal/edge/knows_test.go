@@ -438,6 +438,22 @@ var knows = []Scenario{
 			m.chat(fmt.Sprintf("o%d", part), opus).turn()
 		}
 	}},
+	{"haiku-is-refused-once-by-a-full-account", virtual, func(s *Stage) {
+		// Found in world 10 of late-answers on 2026-12-29: what Haiku was refused held the large models there and not Haiku. So each
+		// chat was lent out while the account paused, went to it again, was refused as well, and moved a second time.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(liked("a"), disliked("b"))
+		first, second := m.chat("first", haiku), m.chat("second", haiku)
+		first.turn()
+		second.turn()
+		s.set("a", func(a *Account) { a.Five = 100 })
+		s.say("the five hours of a are used up")
+		first.turn()
+		time.Sleep(2 * time.Minute)
+		s.say("two minutes later the other chat goes on, and nobody asks a again")
+		second.turn()
+	}},
 	{"a-seat-that-costs-money-and-nobody-can-read-it", virtual, func(s *Stage) {
 		for n, how := range []string{"goes on", "is restarted"} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n))
