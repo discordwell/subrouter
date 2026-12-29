@@ -64,6 +64,7 @@ func TestCodexAdds(t *testing.T) {
 			for i := range args {
 				args[i] = strings.ReplaceAll(args[i], "_", " ")
 			}
+			before := generationOf(runner.store)
 			err := runner.run(context.Background(), args)
 			if (err == nil) != (want.refusal == "") || err != nil && !strings.Contains(err.Error(), want.refusal) {
 				t.Errorf("sr %s, on a server %v: %v, want %q", line, server, err, want.refusal)
@@ -82,6 +83,9 @@ func TestCodexAdds(t *testing.T) {
 			here := record.OAuthCredentialOrigin == accounts.CodexOAuthOriginIsolatedServerLogin
 			if landed := want.refusal == ""; box.imported() != (landed && server) || here != (landed && !server) {
 				t.Errorf("sr %s, on a server %v: it landed here %v, there %v", line, server, here, box.imported())
+			}
+			if here && generationOf(runner.store) == before {
+				t.Errorf("after sr %s the running daemon goes on with the old login", line)
 			}
 		}
 	}

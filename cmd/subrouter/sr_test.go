@@ -74,7 +74,7 @@ func generationOf(store accounts.CodexStore) string {
 	return string(body)
 }
 
-// The running daemon hears of each account that comes or goes, for every provider that there is. No secret is printed, a removal takes
+// The running daemon hears of each account that comes, gets another key or goes, for every provider that there is. No secret is printed, a removal takes
 // that account alone, with the second secret that one of Qwen has, and the key of one provider never brings your own Codex login into
 // the pool.
 func TestTheDaemonHearsOfEachAccountThatComesOrGoes(t *testing.T) {
@@ -139,6 +139,11 @@ func TestTheDaemonHearsOfEachAccountThatComesOrGoes(t *testing.T) {
 			if added == before && !strings.HasPrefix(way.id, "kimi-") {
 				t.Error("the daemon does not hear that it came")
 			}
+			r.in = strings.NewReader(typed) // the same again, since the vendor refuses the old key
+			if err := way.add(t, r); err != nil || generationOf(store) == added && !strings.HasPrefix(way.id, "kimi-") {
+				t.Errorf("the daemon does not hear of its new key or login (%v)", err)
+			}
+			added = generationOf(store)
 			consoles := agentqwen.ConsoleRootForStore(store)
 			for _, id := range []string{way.id, other.Email} {
 				if strings.HasPrefix(id, "qwen-token:") {
