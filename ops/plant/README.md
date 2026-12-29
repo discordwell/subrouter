@@ -8,6 +8,7 @@ It puts some 76,000 small mistakes into a copy of the program, one switch for ea
     go run ./plant -out ~/plant -package internal/proxy -part 3/8                    # one of eight machines
     go run ./plant -out ~/plant -answer                                              # weighs again what lies in the folder
     go run ./plant -out ~/plant -answer -without cut.txt                             # what nobody sees any more when these tests go
+    go run ./plant -out ~/plant -patch mine.patch                                    # who notices a mistake of your own, in three minutes
     go run ./plant -out ~/plant -show FAULT                                          # one fault as a patch, for EDGE_FAULT or patch -p1
 
 For several machines, play one until it says that each test has run with nothing planted, copy its `controls-1of8.jsonl` into the folder of each, and at the end all `rounds-*.jsonl` into one folder for `-answer`. It needs Linux and `kernel.apparmor_restrict_unprivileged_userns=0`, as the net does. Each run sits in a box with a network and a `/tmp` of its own and a disk that it can only read, so no fault reaches a login or a provider.
@@ -25,4 +26,4 @@ For several machines, play one until it says that each test has run with nothing
 
 **The verdicts.** `needed`: it alone sees a fault. `one of`: several see one, and this is the cheapest of them. `needless`: it met ten faults or all that it can, the net or a test that stays sees whatever it sees, and the chance is below a tenth (`-risk`) that a fault still to be played shows otherwise. `undecided`: play on. `blind`: what it guards is planted nowhere, as a text, a page, a script or the source itself. `not asked`: it was red with nothing planted, or it does not play here.
 
-**Before you cut.** Read the mark: it says that the comment, the commit or `docs/design/promises.md` names a bug or a promise. A fault is one small change, so a test that guards against a rule which somebody adds can look needless and is not. Races, and what only a Mac does, are planted nowhere.
+**Before you cut.** `needless` names what to read, not what to delete. The machine breaks only what is there. A test that guards against something that somebody adds, such as a condition on one kind of input, a limit or a wrong value, looks needless and may not be: on 2026-12-29 that was so for 6 of 16 needless tests. So read the test and its mark (the comment, the commit or `docs/design/promises.md` names a bug or a promise), write the mistake that it fears as a patch, and see with `-patch` who else notices. Entries of lists, races, and what only a Mac does are planted nowhere.

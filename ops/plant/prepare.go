@@ -156,10 +156,8 @@ func (l *lab) prepare() error {
 	if err := os.WriteFile(l.in("program"), []byte(is), 0o644); err != nil {
 		return err
 	}
-	for _, name := range names {
-		if err := copyFile(filepath.Join(l.root, name), l.tree(name)); err != nil {
-			return err
-		}
+	if err := l.copyProgram(names); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(l.tree("internal/planted"), 0o755); err != nil {
 		return err
@@ -177,6 +175,15 @@ func (l *lab) prepare() error {
 		}
 	}
 	return os.WriteFile(l.in("refused"), []byte(no.String()), 0o644)
+}
+
+func (l *lab) copyProgram(names []string) error {
+	for _, name := range names {
+		if err := copyFile(filepath.Join(l.root, name), l.tree(name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func copyFile(from, to string) error {
@@ -244,6 +251,11 @@ func (l *lab) build() error {
 			say("go %s refuses %d faults, which are left out", step[0], left)
 		}
 	}
+	return l.buildTests()
+}
+
+// buildTests makes the test programs of whoever uses the planted packages, and the net.
+func (l *lab) buildTests() error {
 	whose, err := l.whose()
 	if err != nil {
 		return err
