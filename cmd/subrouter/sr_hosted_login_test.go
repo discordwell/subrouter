@@ -18,10 +18,11 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-const hostedTestKey = "srt_0123456789abcdef0123456789abcdef"
+const hostedTestKey, otherTeamsKey = "srt_0123456789abcdef0123456789abcdef", "srt_fedcba9876543210fedcba9876543210"
 
 // sr login goes from the page in the browser to a machine whose commands and whose Codex go to hosted storage: with the team's own key
 // there, which is given for the login of a moment ago. A page that fails for a moment is asked again, and a login that gets no key says so.
+// sr team use takes both to the other team, or Codex went on with the accounts of the one before.
 func TestSignInToHostedStorage(t *testing.T) {
 	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user","project_id":"project","selected_team_id":"team-1"}`))
 	access := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256"}`)) + "." + claims + ".signature"
@@ -51,13 +52,15 @@ func TestSignInToHostedStorage(t *testing.T) {
 				}
 				says(map[string]any{"access_token": access, "refresh_token": "rotated"})
 			case "/teams":
-				says(map[string]any{"items": []map[string]string{{"id": "team-1", "display_name": "Acme"}}})
+				says(map[string]any{"items": []map[string]string{{"id": "team-1", "display_name": "Acme"}, {"id": "team-2", "display_name": "Beta"}}})
 			case "/api/subrouter/exchange":
 				if exchangedFor = r.Header.Get("Authorization") + " " + r.Header.Get("X-Stack-Refresh-Token"); noKey {
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
-				says(map[string]any{"tenantId": "team-1", "tenantName": "Acme", "tenantKey": hostedTestKey, "proxyUrl": server.URL + "/t/" + hostedTestKey, "capabilities": []string{"use", "manage_accounts"}})
+				key := map[string]string{"team-1": hostedTestKey, "team-2": otherTeamsKey}[r.Header.Get("X-Cmux-Team-Id")]
+				says(map[string]any{"tenantId": r.Header.Get("X-Cmux-Team-Id"), "tenantName": "a team", "tenantKey": key, "proxyUrl": server.URL + "/t/" + key, "capabilities": []string{"use", "manage_accounts"}})
+			case "/users/me": // the team is chosen
 			default:
 				http.NotFound(w, r)
 			}
@@ -78,14 +81,21 @@ func TestSignInToHostedStorage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if to, ok, err := runner.selectedRemoteServer(); err != nil || !ok || to.URL != server.URL || to.TenantKey != hostedTestKey {
-			t.Errorf("the commands go to %+v (%v, %v)", to, ok, err)
-		}
-		if kept := signedInAs(t); kept.AccessToken != access || kept.RefreshToken != "rotated" || kept.TeamID != "team-1" || kept.CredentialSource != broker.CredentialSourceHosted {
-			t.Errorf("the next command finds %+v", kept)
-		}
-		if codex, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); err != nil || !strings.Contains(string(codex), server.URL+"/t/"+hostedTestKey+"/v1") {
-			t.Errorf("Codex goes to %v\n%s", err, codex)
+		for _, now := range []struct{ line, team, key string }{{"", "team-1", hostedTestKey}, {"team use Beta", "team-2", otherTeamsKey}} {
+			if now.line != "" {
+				if err := runner.run(t.Context(), strings.Fields(now.line)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if to, ok, err := runner.selectedRemoteServer(); err != nil || !ok || to.URL != server.URL || to.TenantKey != now.key {
+				t.Errorf("%s: the commands go to %+v (%v, %v)", now.team, to, ok, err)
+			}
+			if kept := signedInAs(t); kept.AccessToken != access || kept.RefreshToken != "rotated" || kept.TeamID != now.team || kept.CredentialSource != broker.CredentialSourceHosted {
+				t.Errorf("%s: the next command finds %+v", now.team, kept)
+			}
+			if codex, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); err != nil || !strings.Contains(string(codex), server.URL+"/t/"+now.key+"/v1") {
+				t.Errorf("%s: Codex goes to %v\n%s", now.team, err, codex)
+			}
 		}
 	}
 }
