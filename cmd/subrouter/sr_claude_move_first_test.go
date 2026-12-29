@@ -269,3 +269,18 @@ func TestARevokedSetupTokenIsNotPushed(t *testing.T) {
 	}
 	m.boxes["home"].requireHolds(t, "st", "sk-ant-ort01-theirs", out)
 }
+
+// The daemon makes another profile the active one every few minutes, and a push
+// takes a login that renews itself off this machine. So with two profiles it
+// asks for the name (found 2026-12-29).
+func TestAPushWithoutANameTakesNoneOfTwoProfiles(t *testing.T) {
+	m := noDefaultMachine(t, "home")
+	m.addOAuthProfile("work")
+	m.addOAuthProfile("play")
+	out, err := m.run("sr", "claude", "push")
+	if err == nil || m.boxes["home"].importsSeen() != 0 {
+		t.Fatalf("%d logins were sent (%v)\n%s", m.boxes["home"].importsSeen(), err, out)
+	}
+	m.requireRefreshToken("work")
+	m.requireRefreshToken("play")
+}
