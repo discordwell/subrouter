@@ -377,7 +377,7 @@ func (l *lab) plant(part string, k, of int, until time.Time, most int, netSecond
 			return nil, 0
 		}
 		given++
-		if given%25 == 0 && len(shifts) > 0 { // a control that goes along: whoever sees it sees what is not there
+		if given%100 == 0 && len(shifts) > 0 { // a control that goes along: whoever sees it sees what is not there
 			f, shifts = shifts[0], shifts[1:]
 			return f, 0
 		}
