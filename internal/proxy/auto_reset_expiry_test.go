@@ -289,7 +289,7 @@ func TestAClaimThatUsedNothingIsTriedAgainInTheLastHour(t *testing.T) {
 }
 
 // A refusal at the wall two days before does not cost the last hour. At the wall
-// the latch holds as it did (TestAFailedClaimLeavesTheTurnWithTodaysAnswer).
+// the latch holds as it did (TestAClaimThatFailsCostsNoTurnAndNoOtherReset).
 func TestARefusalAtTheWallDaysBeforeDoesNotBlockTheLastHour(t *testing.T) {
 	held := expiringWeek(95, 48*time.Hour+30*time.Minute)
 	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": held, "spare": {week: 40}})
