@@ -457,6 +457,32 @@ var oneMachine = []Scenario{
 		c.pin = "nobody"
 		c.turn()
 	}},
+	// OpenAI sees each question of a daemon. One that starts again goes by what the worker before it read of the Codex accounts within the
+	// last ten minutes: without that it asks for each account at each start.
+	{"five-restarts-ask-openai-nothing", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		all := []*Account{{Name: "x1", Codex: true, Week: 20, WeekRolls: hours(60)}, {Name: "x2", Codex: true, Week: 100, WeekRolls: hours(60)}}
+		mac.hold(all...)
+		time.Sleep(55 * time.Minute)
+		read := func(play func()) (pages int) {
+			from := time.Now()
+			play()
+			s.lab.mu.Lock()
+			defer s.lab.mu.Unlock()
+			for _, a := range all {
+				pages += len(slices.DeleteFunc(slices.Clone(a.reads), func(at time.Time) bool { return at.Before(from) }))
+			}
+			return pages
+		}
+		s.say("five restarts in two minutes: %d pages of theirs are read", read(func() {
+			for range 5 {
+				mac.restart()
+				time.Sleep(20 * time.Second)
+			}
+		}))
+		s.say("the ten minutes after them, in which the last one reads as always: %d", read(func() { time.Sleep(10 * time.Minute) }))
+	}},
 	{"a-restart-keeps-the-chats", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50}, &Account{Name: "a3", Week: 50})

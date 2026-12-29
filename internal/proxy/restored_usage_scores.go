@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -46,6 +47,20 @@ func (s Server) SeedScoresFromRestoredUsage(now time.Time) int {
 		return 0
 	}
 	return len(scores)
+}
+
+// ReadSince reports that the usage of any account of a provider was read since
+// then, by this worker or by the last one, whose saved page counts only while
+// the accounts and their logins are the same.
+func (r *AccountRef) ReadSince(provider accounts.Provider, then time.Time) bool {
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	for key, entry := range r.usageWindows {
+		if strings.HasSuffix(key, "\x00"+string(provider)) && entry.at.After(then) {
+			return true
+		}
+	}
+	return false
 }
 
 // restoredUsageWindows returns the saved windows for account as of now: a

@@ -42,7 +42,11 @@ func (w *worker) prepareScores() {
 }
 
 // startScores reads the accounts once, for a scheduler that until then goes by
-// what the last worker saved, and then again at each interval.
+// what the last worker saved, and then again at each interval. Codex's accounts
+// are left out of the first reading where the last worker read them within the
+// interval: five restarts in a row are not five questions to OpenAI about each.
+// Claude's are read at each start, since the saved page does not say which
+// resets they hold.
 func (w *worker) startScores(ctx context.Context) {
 	if w.credentialBroker != nil {
 		return
@@ -75,11 +79,19 @@ func (w *worker) startScores(ctx context.Context) {
 		},
 		PinOnly: w.accountRef.PinOnlyAccount,
 	}
+	first := cfg
+	if w.accountRef.ReadSince(accounts.ProviderCodex, time.Now().Add(-w.srSwitchInterval)) {
+		first.Accounts = func() (claudes []accounts.Account, generation uint64) {
+			all, generation := w.accountRef.Snapshot()
+			_, claudes = schedulerAccountsByProvider(all)
+			return claudes, generation
+		}
+	}
 	go func() {
 		// Whoever starts the worker waits for this one.
 		firstCtx, cancel := context.WithTimeout(ctx, proxy.ScoreSweepTimeout)
 		defer cancel()
-		if _, err := readAccounts(firstCtx, cfg); err != nil && ctx.Err() == nil {
+		if _, err := readAccounts(firstCtx, first); err != nil && ctx.Err() == nil {
 			slog.Warn("the first reading of the accounts brought nothing; serving on what the last worker knew", "error", err)
 		}
 		w.firstReading.ended.Store(true)
