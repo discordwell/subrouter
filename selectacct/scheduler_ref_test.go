@@ -48,7 +48,7 @@ var publishing = map[string]func(t *testing.T, ref *SchedulerRef, scores ...Scor
 // An account that has refused a turn gets none until a page says otherwise that was read after the refusal. Pages are published
 // long after they are read: one from before a refusal wiped it, and the next turn met it again (PATCHES §29).
 func TestWhatAPageSaysAfterARefusal(t *testing.T) {
-	const refused, silent = 5 * time.Hour, "it has room, and nothing of the model"
+	const refused = 5 * time.Hour
 	carried := func(left float64) Score {
 		score := seen("a", left, 0, time.Time{})
 		score.Fresh, score.ModelScores = false, nil
@@ -60,29 +60,35 @@ func TestWhatAPageSaysAfterARefusal(t *testing.T) {
 				name string
 				page func(now time.Time) Score // of a refusal a minute ago
 				want time.Duration             // how long it is held back, 0 for no longer
+				of   time.Duration             // the same where the model alone was refused, if that is another
 			}{
-				{"it has room", func(now time.Time) Score { return seen("a", 0.9, 0, now) }, 0},
-				{"it had room before that", func(now time.Time) Score { return seen("a", 0.9, 0, now.Add(-2*time.Minute)) }, refused},
-				{"it is spent for longer", func(now time.Time) Score { return seen("a", 0, 9*time.Hour, now) }, 9 * time.Hour},
-				{"it is spent for less", func(now time.Time) Score { return seen("a", 0, time.Hour, now) }, refused},
-				{"nobody could read it, and it had room before", func(time.Time) Score { return carried(0.5) }, refused},
-				{"nobody could read it, and it was spent before", func(time.Time) Score { return carried(0) }, refused},
-				{silent, func(now time.Time) Score {
+				{"it has room", func(now time.Time) Score { return seen("a", 0.9, 0, now) }, 0, 0},
+				{"it had room before that", func(now time.Time) Score { return seen("a", 0.9, 0, now.Add(-2*time.Minute)) }, refused, 0},
+				{"it is spent for longer", func(now time.Time) Score { return seen("a", 0, 9*time.Hour, now) }, 9 * time.Hour, 0},
+				{"it is spent for less", func(now time.Time) Score { return seen("a", 0, time.Hour, now) }, refused, 0},
+				{"it has room, and nothing of the model", func(now time.Time) Score {
 					score := seen("a", 0.9, 0, now)
 					score.ModelScores = nil
 					return score
-				}, 0},
-				{"it is not on it", func(now time.Time) Score { return seen("b", 0.9, 0, now) }, refused},
+				}, 0, refused},
+				{"it has room, and none for the model", func(now time.Time) Score {
+					score := seen("a", 0.9, 0, now)
+					score.ModelScores = seen("a", 0, 9*time.Hour, now).ModelScores
+					return score
+				}, DefaultExhaustedTTL, 9 * time.Hour},
+				{"nobody could read it, and it had room before", func(time.Time) Score { return carried(0.5) }, refused, 0},
+				{"nobody could read it, and it was spent before", func(time.Time) Score { return carried(0) }, refused, 0},
+				{"it is not on it", func(now time.Time) Score { return seen("b", 0.9, 0, now) }, refused, 0},
 			} {
-				if c.name == silent && model != "" {
-					c.want = refused
+				if c.of != 0 && model != "" {
+					c.want = c.of
 				}
 				synctest.Test(t, func(t *testing.T) {
 					ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0.5, 0, time.Now())}))
 					time.Sleep(time.Hour)
 					ref.MarkExhaustedUntil(account.ProviderClaude, "a", model, time.Now().Add(time.Minute+refused))
 					time.Sleep(time.Minute)
-					if now := time.Now(); !publish(t, ref, c.page(now), seen("other", 1, 0, now)) {
+					if now := time.Now(); !publish(t, ref, c.page(now), seen("other", 0.7, 0, now)) {
 						t.Fatalf("%s: not published", how)
 					}
 					until, held := ref.BlockedUntilFor(account.ProviderClaude, "a", fable, time.Now())
@@ -91,6 +97,9 @@ func TestWhatAPageSaysAfterARefusal(t *testing.T) {
 					}
 					if ref.Get().ForModel(fable).Exhausted(account.ProviderClaude, "a") != held {
 						t.Errorf("%q was refused, and %s says that %s: a turn and a lease go by two answers", model, how, c.name)
+					}
+					if left := ref.Get().ScoreFor(account.ProviderClaude, "other").Headroom; left != 0.7 {
+						t.Errorf("%q was refused, and %s says that %s: %v of the other account is left, want 0.7", model, how, c.name, left)
 					}
 				})
 			}
@@ -111,8 +120,8 @@ func TestWhatHoldsAnAccountBack(t *testing.T) {
 		"nothing":              {func(*SchedulerRef, string, time.Time) {}, false, false, true, true},
 		"its limit":            {func(ref *SchedulerRef, id string, until time.Time) { ref.MarkExhaustedUntil(claude, id, "", until) }, true, true, true, true},
 		"the limit of a model": {func(ref *SchedulerRef, id string, until time.Time) { ref.MarkExhaustedUntil(claude, id, fable, until) }, true, false, true, true},
-		"a model that it has not": {func(ref *SchedulerRef, id string, until time.Time) {
-			ref.MarkModelIncompatibleUntil(claude, id, fable, until)
+		"a model that it has not": {func(ref *SchedulerRef, id string, _ time.Time) {
+			ref.MarkModelIncompatible(claude, id, fable)
 		}, true, false, false, false},
 		"its organization": {func(ref *SchedulerRef, id string, until time.Time) {
 			ref.MarkAccountUnavailableUntil(claude, id, until)
@@ -243,6 +252,15 @@ func TestTheLaterReadingStays(t *testing.T) {
 			}
 		}
 	}
+	// An account comes, and the refresh from before ends only when the next one has begun.
+	ref := due()
+	if !begins(ref, 0) {
+		t.Fatal("no refresh begins")
+	}
+	ref.AdvanceAccountGeneration(1)
+	if !begins(ref, 1) || ref.FinishRefreshForAccountGeneration(left(0.1), true, 0) || !ref.FinishRefreshForAccountGeneration(left(0.8), true, 1) {
+		t.Error("the refresh for the accounts of now is not the one that is published")
+	}
 }
 
 // A page is read while a command reads one account, and published after it. Of each account the later reading counts. A page from
@@ -273,20 +291,36 @@ func TestOfTwoPagesTheLaterReadingOfEachAccountCounts(t *testing.T) {
 	}
 }
 
-// A command's reading that says no hour is as old as its beginning, and an account that has refused a turn since stays refused.
+// A reading that says no hour is as old as its beginning, and an account that has refused a turn since stays refused.
 func TestAReadingWithoutAnHourIsAsOldAsItsBeginning(t *testing.T) {
-	for _, since := range []bool{true, false} {
-		ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0.5, 0, time.Now())}))
-		if !since {
-			ref.MarkExhausted(account.ProviderClaude, "a", "")
-		}
-		revision := ref.ScoreRevision()
-		if since {
-			ref.MarkExhausted(account.ProviderClaude, "a", "")
-		}
-		_, published := ref.MergeScoresForAccountGenerationAtScoreRevision([]Score{seen("a", 0.9, 0, time.Time{})}, 0, revision)
-		if held := ref.Get().Exhausted(account.ProviderClaude, "a"); !published || held != since {
-			t.Errorf("refused since it began %v: published %v, and held back %v", since, published, held)
+	page := []Score{seen("a", 0.9, 0, time.Time{})}
+	for how, begin := range map[string]func(ref *SchedulerRef) (publish func() bool){
+		"a command": func(ref *SchedulerRef) func() bool {
+			revision := ref.ScoreRevision()
+			return func() bool {
+				_, published := ref.MergeScoresForAccountGenerationAtScoreRevision(page, 0, revision)
+				return published
+			}
+		},
+		"the refresh": func(ref *SchedulerRef) func() bool {
+			ref.SetUpdatedAt(time.Time{})
+			begun := ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 0)
+			return func() bool { return begun && ref.FinishRefreshForAccountGeneration(NewScheduler(page), true, 0) }
+		},
+	} {
+		for _, since := range []bool{true, false} {
+			ref := NewSchedulerRef(NewScheduler([]Score{seen("a", 0.5, 0, time.Now())}))
+			if !since {
+				ref.MarkExhausted(account.ProviderClaude, "a", "")
+			}
+			publish := begin(ref)
+			if since {
+				ref.MarkExhausted(account.ProviderClaude, "a", "")
+			}
+			published := publish()
+			if held := ref.Get().Exhausted(account.ProviderClaude, "a"); !published || held != since {
+				t.Errorf("%s, refused since it began %v: published %v, and held back %v", how, since, published, held)
+			}
 		}
 	}
 }
@@ -319,5 +353,13 @@ func TestAnAccountThatComesOrGoes(t *testing.T) {
 	}
 	if ref.SetUpdatedAt(time.Time{}); ref.Scored() || (&SchedulerRef{}).Scored() {
 		t.Error("turns go by readings that somebody has thrown away, or that nobody ever made")
+	}
+	// And from then on no turn waits, though the next page could not be read.
+	first := &SchedulerRef{}
+	if first.Set(NewScheduler(nil)); !first.Scored() {
+		t.Error("each turn waits for a page, though there is one")
+	}
+	if !ref.BeginRefreshIfStaleForAccountGeneration(time.Minute, 2) || !ref.FinishRefreshForAccountGeneration(Scheduler{}, false, 2) || !ref.Scored() {
+		t.Error("each turn waits for a page that cannot be read")
 	}
 }
