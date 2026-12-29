@@ -291,7 +291,7 @@ Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client 
 - Each chat that `sr claude` starts has a line below the prompt, under your own status line: its account, and what is left of it. Only those of `sr claude proxy` had one. `SUBROUTER_CLAUDE_STATUSLINE=0` leaves it out.
 - `sr naked claude` runs on your own login, also where your shell or `settings.json` leads Claude Code to Subrouter.
 - Gemini comes in by an API key: `sr add-key --provider gemini`. `sr agy` and its route took the login of Antigravity from the Keychain. They stay out, since Google's terms forbid using that login in other software, and an account can be barred for it. `sr naked agy` and `sr naked gemini` start those programs on your own login.
-- `sr update` has upstream's `--check`, `--version` and `--yes` again. It does not ask before it goes on, with or without `--yes`.
+- `sr update` has upstream's `--check`, `--version` and `--yes` again, and `sr rollback` its `--list` and `--to`. One build is kept beside the program and not three, so `--list` names one, and an older release comes by `sr update v0.4.0`. Neither asks before it goes on, with or without `--yes`.
 
 ## Coming from upstream's program
 

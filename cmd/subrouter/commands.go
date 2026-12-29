@@ -322,6 +322,10 @@ previous is the build before. sr update previous --name says which one that is, 
 and to no other, however often it is typed.
 A build that does not come up, has lost an account or does not serve its clients in its first minutes changes nothing: the one before
 serves again, and sr status says why. A command that was cut off can be given again, and goes on.`, run: srRunner.update},
+		{words: "rollback", about: "The same as sr update previous",
+			more: `--list         only say which build that is
+--to VERSION   go back only if it is this one
+--yes          taken for old scripts. Nothing is asked`, run: says("previous", srRunner.update)},
 		{words: "daemon", about: "Say whether the daemon answers", marks: loggedOut, run: daemonStatus},
 		{words: "daemon status", about: "The same as sr daemon", marks: loggedOut, run: daemonStatus},
 		{words: "daemon start", also: "up", about: "Start the daemon", run: daemonDoes("start")},
@@ -476,7 +480,6 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: "server", also: "servers|remote|remotes|host|hosts|peer|peers", gone: "sr box, and sr daemon for this machine's own"},
 		{words: "shove", gone: "sr claude move <account> [<box>]"},
 		{words: "rename", gone: "sr claude rename <account> <new>"},
-		{words: "rollback", gone: "sr update previous"},
 		{words: "install-launchd", gone: "sr install-daemon, and sr config set listen <address> for one that others reach"},
 		{words: "front", also: "listener-transfer", gone: "sr supervise, which holds the sockets, and sr relay on a machine without accounts"},
 		{words: "gemini", also: "agy|antigravity", gone: "sr naked gemini or sr naked agy, on your own login. The pool takes an API key: sr add-key --provider gemini"},
