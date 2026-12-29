@@ -334,7 +334,7 @@ if begin install-writes-the-plist-and-the-copy-and-loads-once; then
   sum=$(sha256sum "$COPY" | cut -d' ' -f1)
   expect_out "installed: gui/$UIDN/$LABEL runs $COPY (sha256 $sum)"
   got=$(plist_args_of "$PLIST")
-  want="$COPY standby --control-socket $H/.subrouter/supervisor.sock --daemon-addr 127.0.0.1:31415 "
+  want="$COPY standby --control-socket $H/.subrouter/supervisor.sock " # the daemon's address is in config.json, whatever its plist says
   [ "$got" = "$want" ] && ok || bad "the plist runs
   $got
 want
@@ -351,7 +351,7 @@ want
       ok || bad "the plist does not parse as a plist with KeepAlive and RunAtLoad"
   fi
   # The check ran the binary with the job's own arguments and environment.
-  grep -Fxq "args: standby --control-socket $H/.subrouter/supervisor.sock --daemon-addr 127.0.0.1:31415 --check" "$C/ld/check-seen" &&
+  grep -Fxq "args: standby --control-socket $H/.subrouter/supervisor.sock --check" "$C/ld/check-seen" &&
     ok || bad "the check did not run with the job's arguments: $(head -1 "$C/ld/check-seen")"
   grep -q '^SUBROUTER_REMOTE_POOL_TOKEN=' "$C/ld/check-seen" && bad "the check was given the daemon's peer token" || ok
   # The watchdog now watches the stand-in, and the daemon by its default.

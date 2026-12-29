@@ -2928,7 +2928,7 @@ exits with 0.
 
 Flags. `--state-dir` (default `~/.subrouter`, or `SUBROUTER_STATE_DIR`), `--socket` (default
 `SUBROUTER_CLAUDE_SOCKET`, else `<state folder>/claude.sock`), `--control-socket` (default
-`<state folder>/supervisor.sock`), `--daemon-addr` (default `127.0.0.1:31415`), `--worker-config`,
+`<state folder>/supervisor.sock`), `--daemon-addr` (default: `listen` in `config.json`), `--worker-config`,
 `--peers-file`, `--tailnet`, `--hold` and `--policy-every` (§79.4). The defaults are the laptop daemon's own, so a job that runs the
 stand-in needs the peers file's variable and little else. Every other interval above is a named constant in
 `standby.go`.
@@ -3107,8 +3107,8 @@ gives that logger to every command but the daemon's own. It now keeps the proces
 The job's settings are the daemon's, read from the daemon's plist and never written there. The daemon plist's
 `SUBROUTER_STATE_DIR`, `SUBROUTER_CLAUDE_SOCKET`, `SUBROUTER_REMOTE_POOLS_FILE` and `SUBROUTER_PEER_TAILNET` go
 into the job's environment under the same names, so the stand-in reads them as the daemon's worker does: the
-worker config first, then the environment. The daemon's `--control-socket`, `--addr` and `--worker-config` go
-in as the stand-in's `--control-socket`, `--daemon-addr` and `--worker-config`. Nothing else is copied; the
+worker config first, then the environment. The daemon's `--control-socket` and `--worker-config` go
+in as the stand-in's `--control-socket` and `--worker-config`. Nothing else is copied; the
 daemon's peer link token stays in its own plist. `--state-dir`, `--socket`, `--control-socket`,
 `--daemon-addr` and `--peers-file` name a setting outright.
 
