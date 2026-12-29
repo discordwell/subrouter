@@ -198,62 +198,114 @@ func TestALoanIsOfTheAccountThatATurnWouldGet(t *testing.T) {
 	}
 }
 
-// What the borrower was answered keeps the account out for its next chat too, and for all others: until 2026-12-29 each chat found
-// out for itself. It does so for minutes, since nothing proves it.
+// What a borrower was answered keeps the account from its own chat, since nothing proves that the provider answered it. Only a
+// limit that names its end counts for the whole team, until then and for a quarter of an hour at most.
 func TestWhatABorrowerWasAnsweredKeepsTheAccountOut(t *testing.T) {
-	rejected := http.Header{"Anthropic-Ratelimit-Unified-Status": {"rejected"}, "Anthropic-Ratelimit-Unified-5h-Status": {"rejected"}}
 	const codex, claude = accounts.ProviderCodex, accounts.ProviderClaude
+	rejected := func(more ...string) http.Header {
+		header := http.Header{"Anthropic-Ratelimit-Unified-Status": {"rejected"}, "Anthropic-Ratelimit-Unified-5h-Status": {"rejected"}}
+		for _, reset := range more {
+			header["Anthropic-Ratelimit-Unified-5h-Reset"] = []string{reset}
+		}
+		return header
+	}
+	in10Minutes := strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)
 	for _, row := range []struct {
 		name       string
 		account    accounts.Account
 		status     int
 		header     http.Header
 		same, next time.Duration // how long it is out for the model that asked, and for another
+		team       bool          // and for whom
 	}{
 		{name: "an answer", account: login("a", codex), status: http.StatusOK},
 		{name: "an error of the provider", account: login("a", codex), status: http.StatusBadGateway},
 		{name: "a check for robots", account: login("a", codex), status: http.StatusForbidden, header: http.Header{"Cf-Mitigated": {"challenge"}}},
-		{name: "a dead login", account: login("a", codex), status: http.StatusUnauthorized, same: borrowerRefusalTTL, next: borrowerRefusalTTL},
-		{name: "spent", account: login("a", codex), status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"600"}}, same: 10 * time.Minute, next: 10 * time.Minute},
-		{name: "spent for days", account: login("a", codex), status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"200000"}}, same: borrowerRefusalMax, next: borrowerRefusalMax},
-		{name: "a model that is not allowed", account: login("a", codex), status: http.StatusForbidden, same: borrowerRefusalTTL},
-		{name: "a key of Claude is not allowed", account: apiKey("a", claude), status: http.StatusForbidden, same: borrowerRefusalTTL},
-		{name: "an organization of Claude is off", account: login("a", claude), status: http.StatusForbidden, same: borrowerRefusalTTL, next: borrowerRefusalTTL},
-		{name: "Claude, for a moment", account: login("a", claude), status: http.StatusTooManyRequests, same: selectacct.DefaultExhaustedTTL},
-		{name: "Claude, spent", account: login("a", claude), status: http.StatusBadRequest, header: rejected, same: selectacct.DefaultExhaustedTTL, next: selectacct.DefaultExhaustedTTL},
+		{name: "a dead login", account: login("a", codex), status: http.StatusUnauthorized, same: loanRefusalTTL, next: loanRefusalTTL},
+		{name: "spent", account: login("a", codex), status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"600"}}, same: 10 * time.Minute, next: 10 * time.Minute, team: true},
+		{name: "spent for days", account: login("a", codex), status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"200000"}}, same: teamRefusalMax, next: teamRefusalMax, team: true},
+		{name: "spent, and nobody says for how long", account: login("a", codex), status: http.StatusTooManyRequests, same: loanRefusalTTL, next: loanRefusalTTL},
+		{name: "a model that is not allowed", account: login("a", codex), status: http.StatusForbidden, same: loanRefusalTTL},
+		{name: "a key of Claude is not allowed", account: apiKey("a", claude), status: http.StatusForbidden, same: loanRefusalTTL},
+		{name: "an organization of Claude is off", account: login("a", claude), status: http.StatusForbidden, same: loanRefusalTTL, next: loanRefusalTTL},
+		{name: "Claude, for a moment", account: login("a", claude), status: http.StatusTooManyRequests, same: loanRefusalTTL},
+		{name: "Claude, spent", account: login("a", claude), status: http.StatusBadRequest, header: rejected(in10Minutes), same: 10 * time.Minute, next: 10 * time.Minute, team: true},
+		{name: "Claude, spent, and nobody says for how long", account: login("a", claude), status: http.StatusBadRequest, header: rejected(), same: loanRefusalTTL, next: loanRefusalTTL},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, client := lender(t, row.account)
+			_, mine := lender(t, row.account)
+			teammates := broker.NewClient(mine.Config) // their chat has the same name
 			models := [2]string{"gpt-5", "gpt-5-codex-spark"}
 			if row.account.Provider == claude {
 				models = [2]string{"claude-opus-4-8", "claude-sonnet-5"}
 			}
-			ask := func(chat, model string) (broker.Lease, error) {
-				return client.Lease(t.Context(), broker.LeaseRequest{Provider: row.account.Provider, SessionID: chat, Model: model})
+			ask := func(client *broker.Client, model string) (broker.Lease, error) {
+				return client.Lease(t.Context(), broker.LeaseRequest{Provider: row.account.Provider, SessionID: "chat", Model: model})
 			}
-			lent, err := ask("one", models[0])
+			lent, err := ask(mine, models[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := client.Report(t.Context(), lent.ID, credentialLeaseReport(row.account.Provider, row.account.AuthMode, row.status, row.header)); err != nil {
+			if err := mine.Report(t.Context(), lent.ID, credentialLeaseReport(row.account.Provider, row.account.AuthMode, row.status, row.header)); err != nil {
 				t.Fatalf("the report is refused: %v", err)
 			}
-			for i, want := range []time.Duration{row.same, row.next} {
-				_, err := ask("two", models[i])
+			check := func(whose string, client *broker.Client, model string, want time.Duration) {
+				t.Helper()
+				_, err := ask(client, model)
 				if want == 0 {
 					if err != nil {
-						t.Errorf("%s is out: %v", models[i], err)
+						t.Errorf("%s is out for %s: %v", model, whose, err)
 					}
 				} else if again := refusedLoan(t, err); again > want || again < want-10*time.Second {
-					t.Errorf("%s is out for %s, want %s", models[i], again, want)
+					t.Errorf("%s is out for %s for %s, want %s", model, whose, again, want)
 				}
 			}
-			err = client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests})
+			for i, want := range []time.Duration{row.same, row.next} {
+				check("the chat", mine, models[i], want)
+				if !row.team {
+					want = 0
+				}
+				check("a teammate", teammates, models[i], want)
+			}
+			err = mine.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests})
 			var twice *broker.HTTPStatusError
 			if row.same > 0 && (!errors.As(err, &twice) || twice.StatusCode != http.StatusNotFound) {
 				t.Errorf("a second report on the loan ended with %v, want a 404", err)
 			}
 		})
+	}
+}
+
+// Found on 2026-12-29: a laptop in a network that answers everything with 403 went through all accounts of its team, and nobody
+// in the team had one for as long as it tried.
+func TestALaptopWhoseNetworkRefusesTakesNoAccountFromItsTeam(t *testing.T) {
+	var items []accounts.Account
+	for i := range 5 {
+		items = append(items, login(fmt.Sprint("a", i), accounts.ProviderClaude))
+	}
+	_, laptop := lender(t, items...)
+	teammate := broker.NewClient(laptop.Config)
+	had := map[string]bool{}
+	ask := broker.LeaseRequest{Provider: accounts.ProviderClaude, SessionID: "chat", Model: "claude-opus-4-8"}
+	for range items {
+		lent, err := laptop.Lease(t.Context(), ask)
+		if err != nil {
+			t.Fatalf("after %v the laptop gets no other account: %v", had, err)
+		}
+		had[lent.Account.ID] = true
+		if err := laptop.Report(t.Context(), lent.ID, credentialLeaseReport(accounts.ProviderClaude, accounts.AuthModeOAuth, http.StatusForbidden, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(had) != len(items) {
+		t.Errorf("the laptop was given %v; an account that it was refused with is not to come twice", had)
+	}
+	if _, err := laptop.Lease(t.Context(), ask); refusedLoan(t, err) == 0 {
+		t.Error("the laptop is not told when to come again")
+	}
+	ask.SessionID = "another chat"
+	if _, err := teammate.Lease(t.Context(), ask); err != nil {
+		t.Errorf("a teammate gets no account: %v", err)
 	}
 }
 
@@ -266,7 +318,7 @@ func TestABorrowersWordShortensNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderCodex, "a", "", time.Now().Add(48*time.Hour))
-	if err := client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests}); err != nil {
+	if err := client.Report(t.Context(), lent.ID, broker.LeaseReport{Outcome: broker.LeaseRateLimited, StatusCode: http.StatusTooManyRequests, RetryAt: time.Now().Add(10 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = client.Lease(t.Context(), ask); refusedLoan(t, err) < 47*time.Hour {

@@ -112,26 +112,26 @@ func (s Server) markPersistentAuthorizationDenial(account accounts.Account) {
 	s.refuseLogin(account, loginRefusal{Kind: loginForbidden, Source: "proxy"})
 }
 
-// claudeExhaustionExpiry picks when an exhaustion mark should lapse:
-// anthropic-ratelimit-unified-reset (epoch seconds, the authoritative window
-// reset) when present, else Retry-After delta-seconds or HTTP-date, else the
-// scheduler default.
+// claudeExhaustionExpiryForPool picks when an exhaustion mark should lapse: at the time that the answer names, else after the
+// scheduler's default.
+func claudeExhaustionExpiryForPool(header http.Header, now time.Time, poolModel string) time.Time {
+	if named := claudeNamedReset(header, now, poolModel); !named.IsZero() {
+		return named
+	}
+	return now.Add(selectacct.DefaultExhaustedTTL)
+}
+
+// claudeNamedReset is when an answer says that a spent quota comes back, and
+// the zero time when it does not say. It is the reset of the *binding rejected*
+// quota windows: account-wide 5h and 7d windows always bind, model-specific
+// ones only matching requests, and when two reject, the later reset wins, since
+// both must recover. anthropic-ratelimit-unified-reset (epoch seconds) and
+// Retry-After (delta-seconds or HTTP-date) stand in for per-window headers that
+// are absent.
 // A reset that has passed by this machine's clock counts as a minute ahead, and
 // one that is still ahead is taken as named, however near. The ceiling of 8d guards
 // a nonsense far-future header pinning an account out forever.
-// claudeExhaustionExpiry keeps the account-wide legacy behavior for callers
-// without a request model (for example a broker lease report).
-func claudeExhaustionExpiry(header http.Header, now time.Time) time.Time {
-	return claudeExhaustionExpiryForPool(header, now, "")
-}
-
-// claudeExhaustionExpiryForPool uses the reset of the *binding rejected*
-// quota windows, rather than an arbitrary cooldown. Account-wide 5h and 7d
-// windows always bind. Model-specific windows only bind matching requests.
-// When two windows reject, the later reset wins: both must recover.
-// Aggregate reset and Retry-After remain fallbacks when the per-window
-// headers are absent.
-func claudeExhaustionExpiryForPool(header http.Header, now time.Time, poolModel string) time.Time {
+func claudeNamedReset(header http.Header, now time.Time, poolModel string) time.Time {
 	until := time.Time{}
 	observe := func(raw string) {
 		if seconds, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && seconds > 0 {
@@ -172,7 +172,7 @@ func claudeExhaustionExpiryForPool(header http.Header, now time.Time, poolModel 
 		until = retryAt
 	}
 	if until.IsZero() {
-		until = now.Add(selectacct.DefaultExhaustedTTL)
+		return until
 	}
 	if !until.After(now) {
 		return now.Add(time.Minute)

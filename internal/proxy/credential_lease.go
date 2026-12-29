@@ -56,7 +56,7 @@ func credentialLeaseReport(
 					claudeUnifiedStatus(header) != "rejected") {
 				report.CooldownScope = broker.LeaseCooldownQuota
 			}
-			report.RetryAt = claudeExhaustionExpiry(header, time.Now())
+			report.RetryAt = claudeNamedReset(header, time.Now(), "")
 		} else {
 			report.RetryAt = retryAfterExpiry(header, time.Now())
 		}

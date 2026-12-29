@@ -656,7 +656,7 @@ func TestCredentialLeaseReport(t *testing.T) {
 		"a 403 that says Fable is spent":     {claude, oauth, 403, fableSpent, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 2 * time.Hour},
 		"a 200 that says Fable is spent":     {claude, oauth, 200, fableSpent, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 2 * time.Hour},
 		"a 403 of Cloudflare":                {codex, oauth, 403, header("Server", "cloudflare", "Cf-Mitigated", "challenge"), broker.LeaseProviderError, "", 0},
-		"a 429 of Claude that names no time": {claude, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownQuota, -1},
+		"a 429 of Claude that names no time": {claude, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownQuota, 0},
 		"a 429 of Codex with a time":         {codex, oauth, 429, header("Retry-After", "120"), broker.LeaseRateLimited, broker.LeaseCooldownAccount, 2 * time.Minute},
 		"a 429 of Codex that names no time":  {codex, oauth, 429, nil, broker.LeaseRateLimited, broker.LeaseCooldownAccount, 0},
 	} {
