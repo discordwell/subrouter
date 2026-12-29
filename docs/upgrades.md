@@ -12,18 +12,11 @@
 
 **Install this program over it and run its setup. It goes on with your accounts, your chats, your addresses and your tokens.**
 
-1. On your own machine, install it, and then type the command that the install prints at its end. On a Mac that is:
+1. On your own machine:
 
    ```bash
    curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
    sr setup
-   ```
-
-   On Linux the program goes to another folder than upstream's, so give its whole name. `sr` alone would still start the old one:
-
-   ```bash
-   curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
-   ~/.local/bin/sr setup
    ```
 
    On a server:
@@ -32,6 +25,8 @@
    curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo sh
    sudo sr install-systemd
    ```
+
+   The last lines of the first command say what the second one is on your machine. If your shell does not find `sr`, type the whole name that stands there. Until the second one is through, the old daemon goes on.
 
 2. Stop upstream's own updater, if there is one. It goes on after the change. On a server it puts upstream's program back at its next release, and an older one on a Mac does so too. `sr setup` and `sr doctor` say whether one runs here, with the command that stops it. On a Mac and on a server that is:
 
@@ -42,23 +37,26 @@
 
 3. Read what `sr status` says under "Settings of this machine", if it says anything. That is [what you have to do](#what-you-have-to-do).
 
-If the install says that another program comes first on your `PATH`, that is the old one. Once setup is through, delete `subrouter`, `sr` and `cx` in that folder, and open a new terminal. The packages on npm and PyPI are upstream's, so remove those with the tool that installed them.
+On Linux the program lies in `~/.local/bin`. A copy of upstream's in `~/bin` becomes a link to it, so every shell goes on with the new one. The packages on npm and PyPI are upstream's, so remove those with the tool that installed them.
 
 Setup is one way. A daemon that you start in your own way goes on as well: put the program in the place of the old one, and start it again.
 
 ### What is taken over by itself
 
-At its first start the program writes `config.json` from the places where upstream keeps its settings, and never looks there again. It changes none of them. `sr setup` then writes the file of your own service anew and leaves out what `config.json` has now, so [keep a copy](#back-to-upstreams) if you may want to go back.
+At its first start the program writes `config.json` from the places where upstream keeps its settings, and never looks there again. It changes none of them, and an install leaves them in the service too, so upstream's program finds them again.
 
 | At upstream | Here |
 |---|---|
 | Your accounts, and the account of each chat | the same files. No login is renewed for it |
 | `--addr` | `listen` |
-| `SUBROUTER_PROXY_TOKEN`, its `_FILE`, `localProxyToken` in `cloud.json` | `token` for this machine's programs, and the access token `shared-proxy` for callers from other machines |
+| `SUBROUTER_PROXY_TOKEN`, its `_FILE`, `localProxyToken` in `cloud.json` | `token` for this machine's programs. Where other machines reach the daemon, also the access token `shared-proxy` for them, which opens chats and shows what is left |
 | `--admin-token`, `SUBROUTER_ADMIN_TOKEN`, its `_FILE` | the access token `shared-admin`. It opens chats too, as each administrator's does here |
 | `--account-import-token`, `SUBROUTER_ACCOUNT_IMPORT_TOKEN`, its `_FILE` | the access token `shared-import`, which adds and removes accounts and nothing else |
 | `--tailscale-auth` with `-users` or `-tags` | `tailscale_access` |
-| `servers.json` | `boxes`, for commands |
+| `servers.json` | `boxes`, for commands. A tenant's place on a server is `shared_servers`, and `works_on` where it was the one you worked on |
+| `SUBROUTER_HOST_ID` | `host_id`, with the same names in the logins ([why](production.md#who-renews-a-codex-login)) |
+| `SUBROUTER_CODEX_OVERLOAD_*`, `SUBROUTER_CODEX_CAPACITY_RETRY*`, `SUBROUTER_CLAUDE_OVERLOAD_*` | how long a chat waits while a provider has no room: `codex_moves_at_capacity`, `capacity_wait` and its kin, `overload_wait` ([the settings](running.md#settings)). `SUBROUTER_CLAUDE_OVERLOAD_REROUTE` has no equal |
+| `SUBROUTER_FABLE_CACHE_1H_OFF`, `SUBROUTER_CODEX_SHARED_DAEMON`, `SUBROUTER_CODEX_CHATGPT_AUTH` | `bedrock_hour_cache`, `codex_shared_daemon`, `codex_chatgpt_auth` |
 | `sessions.json` in `~/.subrouter` while `SUBROUTER_STATE_DIR` names another folder | copied to that folder |
 | `SUBROUTER_LOG_LEVEL`, `GOMEMLIMIT` | `log_level`, `memory` |
 | The words and variables for saved chats, tenants, Stack, Bedrock, Azure, Codex exits, providers and intervals | read where they stand, as before |
@@ -73,11 +71,12 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 2. **Behind a web server or a tunnel,** give each agent that comes that way a token before you update ([how](production.md#a-web-server-or-a-tunnel-in-front)).
 3. **Give each caller a token of its own within 90 days.** The shared ones end then, as every access token does. After that, take a shared one back: `subrouter token list`, `subrouter token revoke shared-admin`.
 4. **Name your people on Tailscale,** if you had `--tailscale-auth` without a list: `sr config set tailscale_access.users you@example.com`.
-5. **Look at your boxes** with `sr box`. Chats go to one only when it has given this machine a token of the role `peer` ([how](machines.md#add-a-box)). A server at plain `http` outside Tailscale, or a tenant's place on one, is named and not taken over.
-6. **Look at `--reset-credit-autospend spend`,** if your service has it. It goes on using saved resets by itself, and here Claude's too. `sr config set claim_resets false` ends that, and `true` keeps it without the flag.
-7. **Say whether paid keys may be used,** if you have an API key of Claude or OpenAI, Azure or Bedrock beside a plan. Nothing of it is used until `sr config set pay_when_plans_are_spent on` ([A paid way out](providers.md#a-paid-way-out)).
+5. **Look at your boxes** with `sr box`. Chats go to one only when it has given this machine a token of the role `peer` ([how](machines.md#add-a-box)). A server at plain `http` outside Tailscale is named and not taken over.
+6. **Look at `--reset-credit-autospend spend`,** if your service has it. It goes on using Codex's saved resets by itself. `sr config set claim_resets false` ends that. `true` keeps it without the flag, and has the daemon use Claude's too.
+7. **Say whether it may cost money,** if you have an API key of Claude or OpenAI, Azure or Bedrock beside a plan, or extra usage at Claude. The keys are used after `sr config set pay_when_plans_are_spent on`, and extra usage too with `extra_usage` in place of `on` ([A paid way out](providers.md#a-paid-way-out)).
+8. **Say how long a Claude chat waits while Anthropic is overloaded,** if you want the 8 minutes back: `sr config set overload_wait 8m`. Without it the daemon tries twice more, and then Claude Code tries again by itself.
 
-`subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead. In the same way `install-systemd` refuses its old options for tokens, and `install-daemon` its `--addr`. Any other word of upstream's that nothing reads any more stops nothing. The log names most of them once, with what there is in their place.
+`subrouter supervise` does not start with `--expect-proxy-protocol`, `--takeover-listener-pid` or `--takeover-listener-fd`, and says what to do instead. So does `install-daemon` with `--addr`. Any other word of upstream's that nothing reads any more stops nothing: the log says once what there is in its place.
 
 ### What answers differently
 
@@ -92,11 +91,12 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr setup` | a plan with questions, and a token for the programs of this machine | a list and one Enter. It makes no token, and takes the old one away, since plain `codex` cannot show it. With no terminal it needs `--yes`, or ends with 1 |
 | a first setup | keeps logins at cmux.com | keeps them on this machine. `sr setup --storage hosted` is the other way |
 | `sr cleanup --purge` | deletes accounts and settings | gives Claude Code and Codex their settings back, and deletes the whole folder |
-| `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` takes the pin of the box's certificate, and tokens from a file. `use`, `sync`, `install` and `rename` say what there is now: no machine is chosen for good any more, each chat finds its own |
+| `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` takes the pin of the box's certificate, and tokens from a file. `sync`, `install` and `rename` say what there is now, and so does `use` with a box: each chat finds its own. With [a tenant's key](hosting.md#work-on-somebodys-server) `add` and `use` do what they did |
 | `sr rollback`, `--list`, `--to` | one of the last three releases | the build before, since one is kept. An older release comes by `sr update v0.3.0` |
 | `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same. `--auto` is [not there yet](#what-is-not-there-yet) |
 | `sr switch` to a login | gives it to Codex, OpenCode and pi | gives it to Codex alone, since the first of them to renew it would sign the others out. An API key goes to all three |
 | `sr help` | every command | those of every day. `sr help all` has each one |
+| Codex at capacity, a short chat | stays on its account | goes to another one. `sr config set codex_moves_at_capacity off` has it stay |
 
 ### What is not there yet
 
@@ -105,24 +105,27 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr host attach` and the rest of `sr host`, which have a machine that you reach by ssh use the pool | `subrouter relay` on that machine ([how](machines.md#a-machine-without-accounts)) |
 | `sr update --auto`, which brings each release by itself | type `sr update` |
 
+### What has another name
+
+| At upstream | Here |
+|---|---|
+| `failures` on `/_subrouter/traffic` | `sr errors`, and `error-events.jsonl` in the state folder |
+| `/_subrouter/placement-stats`, and the figures over an hour in `/_subrouter/metrics` | the counts in [`/_subrouter/metrics`](http.md#routes), from which Prometheus makes them: `increase(subrouter_failovers_total[1h])` |
+| `/_subrouter/cutover-challenge`, `SUBROUTER_SHADOW_HEALTH_KEY_FILE`, the weighted canary | `sr update` tries a new build on real requests, and takes it back by itself |
+| `front`, `listener-transfer` | `subrouter supervise`, which holds the sockets |
+| `/etc/subrouter-version`, written without being asked | `subrouter version`, or the file that `SUBROUTER_VERSION_FILE` names for `install.sh` |
+| `claude-credential-last-ok.state` | `last_ok_at` in `claude-credential-deaths.jsonl` |
+| `reset_advice` on the usage page | `auto_reset` there |
+| 30 days for old keys of Stack teams, without being asked | `--stack-legacy-key-grace 720h`, off unless you name it |
+| The build tag `subrouter_bakefault` | `EDGE_FAULT` in [the net](../internal/edge/README.md) |
+
 ### What stays out, and where its code is
 
 | What | Why, and what there is now |
 |---|---|
 | Google's logins: `sr agy`, `sr antigravity`, `sr gemini` | Google allows them in its own programs alone. `sr naked agy` starts that program on your own login. A key for Gemini works: `sr add-key --provider gemini` |
-| `sr codex --persist-capacity`, `--retry-interval`, `--retry-max-wait`, `X-Subrouter-*Retry*` | The waits are fixed ([When something is away](running.md#when-something-is-away)). The words go on to Codex and Claude Code as if they were theirs |
-| Paid extra usage of a Claude plan, once all plans are spent | Never used. What is left of it stands in `sr status` |
-| `front`, `listener-transfer`, the weighted canary | `subrouter supervise` holds the sockets, and a new build is on trial with all chats |
-| `/_subrouter/metrics` | `sr errors`, `sr stats`, [routes](http.md) |
-| `failures` on `/_subrouter/traffic` | `sr errors`, and `error-events.jsonl` in the state folder |
-| `/_subrouter/cutover-challenge`, `SUBROUTER_SHADOW_HEALTH_KEY_FILE` | `sr update` tries a new build on real requests, and takes it back by itself |
-| The build tag `subrouter_bakefault` | `EDGE_FAULT` in [the net](../internal/edge/README.md) |
-| `/etc/subrouter-version`, written without being asked | `subrouter version`, or the file that `SUBROUTER_VERSION_FILE` names for `install.sh` |
-| `claude-credential-last-ok.state` | `last_ok_at` in `claude-credential-deaths.jsonl` |
-| `reset_advice` on the usage page | `auto_reset` there |
-| 30 days for old keys of Stack teams, without being asked | `--stack-legacy-key-grace 720h`, off unless you name it |
+| The ways of installing: the deploy to Google Cloud, the Cloudflare worker, the scripts for a Mac, the npm and PyPI packages, and of the [recipe for Fly](../deploy/fly-egress/README.md) the steps for upstream's own Mac server | `install.sh`, `sr install-systemd`, `sr update` |
 | The prepaid balance of a Claude account, read with a browser's cookies | nothing |
-| The deploy to Google Cloud, the Cloudflare worker, the scripts for a Mac, the npm and PyPI packages, and of the [recipe for Fly](../deploy/fly-egress/README.md) the steps for upstream's own Mac server | `install.sh`, `sr install-systemd`, `sr update` |
 
 All of that code is in the history of this repository, at commit `ec86e8cb`: `git show ec86e8cb:README.md` shows a file of then, and `git checkout ec86e8cb -- <folder>` brings a folder back.
 
@@ -133,56 +136,61 @@ Put upstream's program where this one is, with this name, and then:
 - **On your own machine** start the service again: `launchctl kickstart -k gui/$(id -u)/ai.manaflow.subrouter` on a Mac, `systemctl --user restart subrouter` on Linux.
 - **On a server** have it write its service itself, with `sudo subrouter install-systemd`. A new start alone does not do, since the service of this program is not one for upstream's.
 
-It finds the accounts, `cloud.json` and `/etc/default/subrouter` as they were. What you had written into the file of your own service, the LaunchAgent or the systemd service, `sr setup` here took out: set it again from your copy. What you set in `config.json` since then does not count there, and tokens that you made since then open nothing. Upstream's daemon asks for its token again, which plain `codex` cannot show: start that with `sr codex`.
+It finds its settings and accounts as they were. What you set in `config.json` since then does not count there, and tokens that you made since then open nothing. Upstream's daemon asks for its token again, which plain `codex` cannot show: start that with `sr codex`.
 
 ## From an older build of this fork
 
-**From 0.2.0:** 0.2.0 has no `sr update`, so install it as if it were new. On a Mac:
+**From 0.2.0:** it has no `sr update`, so install this one over it. On your own machine:
 
 ```bash
 curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
 sr setup
 ```
 
-On Linux, where `sr` alone would still start the old one in `~/bin`:
+On a server:
 
 ```bash
-curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sh
-~/.local/bin/sr setup
+curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo sh
+sudo subrouter install-systemd
 ```
 
-On a server it is `| sudo sh` and `sudo sr install-systemd`. The daemon is started anew once: answers that are under way end first, and until then nobody is served, some minutes at most. After that an update cuts nothing.
+The last lines of the first command say what the second one is on your machine. The daemon starts anew once: answers that are under way end first, and until then nobody is served, some minutes at most. After that an update cuts nothing.
 
-On Linux the program now lies in `~/.local/bin`, where the daemon has it. Once setup is through, delete `sr`, `cx` and `subrouter` in `~/bin` and open a new terminal, or you go on typing the old one.
+On Linux the program now lies in `~/.local/bin`, where the daemon has it, and the old one in `~/bin` becomes a link to it. Whoever uses `claude-route` types `subrouter install-daemon` in place of `sr setup`.
 
 **From a `main` since 27 December 2026:** `sr update`. A `main` from before that takes the same commands as 0.2.0.
 
-### What moved
+### What is taken over from 0.2.0
 
-Without a `config.json`, one is begun from the old places, as [for upstream's](#what-is-taken-over-by-itself). These went with 0.2.0's:
+What [upstream's](#what-is-taken-over-by-itself) table has, and these:
 
-| Before | Now in `config.json` |
+| In 0.2.0 | Now |
 |---|---|
-| `SUBROUTER_AUTO_RESET=1` | `claim_resets` |
-| `SUBROUTER_SELF_START_WEEK` | `start_codex_weeks` |
-| `--public-addr`, `--public-admin` | `public_listen`, `public_admin` |
-| `SUBROUTER_CLAUDE_SOCKET`, `--unix-socket` | `claude_socket` |
-| `SUBROUTER_IDENTITY_ACCOUNT`, `SUBROUTER_CLAUDE_CODE_VERSION` | `identity`, `claude_code_version` |
+| `SUBROUTER_AUTO_RESET`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_FABLE_RESERVATION` | `claim_resets`, `start_codex_weeks`, `spare_scarce_models` |
+| `SUBROUTER_RESERVED_ACCOUNTS` | `accounts.<name>.keep`, 5% where you had named no share |
+| `SUBROUTER_PIN_ONLY_ACCOUNTS`, `SUBROUTER_IDENTITY_ONLY` | `accounts.<name>.pinned_only` |
+| `admission.json` | `turns_per_account`, and `accounts.<name>.turns` for one account |
+| `SUBROUTER_REMOTE_POOLS_FILE`, `SUBROUTER_REMOTE_POOL`, `SUBROUTER_PEER_TAILNET` | `boxes`, with their pins, tokens and Tailscale addresses |
+| `--public-addr`, `--public-admin`, `SUBROUTER_PUBLIC_ADMIN` | `public_listen`, `public_admin` |
+| `--unix-socket`, `SUBROUTER_CLAUDE_SOCKET`, `SUBROUTER_IDENTITY_ACCOUNT`, `SUBROUTER_CLAUDE_CODE_VERSION` | `claude_socket`, `identity`, `claude_code_version` |
+| `SUBROUTER_ALLOW_LOOPBACK_PROXY=1` | no program on this machine is asked for a token |
 
-These you set again yourself, and the log and `sr status` name each:
+A few you set again yourself. The log and `sr status` name each that you had, with the command, until a setting has changed:
 
-| Before | Type |
+| In 0.2.0 | Type |
 |---|---|
-| `SUBROUTER_RESERVED_ACCOUNTS` | `sr config set accounts.<name>.keep 0.05` |
-| `SUBROUTER_PIN_ONLY_ACCOUNTS` | `sr config set accounts.<name>.pinned_only true` |
-| `SUBROUTER_REMOTE_POOL`, `SUBROUTER_REMOTE_POOLS_FILE`, `SUBROUTER_PEER_TAILNET`, `peers.json` | `sr box add` ([how](machines.md#add-a-box)) |
+| `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1` | `sr config set claim_resets true`, which has the daemon use Claude's saved resets too |
+| `SUBROUTER_PACED_SESSION_CEILING`, `SUBROUTER_PACED_ALLOWANCE=0` | `sr config set most_chats_per_account <number>` |
+| `SUBROUTER_AUTO_RESET_NEAR_EMPTY=0` | `sr config set claim_under <share>` |
+| A box without a token for this machine, or one that only certain callers could use | `sr box add` ([how](machines.md#add-a-box)) |
+| `per_model` in `admission.json` | `sr config set turns_per_account <number>`, for all models |
 
-An address that others reach opens only when a token is good there. If yours had none, the install says which one to make, and `sr status` says it until you have.
-
-Every other `SUBROUTER_` variable of 0.2.0 about the choice of an account, saved resets or waiting is not read any more. The rule behind it runs as it did without it, and [the settings](running.md#settings) have the numbers that you can change. What stood in `admission.json` is `turns_per_account` now: set it again if you had changed it.
+The other variables, about waiting and about the choice of an account, have nothing to do any more. The log, `sr config` and `sr doctor` say what holds in their place.
 
 ### What to do besides
 
+- **Codex weeks that have not begun:** 0.2.0 began them by itself, unless you had turned that off. This build does it after `sr config set start_codex_weeks true` ([why one would](accounts.md#a-codex-week-that-has-not-begun)).
+- **Each caller from another machine** needs a token of its own within 90 days. The one that all shared ends then.
 - **A `turns` in `config.json`,** from `main` of 24 to 28 December, is no setting any more. The new name is `turns_per_account`. `sr config set` and `sr box` write nothing until you have typed `sr config unset turns`.
 - **A web server or a tunnel in front of the daemon:** make a token for each agent that comes that way before you update. A request that names another machine needs one now ([how](production.md#a-web-server-or-a-tunnel-in-front)).
 - **A token in your clients:** 0.2.0's setup made one, which plain `codex` could not show. `sr setup` now takes it away.
@@ -236,12 +244,12 @@ curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/ins
 sr daemon restart
 ```
 
-The second command can say that the daemon `did not become healthy`: it serves about half a minute later. If 0.2.0 had a token, plain `codex` is refused again, as it was. What you had written into the file of the service yourself, `sr setup` took out: set it again.
+The second command can say that the daemon `did not become healthy`: it serves about half a minute later. If 0.2.0 had a token, plain `codex` is refused again, as it was. All its settings are where they were.
 
 On a server a new start alone does not do. Have 0.2.0 write its service itself:
 
 ```bash
-curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo SUBROUTER_VERSION=0.2.0 sh
+curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | sudo env SUBROUTER_VERSION=0.2.0 sh
 sudo subrouter install-systemd
 ```
 
