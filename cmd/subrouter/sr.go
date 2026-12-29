@@ -1906,10 +1906,12 @@ func usageRowsHaveRevokedClaude(rows []srUsageRow) bool {
 // revokedClaudeRepair is the repair for a revoked Claude credential, by the
 // row's login (claudeUsageRowRepair, PATCHES §36): an OAuth login is signed in
 // again in place, only a setup token is re-minted. An organization that
-// disallows subscription logins is fixed by neither.
+// lets its logins in no more says nothing when it does again, and the daemon
+// does not ask: its owner has to act (2026-12-29).
 func revokedClaudeRepair(row srUsageRow) string {
 	if row.revokedKind == "org_oauth_disallowed" {
-		return "the organization disallows subscription logins; use another account"
+		name := cmp.Or(row.claudeProfile, row.serverClaudeProfile, "<name>")
+		return "Anthropic bars its organization, and no chat goes there until you act. Once it is let in again: " + claudeUsageRowRepair(row) + ", or pin one turn to it with: sr claude proxy --account " + name
 	}
 	return claudeUsageRowRepair(row)
 }

@@ -127,6 +127,7 @@ type Account struct {
 	ends                 time.Time  // when its login ends, however often it is renewed: Claude Code writes that down
 	older                []*Account // the logins that it had before each new sign-in, which go on working
 	told                 bool       // somebody was told that its login ended
+	shutOut              bool       // it refused a turn since its organization is barred: nobody asks it again until he signs in or pins a turn to it
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
 	refused              time.Time    // when it last refused to
@@ -383,7 +384,7 @@ func (a *Account) issue(now time.Time) {
 func (a *Account) signIn(now time.Time) {
 	before := *a
 	before.older, before.Name = nil, a.Name+", its older login"
-	a.older, a.Dead, a.told, a.spent = append(a.older, &before), false, false, map[string]bool{}
+	a.older, a.Dead, a.told, a.shutOut, a.spent = append(a.older, &before), false, false, false, map[string]bool{}
 	a.ends = now.Add(cmp.Or(a.SignInFor, 4*week))
 	a.issue(now)
 }
@@ -457,7 +458,7 @@ func (a *Account) can(model string, now time.Time) bool {
 	if now.Before(a.catchesUp) {
 		return false
 	}
-	if a.Lacks == model || now.Before(a.Pauses) || a.Own || a.Dead || a.Barred || a.BarredTurns || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
+	if a.Lacks == model || now.Before(a.Pauses) || a.Own || a.Dead || a.Barred || a.BarredTurns || a.shutOut || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -564,6 +565,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if a != nil && a.Dead {
 		a.told = true
 	}
+	if a != nil && a.shutOut && id == "" && strings.Contains(path, "/messages") {
+		w.judge.broke(nothingSpentUnasked, "the daemon itself asks %s, whose organization is barred, for an answer", a.Name)
+	}
 	if !a.lets(r, now) {
 		name := "a login that nobody has"
 		if a != nil {
@@ -574,6 +578,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			w.tape.line("  provider refuses the login of a turn")
 		}
 		if a != nil && (a.Barred || a.BarredTurns) && !a.Codex {
+			a.shutOut = a.shutOut || strings.Contains(path, "/messages")
 			reply(403, map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth authentication is currently not allowed for this organization."}})
 			return
 		}
@@ -583,6 +588,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		reply(401, map[string]any{"type": "error", "error": map[string]string{"type": "authentication_error", "message": "invalid bearer token"}})
 		return
+	}
+	if strings.Contains(path, "/messages") {
+		a.shutOut = false
 	}
 	a.roll(now)
 	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {

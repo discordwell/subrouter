@@ -309,6 +309,10 @@ func (s *Stage) lessons(all []lesson) {
 					s.set(a.Name, func(a *Account) { a.Week, a.Five, a.Fable, a.before = 0, 0, 0, nil })
 				case "let in":
 					s.set(a.Name, func(a *Account) { a.Barred, a.BarredTurns = false, false })
+				case "pin":
+					c := door.chat(fmt.Sprintf("p%d", n), opus)
+					c.pin = a.Name
+					c.turn()
 				case "sign in":
 					s.set(a.Name, func(a *Account) { a.signIn(time.Now()) })
 					m.call("POST", "/_subrouter/account-import", a.imported())
