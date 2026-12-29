@@ -101,6 +101,59 @@ func (r srRunner) startServerStatusSections(ctx context.Context, server srServer
 	return sections
 }
 
+// What the account commands do at a box that the environment names.
+
+// addCodexToServer signs a Codex account in to a box. The email says who has to sign in: it is looked at before the login, and
+// against the login before anything is stored there, so a browser that is signed in as somebody else cannot add itself.
+func (r srRunner) addCodexToServer(ctx context.Context, server srServerConfig, args []string) error {
+	deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args)
+	if err != nil {
+		return err
+	}
+	if err := r.serverLoginOne(ctx, server, deviceAuth, codexLoginPin{email: expectedEmail, typed: true}); err != nil {
+		return err
+	}
+	r.printCodexAddsDone()
+	return nil
+}
+
+// addToServer is `sr add` at a box: a Codex add, as upstream's is, which takes no word but options.
+func (r srRunner) addToServer(ctx context.Context, server srServerConfig, args []string) error {
+	for i, word := range args {
+		if !strings.HasPrefix(word, "-") && (i == 0 || args[i-1] != "--email") {
+			return r.addProvider(ctx, args)
+		}
+	}
+	return r.addCodexToServer(ctx, server, args)
+}
+
+func (r srRunner) usageAtServer(ctx context.Context, server srServerConfig, args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("remote usage does not accept a day count; use %s box status %s", r.programOrSubrouter(), server.Name)
+	}
+	return r.serverStatusFor(ctx, server)
+}
+
+func (r srRunner) switchAtServer(ctx context.Context, server srServerConfig, args []string) error {
+	selector, _, err := parseSRSwitchArgs(args, srSwitchOptions{})
+	if err != nil {
+		return err
+	}
+	if selector == "" {
+		return r.serverStatusFor(ctx, server)
+	}
+	return r.unsupportedRemoteCommand("switch", server, "remote servers select accounts per session; use SUBROUTER_CODEX_ACCOUNT_ID for a one-off forced account")
+}
+
+// removeFromServer removes the box's Codex account of that whole name, by the one DELETE that the account-import token may send.
+func (r srRunner) removeFromServer(ctx context.Context, server srServerConfig, args []string) error {
+	name, err := r.removeTarget(args)
+	if err != nil {
+		return err
+	}
+	return r.deleteServerAccount(ctx, server, name, accounts.ProviderCodex)
+}
+
 func (r srRunner) listServerAccounts(ctx context.Context, server srServerConfig, args []string) error {
 	showIDs, err := r.accountListIDs(args)
 	if err != nil {
@@ -707,4 +760,11 @@ func writerIsTerminal(w io.Writer) bool {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func orPlaceholder(value, placeholder string) string {
+	if strings.TrimSpace(value) == "" {
+		return placeholder
+	}
+	return value
 }

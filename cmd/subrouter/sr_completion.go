@@ -1,16 +1,10 @@
 package main
 
-// Tab completion (PATCHES §136). The owner asked for it on 2026-12-19 with
-// "did you mean", wanting "just a little convenient not a huge thing": no new
-// dependency, no state file, no setting.
+// Tab completion. The owner asked for it on 2026-12-19 with "did you mean", wanting "just a little convenient not a huge thing": no
+// new dependency, no state file, no setting.
 //
-// `sr completion zsh|bash` prints a script that is a thin shim, as cobra's
-// are: it asks the hidden `sr __complete <words so far…>` what to offer and
-// offers what that prints. __complete answers from the tables the dispatch
-// reads, behind the filters "did you mean" uses (sr_grammar.go): no word a
-// help this machine shows does not name, so no alias or internal verb, and on
-// a machine without a box no box, no command for one and no --server (PATCHES
-// 17). So the candidates cannot drift from what the program accepts.
+// `sr completion zsh|bash` prints a script that is a thin shim, as cobra's are: it asks the hidden `sr __complete <words so far…>`
+// what to offer and offers what that prints. __complete reads the table of commands (commands.go), as the dispatch does.
 
 import (
 	"context"
@@ -37,10 +31,6 @@ const completeCommand = "__complete"
 
 var completionShells = []string{"bash", "zsh"}
 
-func completionUsage(program string) string {
-	return "usage: " + program + " completion zsh|bash"
-}
-
 // completionProgramPattern is a program name a script can register for and
 // call without quoting.
 var completionProgramPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
@@ -48,12 +38,8 @@ var completionProgramPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
 // completionCommand is `<program> completion <shell>`: the script for the
 // program typed on out, and nothing else.
 func completionCommand(program string, args []string, out io.Writer) error {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		_, err := fmt.Fprintln(out, completionUsage(program))
-		return err
-	}
 	if len(args) != 1 || !slices.Contains(completionShells, args[0]) {
-		return errors.New(completionUsage(program))
+		return errors.New(usageOf(program, "completion"))
 	}
 	if !completionProgramPattern.MatchString(program) {
 		return fmt.Errorf("a completion script registers for the program's name, and %q is not one a shell can call unquoted", program)
@@ -128,278 +114,87 @@ func runComplete(args []string, out io.Writer) {
 	_, _ = io.WriteString(out, lines.String())
 }
 
-// completionKind is what the word being completed names.
-type completionKind int
-
-const (
-	completeNothing completionKind = iota
-	completeCommands
-	completeClaudeVerbs
-	completeCodexVerbs
-	completeShells
-	completeAddWords
-	completeAddrWords
-	completeAgentWords
-	completeClaudeAccounts
-	completeCodexAccounts
-	completeAccounts
-	completeServers
-)
-
-// completionPosition is the word after a folded command: what it names, and
-// the options that command takes, offered for a word that starts with "-".
-type completionPosition struct {
-	kind    completionKind
-	options []string
-}
-
-// Options offered at a word that starts with "-": the add options and
-// --server.
-var (
-	codexAddFlags   = []string{"--device-auth", "--email"}
-	claudeAddFlags  = []string{"--new", "--oauth", "--setup-token", "--token"}
-	claudeAddrFlags = []string{"--new"}
-	serverFlags     = []string{"--server"}
-	firstFlags      = []string{"--until", "--off"}
-)
-
-// claudeAccountVerbs are the `sr claude` verbs whose first argument is a
-// Claude profile, each with the name its help line shows. A verb whose name
-// this machine's help does not show takes nothing here: move and push reach
-// only a box (PATCHES 17).
-var claudeAccountVerbs = map[string]string{
-	"addr": "addr", "login": "login", "remove": "remove", "rm": "remove",
-	"rename": "rename", "env": "env", "reset": "reset", "first": "first", "switch": "switch",
-	"use": "switch", "run": "run", "move": "move", "push": "push", "upload": "push",
-}
-
-// claudeAccountVerbOptions are the options offered after a Claude verb, by
-// the name its help line shows.
-var claudeAccountVerbOptions = map[string][]string{
-	"addr": claudeAddrFlags, "login": claudeAddrFlags,
-	"remove": serverFlags, "reset": serverFlags, "first": firstFlags,
-}
-
-// codexAccountArgumentVerbs are the bare Codex account commands whose
-// argument is a Codex account (sr remove <account>, sr g [email]).
-var codexAccountArgumentVerbs = map[string]bool{
-	"remove": true, "rm": true, "switch": true, "use": true, "trace": true, "reset": true,
-	"g": true, "gui": true, "gui-switch": true, "gui-use": true,
-}
-
-// completionValueOptions take the next word as their value, as
-// firstPositional reads them.
-var completionValueOptions = []string{"--server", "--email", "--token", "--until"}
-
-// completionOptionRefusals are the options a parser refuses beside one
-// already typed: --oauth (or its --login) and --token together.
-var completionOptionRefusals = map[string][]string{
-	"--oauth": {"--token"}, "--login": {"--token"}, "--token": {"--oauth", "--login"},
-}
-
-// endsWithUnknownOption reports typed ending in an option none of the tables
-// above holds, and not as a value (--token -). The next word may be that
-// option's value (codex -m, claude --account), a position a completion cannot
-// know.
-func endsWithUnknownOption(typed []string) bool {
-	n := len(typed)
-	if n == 0 || !strings.HasPrefix(typed[n-1], "-") || strings.Contains(typed[n-1], "=") ||
-		(n > 1 && slices.Contains(completionValueOptions, typed[n-2])) {
-		return false
-	}
-	for _, options := range [][]string{codexAddFlags, claudeAddFlags, claudeAddrFlags, serverFlags, firstFlags} {
-		if slices.Contains(options, typed[n-1]) {
-			return false
-		}
-	}
-	return true
-}
-
+// completionCandidates is what may stand after the words typed: the next word of a command, a name in the place where the command
+// takes one, or for a word that begins with a dash one of its options.
 func completionCandidates(typed []string, partial string) []string {
-	// After --, every word is the launched CLI's; after an option this does
-	// not know, the word may be its value. Under claude or codex, an option
-	// before the verb makes the words after it the launched CLI's: the
-	// dispatch launches with them, or refuses an account verb after them.
-	launchOption := len(typed) > 1 && (typed[0] == "claude" || typed[0] == "codex") && strings.HasPrefix(typed[1], "-")
-	if slices.Contains(typed, "--") || endsWithUnknownOption(typed) || launchOption {
-		return nil
+	c, rest := find("sr", typed)
+	if len(typed) > 0 && (c == nil || c.words == "@") {
+		return nextWords(typed...) // sr addr, which is no command by itself
 	}
-	if n := len(typed); n > 0 && slices.Contains(completionValueOptions, typed[n-1]) {
-		switch typed[n-1] {
-		case "--server":
-			return completionServerNames()
-		case "--email":
-			if position, ok := completionPositionOf(typed[:n-1]); ok && slices.Contains(position.options, "--email") {
-				return completionAccountNames(completeCodexAccounts)
+	asOption := strings.HasPrefix(partial, "-")
+	if len(typed) == 0 && !asOption {
+		return nextWords()
+	}
+	if c.is(hidden) || c.gone != "" || c.is(launch) && len(rest) > 0 {
+		return nil // what follows is the agent's
+	}
+	options, given, place := c.options(), map[string]bool{}, 0
+	for i := 0; i < len(rest); i++ {
+		word, value, valued := strings.Cut(rest[i], "=")
+		if !strings.HasPrefix(word, "-") {
+			place++
+			continue
+		}
+		at := slices.IndexFunc(options, func(o option) bool { return o.name == word })
+		if at < 0 {
+			return nil // the next word may be its value, and behind -- all are somebody else's
+		}
+		given[word] = true
+		if options[at].value == "" || valued && value != "" {
+			continue
+		}
+		if i++; i == len(rest) {
+			switch word {
+			case "--server":
+				return completionServerNames()
+			case "--email":
+				return completionAccountNames(accounts.ProviderCodex)
 			}
-		}
-		return nil
-	}
-	position, ok := completionPositionOf(typed)
-	if !ok {
-		return nil
-	}
-	// The options typed, --opt=value as --opt.
-	given := map[string]bool{}
-	for _, word := range typed {
-		if strings.HasPrefix(word, "-") {
-			given[strings.SplitN(word, "=", 2)[0]] = true
-		}
-	}
-	if strings.HasPrefix(partial, "-") {
-		var options []string
-		for _, option := range position.options {
-			refused := slices.ContainsFunc(completionOptionRefusals[option], func(other string) bool { return given[other] })
-			if !given[option] && !refused && (option != "--server" || knowsABox()) {
-				options = append(options, option)
-			}
-		}
-		return options
-	}
-	switch position.kind {
-	case completeCommands:
-		return programCommandWords()
-	case completeClaudeVerbs:
-		return claudeVerbWords()
-	case completeCodexVerbs:
-		return codexAccountVerbNames()
-	case completeShells:
-		return completionShells
-	case completeAddWords:
-		return shownWordsAfter("sr add")
-	case completeAddrWords:
-		return shownWordsAfter("sr addr")
-	case completeAgentWords:
-		return shownWordsAfter("sr agent")
-	case completeServers:
-		return completionServerNames()
-	case completeAccounts:
-		return append(completionAccountNames(completeClaudeAccounts), completionAccountNames(completeCodexAccounts)...)
-	case completeClaudeAccounts, completeCodexAccounts:
-		// The names this machine and its daemon hold are not that server's,
-		// a Codex add pinned by --email takes no second email, and --new
-		// says the name is a new one, which no name listed here is.
-		if given["--server"] || given["--email"] || given["--new"] {
 			return nil
 		}
-		return completionAccountNames(position.kind)
 	}
-	return nil
-}
-
-// completionPositionOf is the position after typed: its words with the
-// options and their values taken out, folded as the dispatch folds them. A
-// spelling the fold refuses has no position.
-func completionPositionOf(typed []string) (completionPosition, bool) {
-	var words []string
-	for i := 0; i < len(typed); i++ {
-		switch word := typed[i]; {
-		case slices.Contains(completionValueOptions, word):
-			i++
-		case strings.HasPrefix(word, "-"):
-		default:
-			words = append(words, word)
-		}
-	}
-	folded, err := foldAccountGrammar("sr", words)
-	if err != nil {
-		return completionPosition{}, false
-	}
-	return completionPositionAfter(folded), true
-}
-
-// completionPositionAfter is the position after the folded words, read in
-// the case the dispatch reads them: the command word and a Claude verb as
-// typed, a Codex account word in any case. The fold has already made the
-// words it moves canonical.
-func completionPositionAfter(words []string) completionPosition {
-	if len(words) == 0 {
-		return completionPosition{kind: completeCommands}
-	}
-	verb, rest := words[0], words[1:]
-	switch verb {
-	case "completion":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeShells}
-		}
-	case "addr":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeAddrWords}
-		}
-	case "agent":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeAgentWords}
-		}
-	case "status":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeAccounts}
-		}
-	case "add":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeAddWords}
-		}
-		kind, options := completeCodexAccounts, codexAddFlags
-		switch rest[0] {
-		case "codex":
-		case "claude":
-			kind, options = completeClaudeAccounts, claudeAddFlags
-		default:
-			return completionPosition{}
-		}
-		if len(rest) > 1 {
-			kind = completeNothing
-			// A positional email is the pin; --email beside it is refused.
-			options = slices.DeleteFunc(slices.Clone(options), func(option string) bool { return option == "--email" })
-		}
-		return completionPosition{kind: kind, options: options}
-	case "claude":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeClaudeVerbs}
-		}
-		shown, ok := claudeAccountVerbs[rest[0]]
-		if !ok || !slices.Contains(claudeVerbWords(), shown) {
-			return completionPosition{}
-		}
-		position := completionPosition{options: claudeAccountVerbOptions[shown]}
-		switch args := rest[1:]; {
-		case len(args) == 0:
-			position.kind = completeClaudeAccounts
-		case len(args) == 1 && (shown == "move" || shown == "push"):
-			position.kind = completeServers
-		}
-		return position
-	case "codex":
-		if len(rest) == 0 {
-			return completionPosition{kind: completeCodexVerbs}
-		}
-		if verb := strings.ToLower(rest[0]); verb == "reset" || verb == "first" {
-			position := completionPosition{options: claudeAccountVerbOptions[verb]}
-			if len(rest) == 1 {
-				position.kind = completeCodexAccounts
+	if asOption {
+		var offered []string
+		for _, option := range options {
+			if !given[option.name] && (option.name != "--email" || place == 0) {
+				offered = append(offered, option.name)
 			}
-			return position
 		}
-	default:
-		if codexAccountArgumentVerbs[verb] && len(rest) == 0 {
-			return completionPosition{kind: completeCodexAccounts}
+		return offered
+	}
+	places := strings.Fields(c.args)
+	if place == len(rest) && (place > 0 || !strings.Contains(c.args, "<account>") && !strings.Contains(c.args, "<email>")) {
+		if next := nextWords(typed...); len(next) > 0 {
+			return next
 		}
 	}
-	return completionPosition{}
-}
-
-// shownWordsAfter is the words this machine's help shows right after prefix
-// (`sr add` -> codex, claude, grok), sorted.
-func shownWordsAfter(prefix string) []string {
-	shown := helpCommandWords(visibleUsageText("sr"), prefix)
-	for word := range helpCommandWords(srRunner{}.helpText(), prefix) {
-		shown[word] = true
+	if place >= len(places) {
+		return nil
 	}
-	words := make([]string, 0, len(shown))
-	for word := range shown {
-		words = append(words, word)
+	var offered []string
+	for _, kind := range strings.Split(strings.Trim(places[place], "[]"), "|") {
+		switch {
+		case kind == "<box>":
+			offered = append(offered, completionServerNames()...)
+		case given["--server"] || given["--email"] || given["--new"]:
+			// The names here are not that box's, one email is enough, and a new name is none that is there.
+		case kind == "<email>":
+			offered = append(offered, completionAccountNames(accounts.ProviderCodex)...)
+		case kind == "<account>":
+			provider, _, _ := strings.Cut(c.words, " ")
+			switch providerOf(provider) {
+			case "claude":
+				offered = append(offered, completionAccountNames(accounts.ProviderClaude)...)
+			case "codex":
+				offered = append(offered, completionAccountNames(accounts.ProviderCodex)...)
+			case "":
+				offered = append(append(offered, completionAccountNames(accounts.ProviderClaude)...), completionAccountNames(accounts.ProviderCodex)...)
+			}
+		case !strings.HasPrefix(kind, "<"):
+			offered = append(offered, kind)
+		}
 	}
-	slices.Sort(words)
-	return words
+	return offered
 }
 
 // completionServerNames is the boxes that this machine's daemon knows, when it answers in time.
@@ -420,9 +215,9 @@ func completionServerNames() (names []string) {
 // without a credential, and from this machine's daemon when it answers in
 // time (daemonAccountNames); also the names its
 // boxes hold (daemonPeerAccountNames).
-func completionAccountNames(kind completionKind) []string {
+func completionAccountNames(provider accounts.Provider) []string {
 	var names []string
-	if kind == completeClaudeAccounts {
+	if provider == accounts.ProviderClaude {
 		for _, profile := range agentclaude.DefaultStoreForReadOnlyInspection().ListProfiles() {
 			names = append(names, profile.Name)
 		}
@@ -443,12 +238,12 @@ func completionAccountNames(kind completionKind) []string {
 		wg.Go(func() { peerClaude, peerCodex = daemonPeerAccountNames(ctx) })
 	}
 	wg.Wait()
-	if kind == completeClaudeAccounts {
+	if provider == accounts.ProviderClaude {
 		names = append(append(names, claude...), peerClaude...)
 	} else {
 		names = append(append(names, codex...), peerCodex...)
 	}
-	return uniqueSortedNames(names, kind == completeCodexAccounts)
+	return uniqueSortedNames(names, provider == accounts.ProviderCodex)
 }
 
 // uniqueSortedNames sorts names and keeps one of each, ignoring case. A Codex

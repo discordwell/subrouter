@@ -37,7 +37,7 @@ func TestRemoteAddClaudeDispatchesToClaudeEnrollment(t *testing.T) {
 	})}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: accounts.CodexStore{Dir: t.TempDir()}, in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-	err := runner.runRemoteAccountCommand(t.Context(), srServerConfig{Name: "selected", URL: "https://router.example.com"}, []string{"add", "claude", "work", "--token", testSetupToken})
+	err := index["claude add"].box(runner, t.Context(), srServerConfig{Name: "selected", URL: "https://router.example.com"}, []string{"work", "--token", testSetupToken})
 	if err == nil || !called {
 		t.Fatalf("Claude enrollment not reached: called=%v err=%v", called, err)
 	}
@@ -64,12 +64,11 @@ func TestAddCodexRejectsArgumentsBeforeSideEffects(t *testing.T) {
 						})}
 						var out bytes.Buffer
 						runner := srRunner{program: "cx", cmd: fake, client: client, out: &out, errOut: &out}
-						input := append([]string{provider}, args...)
 						var err error
 						if remote {
-							err = runner.runRemoteAccountCommand(t.Context(), srServerConfig{Name: "test", URL: "https://router.example.com"}, append([]string{"add"}, input...))
+							err = index["add "+provider].box(runner, t.Context(), srServerConfig{Name: "test", URL: "https://router.example.com"}, args)
 						} else {
-							err = runner.addProvider(t.Context(), input)
+							err = runner.run(t.Context(), append([]string{"add", provider}, args...))
 						}
 						if err == nil || !remote && !strings.Contains(err.Error(), "cx codex add") { // the name that was typed
 							t.Fatalf("invalid arguments: %v", err)
@@ -119,7 +118,7 @@ func TestAddCodexDeviceAuthPreservesActiveAuthAndCleansTemporaryHome(t *testing.
 			}}
 			var out bytes.Buffer
 			runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), cmd: fake, in: strings.NewReader(""), out: &out, errOut: &out}
-			err = runner.addProvider(t.Context(), args[:min(2, len(args))])
+			err = runner.run(t.Context(), append([]string{"add"}, args[:min(2, len(args))]...))
 			if (err == nil) != complete {
 				t.Fatalf("unexpected login result: complete=%t err=%v", complete, err)
 			}

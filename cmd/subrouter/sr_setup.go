@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,15 +27,14 @@ const setupWaitTimeout = 15 * time.Second
 // installs the supervised daemon if missing, starts it, waits for health, and
 // then reports the single most useful next step.
 func runSetup(ctx context.Context, store accounts.CodexStore, args []string, source broker.CredentialSource, out io.Writer) error {
-	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
+	flags := optionsOf("setup")
 	var skipInstall bool
 	var planOnly, assumeYes, noBackground, noConfig bool
-	flags.BoolVar(&skipInstall, "no-install", false, "do not install or update the daemon; only start and verify it")
-	flags.BoolVar(&planOnly, "plan", false, "print the change set and exit without modifying anything")
-	flags.BoolVar(&assumeYes, "yes", false, "apply the plan without the review screen")
-	flags.BoolVar(&noBackground, "no-background", false, "do not start Subrouter after login")
-	flags.BoolVar(&noConfig, "no-config", false, "do not configure Codex or Claude Code")
+	flags.BoolVar(&skipInstall, "no-install", false, "")
+	flags.BoolVar(&planOnly, "plan", false, "")
+	flags.BoolVar(&assumeYes, "yes", false, "")
+	flags.BoolVar(&noBackground, "no-background", false, "")
+	flags.BoolVar(&noConfig, "no-config", false, "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
 	}
@@ -220,11 +218,10 @@ func waitForHealth(ctx context.Context, baseURL string, timeout time.Duration) b
 // --purge is passed, because losing a refresh-token chain means re-running OAuth
 // for every account.
 func runCleanup(store accounts.CodexStore, args []string, out io.Writer) error {
-	flags := flag.NewFlagSet("cleanup", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
+	flags := optionsOf("cleanup")
 	var yes, purge bool
-	flags.BoolVar(&yes, "yes", false, "perform the removal instead of printing the plan")
-	flags.BoolVar(&purge, "purge", false, "also delete stored accounts and credentials")
+	flags.BoolVar(&yes, "yes", false, "")
+	flags.BoolVar(&purge, "purge", false, "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return err
 	}

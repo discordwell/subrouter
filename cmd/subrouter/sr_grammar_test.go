@@ -1,139 +1,58 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
 
-// foldAccountGrammar is the one place a provider word moves (PATCHES §136).
-// Each spelling folds to the form the dispatch reads, a second fold changes
-// nothing, and the caller's arguments are never written.
-func TestFoldAccountGrammar(t *testing.T) {
-	for input, want := range map[string]string{
-		// add: upstream's provider-first fold (c0af43c).
-		"codex add --device-auth":  "add codex --device-auth",
-		"Codex Add":                "add codex",
-		"claude add --device-auth": "add claude --device-auth",
-		"claude add work":          "add claude work",
-		"add codex":                "add codex",
-		"add OpenAI a@example.com": "add codex a@example.com",
-		"Add chatgpt":              "add codex",
-		"add Anthropic work":       "add claude work",
-		"add claude work":          "add claude work",
-		// addr is the Claude browser OAuth login.
-		"addr claude work":    "claude addr work",
-		"addr Anthropic work": "claude addr work",
-		"addr":                "addr",
-		// reset <provider> is <provider> reset (§46.10, §46.11), and nothing
-		// else moves: `sr reset <email>` stays the older Codex verb.
-		"reset claude held --dry-run": "claude reset held --dry-run",
-		"reset Anthropic held":        "claude reset held",
-		"reset codex a@example.com":   "codex reset a@example.com",
-		"reset OpenAI a@example.com":  "codex reset a@example.com",
-		"reset chatgpt":               "codex reset",
-		"reset":                       "reset",
-		"reset a@example.com":         "reset a@example.com",
-		"reset --dry-run claude held": "reset --dry-run claude held",
-		"claude reset held":           "claude reset held",
-		"reset held":                  "reset held",
-		// Every Codex add is the one browser OAuth login, so addr is add.
-		"codex addr --email a@example.com": "add codex --email a@example.com",
-		"addr codex":                       "add codex",
-		"addr OpenAI --device-auth":        "add codex --device-auth",
-		"addr chatgpt":                     "add codex",
-		// The bare verbs are the Codex account commands, said provider first
-		// or with the provider word after them.
-		"codex list":                  "list",
-		"codex ls --ids":              "ls --ids",
-		"codex remove a@example.com":  "remove a@example.com",
-		"codex rm a@example.com":      "rm a@example.com",
-		"codex switch a@example.com":  "switch a@example.com",
-		"codex use":                   "use",
-		"codex pick":                  "pick",
-		"codex import":                "import",
-		"codex trace a@example.com":   "trace a@example.com",
-		"codex usage 7":               "usage 7",
-		"codex status --json":         "status --json",
-		"list codex":                  "list",
-		"remove OpenAI a@example.com": "remove a@example.com",
-		"usage chatgpt 7":             "usage 7",
-		"codex list codex":            "list",
-		// A Claude word after a bare verb is the Claude command.
-		"remove claude work":   "claude remove work",
-		"rm Anthropic work":    "claude rm work",
-		"switch claude work":   "claude switch work",
-		"use claude":           "claude use",
-		"list claude":          "claude list",
-		"ls anthropic":         "claude ls",
-		"pick claude":          "claude pick",
-		"status claude":        "claude status",
-		"trace claude":         "trace claude",
-		"import claude":        "import claude",
-		"remove a@example.com": "remove a@example.com",
-		// The vendor aliases in the provider slot stay retired spellings
-		// (sr_retired.go), and the real Codex CLI keeps its own words.
-		"openai add":       "openai add",
-		"openai list":      "openai list",
-		"anthropic add w":  "anthropic add w",
-		"codex login":      "codex login",
-		"codex logout":     "codex logout",
-		"codex exec hello": "codex exec hello",
-		"codex -- list":    "codex -- list",
-		"codex move w":     "codex move w",
-		"codex":            "codex",
-		// One email alone is the account's view; more words are a prompt.
-		"codex a@example.com":     "a@example.com",
-		"codex a@example.com why": "codex a@example.com why",
-		// The retired scope words are left to their pointers.
-		"remove local claude work": "remove local claude work",
-		"add local codex":          "add local codex",
+// The grammar as a table: which command a line is, and what stands after its words. A provider goes before the verb or behind it, by
+// each of its names and in any case, and a line that is no command stays an agent's.
+func TestAProviderStandsBeforeTheVerbOrBehindIt(t *testing.T) {
+	for typed, want := range map[string]string{
+		"codex add --device-auth": "codex add|--device-auth", "Codex Add": "codex add|", "add OpenAI a@example.com": "codex add|a@example.com",
+		"codex addr --email a@example.com": "codex add|--email a@example.com", "addr chatgpt": "codex add|",
+		"claude add work": "claude add|work", "add Anthropic work": "claude add|work", "claude ADD work": "claude add|work",
+		"addr claude work": "claude addr|work", "add moonshot work": "kimi add|work", "add xai": "grok add|",
+		// sr reset EMAIL is the older Codex command, and only a provider beside it makes it another.
+		"reset claude held --dry-run": "claude reset|held --dry-run", "reset OpenAI a@example.com": "codex reset|a@example.com",
+		"reset a@example.com": "reset|a@example.com", "reset --dry-run claude held": "reset|--dry-run claude held",
+		"codex ls --ids": "list|--ids", "list codex": "list|", "usage chatgpt 7": "usage|7", "codex status --json": "status|--json",
+		"codex switch a@example.com": "switch|a@example.com", "codex import": "import|", "trace codex a@example.com": "trace|a@example.com",
+		// The bare removal takes any provider's account. With codex said, it is a Codex account alone.
+		"remove a@example.com": "remove|a@example.com", "codex rm a@example.com": "codex remove|a@example.com",
+		"remove OpenAI a@example.com": "codex remove|a@example.com", "rm Anthropic work": "claude remove|work",
+		"use claude": "claude switch|", "status claude": "claude list|", "trace claude": "trace|claude",
+		"boxes rm home": "box remove|home", "tenants keys add x": "tenant key create|x",
+		// The real Codex's words, prompts, and an email that is alone or is not.
+		"codex login": "codex|login", "codex exec hello": "codex|exec hello", "codex -- list": "codex|-- list", "codex move w": "codex|move w",
+		"codex a@example.com": "@|a@example.com", "codex a@example.com why": "codex|a@example.com why", "a@example.com": "@|a@example.com",
+		"claude work --help": "claude|work --help",
+		// sr login signs in at cmux.com: a sign-in at a company is never started for `sr login claude`.
+		"login claude": "login|claude", "login kimi work": "login|kimi work", "logout codex": "logout|codex",
 	} {
-		args := strings.Fields(input)
-		before := strings.Join(args, " ")
-		got := mustFold(t, args)
-		if strings.Join(got, " ") != want {
-			t.Errorf("%q folded to %q, want %q", input, strings.Join(got, " "), want)
+		c, rest := find("sr", strings.Fields(typed))
+		if c == nil || c.words+"|"+strings.Join(rest, " ") != want {
+			t.Errorf("sr %s is %+v with %q, want %s", typed, c, rest, want)
 		}
-		if again := strings.Join(mustFold(t, got), " "); again != want {
-			t.Errorf("%q: a second fold moved %q to %q", input, want, again)
-		}
-		if strings.Join(args, " ") != before {
-			t.Errorf("%q: the fold mutated the caller's arguments", input)
-		}
+	}
+	// One word of a shell can hold a whole prompt.
+	if c, rest := find("sr", []string{"codex", "reset the clock"}); c != index["codex"] || len(rest) != 1 {
+		t.Errorf("a prompt is %+v with %q", c, rest)
+	}
+	if c, _ := find("sr", []string{""}); c != nil {
+		t.Errorf("a blank word is %+v", c)
 	}
 }
 
-// Every word the real Codex CLI knows stays the CLI's (PATCHES §22): no
-// account verb that `sr codex <verb>` folds away may be one of them.
-func TestFoldAccountGrammarLeavesCodexCLIWordsAlone(t *testing.T) {
-	words := append([]string{}, codexAddWords...)
-	for _, verb := range codexBareAccountVerbs {
-		words = append(words, verb...)
-	}
-	if len(codexAddWords) == 0 || len(codexBareAccountVerbs) == 0 {
-		t.Fatal("a table is empty, so this test checks nothing")
-	}
-	for _, verb := range words {
-		if isKnownCodexCommand(verb) {
-			t.Errorf("`codex %s` is a real Codex CLI command, and the fold takes it", verb)
-		}
-		if folded := mustFold(t, []string{"codex", verb}); folded[0] == "codex" {
-			t.Errorf("`codex %s` is in the fold's table, and the fold leaves it", verb)
+// Every word that the real Codex knows stays Codex's.
+func TestNoCommandTakesAWordOfTheRealCodex(t *testing.T) {
+	for words := range index {
+		if verb, ok := strings.CutPrefix(words, "codex "); ok && isKnownCodexCommand(verb) {
+			t.Errorf("sr %s is a command of the real Codex too", words)
 		}
 	}
-	for word := range codexWordsWithNoCodexMeaning {
-		if isKnownCodexCommand(word) {
-			t.Errorf("`codex %s` is a real Codex CLI command, and the launcher refuses it", word)
-		}
+	if !slices.Contains(nextWords("codex"), "add") {
+		t.Fatal("no command stands under sr codex, so this test checks nothing")
 	}
-}
-
-// mustFold is foldAccountGrammar for a spelling that names one provider.
-func mustFold(t *testing.T, args []string) []string {
-	t.Helper()
-	folded, err := foldAccountGrammar("sr", args)
-	if err != nil {
-		t.Fatalf("%q: %v", args, err)
-	}
-	return folded
 }

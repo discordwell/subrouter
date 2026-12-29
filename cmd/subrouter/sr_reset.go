@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,39 +27,18 @@ import (
 // accounts, and the daemon alone redeems: it knows which claim is under way, keeps a record of each, and serves the account again
 // at once.
 func (r srRunner) reset(ctx context.Context, args []string, server srServerConfig) error {
-	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	flags.Usage = func() {
-		fmt.Fprintf(r.errOut, "usage: %s reset [email] [--all [--yes]] [--gto [-n N]] [--candidates] [--min-wait D] [--local]\n", r.programOrSubrouter())
-		fmt.Fprintln(r.errOut, "  Redeem a ChatGPT Pro rate-limit reset credit.")
-		fmt.Fprintln(r.errOut, "  No args: reset the best cooked account with a credit available.")
-		fmt.Fprintln(r.errOut, "  <email>: reset a specific account.")
-		fmt.Fprintln(r.errOut, "  --all: reset every cooked account that has a credit. Shows the list and")
-		fmt.Fprintln(r.errOut, "         asks first; --yes skips the question.")
-		fmt.Fprintln(r.errOut, "  --candidates: list cooked accounts with a credit, by weekly wait and")
-		fmt.Fprintln(r.errOut, "         credit expiry (no redeem).")
-		fmt.Fprintln(r.errOut, "  --min-wait D: with no args, --all, or --candidates, skip accounts whose")
-		fmt.Fprintln(r.errOut, "         weekly window resets on its own within D (e.g. 1d, 12h).")
-		fmt.Fprintln(r.errOut, "  --gto: reset weekly-cooked account(s), ranked by the weekly wait a credit")
-		fmt.Fprintln(r.errOut, "         skips (longest first). Accounts blocked only by the 5h window never qualify.")
-		fmt.Fprintln(r.errOut, "  -n N:  with --gto, redeem the top N ranked accounts (default 1).")
-		fmt.Fprintln(r.errOut, "  --list: show every account's available reset credits with expiry (no redeem).")
-		fmt.Fprintln(r.errOut, "  --local: this machine's accounts, also when the environment names a box.")
-	}
-	all := flags.Bool("all", false, "reset every cooked account that has an available credit")
-	gto := flags.Bool("gto", false, "reset weekly-cooked account(s) ranked by the weekly wait a credit skips; never 5h-only cooks")
-	count := flags.Int("n", 1, "with --gto, how many top-ranked accounts to redeem")
-	list := flags.Bool("list", false, "list every account's available reset credits with expiry (no redeem)")
-	dryRun := flags.Bool("dry-run", false, "list eligible accounts without redeeming a credit")
-	yes := flags.Bool("yes", false, "with --all, redeem without asking for confirmation")
-	listCandidates := flags.Bool("candidates", false, "list reset candidates by weekly wait and credit expiry (no redeem)")
-	minWaitRaw := flags.String("min-wait", "", "skip accounts whose weekly window resets on its own within this long, e.g. 1d or 12h")
-	local := flags.Bool("local", false, "this machine's accounts, also when the environment names a box")
+	flags := optionsOf("reset")
+	all := flags.Bool("all", false, "")
+	gto := flags.Bool("gto", false, "")
+	count := flags.Int("n", 1, "")
+	list := flags.Bool("list", false, "")
+	dryRun := flags.Bool("dry-run", false, "")
+	yes := flags.Bool("yes", false, "")
+	listCandidates := flags.Bool("candidates", false, "")
+	minWaitRaw := flags.String("min-wait", "", "")
+	local := flags.Bool("local", false, "")
 	positional, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
-		if err == flag.ErrHelp {
-			return nil
-		}
 		return err
 	}
 	if len(positional) > 1 {

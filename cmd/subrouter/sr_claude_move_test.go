@@ -89,38 +89,6 @@ func TestVerifyServerHoldsAccountFailsOnUnreachableServer(t *testing.T) {
 	}
 }
 
-// --server is how upstream scopes a command to a remote (every `sr tenant`
-// subcommand takes it). Parsing it wrong would silently target the default
-// server, which for a destructive verb is the wrong box.
-func TestTakeServerFlag(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		in         []string
-		wantRest   []string
-		wantServer string
-	}{
-		{name: "absent", in: []string{"seven-alpha"}, wantRest: []string{"seven-alpha"}},
-		{name: "spaced", in: []string{"seven-alpha", "--server", "home"},
-			wantRest: []string{"seven-alpha"}, wantServer: "home"},
-		{name: "equals", in: []string{"seven-alpha", "--server=home"},
-			wantRest: []string{"seven-alpha"}, wantServer: "home"},
-		{name: "before the name", in: []string{"--server", "home", "seven-alpha"},
-			wantRest: []string{"seven-alpha"}, wantServer: "home"},
-		{name: "dangling flag is not swallowed as a name",
-			in: []string{"seven-alpha", "--server"}, wantRest: []string{"seven-alpha", "--server"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rest, server := takeServerFlag(tc.in)
-			if server != tc.wantServer {
-				t.Fatalf("server = %q, want %q", server, tc.wantServer)
-			}
-			if strings.Join(rest, ",") != strings.Join(tc.wantRest, ",") {
-				t.Fatalf("rest = %v, want %v", rest, tc.wantRest)
-			}
-		})
-	}
-}
-
 // fakeClaudeTokenEndpoint is Anthropic's token endpoint for one refresh chain:
 // each refresh token is accepted once, the answer carries the next pair, and a
 // spent token is refused with invalid_grant. With hold set, a request whose

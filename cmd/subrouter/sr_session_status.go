@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/agentrun"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -299,27 +298,6 @@ func parseChatHook(args []string) (chatHook, error) {
 	return hook, nil
 }
 
-// runHiddenSessionCommand dispatches the hook entry points. It runs before
-// any program-name routing (including cx), so a hook works however sr was
-// invoked.
-func runHiddenSessionCommand(program string, args []string) (bool, error) {
-	if len(args) == 0 {
-		return false, nil
-	}
-	switch args[0] {
-	case sessionStatusLineCommand:
-		return true, runSessionStatusLine(program, args[1:], os.Stdin, os.Stdout)
-	case sessionNotifyCommand:
-		return true, runSessionNotify(args[1:])
-	case agentrun.HiddenCommand:
-		return true, runAgentStep(program, args[1:])
-	case completeCommand:
-		runComplete(args[1:], os.Stdout)
-		return true, nil
-	}
-	return false, nil
-}
-
 // runSessionStatusLine is Claude Code's statusLine command. It always prints something and exits 0.
 func runSessionStatusLine(program string, args []string, in io.Reader, out io.Writer) error {
 	hook, _ := parseChatHook(args)
@@ -590,10 +568,9 @@ func chatLastSeen(chat proxy.SessionView) time.Time {
 
 // sessions is `sr sessions` and `sr whoami`: the chats that the daemon knows, the newest first, each with its account.
 func (r srRunner) sessions(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("sr sessions", flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	all := flags.Bool("all", false, "include chats without a turn in the last day")
-	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	flags := optionsOf("sessions")
+	all := flags.Bool("all", false, "")
+	jsonOutput := flags.Bool("json", false, "")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

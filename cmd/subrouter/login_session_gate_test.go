@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -23,111 +24,6 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-// PATCHES §47: the gate's allow list, verb by verb. A verb missing from both
-// lists below is refused (fail closed), so a new top-level verb needs no edit
-// here; one added to the allow list without an entry here fails
-// TestEveryDirectVerbIsClassifiedForAnEndedSession.
-var (
-	endedSessionAllowed = [][]string{
-		nil, {"help"}, {"-h"}, {"--help"},
-		{"status"}, {"status", "x@example.com"}, {"x@example.com"},
-		{"list"}, {"ls"}, {"trace", "x@example.com"}, {"breadcrumbs", "x"}, {"why", "x"},
-		{"doctor"},
-		{"box"}, {"box", "list"}, {"boxes", "ls"}, {"box", "status", "home"},
-		{"daemon"}, {"daemon", "status"}, {"daemon", "logs"},
-		{"codex", "isolation-check"}, {"codex", "isolation-check", "--json"},
-		{"codex", "reset", "x@example.com"}, {"codex", "reset", "--dry-run", "x@example.com"},
-		{"claude", "reset", "work"}, {"claude", "reset", "--dry-run", "work"},
-		{"claude", "first", "work"}, {"codex", "first"},
-		{"claude", "help"}, {"claude", "-h"}, {"claude", "--help"},
-		{"kimi", "help"}, {"qwen", "--help"},
-		{"tenant"}, {"tenant", "help"}, {"tenants", "--help"},
-	}
-	endedSessionRefused = [][]string{
-		{"switch"}, {"switch", "x@example.com"}, {"use", "x@example.com"}, {"g"}, {"gui", "x"}, {"gui-switch"}, {"gui-use", "x"},
-		{"pick"}, {"add"}, {"add", "codex"}, {"codex", "add"}, {"add", "claude", "work"}, {"claude", "add", "work"},
-		{"addr", "claude", "work"}, {"import"}, {"add-key", "codex"}, {"add-api-key"}, {"usage"}, {"usage", "7"},
-		{"login"}, {"logout"}, {"team", "list"}, {"account", "list"}, {"accounts"}, {"storage"}, {"storage", "local"},
-		{"setup"}, {"cleanup", "--yes"},
-		{"daemon", "start"}, {"daemon", "up"}, {"daemon", "stop"}, {"daemon", "restart"},
-		{"box", "add", "home", "--near", "http://100.64.0.9:31415"}, {"box", "remove", "home"},
-		{"claude"}, {"claude", "--model", "opus"}, {"claude", "proxy"}, {"claude", "work"}, {"claude", "run", "work"},
-		{"claude", "move", "work"}, {"claude", "push", "work"}, {"claude", "upload", "work"}, {"claude", "remove", "work"},
-		{"claude", "addr", "work"}, {"claude", "login"}, {"claude", "rename", "a", "b"}, {"claude", "list"},
-		{"claude", "status"}, {"claude", "use", "work"}, {"claude", "switch", "work"}, {"claude", "env"}, {"claude", "env", "work"},
-		{"claude", "pick"},
-		{"claude", "proxy-scope"},
-		{"codex", "migrate-isolation"}, {"codex", "enroll-isolated"}, {"codex", "attest-legacy"},
-		{"kimi"}, {"kimi", "login", "k"}, {"qwen"}, {"reset"}, {"reset", "x@example.com"},
-		{"remove", "x@example.com"}, {"rm", "x@example.com"}, {"spend"}, {"cost"}, {"gemini"}, {"oai"}, {"az"},
-		{"claude-aws"}, {"claude-direct"}, {"tenant", "list"}, {"add-admin-key"}, {"list-admin-keys"},
-		{"remove-admin-key", "l"}, {"attach-project", "l"}, {"no-such-verb"},
-	}
-	// runForProgram's own verbs. serve and supervise are daemons; the rest act
-	// on launchd, the box or a credential.
-	endedSessionMainRefused = [][]string{
-		{"serve"}, {"supervise"}, {"install-daemon"},
-		{"install-systemd"}, {"naked"}, {"direct"}, {"accounts"}, {"codex"}, {"codex", "login"}, {"codex", "exec", "hi"},
-		{"token"}, {"drain"}, {"resume"}, {"drain-status"}, {"cx", "switch", "x@example.com"}, {"cx", "claude", "move", "w"},
-		{"cx", "codex"}, {"cx", "codex", "write", "tests"}, {"cx", "codex", "login"},
-	}
-	endedSessionMainAllowed = [][]string{
-		{"help"}, {"probe"}, {"fingerprint"}, {"cx", "status"}, {"cx", "claude", "reset", "w"}, {"status"},
-		{"codex", "reset", "x@example.com"}, {"codex", "isolation-check"},
-		// The verb-first spelling is the same command (PATCHES §136).
-		{"reset", "codex", "x@example.com"}, {"reset", "OpenAI", "x@example.com"}, {"reset", "claude", "w"},
-		{"cx", "reset", "codex", "x@example.com"},
-	}
-	// The same verbs under the binary's own name, where runForProgram's switch
-	// comes before srRunner.run: there `accounts` is listAccounts (a read of
-	// the Codex store), not sr's team-account verb.
-	endedSessionSubrouterAllowed = [][]string{
-		{"accounts"}, {"help"}, {"status"}, {"list"}, {"claude", "help"}, {"box"}, {"x@example.com"},
-		{"codex", "reset", "x@example.com"}, {"reset", "codex", "x@example.com"},
-	}
-	endedSessionSubrouterRefused = [][]string{
-		{"switch", "x@example.com"}, {"codex"}, {"codex", "exec", "hi"}, {"serve"}, {"install-daemon"}, {"claude", "move", "w"},
-		{"account", "list"}, {"token"},
-	}
-)
-
-func TestEndedSessionAllowList(t *testing.T) {
-	sandboxHostConfig(t)
-	for _, args := range endedSessionAllowed {
-		if !srVerbAllowedInEndedSession(args) {
-			t.Errorf("sr %s is refused; it only prints or hands the work to a daemon", strings.Join(args, " "))
-		}
-		if !mainVerbAllowedInEndedSession("sr", args) {
-			t.Errorf("runForProgram refuses sr %s, which srRunner.run allows", strings.Join(args, " "))
-		}
-	}
-	for _, args := range endedSessionRefused {
-		if srVerbAllowedInEndedSession(mustFold(t, args)) {
-			t.Errorf("sr %s is allowed in an ended login session", strings.Join(args, " "))
-		}
-	}
-	for _, args := range endedSessionMainRefused {
-		if mainVerbAllowedInEndedSession("sr", args) {
-			t.Errorf("sr %s is allowed in an ended login session", strings.Join(args, " "))
-		}
-	}
-	for _, args := range endedSessionMainAllowed {
-		if !mainVerbAllowedInEndedSession("sr", args) {
-			t.Errorf("sr %s is refused; it only prints or hands the work to a daemon", strings.Join(args, " "))
-		}
-	}
-	for _, args := range endedSessionSubrouterAllowed {
-		if !mainVerbAllowedInEndedSession("subrouter", args) {
-			t.Errorf("subrouter %s is refused; it only prints or hands the work to a daemon", strings.Join(args, " "))
-		}
-	}
-	for _, args := range endedSessionSubrouterRefused {
-		if mainVerbAllowedInEndedSession("subrouter", args) {
-			t.Errorf("subrouter %s is allowed in an ended login session", strings.Join(args, " "))
-		}
-	}
-}
-
 // The verbs allowed after reading their code, run end to end in an ended
 // session: each runs (no refusal), and HOME is as it was but for the Codex
 // store's lock files, which any read of it takes. `subrouter accounts` is
@@ -144,11 +40,11 @@ func TestEndedSessionRunsTheVerbsItAllows(t *testing.T) {
 		{"sr", []string{"codex", "list"}, "a@example.com"},
 		{"sr", []string{"list", "codex"}, "a@example.com"},
 		{"sr", []string{"daemon", "status"}, "UNREACHABLE"},
+		{"sr", []string{"completion", "zsh"}, "#compdef sr"},
+		// A command that may not run there is still explained.
 		{"sr", []string{"claude", "help"}, "sr claude"},
-		{"sr", []string{"kimi", "help"}, "Usage: sr kimi"},
-		{"sr", []string{"qwen", "help"}, "Qwen Token Plan"},
-		{"sr", []string{"tenant"}, "tenant"},
-		{"sr", []string{"tenant", "help"}, "tenant"},
+		{"sr", []string{"logout", "--help"}, "sr logout"},
+		{"sr", []string{"tenant"}, "sr tenant create"},
 	} {
 		t.Run(tc.program+" "+strings.Join(tc.args, " "), func(t *testing.T) {
 			home := seedEndedSessionHome(t)
@@ -230,52 +126,11 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 	}
 }
 
-// Every verb srRunner.run dispatches, bare: only these may run in an ended
-// login session. A verb added to the allow list must be added here, with the
-// reason it needs no Keychain, TLS or launchd in login_session_gate.go.
-func TestEveryDirectVerbIsClassifiedForAnEndedSession(t *testing.T) {
-	sandboxHostConfig(t)
-	allowedBare := map[string]bool{
-		"status": true, "plot": true, "stats": true, "list": true, "ls": true, "trace": true, "breadcrumbs": true, "why": true, "doctor": true, "config": true,
-		"box": true, "boxes": true, "daemon": true,
-		// Bare, it prints its help (srRunner.tenant).
-		"tenant": true, "tenants": true,
-	}
-	var verbs []string
-	for verb := range directSRCommands {
-		verbs = append(verbs, verb)
-	}
-	sort.Strings(verbs)
-	for _, verb := range verbs {
-		if got := srVerbAllowedInEndedSession([]string{verb}); got != allowedBare[verb] {
-			t.Errorf("sr %s: allowed in an ended login session = %v, want %v", verb, got, allowedBare[verb])
-		}
-	}
-}
-
-// A refused verb returns before any credential, network or launchd step runs:
-// exit 2, and the state dir, the Codex home and the Claude config byte for
-// byte as they were (the seeded store needs no legacy migration, and the CLI
-// log is main's, which runForProgram does not open). PATH is empty,
-// so even a verb the gate let through by mistake could not reach launchctl,
-// `security`, a browser or an agent binary from here.
-//
-// Not driven end to end: the daemons (serve, supervise), and the verbs that
-// would talk to cmux.com or a box if the gate were ever lost (login, team, account, setup, token, drain): TestEndedSessionAllowList holds their classification.
+// A refused command returns before any credential, network or launchd step: exit 2, and the state dir, the Codex home and the Claude
+// config byte for byte as they were. PATH is empty, so nothing could reach launchctl, a browser or an agent from here either. Which
+// commands are refused is a column of the table (TestTheTableOfCommands); an update is by what it is given.
 func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
-	skipEndToEnd := map[string]bool{
-		"serve": true, "supervise": true, "login": true, "team": true,
-		"account": true, "setup": true, "token": true, "drain": true, "resume": true, "drain-status": true,
-	}
-	cases := append(append([][]string{}, endedSessionRefused...), endedSessionMainRefused...)
-	for _, args := range cases {
-		key := args[0]
-		if len(args) > 1 {
-			key += " " + args[1]
-		}
-		if skipEndToEnd[args[0]] || skipEndToEnd[key] {
-			continue
-		}
+	for _, args := range [][]string{{"claude", "use", "other"}, {"codex", "write", "tests"}, {"storage", "local"}, {"update", "v9.9.9"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			home := seedEndedSessionHome(t)
 			endedLoginSession(t, endedSupersetSession())
@@ -285,8 +140,7 @@ func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
 			if !errors.As(err, &refusal) {
 				t.Fatalf("sr %s in an ended login session: %v, want the gate's refusal", strings.Join(args, " "), err)
 			}
-			var stderr bytes.Buffer
-			if code := commandExit(&stderr, "subrouter", err); code != 2 {
+			if code := commandExit(io.Discard, "subrouter", err); code != 2 {
 				t.Fatalf("exit status %d, want 2", code)
 			}
 			if after := snapshotTree(t, home); !equalTrees(before, after) {
@@ -296,33 +150,9 @@ func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
 	}
 }
 
-// `cx` reaches srRunner.run without passing runForProgram, so run holds the
-// same gate.
-func TestEndedSessionRefusesInSrRunnerToo(t *testing.T) {
-	// `cx codex <prompt>` is the Codex launcher there (PATCHES §136), refused
-	// like every launch.
-	for _, args := range [][]string{{"claude", "use", "other"}, {"codex", "write", "tests"}} {
-		home := seedEndedSessionHome(t)
-		endedLoginSession(t, endedSupersetSession())
-		before := snapshotTree(t, home)
-		var out bytes.Buffer
-		runner := srRunner{program: "cx", store: accounts.DefaultCodexStore(), out: &out, errOut: &out, in: strings.NewReader("")}
-		err := runner.run(t.Context(), args)
-		var refusal *loginSessionRefusal
-		if !errors.As(err, &refusal) {
-			t.Fatalf("cx %s in an ended login session: %v, want the gate's refusal", strings.Join(args, " "), err)
-		}
-		if after := snapshotTree(t, home); !equalTrees(before, after) {
-			t.Fatalf("cx %s changed HOME before it was refused:\n%s", strings.Join(args, " "), diffTrees(before, after))
-		}
-	}
-}
-
-// Calibration for the two tests above: in a session that works, the same
-// verbs write -- so an unchanged HOME there is the gate, not verbs that never
-// write.
+// Calibration for the test above: in a session that works the same commands write, so an unchanged HOME there is the gate.
 func TestAUsableSessionRunsWhatTheGateRefuses(t *testing.T) {
-	for _, args := range [][]string{{"claude", "use", "other"}, {"claude", "rename", "other", "renamed"}, {"storage", "local"}} {
+	for _, args := range [][]string{{"claude", "use", "other"}, {"storage", "local"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			home := seedEndedSessionHome(t)
 			before := snapshotTree(t, home)
@@ -340,7 +170,7 @@ func TestAUsableSessionRunsWhatTheGateRefuses(t *testing.T) {
 // (PATCHES §47). These pin each case's own words and the words it must not
 // carry.
 func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
-	refusal := &loginSessionRefusal{program: "sr", verb: refusedVerb([]string{"claude", "move", "work"}), state: endedSupersetSession()}
+	refusal := &loginSessionRefusal{program: "sr", verb: "claude move", state: endedSupersetSession()}
 	text := refusal.Error()
 	for _, want := range []string{
 		"sr claude move: refused: this shell belongs to a macOS login session that has ended (user: unknown userid 502",
@@ -359,9 +189,6 @@ func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("refusal says %q:\n%s", unwanted, text)
 		}
-	}
-	if got := refusedVerb([]string{"switch", "x@example.com"}); got != "switch" {
-		t.Errorf("refusedVerb names the selector: %q", got)
 	}
 
 	t.Run("not ended: launchd still answers", func(t *testing.T) {
@@ -418,8 +245,7 @@ func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
 	t.Run("team credential storage", func(t *testing.T) {
 		sandboxHostConfig(t)
 		endedLoginSession(t, endedSupersetSession())
-		allowNothing := func([]string) bool { return false }
-		local := refuseInUnusableLoginSession("sr", []string{"pick"}, allowNothing)
+		local := refuseInUnusableLoginSession("sr", "pick")
 		if local == nil || !strings.Contains(local.Error(), "`sr status` still works here") {
 			t.Fatalf("on local storage the refusal does not offer `sr status`: %v", local)
 		}
@@ -429,7 +255,7 @@ func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		team := refuseInUnusableLoginSession("sr", []string{"pick"}, allowNothing)
+		team := refuseInUnusableLoginSession("sr", "pick")
 		if team == nil {
 			t.Fatal("no refusal on team storage")
 		}
@@ -437,7 +263,7 @@ func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
 		if strings.Contains(text, "still works") {
 			t.Errorf("the refusal offers `sr status` on team storage, where it asks cmux.com:\n%s", text)
 		}
-		for _, want := range []string{"`sr status` does not read it here: this machine's credential storage is team", "`srq pool` (ops/bin/srq) reads the daemon"} {
+		for _, want := range []string{"`sr status` does not read it here: this machine's credential storage is team", "`sr plot` does"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("refusal on team storage lacks %q:\n%s", want, text)
 			}
@@ -490,7 +316,8 @@ func runMainChild(argv string) {
 // refused, printed once, with no "subrouter:" or "cx:" prefix in front of a
 // message that names the command; 1, with the prefix, for a verb that ran and
 // failed. commandExit's own test holds the mapping; this one holds main's use
-// of it, for `sr`/`subrouter` and for `cx`, which main dispatches apart.
+// of it, for `sr`, `subrouter` and `cx`, a link that upstream's users have and
+// that means sr.
 func TestARefusedVerbExitsTwoFromMain(t *testing.T) {
 	binary, err := os.Executable()
 	if err != nil {
@@ -503,7 +330,7 @@ func TestARefusedVerbExitsTwoFromMain(t *testing.T) {
 	}{
 		{[]string{"sr", "pick"}, 2, "sr pick: refused: this shell belongs to a macOS login session that has ended"},
 		{[]string{"subrouter", "claude", "move", "work"}, 2, "subrouter claude move: refused: "},
-		{[]string{"cx", "switch", "x@example.com"}, 2, "cx switch: refused: "},
+		{[]string{"cx", "switch", "x@example.com"}, 2, "sr switch: refused: "},
 		// Calibration: allowed, and fails on its own (no account named).
 		{[]string{"sr", "trace"}, 1, "subrouter: usage: sr trace <email>"},
 	} {

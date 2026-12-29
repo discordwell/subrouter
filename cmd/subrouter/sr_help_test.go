@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"io/fs"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,9 +48,9 @@ func TestHelpNeverRunsTheCommand(t *testing.T) {
 		{"daemon", "stop"}, {"daemon", "restart"}, {"box", "remove", "home"}, {"box", "add", "home"}, {"storage", "local"}, {"agent", "codex"},
 		{"reset", "pool@example.com"}, {"status", "--json"},
 	}
-	for _, word := range slices.Sorted(maps.Keys(directSRCommands)) {
-		if word != "addr" && word != "key-credit" && word != "key-credits" { // refused with a line of their own
-			lines = append(lines, []string{word})
+	for _, c := range rows() {
+		if c.gone == "" && !c.is(hidden|ownFlags) && c.words != "codex" {
+			lines = append(lines, strings.Fields(c.words))
 		}
 	}
 	before := files()
@@ -65,7 +63,7 @@ func TestHelpNeverRunsTheCommand(t *testing.T) {
 					return nil, errors.New("no network")
 				})}}
 			err := runner.run(context.Background(), append(slices.Clone(line), help))
-			if err != nil && !errors.Is(err, flag.ErrHelp) || out.Len() == 0 {
+			if err != nil || out.Len() == 0 {
 				t.Errorf("sr %s %s: %v\n%s", strings.Join(line, " "), help, err, out.String())
 			}
 			if after := files(); !reflect.DeepEqual(after, before) {
@@ -75,12 +73,24 @@ func TestHelpNeverRunsTheCommand(t *testing.T) {
 	}
 }
 
+// The page of one command has its options and those of no other. `sr setup --help` printed 160 lines about everything, and none of the
+// options of setup.
+func TestThePageOfACommandHasItsOwnOptions(t *testing.T) {
+	ownHome(t)
+	for _, line := range []string{"setup --help", "help setup", "setup -h"} {
+		var out bytes.Buffer
+		err := (srRunner{program: "sr", out: &out, errOut: &out}).run(t.Context(), strings.Fields(line))
+		if said := out.String(); err != nil || !strings.Contains(said, "--plan") || !strings.Contains(said, "--no-background") || strings.Contains(said, "--weeks") || strings.Contains(said, "sr status") {
+			t.Errorf("sr %s: %v\n%s", line, err, said)
+		}
+	}
+}
+
 // What an agent's own command line says is not read as ours.
 func TestHelpForTheAgentIsPassedOn(t *testing.T) {
-	for _, line := range []string{"codex --help", "codex exec --help", "claude work --help", "claude run work --help", "claude run -- --help", "naked claude --help"} {
-		args := strings.Fields(line)
-		if got := onlyExplain(args); !slices.Equal(got, args) {
-			t.Errorf("sr %s became sr %s", line, strings.Join(got, " "))
+	for _, line := range []string{"codex --help", "codex exec --help", "claude work --help", "claude run work --help", "claude run -- --help", "naked claude --help", "claude proxy help me"} {
+		if c, args := find("sr", strings.Fields(line)); asksForHelp(c, args) {
+			t.Errorf("sr %s is explained", line)
 		}
 	}
 }

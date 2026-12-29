@@ -43,28 +43,6 @@ func (r *recordingSRCommandRunner) commandCount(parts ...string) int {
 	return count
 }
 
-func TestCodexAccountCommandsAreReservedWithoutHijackingCodexLauncher(t *testing.T) {
-	for _, test := range []struct {
-		args []string
-		want bool
-	}{
-		{[]string{"codex", "migrate-isolation"}, true},
-		{[]string{"codex", "migrate-isolation", "--device-auth"}, true},
-		{[]string{"codex", "enroll-isolated", "--retiring-state-dir", "/tmp/retiring"}, true},
-		{[]string{"codex", "isolation-check"}, true},
-		{[]string{"codex", "isolation-check", "--json"}, true},
-		{[]string{"codex", "attest-legacy"}, true},
-		{[]string{"codex", "attest-legacy", "--state-dir", "/var/lib/subrouter", "--dry-run"}, true},
-		{[]string{"codex"}, false},
-		{[]string{"codex", "resume", "thread-id"}, false},
-		{[]string{"status"}, false},
-	} {
-		if got := isCodexAccountCommand(test.args); got != test.want {
-			t.Fatalf("isCodexAccountCommand(%q) = %v, want %v", test.args, got, test.want)
-		}
-	}
-}
-
 func TestCodexEnrollIsolatedDispatchDoesNotImportLegacyStore(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -80,7 +58,7 @@ func TestCodexEnrollIsolatedDispatchDoesNotImportLegacyStore(t *testing.T) {
 	retiring := rawCodexStoreForStateRoot(retiringRoot)
 	saveLegacyCodexAccount(t, retiring, "alpha@example.com", "acct-alpha", "retiring-alpha")
 
-	store := codexStoreForCommand([]string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot})
+	store := index["codex enroll-isolated"].store()
 	if store.Dir != filepath.Join(candidateRoot, "codex", "accounts") {
 		t.Fatalf("candidate store = %q, want raw candidate root", store.Dir)
 	}
@@ -145,7 +123,7 @@ func TestCodexEnrollIsolatedResumesSafeSubsetAndPreservesSources(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{
+	if err := runner.run(context.Background(), []string{"codex",
 		"enroll-isolated", "--retiring-state-dir", retiringRoot, "--device-auth",
 	}); err != nil {
 		t.Fatal(err)
@@ -195,7 +173,7 @@ func TestCodexEnrollIsolatedOnlyBuildsExplicitPartialCandidate(t *testing.T) {
 	fake := &recordingSRCommandRunner{loginAuth: beta}
 	var out bytes.Buffer
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{
+	if err := runner.run(context.Background(), []string{"codex",
 		"enroll-isolated", "--retiring-state-dir", retiringRoot,
 		"--only", "beta@example.com",
 	}); err != nil {
@@ -219,7 +197,7 @@ func TestCodexEnrollIsolatedOnlyBuildsExplicitPartialCandidate(t *testing.T) {
 
 	var checkOut bytes.Buffer
 	checkRunner := srRunner{store: rawCodexStoreForStateRoot(candidateRoot), in: strings.NewReader(""), out: &checkOut, errOut: &checkOut}
-	checkErr := checkRunner.codexAccount(context.Background(), []string{
+	checkErr := checkRunner.run(context.Background(), []string{"codex",
 		"isolation-check", "--json", "--retiring-state-dir", retiringRoot,
 	})
 	if !errors.Is(checkErr, errCodexIsolationCheckFailed) {
@@ -254,8 +232,8 @@ func TestCodexEnrollIsolatedOnlyRejectsInvalidSelectionBeforeLogin(t *testing.T)
 			before := snapshotTestTree(t, root)
 			fake := &recordingSRCommandRunner{}
 			runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, cmd: fake}
-			args := append([]string{"enroll-isolated", "--retiring-state-dir", retiringRoot}, test.args...)
-			err := runner.codexAccount(context.Background(), args)
+			args := append([]string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot}, test.args...)
+			err := runner.run(context.Background(), args)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want %q", err, test.want)
 			}
@@ -292,7 +270,7 @@ func TestCodexEnrollIsolatedOnlyResumesCompletedSelection(t *testing.T) {
 	fake := &recordingSRCommandRunner{}
 	var out bytes.Buffer
 	runner := srRunner{store: candidate, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{
+	if err := runner.run(context.Background(), []string{"codex",
 		"enroll-isolated", "--retiring-state-dir", retiringRoot,
 		"--only", "alpha@example.com",
 	}); err != nil {
@@ -329,7 +307,7 @@ func TestCodexEnrollIsolatedRejectsRelatedRootsBeforeLogin(t *testing.T) {
 	before := snapshotTestTree(t, root)
 	fake := &recordingSRCommandRunner{}
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot})
+	err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot})
 	if err == nil || !strings.Contains(err.Error(), "must not be nested") {
 		t.Fatalf("error = %v, want nested-root rejection", err)
 	}
@@ -359,7 +337,7 @@ func TestCodexEnrollIsolatedRejectsWrongImmutableIdentityBeforeSave(t *testing.T
 	wrong.Tokens.RefreshToken = "candidate-wrong"
 	fake := &recordingSRCommandRunner{loginAuth: wrong}
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot})
+	err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot})
 	if err == nil || !strings.Contains(err.Error(), "immutable account identity") {
 		t.Fatalf("error = %v, want immutable-identity rejection", err)
 	}
@@ -389,7 +367,7 @@ func TestCodexEnrollIsolatedRejectsNonCodexSelectorCollisionBeforeLogin(t *testi
 	before := snapshotTestTree(t, candidateRoot)
 	fake := &recordingSRCommandRunner{}
 	runner := srRunner{store: candidate, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot})
+	err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot})
 	if err == nil || !strings.Contains(err.Error(), "colliding with a retiring Codex account selector") {
 		t.Fatalf("error = %v, want selector-collision rejection", err)
 	}
@@ -428,7 +406,7 @@ func TestCodexEnrollIsolatedRejectsRetiringAccountDriftBeforeSave(t *testing.T) 
 		}
 	}}
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot})
+	err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot})
 	if err == nil || !strings.Contains(err.Error(), "retiring Codex account store changed") {
 		t.Fatalf("error = %v, want retiring account drift rejection", err)
 	}
@@ -442,7 +420,7 @@ func runCodexIsolationJSONCheck(t *testing.T, store accounts.CodexStore) (codexI
 	t.Helper()
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	err := runner.codexAccount(context.Background(), []string{"isolation-check", "--json"})
+	err := runner.run(context.Background(), []string{"codex", "isolation-check", "--json"})
 	var result codexIsolationCheckResult
 	if decodeErr := json.Unmarshal(out.Bytes(), &result); decodeErr != nil {
 		t.Fatalf("decode isolation check %q: %v", out.String(), decodeErr)
@@ -540,7 +518,7 @@ func TestCodexIsolationJSONCheckAllowsExplicitTrustedSharedActiveException(t *te
 
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	err := runner.codexAccount(context.Background(), []string{
+	err := runner.run(context.Background(), []string{"codex",
 		"isolation-check", "--json", "--allow-shared-active", "shared@example.com",
 	})
 	if err != nil {
@@ -880,11 +858,11 @@ func TestCodexIsolationComparisonFailsClosedAndDoesNotMutate(t *testing.T) {
 
 			var output bytes.Buffer
 			runner := srRunner{store: candidateStore, out: &output, errOut: &output}
-			args := []string{"isolation-check", "--json", "--retiring-state-dir", retiringRoot}
+			args := []string{"codex", "isolation-check", "--json", "--retiring-state-dir", retiringRoot}
 			if test.allowShared != "" {
 				args = append(args, "--allow-shared-active", test.allowShared)
 			}
-			err := runner.codexAccount(context.Background(), args)
+			err := runner.run(context.Background(), args)
 			var result codexIsolationCheckResult
 			if decodeErr := json.Unmarshal(output.Bytes(), &result); decodeErr != nil {
 				t.Fatalf("decode comparison %q: %v", output.String(), decodeErr)
@@ -1124,7 +1102,7 @@ func TestCodexMigrateIsolationReenrollsExpectedAccountsAndPreservesActiveAuth(t 
 	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{fresh[targets[0].LoginEmail()], fresh[targets[1].LoginEmail()]}}
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{"migrate-isolation", "--device-auth"}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "migrate-isolation", "--device-auth"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1197,7 +1175,7 @@ func TestCodexMigrateIsolationWrongIdentityDoesNotReplaceStoredAccount(t *testin
 	fake := &recordingSRCommandRunner{loginAuth: wrong}
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+	err := runner.run(context.Background(), []string{"codex", "migrate-isolation"})
 	if err == nil || !strings.Contains(err.Error(), "expected expected@example.com") {
 		t.Fatalf("error = %v", err)
 	}
@@ -1226,7 +1204,7 @@ func TestCodexMigrateIsolationRejectsLoginThatSharesActiveRefreshChain(t *testin
 	fake := &recordingSRCommandRunner{loginAuth: active}
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+	err := runner.run(context.Background(), []string{"codex", "migrate-isolation"})
 	if err == nil || !strings.Contains(err.Error(), "active Codex refresh-token chain") {
 		t.Fatalf("error = %v", err)
 	}

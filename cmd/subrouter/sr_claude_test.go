@@ -1911,25 +1911,6 @@ func TestClaudeDirectUsesAuthoritativePrivateSettings(t *testing.T) {
 	}
 }
 
-func TestSRClaudeHelpDocumentsProfilelessProxy(t *testing.T) {
-	var out bytes.Buffer
-	runner := srRunner{out: &out, errOut: &out}
-	if err := runner.claude(context.Background(), []string{"help"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"sr claude proxy [options] [args...]",
-		"sr claude proxy --resume ID",
-		"--account [ACCOUNT]",
-		"Pin to one profile with no account failover",
-		"args at/after -- are literal",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("help missing %q:\n%s", want, out.String())
-		}
-	}
-}
-
 func TestPrepareClaudeLoginFastPathSeedsFreshDir(t *testing.T) {
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, "profile")

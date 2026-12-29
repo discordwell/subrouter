@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
-	"flag"
 	"fmt"
 	"math"
 	"slices"
@@ -30,13 +28,12 @@ const (
 )
 
 func (r srRunner) stats(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("sr stats", flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	weeks := flags.Int("weeks", 12, "how many weeks to look back")
-	asJSON := flags.Bool("json", false, "print the figures as JSON")
+	flags := optionsOf("stats")
+	weeks := flags.Int("weeks", 12, "")
+	asJSON := flags.Bool("json", false, "")
 	named, err := parseFlagsAnywhere(flags, args)
 	if err == nil && (len(named) > 1 || *weeks < 1) {
-		err = errors.New("usage: sr stats [<account>] [--weeks N] [--json]")
+		err = r.usageError("stats")
 	}
 	if err != nil {
 		return askedWrongly(err)

@@ -62,7 +62,7 @@ func TestCodexAttestLegacyReportsATrustedRecordThatSharesThePersonalLogin(t *tes
 	})}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-	if err := runner.codexAccount(context.Background(), []string{"attest-legacy"}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "attest-legacy"}); err != nil {
 		t.Fatalf("attest-legacy: %v\n%s", err, out.String())
 	}
 	if strings.Contains(out.String(), "already isolated") || !strings.Contains(out.String(), "skipped  alice@example.com: it holds the same login as your own Codex login (~/.codex)") {
@@ -100,7 +100,7 @@ func TestCodexAttestLegacyRepairsStateRootWithoutLogin(t *testing.T) {
 	var out bytes.Buffer
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client, cmd: fake}
 
-	if err := runner.codexAccount(context.Background(), []string{"attest-legacy", "--state-dir", stateRoot, "--dry-run"}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot, "--dry-run"}); err != nil {
 		t.Fatalf("dry run: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "2 stored Codex OAuth account(s) would be attested") {
@@ -114,7 +114,7 @@ func TestCodexAttestLegacyRepairsStateRootWithoutLogin(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runner.codexAccount(context.Background(), []string{"attest-legacy", "--state-dir", stateRoot, "--only", "beta@example.com"}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot, "--only", "beta@example.com"}); err != nil {
 		t.Fatalf("attest beta: %v\n%s", err, out.String())
 	}
 	beta, _, _ := store.FindStored("beta@example.com")
@@ -127,7 +127,7 @@ func TestCodexAttestLegacyRepairsStateRootWithoutLogin(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runner.codexAccount(context.Background(), []string{"attest-legacy", "--state-dir", stateRoot}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot}); err != nil {
 		t.Fatalf("attest rest: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Attested 1, skipped 0, failed 0.") {
@@ -149,7 +149,7 @@ func TestCodexAttestLegacyRepairsStateRootWithoutLogin(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runner.codexAccount(context.Background(), []string{"attest-legacy", "--state-dir", stateRoot}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot}); err != nil {
 		t.Fatalf("idempotent run: %v", err)
 	}
 	if !strings.Contains(out.String(), "Nothing to attest") {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,15 +30,14 @@ func (r srRunner) codexFirst(ctx context.Context, args []string) error {
 }
 
 func (r srRunner) first(ctx context.Context, provider accounts.Provider, args []string) error {
-	command := "sr " + string(provider) + " first"
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	untilWords := flags.String("until", "roll", "when it ends: roll (of its week), empty, 18:00, 3h, or \"2006-01-02 15:04\"")
-	off := flags.Bool("off", false, "take it back")
-	asJSON := flags.Bool("json", false, "print the account as JSON")
+	command := string(provider) + " first"
+	flags := optionsOf(command)
+	untilWords := flags.String("until", "roll", "")
+	off := flags.Bool("off", false, "")
+	asJSON := flags.Bool("json", false, "")
 	server := new(string)
 	if knowsABox() {
-		server = flags.String("server", "", "the server that has it, where two have the name")
+		server = flags.String("server", "", "")
 	}
 	names, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
@@ -47,7 +45,7 @@ func (r srRunner) first(ctx context.Context, provider accounts.Provider, args []
 	}
 	until, empty, err := firstUntil(*untilWords, time.Now())
 	if err != nil || len(names) > 1 || len(names) == 0 && *off {
-		return askedWrongly(errors.Join(err, fmt.Errorf("usage: %s [<name|email>] [--until roll|empty|TIME] [--off] [--json]", command)))
+		return askedWrongly(errors.Join(err, r.usageError(command)))
 	}
 	if len(names) == 0 {
 		return r.printFirsts(ctx, provider, *asJSON)

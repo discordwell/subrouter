@@ -33,77 +33,6 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-const srClaudeHelp = `sr claude - Manage local profiles and launch pooled Claude
-
-Usage:
-  sr claude                     Show profiles and switch interactively
-  sr claude add <name>          Add a profile from a 1-year Claude setup token (same as 'sr add claude <name>')
-                                (runs 'claude setup-token' and captures its printed token; no refresh token)
-                                With SUBROUTER_SERVER=<box> the token is also copied there: it cannot race
-    --token TOKEN|-             Use an already minted setup token (or read it from stdin)
-    --oauth                     Use the browser OAuth login instead (same as 'sr claude addr')
-  sr claude addr [name]         Add a profile with the browser OAuth login: a refresh token, name inferred
-                                from the email (same as 'sr addr claude'). It stays on this machine;
-                                a refresh token held in two places dies at the next rotation
-                                When exactly one server already holds that name, it MOVES there instead
-  sr claude login [name]        Same as 'sr claude addr'
-    --new                       On add, addr or login: the name is a new account, so do not ask
-                                "Did you mean ...?" when it is one character from an existing one
-                                or differs only in letter case from a server's account
-  sr claude list                List local managed profiles with auth status and setup-token expiry
-  sr claude switch [name]       Switch active local profile
-  sr claude remove <name>       Remove a local profile
-  sr claude remove <name> --server <server>
-                                Remove the account from that server instead
-  sr claude rename <old> <new>  Re-label a local profile
-                                (each configured server is checked for a clash; a server cannot rename)
-  sr claude move <name> [<server>]
-                                MOVE a profile to a server: upload, confirm the server can use it, then
-                                remove the local copy. No box named: the only one;
-                                with several it names them and sends nothing.
-                                A move cut short leaves the profile marked as moving, neither served nor
-                                refreshed here; run the move again to finish it, or keep it here with
-                                sr claude move <name> --cancel (--force when the server is gone)
-  sr claude env [name]          Print CLAUDE_CONFIG_DIR for a local/HTTPS profile (default: the active one)
-  sr claude push [name] [<server>] [--copy]
-                                Upload a profile to a server, chosen as for move: a setup token is copied,
-                                a refresh-token profile is MOVED (--copy is refused for it)
-  sr claude pick                Switch to the profile with the most quota left
-  sr claude reset <name|email>
-                                Claim an account's one saved usage-limit reset now, through the
-                                daemon that holds it. The exact profile name or account email;
-                                one account per call, no --all. It asks first only when the
-                                week has more than 10% left or rolls within a day
-  sr claude first [<name|email>] [--until roll|empty|TIME] [--off]
-                                New chats go to this account before all others, until its week rolls,
-                                it is empty, or a time (18:00, 3h). Without a name: what is on
-  sr claude reset <name|email> --server <server>
-                                The same against that server's daemon
-  sr claude proxy [options] [args...]
-                                Launch Claude profilelessly through this machine's pool
-                                (the configured server is spill capacity, as for 'sr claude')
-    sr claude proxy --resume ID Resume a direct or pooled session through the pool;
-                                it stays on the account that last served ID while its cache is warm
-    --account [ACCOUNT]         Pin to one profile with no account failover; omit ACCOUNT for a picker
-    --sr-expect-scope SCOPE --  Atomically bind launch to an opaque proxy scope (must be last option)
-                                Wrapper options must precede Claude args; args at/after -- are literal
-  sr claude proxy-scope         Print the opaque selected proxy session scope
-  sr claude run [name] [...]    Launch one authenticated local managed profile safely
-  sr claude --unix-socket[=PATH] [...]
-                                Opt-in: launch through this machine's daemon over its Claude socket
-                                (default ~/.subrouter/claude.sock) in first-party mode; falls back to
-                                TCP with a warning when the socket does not answer. Must come first
-  sr claude --flag [...]        Launch Claude with the active profile
-  sr claude <name> [...]        Shorthand for 'sr claude run <name>'
-  sr claude help                Show this help
-
-'sr claude proxy' launches show the serving account, its 5h/weekly limits, and
-any account switch in Claude's status line (your own statusLine command still
-runs first). Set SUBROUTER_CLAUDE_STATUSLINE=0 to turn it off. 'sr sessions'
-lists the chats that the daemon knows, and 'sr status <chat>' says why one is
-where it is.
-`
-
 var claudeSetupTokenPattern = regexp.MustCompile(`sk-ant-oat[[:alnum:]_-]{20,510}`)
 
 type claudeRunner struct {
@@ -1192,23 +1121,8 @@ func withClaudeToolSearch(env []string) []string {
 	return append(env[:len(env):len(env)], claudeToolSearchEnv+"="+claudeRoutedToolSearch)
 }
 
-// claudeHelpText is srClaudeHelp as this machine may see it. It was printed
-// unfiltered, so `sr claude help` on a machine without a box still described
-// pushing to one (PATCHES 17).
-func claudeHelpText() string {
-	if knowsABox() {
-		return srClaudeHelp
-	}
-	return stripRemoteHelp(srClaudeHelp, "sr")
-}
-
-func unknownClaudeCommandError(command string) error {
-	return fmt.Errorf("unknown command: sr claude %s\n%s", command, claudeHelpText())
-}
-
 func (r claudeRunner) run(ctx context.Context, args []string) error {
 	switch strings.Join(args[:min(1, len(args))], "") {
-	case "help", "-h", "--help":
 	case "add", "addr", "login":
 		// Before the browser: a sign-in could not be written into the list.
 		if _, err := r.store.ProfileInventoryCount(); err != nil {
@@ -1254,14 +1168,14 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			return err
 		}
 		return r.addOAuth(ctx, options.name)
-	case "list", "ls", "status":
+	case "list":
 		return r.list(ctx, false)
-	case "switch", "use":
+	case "switch":
 		if len(args) < 2 {
 			return r.defaultInteractive(ctx)
 		}
 		return r.switchProfile(args[1])
-	case "remove", "rm":
+	case "remove":
 		rest, server, hasServer, err := takeClaudeServerFlag(args[1:])
 		if err != nil {
 			return err
@@ -1269,7 +1183,7 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		// One name, trimmed before it is matched or sent: the server compares
 		// confirm as sent, and a blank name is a fragment of every profile's.
 		if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
-			return errors.New(claudeRemoveUsage())
+			return errors.New(usageOf("sr", "claude remove"))
 		}
 		name := strings.TrimSpace(rest[0])
 		if hasServer {
@@ -1359,7 +1273,7 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			return fmt.Errorf("reset is not available")
 		}
 		return r.reset(ctx, args[1:])
-	case "push", "upload":
+	case "push":
 		if r.pushToServer == nil {
 			return fmt.Errorf("server push is not available")
 		}
@@ -1405,9 +1319,6 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			}
 		}
 		return r.runClaude(ctx, name, extra)
-	case "help", "-h", "--help":
-		fmt.Fprint(r.out, claudeHelpText())
-		return nil
 	default:
 		if strings.HasPrefix(args[0], "-") {
 			return r.runClaude(ctx, "", args)
@@ -1415,16 +1326,8 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if _, ok := r.store.FindProfile(args[0]); ok {
 			return r.runClaude(ctx, args[0], args[1:])
 		}
-		return unknownClaudeCommandError(args[0])
+		return unknownCommand("sr", index["claude"], args[0])
 	}
-}
-
-// claudeRemoveUsage names --server only where there is a box (PATCHES 17).
-func claudeRemoveUsage() string {
-	if knowsABox() {
-		return "usage: sr claude remove <name> [--server <server>]"
-	}
-	return "usage: sr claude remove <name>"
 }
 
 // takeClaudeServerFlag reads `--server <server>` / `--server=<server>` out of a
@@ -1444,7 +1347,7 @@ func takeClaudeServerFlag(args []string) (rest []string, server string, hasServe
 				return nil, "", false, errors.New("--server needs the name of a box")
 			}
 		case strings.HasPrefix(arg, "-"):
-			return nil, "", false, fmt.Errorf("unknown option %q\n%s", arg, claudeRemoveUsage())
+			return nil, "", false, fmt.Errorf("unknown option %q\n%s", arg, usageOf("sr", "claude remove"))
 		default:
 			rest = append(rest, arg)
 		}
@@ -1500,12 +1403,6 @@ func parseClaudeAddArgs(args []string) (claudeAddOptions, error) {
 			options.setupToken = true
 		case arg == "--new":
 			options.isNew = true
-		case arg == "--push":
-			// Retired with the house grammar (2026-09). A machine without a box is told of none (PATCHES 17).
-			if !knowsABox() {
-				return options, fmt.Errorf("unknown option %q\n%s", arg, claudeHelpText())
-			}
-			return options, errors.New(retiredClaudePushPointer)
 		case arg == "--token":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("usage: sr add claude <name> --token <token|->")
@@ -1519,7 +1416,7 @@ func parseClaudeAddArgs(args []string) (claudeAddOptions, error) {
 				return options, err
 			}
 		case strings.HasPrefix(arg, "-"):
-			return options, fmt.Errorf("unknown option %q\n%s", arg, claudeHelpText())
+			return options, fmt.Errorf("unknown option %q\n%s", arg, usageOf("sr", "claude add"))
 		default:
 			if options.name != "" {
 				return options, fmt.Errorf("usage: sr add claude <name> [--token <token|->] [--oauth]")

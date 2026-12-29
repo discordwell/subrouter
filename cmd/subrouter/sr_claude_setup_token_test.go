@@ -13,7 +13,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -289,58 +288,6 @@ func TestClaudeLoginKeepsBrowserOAuthFlow(t *testing.T) {
 	}
 }
 
-func TestParseClaudeAddArgs(t *testing.T) {
-	cases := []struct {
-		args    []string
-		want    claudeAddOptions
-		wantErr bool
-	}{
-		{nil, claudeAddOptions{}, false},
-		{[]string{"work"}, claudeAddOptions{name: "work"}, false},
-		{[]string{"--token", "tok", "work"}, claudeAddOptions{name: "work", token: "tok"}, false},
-		{[]string{"work", "--token=tok"}, claudeAddOptions{name: "work", token: "tok"}, false},
-		{[]string{"--token", "-"}, claudeAddOptions{tokenFromStdin: true}, false},
-		{[]string{"--oauth", "work"}, claudeAddOptions{name: "work", oauth: true}, false},
-		{[]string{"--setup-token", "work"}, claudeAddOptions{name: "work", setupToken: true}, false},
-		{[]string{"--oauth", "--token", "tok"}, claudeAddOptions{}, true},
-		{[]string{"--token"}, claudeAddOptions{}, true},
-		{[]string{"a", "b"}, claudeAddOptions{}, true},
-		{[]string{"--bogus"}, claudeAddOptions{}, true},
-	}
-	for _, tc := range cases {
-		got, err := parseClaudeAddArgs(tc.args)
-		if (err != nil) != tc.wantErr {
-			t.Errorf("%v: err = %v, wantErr %v", tc.args, err, tc.wantErr)
-			continue
-		}
-		if err == nil && got != tc.want {
-			t.Errorf("%v: got %+v, want %+v", tc.args, got, tc.want)
-		}
-	}
-}
-
-// --push was retired with the house grammar: a setup token is copied to the
-// selected server automatically and a refresh-token profile moves with
-// `sr claude move`. A machine without a box is told of none (PATCHES 17): it is
-// refused there as any unknown option is.
-func TestParseClaudeAddArgsRetiresPush(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	_, err := parseClaudeAddArgs([]string{"work", "--push"})
-	if err == nil || !strings.Contains(err.Error(), `unknown option "--push"`) {
-		t.Fatalf("without a box, --push error = %v", err)
-	}
-	if strings.Contains(err.Error(), "server") {
-		t.Fatalf("without a box, the refusal names one: %v", err)
-	}
-
-	boxesHere(t, config.Box{Name: "home", Address: "https://box.example.com", AdminToken: "t"})
-	_, err = parseClaudeAddArgs([]string{"work", "--push"})
-	if err == nil || !strings.Contains(err.Error(), "--push is retired") || !strings.Contains(err.Error(), "sr claude move") {
-		t.Fatalf("with a box, --push error = %v", err)
-	}
-}
-
 func TestDisplayClaudeProfilesShowsSetupTokenExpiry(t *testing.T) {
 	now := time.Date(2026, 9, 2, 22, 0, 0, 0, time.UTC)
 	fresh := claude.SetupTokenCredential(testSetupToken, now)
@@ -367,14 +314,6 @@ func TestDisplayClaudeProfilesShowsSetupTokenExpiry(t *testing.T) {
 	displayClaudeProfiles(&out, []claude.ProfileInfo{{Name: "fresh", Credential: &fresh}}, false)
 	if !strings.Contains(out.String(), "setup token, expires 2027-09-02") || strings.Contains(out.String(), "not logged in") {
 		t.Fatalf("list output:\n%s", out.String())
-	}
-}
-
-func TestSRClaudeHelpDocumentsSetupTokenAndLogin(t *testing.T) {
-	for _, want := range []string{"sr add claude <name>", "setup token", "--token TOKEN|-", "--oauth", "sr claude login [name]", "sr claude addr [name]"} {
-		if !strings.Contains(srClaudeHelp, want) {
-			t.Errorf("help is missing %q", want)
-		}
 	}
 }
 

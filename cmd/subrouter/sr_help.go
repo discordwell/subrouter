@@ -1,49 +1,87 @@
 package main
 
-import "slices"
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"strings"
+)
 
-// answersHelp are the commands that print their own page or flags for a --help
-// right after the word. Every other one is explained on the program's page.
-var answersHelp = []string{
-	"add-api-key", "add-key", "agent", "az", "azure", "box", "boxes", "claude", "completion", "config", "daemon", "drain", "drain-status", "fingerprint",
-	"install-daemon", "install-systemd", "kimi", "logout", "oai", "openai", "plot", "probe", "qwen", "recover",
-	"relay", "reset", "resume", "serve", "sessions", "standby", "stats", "status", "supervise", "tenant",
-	"tenants", "token", "update", "whoami",
+// help is `sr help`: the commands of every day, all of them, or one.
+func (r srRunner) help(ctx context.Context, args []string) error {
+	program := r.programOrSubrouter()
+	switch {
+	case len(args) == 0:
+		fmt.Fprint(r.out, "Your Claude and Codex accounts as one pool, and the agents that work on it.\n\n")
+		var everyDay []*command
+		for _, c := range rows() {
+			if c.is(daily) {
+				everyDay = append(everyDay, c)
+			}
+		}
+		r.printCommands(everyDay)
+		fmt.Fprintf(r.out, "\n%[1]s help all shows every command, and %[1]s <command> --help one with its options.\n", program)
+		return nil
+	case args[0] == "all":
+		for _, section := range table {
+			var shown []*command
+			for i := range section.rows {
+				if section.rows[i].shown() {
+					shown = append(shown, &section.rows[i])
+				}
+			}
+			if len(shown) > 0 {
+				fmt.Fprintf(r.out, "%s:\n", section.title)
+				r.printCommands(shown)
+				fmt.Fprintln(r.out)
+			}
+		}
+		fmt.Fprintf(r.out, "%s <command> --help shows one with its options.\n", program)
+		return nil
+	}
+	c, _, err := readLine(program, args)
+	if err != nil {
+		return err
+	}
+	return r.printPage(ctx, c)
 }
 
-// onlyExplain turns a command line with --help or -h in it into one that only
-// prints help, wherever the flag stands: `sr pick --help` used to pick, and
-// `sr daemon stop --help` to stop the daemon. What comes after `--`, or belongs
-// to an agent that the command starts, is not ours to read. args are folded
-// (foldAccountGrammar).
-func onlyExplain(args []string) []string {
-	if len(args) < 2 {
-		return args
+// commandColumn is as wide as most commands with their arguments. What a longer one does stands on the next line.
+const commandColumn = 34
+
+func (r srRunner) printCommands(shown []*command) {
+	for _, c := range shown {
+		typed := strings.TrimSpace(r.programOrSubrouter() + " " + c.words + " " + c.args)
+		switch {
+		case c.words == "": // subrouter alone shows this page
+			typed = "sr"
+		case strings.HasPrefix(c.words, "subrouter "):
+			typed = c.words
+		}
+		if len(typed) > commandColumn {
+			fmt.Fprintf(r.out, "  %s\n", typed)
+			typed = ""
+		}
+		fmt.Fprintf(r.out, "  %-*s  %s\n", commandColumn, typed, c.about)
 	}
-	word, ours := args[0], args[1:]
-	switch {
-	case word == "naked", word == "direct", word == "claude-aws", word == "claude-direct",
-		word == "kimi" && !isKimiManagementCommand(ours), word == "qwen" && !isQwenManagementCommand(ours),
-		word == "claude" && !isClaudeCommandWordAsTyped(ours[0]):
-		ours = ours[:1]
-	case word == "claude" && (ours[0] == "run" || ours[0] == "proxy"):
-		ours = ours[:min(2, len(ours))]
-	case word == "codex" && !isCodexAccountCommand(args):
-		return args // Codex prints its own
+}
+
+// printPage explains one command: how it is typed, what it does, its own options, and the commands below it.
+func (r srRunner) printPage(ctx context.Context, c *command) error {
+	fmt.Fprintf(r.out, "%s\n\n%s.\n", usageOf(r.programOrSubrouter(), c.words), c.about)
+	if more := strings.TrimSpace(c.explained()); more != "" {
+		fmt.Fprintf(r.out, "\n%s\n", more)
 	}
-	if end := slices.Index(ours, "--"); end >= 0 {
-		ours = ours[:end]
+	if below := c.below(); len(below) > 0 {
+		fmt.Fprintln(r.out)
+		r.printCommands(below)
 	}
-	switch {
-	case !slices.Contains(ours, "--help") && !slices.Contains(ours, "-h"):
-		return args
-	case word == "codex", word == "add" && ours[0] == "codex":
-		return []string{word, ours[0], "--help"}
-	case slices.Contains(answersHelp, word):
-		return []string{word, "--help"}
+	if c.is(ownFlags) {
+		fmt.Fprintln(r.out)
+		if err := c.run(r, ctx, []string{"--help"}); !errors.Is(err, flag.ErrHelp) {
+			return err
+		}
 	}
-	if !isDirectSRCommand(word) && !slices.Contains([]string{"cx", "direct", "naked", "transcripts"}, word) {
-		return args // no command of ours, and refused as one
-	}
-	return []string{"help"}
+	return nil
 }

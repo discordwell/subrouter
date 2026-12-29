@@ -59,7 +59,4 @@ func TestTheCommandsOnADamagedProfileList(t *testing.T) {
 	if _, _, err := proxyClaudeInvocation(store, []string{"run", "meadow"}); !named(err) {
 		t.Errorf("a launch on meadow ends with %v", err)
 	}
-	if err := run("--help"); err != nil {
-		t.Errorf("no help: %v", err)
-	}
 }

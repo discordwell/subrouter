@@ -192,30 +192,6 @@ func fallbackHTTPClient() *http.Client {
 	}
 }
 
-// claudeManagementSubcommands never launch the agent, so they must not trigger
-// a daemon autostart.
-//
-// addr, move and rename are this fork's provider-first verbs (2026-09 grammar
-// pass). Missing here, `sr claude move x` would be read as a LAUNCH of a
-// profile named "move" -- a daemon autostart and a Claude session instead of
-// a move.
-var claudeManagementSubcommands = map[string]struct{}{
-	"add": {}, "addr": {}, "login": {},
-	"move": {}, "rename": {},
-	"list": {}, "ls": {}, "status": {},
-	"switch": {}, "use": {},
-	"remove": {}, "rm": {},
-	"env":  {},
-	"pick": {},
-	// reset spends a saved usage-limit reset through a daemon (PATCHES §46);
-	// read as a launch it would start a session on a profile named "reset". So
-	// would first.
-	"reset": {}, "first": {},
-	"push": {}, "upload": {},
-	"proxy-scope": {},
-	"help":        {}, "-h": {}, "--help": {},
-}
-
 // claudeLaunchesAgent reports whether `sr claude <args>` will start Claude Code.
 // No arguments means the interactive launcher, which does.
 //
@@ -226,9 +202,6 @@ var claudeManagementSubcommands = map[string]struct{}{
 // it to bare and `proxy` only (f39439a); taken as-is that sent `sr claude
 // --flag` and `sr claude <name>` straight to a local profile, past the daemon.
 func claudeLaunchesAgent(args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	_, management := claudeManagementSubcommands[args[0]]
-	return !management
+	c, _ := find("sr", append([]string{"claude"}, args...))
+	return c.is(launch)
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,73 +14,18 @@ import (
 	"github.com/discordwell/subrouter/internal/tenant"
 )
 
-func srTenantHelp(program string) string {
-	command := program
-	if strings.TrimSpace(command) == "" {
-		command = "sr"
-	}
-	command += " tenant"
-	return fmt.Sprintf(`%[1]s - Manage Subrouter tenants (per-tenant account pools)
-
-Usage:
-  %[1]s create <name>
-  %[1]s list
-  %[1]s key create <tenant>
-  %[1]s key revoke <tenant> <key-prefix>
-
-They work on the state dir of the machine that they run on. For the
-tenants of a box, run them there.
-`, command)
-}
-
-// tenant dispatches sr tenant subcommands. They work on the local state dir,
-// but over the admin API of the hosted cmux while credentials are stored there.
-func (r srRunner) tenant(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		fmt.Fprint(r.out, srTenantHelp(r.programOrSubrouter()))
-		return nil
-	}
-	switch args[0] {
-	case "create":
-		return r.tenantCreate(ctx, args[1:])
-	case "list", "ls":
-		return r.tenantList(ctx, args[1:])
-	case "key", "keys":
-		return r.tenantKey(ctx, args[1:])
-	case "help", "-h", "--help":
-		fmt.Fprint(r.out, srTenantHelp(r.programOrSubrouter()))
-		return nil
-	default:
-		return fmt.Errorf("unknown tenant command %q\n%s", args[0], srTenantHelp(r.programOrSubrouter()))
-	}
-}
-
-func (r srRunner) tenantKey(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		fmt.Fprint(r.out, srTenantHelp(r.programOrSubrouter()))
-		return nil
-	}
-	switch args[0] {
-	case "create", "add":
-		return r.tenantKeyCreate(ctx, args[1:])
-	case "revoke", "remove", "rm":
-		return r.tenantKeyRevoke(ctx, args[1:])
-	default:
-		return fmt.Errorf("unknown tenant key command %q\n%s", args[0], srTenantHelp(r.programOrSubrouter()))
-	}
-}
+// What sr tenant does, it does on the local state dir, but over the admin API of the hosted cmux while credentials are stored there.
 
 // parseTenantArgs extracts positional args and the optional --server flag.
 func (r srRunner) parseTenantArgs(name string, args []string, positional int) ([]string, srServerConfig, bool, error) {
-	flags := flag.NewFlagSet(r.programOrSubrouter()+" tenant "+name, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	serverName := flags.String("server", "", "the box to manage tenants on; without it, the one that SUBROUTER_CODEX_SERVER names, then the local state dir")
+	flags := optionsOf("tenant " + name)
+	serverName := flags.String("server", "", "") // without it, the box that SUBROUTER_CODEX_SERVER names, then the local state dir
 	args, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
 		return nil, srServerConfig{}, false, err
 	}
 	if len(args) != positional {
-		return nil, srServerConfig{}, false, fmt.Errorf("usage:\n%s", srTenantHelp(r.programOrSubrouter()))
+		return nil, srServerConfig{}, false, r.usageError("tenant " + name)
 	}
 	if strings.TrimSpace(*serverName) != "" {
 		if isLocalServerName(*serverName) {

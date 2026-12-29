@@ -27,18 +27,10 @@ import (
 //
 // A key is a line of what `sr config` shows, such as listen or accounts.work.keep. A box is not set here.
 
-const configUsage = "usage: sr config\n" +
-	"       sr config set <key> <value>\n" +
-	"       sr config set token --from <file|->\n" +
-	"       sr config unset <key>"
-
 func (r srRunner) config(ctx context.Context, args []string) error {
 	switch {
 	case len(args) == 0:
 		return r.showConfig(ctx)
-	case len(args) == 1 && slices.Contains([]string{"help", "-h", "--help"}, args[0]):
-		fmt.Fprintln(r.out, configUsage)
-		return nil
 	case len(args) == 4 && args[0] == "set" && args[1] == "token" && args[2] == "--from":
 		token, err := r.readTokenFile(args[3])
 		if err != nil {
@@ -52,7 +44,7 @@ func (r srRunner) config(ctx context.Context, args []string) error {
 	case len(args) == 2 && args[0] == "unset":
 		return r.changeConfig(ctx, args[1], nil)
 	}
-	return errors.New(configUsage)
+	return r.usageError("config " + args[0])
 }
 
 // fetchSettings asks this machine's daemon what it runs with. available is false for a daemon from before the page. A variable,

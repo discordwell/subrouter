@@ -15,15 +15,7 @@ import (
 
 // drainCommand is `subrouter drain|resume|drain-status`: this machine's daemon, asked over its control.sock from a shell on it, with
 // no token (PATCHES section 38.1). On a box: `sudo subrouter drain`.
-func drainCommand(program, verb string, args []string, stdout, stderr io.Writer) error {
-	if len(args) > 0 {
-		usage := fmt.Sprintf("usage: %s drain|resume|drain-status", program)
-		if !oneOf(args[0], "help", "-h", "--help") {
-			return errors.New(usage)
-		}
-		fmt.Fprintln(stdout, usage)
-		return nil
-	}
+func drainCommand(program, verb string, stdout, stderr io.Writer) error {
 	method := http.MethodPost
 	if verb == "drain-status" {
 		method = http.MethodGet

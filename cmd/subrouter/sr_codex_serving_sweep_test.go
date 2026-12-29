@@ -115,7 +115,7 @@ func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
 
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.codexAccount(context.Background(), []string{"isolation-check"}); !errors.Is(err, errCodexIsolationCheckFailed) {
+	if err := runner.run(context.Background(), []string{"codex", "isolation-check"}); !errors.Is(err, errCodexIsolationCheckFailed) {
 		t.Fatalf("isolation-check: %v\n%s", err, out.String())
 	}
 	for _, line := range lines {
@@ -174,7 +174,7 @@ func TestRecordsThatShareALabelAreToldApartByWorkspace(t *testing.T) {
 
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.codexAccount(context.Background(), []string{"isolation-check"}); !errors.Is(err, errCodexIsolationCheckFailed) {
+	if err := runner.run(context.Background(), []string{"codex", "isolation-check"}); !errors.Is(err, errCodexIsolationCheckFailed) {
 		t.Fatalf("isolation-check: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "  "+aliceFirst+" does not serve") || !strings.Contains(out.String(), "  "+aliceSecond+" does not serve") {
@@ -185,7 +185,7 @@ func TestRecordsThatShareALabelAreToldApartByWorkspace(t *testing.T) {
 	out.Reset()
 	fake := &recordingSRCommandRunner{loginAuth: freshLogin("alice@example.com", second)}
 	runner = srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+	err := runner.run(context.Background(), []string{"codex", "migrate-isolation"})
 	text := out.String()
 	for _, want := range []string{
 		"Found 3 Codex OAuth account(s) that need isolated re-login:\n" +
@@ -227,7 +227,7 @@ func TestEnrollIsolatedToldApartTwoWorkspacesOfOneEmail(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot}); err != nil {
+	if err := runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", retiringRoot}); err != nil {
 		t.Fatalf("enroll-isolated: %v\n%s", err, out.String())
 	}
 	for _, want := range []string{
@@ -249,7 +249,7 @@ func TestIsolationCheckJSONListKeysAreIDLabelReason(t *testing.T) {
 	m := newCodexServingMachine(t)
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.codexAccount(context.Background(), []string{"isolation-check", "--json"}); !errors.Is(err, errCodexIsolationCheckFailed) {
+	if err := runner.run(context.Background(), []string{"codex", "isolation-check", "--json"}); !errors.Is(err, errCodexIsolationCheckFailed) {
 		t.Fatalf("isolation-check --json: %v\n%s", err, out.String())
 	}
 	raw := out.String()
@@ -311,7 +311,7 @@ func TestAttestLegacyDryRunListsWhatTheRunWillSkip(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-		err := runner.codexAccount(context.Background(), append([]string{"attest-legacy"}, args...))
+		err := runner.run(context.Background(), append([]string{"codex", "attest-legacy"}, args...))
 		return out.String(), err
 	}
 
@@ -362,7 +362,7 @@ func TestStoreErrorsInTheIsolationCommandsNameTheAccount(t *testing.T) {
 		for _, args := range [][]string{{"--dry-run"}, nil} {
 			var out bytes.Buffer
 			runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-			err := runner.codexAccount(context.Background(), append([]string{"attest-legacy"}, args...))
+			err := runner.run(context.Background(), append([]string{"codex", "attest-legacy"}, args...))
 			text := out.String()
 			if err != nil {
 				text += "\nerror: " + err.Error()
@@ -390,7 +390,7 @@ func TestStoreErrorsInTheIsolationCommandsNameTheAccount(t *testing.T) {
 		}}
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-		err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+		err := runner.run(context.Background(), []string{"codex", "migrate-isolation"})
 		if err == nil {
 			t.Fatalf("migrate-isolation replaced a removed record:\n%s", out.String())
 		}
@@ -433,7 +433,7 @@ func TestOnlyThatNamesTwoRecordsByKeyAndEmailIsRefused(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-		err := runner.codexAccount(context.Background(), append([]string{"attest-legacy", "--state-dir", stateRoot}, args...))
+		err := runner.run(context.Background(), append([]string{"codex", "attest-legacy", "--state-dir", stateRoot}, args...))
 		return out.String(), err
 	}
 
@@ -464,7 +464,7 @@ func TestOnlyThatNamesTwoRecordsByKeyAndEmailIsRefused(t *testing.T) {
 	fake := &recordingSRCommandRunner{}
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	err = runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", stateRoot, "--only", "ALICE@example.com"})
+	err = runner.run(context.Background(), []string{"codex", "enroll-isolated", "--retiring-state-dir", stateRoot, "--only", "ALICE@example.com"})
 	if err == nil || !strings.Contains(err.Error(), "names 2 Codex accounts") || fake.commandCount("codex", "login") != 0 {
 		t.Fatalf("enroll-isolated --only ALICE@example.com: err = %v, logins %d\n%s", err, fake.commandCount("codex", "login"), out.String())
 	}

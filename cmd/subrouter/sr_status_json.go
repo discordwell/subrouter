@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -125,12 +124,10 @@ type srStatusSummaryJSON struct {
 }
 
 func (r srRunner) parseStatusArgs(args []string) (srStatusOptions, error) {
-	command := r.programOrSubrouter() + " status"
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(r.errOut)
-	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
-	why := flags.Bool("why", false, "show every account in the router's order, and why it takes new chats or not")
-	own := flags.Bool("chat", false, "show the chat that runs this command: its account, since when, and why")
+	flags := optionsOf("status")
+	jsonOutput := flags.Bool("json", false, "")
+	why := flags.Bool("why", false, "")
+	own := flags.Bool("chat", false, "")
 	names, err := parseFlagsAnywhere(flags, args)
 	if err == nil && *own {
 		var id string
@@ -145,7 +142,7 @@ func (r srRunner) parseStatusArgs(args []string) (srStatusOptions, error) {
 		opts.account = names[0]
 	}
 	if len(names) > 1 || opts.account != "" && opts.why {
-		return srStatusOptions{}, askedWrongly(fmt.Errorf("usage: %s [<account>|<chat id>|--chat|--why] [--json]", command))
+		return srStatusOptions{}, askedWrongly(r.usageError("status"))
 	}
 	return opts, nil
 }

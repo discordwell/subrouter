@@ -16,29 +16,19 @@ import (
 )
 
 func (r srRunner) kimiCommand(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(r.out, "Usage: sr kimi login <label>")
-		fmt.Fprintln(r.out, "       sr kimi list")
-		fmt.Fprintln(r.out, "       sr kimi remove <label>")
-		fmt.Fprintln(r.out, "       sr kimi [--account [account]] [-- kimi args...]")
-		fmt.Fprintln(r.out, "       sr kimi proxy [--account [account]] [-- kimi args...]  (explicit alias)")
-		fmt.Fprintln(r.out, "Omit --account for pooled failover; a pinned account has no account failover.")
-		fmt.Fprintln(r.out, "Plain 'kimi' remains direct.")
-		return nil
-	}
 	switch args[0] {
-	case "login", "add":
+	case "login":
 		label := ""
 		if len(args) > 1 {
 			label = args[1]
 		}
 		if len(args) > 2 {
-			return fmt.Errorf("usage: sr kimi login <label>")
+			return r.usageError("kimi add")
 		}
 		return r.kimiLogin(ctx, label)
-	case "list", "ls":
+	case "list":
 		if len(args) != 1 {
-			return fmt.Errorf("usage: sr kimi list")
+			return r.usageError("kimi list")
 		}
 		listed, err := agentkimi.DefaultStore().ListAccounts(ctx)
 		if err != nil {
@@ -63,9 +53,9 @@ func (r srRunner) kimiCommand(ctx context.Context, args []string) error {
 			fmt.Fprintf(r.out, "%s (%s; %s)\n", acct.ID, kind, acct.Label)
 		}
 		return nil
-	case "remove", "rm":
+	case "remove":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: sr kimi remove <label>")
+			return r.usageError("kimi remove")
 		}
 		var acct baseaccount.Account
 		var ok bool
@@ -82,9 +72,8 @@ func (r srRunner) kimiCommand(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(r.out, "Removed Kimi account: %s\n", acct.ID)
 		return nil
-	default:
-		return fmt.Errorf("unknown Kimi command %q; use proxy, login, list, or remove", args[0])
 	}
+	return unknownCommand("sr", index["kimi"], args[0])
 }
 
 func (r srRunner) kimiLogin(ctx context.Context, label string) error {
@@ -118,22 +107,15 @@ func (r srRunner) kimiLogin(ctx context.Context, label string) error {
 }
 
 func (r srRunner) kimiRemote(ctx context.Context, server srServerConfig, args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(r.out, "Usage: sr kimi login <label>")
-		fmt.Fprintln(r.out, "       sr kimi list")
-		fmt.Fprintln(r.out, "       sr kimi remove <label>")
-		fmt.Fprintf(r.out, "Managed profiles are stored on server %s.\n", server.Name)
-		return nil
-	}
 	switch args[0] {
-	case "login", "add":
+	case "login":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: sr kimi login <label>")
+			return r.usageError("kimi add")
 		}
 		return r.kimiRemoteLogin(ctx, server, args[1])
-	case "list", "ls":
+	case "list":
 		if len(args) != 1 {
-			return fmt.Errorf("usage: sr kimi list")
+			return r.usageError("kimi list")
 		}
 		all, err := r.fetchServerAccounts(ctx, server)
 		if err != nil {
@@ -155,18 +137,17 @@ func (r srRunner) kimiRemote(ctx context.Context, server srServerConfig, args []
 			fmt.Fprintln(r.out, "No Kimi subscription accounts are configured there.")
 		}
 		return nil
-	case "remove", "rm":
+	case "remove":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: sr kimi remove <label>")
+			return r.usageError("kimi remove")
 		}
 		if err := r.removeServerKimiAccount(ctx, server, args[1]); err != nil {
 			return err
 		}
 		fmt.Fprintf(r.out, "Removed Kimi account %q from server %s.\n", strings.TrimSpace(args[1]), server.Name)
 		return nil
-	default:
-		return fmt.Errorf("unknown Kimi command %q; use login, list, or remove", args[0])
 	}
+	return unknownCommand("sr", index["kimi"], args[0])
 }
 
 func (r srRunner) kimiRemoteLogin(ctx context.Context, server srServerConfig, label string) error {

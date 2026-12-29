@@ -10,164 +10,24 @@ import (
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
-// The gate in front of every verb when this process cannot use macOS login
-// services (PATCHES §47, login_session.go).
+// The gate in front of every command when this process cannot use macOS login services (login_session.go). A row of the table says
+// with loggedOut that its command may run all the same, and every other is refused. So a new one is refused until somebody thought
+// about it, which costs one confusing refusal. The opposite costs a half-finished move, a switch made blind, or a daemon that is
+// stopped and cannot be started again: these are what the gate is for.
 //
-// It is an ALLOW list on purpose. A verb added later is refused by default in
-// such a shell, which costs one confusing refusal; the opposite default costs
-// a half-finished move, a switch made blind, or a daemon booted out with no
-// way to bootstrap it again -- the failures this exists to stop.
-//
-// Everything allowed below only prints, or hands the work to a daemon over
-// loopback or pinned TLS (checked verb by verb, 2026-09-30):
-//
-//   - help; `sr status`, `sr plot`, bare `sr` and `sr <selector>`, which only
-//     ask this machine's daemon, in any shell (sr_status_daemon.go). Bare sr
-//     prints the table here and not its prompt, since a switch is refused;
-//   - `sr list` and `sr trace`: Codex store files (on a legacy machine the
-//     box's that the environment names);
-//   - `sr box` and `sr box status <name>`: this machine's daemon says it;
-//   - `sr daemon [status|logs]`: health probes
-//     (runServerHealth; an https address is not probed here,
-//     serverHealthLabel) and `tail` of the log files;
-//   - `subrouter accounts` under any name but sr: listAccounts, the Codex
-//     store's files, printed (`sr accounts` is the cmux team-account verb,
-//     refused below);
-//   - the help forms: `sr claude help`, `sr kimi|qwen|tenant help`, and
-//     bare `sr tenant`, which prints its help;
-//   - `sr doctor`, which says FAIL for this condition first;
-//   - `sr codex isolation-check`: a read-only inspection of the Codex store;
-//   - `sr claude reset` / `sr codex reset` (and --dry-run): the holding
-//     daemon claims the reset; this process only reads usage-status and posts
-//     the claim, over loopback HTTP, a tailnet address, or the box's pinned
-//     public path. No Keychain, no launchd. An https URL with no pin would need
-//     the platform verifier, which fails at the handshake, before the claim
-//     is sent.
-//
-// Refused, with the reason it is not in the list:
-//   - every Claude/Codex/Kimi/Qwen/Grok launch, `sr claude` and
-//     `sr codex` included: the launch paths autostart the daemon through
-//     launchd when a 1.5 s probe misses, lease team credentials from cmux.com
-//     over system TLS, and the bare `sr claude` picker reads every profile's
-//     Keychain item; not all of that could be shown to stay off the login
-//     services, so they fail closed;
-//   - `sr claude rename`, `sr claude switch|use`: registry writes that would
-//     work (a rename keeps the profile's directory, so its Keychain service
-//     does not move), but they are writes to the store and none needs this
-//     shell; `sr claude run`: `claude auth status` reads the Keychain through
-//     `security`, says "not logged in", and the error steers the user to add
-//     a new profile;
-//   - `sr claude list|status` and `sr usage`: they print, but every row they
-//     print here is a Keychain or TLS failure dressed as the account's state;
-//     `sr status` shows the same accounts from the daemon;
-//   - `sr claude env`: it prints one line, but resolving the directory
-//     (ClaudeConfigDir) migrates the profile's shared Claude state and takes
-//     its locks, and the line exists to point a `claude auth login` at a
-//     profile, a Keychain write this shell cannot make;
-//   - everything that writes credentials, auth files, the store, a plist or
-//     launchd, or decides a write from a Keychain or TLS answer: add, import,
-//     login, logout, move, push, remove, switch, pick, setup, cleanup, daemon
-//     start|stop|restart, serve, supervise, front, the
-//     installers.
+// A command may have the mark when all it does is to print, or to hand the work to a daemon over loopback or a box's pinned TLS.
+// It may not when it starts an agent (that can start the daemon through launchd, and reads each login's Keychain item), when it
+// writes credentials, the store, a plist or launchd, or when what it prints would be a failure of the Keychain or of TLS dressed as
+// the state of an account, as with sr claude list and sr usage.
 
-// srVerbAllowedInEndedSession is the allow list for srRunner.run's verbs.
-// args are run's, after foldAccountGrammar.
-func srVerbAllowedInEndedSession(args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	sub := ""
-	if len(args) > 1 {
-		sub = args[1]
-	}
-	switch args[0] {
-	case "help", "-h", "--help", "status", "plot", "stats", "list", "ls", "trace", "breadcrumbs", "why", "doctor", "config":
-		return true
-	case "update": // a download needs TLS, and all else is a file and the supervisor
-		return sub != "" && sub != "latest" && !releaseName.MatchString(sub)
-	case "box", "boxes":
-		return oneOf(sub, "", "list", "ls", "status", "help", "-h", "--help")
-	case "daemon":
-		return oneOf(sub, "", "status", "logs", "help", "-h", "--help")
-	case "codex":
-		return oneOf(codexAccountVerb(args), "isolation-check", "reset", "first")
-	case "claude":
-		return oneOf(sub, "reset", "first", "help", "-h", "--help")
-	case "kimi", "qwen":
-		// run answers these before anything else; bare, each is a launch.
-		return oneOf(sub, "help", "-h", "--help")
-	case "tenant", "tenants":
-		return oneOf(sub, "", "help", "-h", "--help")
-	}
-	// `sr <selector>`: one account's row (statusOne), read like `sr status`.
-	return strings.Contains(args[0], "@")
-}
-
-// mainVerbAllowedInEndedSession is the allow list for runForProgram, which
-// dispatches by program as well as verb: it walks runForProgram's own order,
-// so each verb is judged by the code that would run it. A verb handed to
-// srRunner.run is judged by run's list, so the two cannot disagree. Under any
-// name but sr, runForProgram's own switch comes first, and `accounts` there
-// is listAccounts, not sr's team-account verb. The rest of that switch --
-// serve, supervise, front, the installers, the Codex launcher, naked, token,
-// drain -- is refused, and a daemon born in such a shell would find every
-// Keychain-only profile unreadable.
-func mainVerbAllowedInEndedSession(program string, args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	if isCodexAccountCommand(args) || (program == "sr" && (isDirectSRCommand(args[0]) || strings.Contains(args[0], "@"))) {
-		return runnerVerbAllowedInEndedSession(args)
-	}
-	switch args[0] {
-	case "help", "-h", "--help", "probe", "fingerprint", "accounts", "completion":
-		return true
-	case "cx":
-		return runnerVerbAllowedInEndedSession(args[1:])
-	case "naked", "direct", "serve", "supervise", "codex", "install-daemon",
-		"install-systemd", "drain", "resume", "drain-status", "token":
-		return false
-	}
-	if isDirectSRCommand(args[0]) || strings.Contains(args[0], "@") {
-		return runnerVerbAllowedInEndedSession(args)
-	}
-	return false
-}
-
-// runnerVerbAllowedInEndedSession judges a verb runForProgram hands to
-// srRunner.run, by run's list and after run's fold.
-func runnerVerbAllowedInEndedSession(args []string) bool {
-	args, err := foldAccountGrammar("sr", args)
-	if err != nil {
-		// A spelling that names both providers is refused as a usage error,
-		// before anything runs.
-		return true
-	}
-	return srVerbAllowedInEndedSession(args)
-}
-
-func oneOf(value string, allowed ...string) bool {
-	for _, candidate := range allowed {
-		if value == candidate {
-			return true
-		}
-	}
-	return false
-}
-
-// refuseInUnusableLoginSession returns a loginSessionRefusal for a verb the
-// allow list does not name, when this process cannot use macOS login
-// services, and nil otherwise. The probe runs only for a verb the list would
-// refuse, and costs one uid lookup in a session that works.
-func refuseInUnusableLoginSession(program string, args []string, allowed func([]string) bool) error {
-	if allowed(args) {
-		return nil
-	}
+// refuseInUnusableLoginSession refuses a command when this process cannot use macOS login services. It costs one lookup of the
+// user's ID in a session that works.
+func refuseInUnusableLoginSession(program, words string) error {
 	state := probeLoginSession()
 	if state.usable {
 		return nil
 	}
-	return &loginSessionRefusal{program: program, verb: refusedVerb(args), state: state, statusElsewhere: statusAsksElsewhere()}
+	return &loginSessionRefusal{program: program, verb: words, state: state, statusElsewhere: statusAsksElsewhere()}
 }
 
 // statusAsksElsewhere says why `sr status` would not read this machine's
@@ -208,7 +68,7 @@ func (e *loginSessionRefusal) Error() string {
 		e.state.daemonWhere(), program)
 	if e.statusElsewhere != "" {
 		daemon = fmt.Sprintf("The subrouter daemon is not affected (%s), but `%s status` does not read it here: %s. "+
-			"`srq pool` (ops/bin/srq) reads the daemon.", e.state.daemonWhere(), program, e.statusElsewhere)
+			"`%[2]s plot` does.", e.state.daemonWhere(), program, e.statusElsewhere)
 	}
 	return joinSentences(
 		fmt.Sprintf("%s %s: refused: %s.", program, e.verb, e.state.situation()),
@@ -217,24 +77,6 @@ func (e *loginSessionRefusal) Error() string {
 		daemon,
 		e.state.remedy(),
 	)
-}
-
-// refusedVerb is the command as the user would name it: the verb, and its
-// subcommand for the verbs that have them. A launch's own arguments and a
-// selector are left out.
-func refusedVerb(args []string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	verb := args[0]
-	if len(args) > 1 && !strings.HasPrefix(args[1], "-") && !strings.Contains(args[1], "@") {
-		switch verb {
-		case "claude", "codex", "daemon", "box", "boxes", "kimi", "qwen",
-			"tenant", "tenants", "team", "account", "accounts", "storage", "add":
-			verb += " " + args[1]
-		}
-	}
-	return verb
 }
 
 // commandExit prints a failed command's error the way main always has and

@@ -792,24 +792,3 @@ func (r srRunner) deleteRemoteAccount(ctx context.Context, name, serverName stri
 	}
 	return r.deleteServerAccount(ctx, server, name, accounts.ProviderClaude)
 }
-
-// takeServerFlag pulls `--server <name>` out of an argument list, matching how
-// every `sr tenant` subcommand scopes itself to a remote. Returns the remaining
-// args and the server name ("" when absent).
-func takeServerFlag(args []string) ([]string, string) {
-	rest := make([]string, 0, len(args))
-	server := ""
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--server" && i+1 < len(args) {
-			server = args[i+1]
-			i++
-			continue
-		}
-		if strings.HasPrefix(args[i], "--server=") {
-			server = strings.TrimPrefix(args[i], "--server=")
-			continue
-		}
-		rest = append(rest, args[i])
-	}
-	return rest, server
-}

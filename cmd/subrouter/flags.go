@@ -3,8 +3,17 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 )
+
+// optionsOf is the flag set of a row of the table of commands. What its options do stands there, so they have no words here, and an
+// error of parseFlagsAnywhere ends with how the command is typed.
+func optionsOf(words string) *flag.FlagSet {
+	flags := flag.NewFlagSet(words, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	return flags
+}
 
 // parseFlagsAnywhere parses flags that appear before or after positional
 // arguments and returns the positionals in order. Everything after a literal
@@ -25,6 +34,9 @@ func parseFlagsAnywhere(flags *flag.FlagSet, args []string) ([]string, error) {
 	var positional []string
 	for {
 		if err := flags.Parse(args); err != nil {
+			if index[flags.Name()] != nil {
+				err = fmt.Errorf("%w\n%s", err, usageOf("sr", flags.Name()))
+			}
 			return nil, err
 		}
 		rest := flags.Args()

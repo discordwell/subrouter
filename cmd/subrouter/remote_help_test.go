@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,50 +36,39 @@ func ownHome(t *testing.T) string {
 	return state
 }
 
-// A machine of its own is told of no box, and of no command that would send a credential off it (PATCHES §17): not by help, by
-// Tab or by a refusal. The command that gives it a box works all the same, and from then on all of them say what it can do.
+// What does nothing without another box is brought up once this machine knows one: not by help, by Tab or by a refusal before. The
+// command that gives it a box is always there, and from then on all of them say what it can do.
 func TestAMachineIsToldOfBoxesOnceItHasOne(t *testing.T) {
 	ownHome(t)
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out}
 	surfaces := func() map[string]string {
-		refusal, old := runner.run(t.Context(), []string{"claude", "remove"}), runner.run(t.Context(), []string{"peers"})
-		elsewhere := runner.run(t.Context(), []string{"remove", "work", "--server", "one"})
-		return map[string]string{
-			"sr help": runner.helpText(), "usage": visibleUsageText("subrouter"), "sr claude help": claudeHelpText(),
-			"Tab":     strings.Join(completionCandidates(nil, ""), "\n") + strings.Join(completionCandidates([]string{"claude", "remove"}, "-"), "\n"),
-			"refusal": refusal.Error(), "a removal elsewhere": strings.ReplaceAll(elsewhere.Error(), "unknown flag: --server", ""), "an old word": old.Error(), "usage of a reset": providerResetUsage(accounts.ProviderClaude),
+		said := map[string]string{
+			"Tab":             strings.Join(completionCandidates([]string{"claude"}, ""), " ") + " " + strings.Join(completionCandidates([]string{"claude", "remove"}, "-"), " "),
+			"a reset's usage": providerResetUsage(accounts.ProviderClaude),
 		}
+		for _, line := range []string{"help all", "claude --help", "claude remove --help", "claude remove"} {
+			out.Reset()
+			said[line] = fmt.Sprint(runner.run(t.Context(), strings.Fields(line)), out.String())
+		}
+		return said
 	}
+	told := map[string]string{"Tab": "push", "a reset's usage": "--server", "help all": "sr claude move", "claude --help": "sr claude push", "claude remove --help": "--server", "claude remove": "--server"}
 	for name, text := range surfaces() {
-		for _, line := range strings.Split(text, "\n") {
-			if fields := strings.Fields(line); len(fields) > 1 && (fields[0] == "sr" || fields[0] == "subrouter") && isRemoteCommand(fields[1]) || isRemoteCommand(strings.TrimSpace(line)) {
-				t.Errorf("%s offers %q", name, line)
-			}
-		}
-		for _, word := range []string{"sr box", "server", "remote", "tenant", "cmux", "credential storage:", "team vault management:"} {
-			if strings.Contains(strings.ToLower(text), word) {
-				t.Errorf("%s names %q", name, word)
-			}
+		if strings.Contains(text, told[name]) {
+			t.Errorf("without a box, %s names %s:\n%s", name, told[name], text)
 		}
 	}
-	// The filter has not simply emptied them.
-	for _, word := range []string{"setup", "doctor", "cleanup", "status", "pick"} {
-		if !strings.Contains(runner.helpText(), word) || !strings.Contains(visibleUsageText("subrouter"), word) {
-			t.Errorf("a help lost %q", word)
-		}
+	if all := surfaces()["help all"]; !strings.Contains(all, "sr box add") {
+		t.Errorf("sr help all does not say how a machine gets a box:\n%s", all)
 	}
-
 	runner.in = strings.NewReader(boxTestToken + "\n")
 	if err := runner.run(t.Context(), []string{"box", "add", "one", "--address", "https://box.example.com", "--token-file", "-"}); err != nil {
 		t.Fatal(err)
 	}
-	shown := surfaces()
-	for name, word := range map[string]string{
-		"sr help": "sr box", "usage": "subrouter box", "sr claude help": "sr claude move", "Tab": "--server", "refusal": "--server", "a removal elsewhere": "sr claude remove work --server one", "usage of a reset": "--server", "an old word": "sr box",
-	} {
-		if !strings.Contains(shown[name], word) {
-			t.Errorf("with a box, %s does not name %s", name, word)
+	for name, text := range surfaces() {
+		if !strings.Contains(text, told[name]) {
+			t.Errorf("with a box, %s does not name %s:\n%s", name, told[name], text)
 		}
 	}
 }

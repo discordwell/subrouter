@@ -189,8 +189,6 @@ func TestRecoveryCommandsSurviveMalformedCloudConfig(t *testing.T) {
 	local := healthServer(t, http.StatusOK)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
 
-	boxesHere(t, config.Box{Name: "one", Address: "https://box.example.com", AdminToken: "t"}) // without one, help names no login (PATCHES §17)
-
 	store := accounts.CodexStore{Dir: t.TempDir()}
 	var out bytes.Buffer
 	runner := srRunner{
@@ -201,7 +199,7 @@ func TestRecoveryCommandsSurviveMalformedCloudConfig(t *testing.T) {
 		errOut:  &out,
 		client:  local.Client(),
 	}
-	if err := runner.run(context.Background(), []string{"help"}); err != nil {
+	if err := runner.run(context.Background(), []string{"help", "all"}); err != nil {
 		t.Fatalf("help: %v", err)
 	}
 	if !strings.Contains(out.String(), "sr login") {

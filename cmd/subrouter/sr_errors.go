@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,43 +26,28 @@ type srErrorsOptions struct {
 	json     bool
 }
 
-func parseErrorsArgs(args []string) (srErrorsOptions, error) {
-	opts := srErrorsOptions{since: "1h", limit: 30}
-	for i := 0; i < len(args); i++ {
-		value := func() (string, error) {
-			if i+1 >= len(args) {
-				return "", fmt.Errorf("%s needs a value", args[i])
-			}
-			i++
-			return args[i], nil
-		}
-		var err error
-		switch args[i] {
-		case "--json":
-			opts.json = true
-		case "--provider":
-			opts.provider, err = value()
-		case "--account":
-			opts.account, err = value()
-		case "--since":
-			opts.since, err = value()
-		case "--limit":
-			var raw string
-			if raw, err = value(); err == nil {
-				opts.limit, err = strconv.Atoi(raw)
-				if err != nil || opts.limit < 1 || opts.limit > 2000 {
-					err = fmt.Errorf("--limit must be 1..2000")
-				}
-			}
-		default:
-			if strings.HasPrefix(args[i], "-") {
-				return opts, fmt.Errorf("usage: sr errors [--provider claude|codex] [--account ID] [--since 1h] [--limit N] [--json]")
-			}
-			opts.provider = args[i]
-		}
-		if err != nil {
-			return opts, err
-		}
+func (r srRunner) parseErrorsArgs(args []string) (opts srErrorsOptions, err error) {
+	flags := optionsOf("errors")
+	flags.StringVar(&opts.provider, "provider", "", "")
+	flags.StringVar(&opts.account, "account", "", "")
+	flags.StringVar(&opts.since, "since", "1h", "")
+	flags.IntVar(&opts.limit, "limit", 30, "")
+	flags.BoolVar(&opts.json, "json", false, "")
+	words, err := parseFlagsAnywhere(flags, args)
+	if err != nil {
+		return opts, err
+	}
+	if opts.limit < 1 || opts.limit > 2000 {
+		return opts, errors.New("--limit must be 1..2000")
+	}
+	if len(words) > 0 {
+		opts.provider = words[0]
+	}
+	// The daemon compares the word with the provider of each refusal, so any other would find none, which reads as all is well.
+	given := opts.provider
+	opts.provider = providerOf(given)
+	if len(words) > 1 || given != "" && opts.provider != "codex" && opts.provider != "claude" {
+		return opts, r.usageError("errors")
 	}
 	return opts, nil
 }
@@ -69,7 +55,7 @@ func parseErrorsArgs(args []string) (srErrorsOptions, error) {
 // upstreamErrors prints recent upstream failures from the selected server, and the
 // account pool as it stood at the newest failure of each provider.
 func (r srRunner) upstreamErrors(ctx context.Context, args []string) error {
-	opts, err := parseErrorsArgs(args)
+	opts, err := r.parseErrorsArgs(args)
 	if err != nil {
 		return err
 	}

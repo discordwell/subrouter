@@ -1001,35 +1001,16 @@ func TestProviderResetAsksOnlyWhenPartlyWasted(t *testing.T) {
 // for a reset verb names it. Only the unrelated attest-legacy and account
 // import commands keep theirs.
 func TestResetHelpNeverNamesDryRun(t *testing.T) {
-	ownHome(t)
-	var resetHelp bytes.Buffer
-	if err := (srRunner{out: &resetHelp, errOut: &resetHelp}).reset(t.Context(), []string{"-h"}, srServerConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	texts := map[string]string{
-		"sr help":            visibleUsageText("sr"),
-		"srHelp":             srHelp,
-		"sr claude help":     srClaudeHelp,
-		"sr reset -h":        resetHelp.String(),
-		"sr claude reset -h": providerResetUsage(accounts.ProviderClaude),
-		"sr codex reset -h":  providerResetUsage(accounts.ProviderCodex),
-		"sr codex usage":     codexAccountUsage("sr"),
-	}
-	boxesHere(t, config.Box{Name: "home", Address: "https://box.example.com", AdminToken: "t"})
-	texts["sr claude reset -h, with a box"] = providerResetUsage(accounts.ProviderClaude)
-	for name, text := range texts {
-		for _, line := range strings.Split(text, "\n") {
-			for _, part := range strings.Split(line, ", ") {
-				if strings.Contains(part, "dry-run") && !strings.Contains(part, "attest-legacy") && !strings.Contains(part, "account import") {
-					t.Errorf("%s names --dry-run: %q", name, strings.TrimSpace(part))
-				}
-			}
+	newGrammarMachine(t, "home")
+	for _, line := range []string{"help", "help all", "reset --help", "claude reset --help", "codex reset --help", "claude --help"} {
+		var out bytes.Buffer
+		if err := (srRunner{program: "sr", out: &out, errOut: &out}).run(t.Context(), strings.Fields(line)); err != nil || strings.Contains(out.String(), "dry-run") {
+			t.Errorf("sr %s: %v, and it names --dry-run: %t", line, err, strings.Contains(out.String(), "dry-run"))
 		}
 	}
-	help := visibleUsageText("sr")
-	for _, want := range []string{"sr claude reset <name|email>", "sr reset claude <name|email>", "sr codex reset <name|email>", "sr reset codex <name|email>"} {
-		if !strings.Contains(help, want) {
-			t.Errorf("sr help is missing %q", want)
+	for _, provider := range []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex} {
+		if usage := providerResetUsage(provider); strings.Contains(usage, "dry-run") {
+			t.Errorf("a refused reset names --dry-run: %s", usage)
 		}
 	}
 }

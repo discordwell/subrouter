@@ -1,402 +1,351 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/broker"
 )
 
-// The account grammar's one fold (PATCHES §22, §46.11, §136).
-//
-// Provider first always works: `sr <provider> <verb>`. Several verb-first
-// spellings with a provider word mean the same command, and the owner's rule
-// is to FOLD them into the form the dispatch reads, never to refuse them.
-// foldAccountGrammar is the only place a provider word moves.
+// How a command line finds its row in the table (commands.go), and what a line is told that has none.
 
-// codexAddWords fold `sr codex <word>` into `sr add codex`: the name, then its
-// alias.
-var codexAddWords = []string{"add", "addr"}
-
-// codexBareAccountVerbs are the Codex account commands spelled bare (`sr
-// list`), each a name and then its aliases. `sr codex <verb>` and `sr <verb>
-// codex` fold to the bare verb.
-var codexBareAccountVerbs = [][]string{
-	{"list", "ls"}, {"remove", "rm"}, {"switch", "use"},
-	{"pick"}, {"import"}, {"trace"}, {"usage"}, {"status"},
+// run is also how internal/edge starts the program in its lab.
+func run(args []string) error {
+	return runForProgram("subrouter", args)
 }
 
-// isCodexBareAccountVerb reports whether word, lower-cased, is a name or an
-// alias of codexBareAccountVerbs.
-func isCodexBareAccountVerb(word string) bool {
-	for _, verb := range codexBareAccountVerbs {
-		if slices.Contains(verb, word) {
-			return true
+// runForProgram does what was typed after the program's name.
+func runForProgram(program string, args []string) error {
+	r := srRunner{program: program, in: os.Stdin, out: os.Stdout, errOut: os.Stderr, client: &http.Client{Timeout: 120 * time.Second}}
+	return r.run(context.Background(), args)
+}
+
+// run does one command line. Every one comes through here.
+func (r srRunner) run(ctx context.Context, args []string) error {
+	program := r.programOrSubrouter()
+	c, args, err := readLine(program, args)
+	if err != nil {
+		return err
+	}
+	if !c.is(hidden) {
+		if err := leaveCodexSharedHome(); err != nil {
+			return err
 		}
 	}
-	return false
-}
-
-// codexAccountVerbNames is every Codex account command by its name, in the
-// order the launcher's refusal lists them: add and the bare verbs, which fold
-// out of `sr codex <verb>`, then codexAccountCommands.
-func codexAccountVerbNames() []string {
-	names := []string{codexAddWords[0]}
-	for _, verb := range codexBareAccountVerbs {
-		names = append(names, verb[0])
+	if c.run == nil || asksForHelp(c, args) {
+		return r.printPage(ctx, c)
 	}
-	for _, command := range codexAccountCommands() {
-		names = append(names, command.verb)
-	}
-	return names
-}
-
-// claudeVerbFirstVerbs fold `sr <verb> claude …` into `sr claude <verb> …`.
-// Read bare, `sr remove claude work` would take "claude" for a Codex account
-// selector.
-var claudeVerbFirstVerbs = map[string]bool{
-	"list": true, "ls": true, "remove": true, "rm": true, "switch": true, "use": true,
-	"pick": true, "status": true,
-}
-
-// foldAccountGrammar rewrites a verb-first or provider-first spelling of an
-// account command into the form the dispatch reads, on the lower-cased first
-// two words:
-//
-//	codex add|addr …, addr codex|openai|chatgpt …  ->  add codex …
-//	add openai|chatgpt …                           ->  add codex …
-//	claude add …, add anthropic …                  ->  add claude …
-//	addr claude|anthropic …                        ->  claude addr …
-//	reset <provider> …                             ->  <provider> reset …
-//	codex <bare verb> …                            ->  <bare verb> …
-//	<bare verb> codex|openai|chatgpt …             ->  <bare verb> …
-//	<claude verb> claude|anthropic …               ->  claude <claude verb> …
-//	codex <email>, that word alone                 ->  <email>
-//
-// Every Codex add is the same browser OAuth login with a refresh token, so
-// `addr` on Codex is `add`. Anything else is returned as it came. The fold is
-// idempotent: it repeats until nothing moves (`codex list codex` takes two
-// steps), and every step shortens the arguments or lands on a form no rule
-// reads. It never changes the caller's slice.
-//
-// A spelling that names both providers is refused, never folded: each rule
-// moves one provider's word, so applying both would let the later word win:
-// `sr codex remove claude work` would remove the Claude profile. The words it
-// reads are those the rules move and the account slot of the form it folds
-// to (accountSlotProviders). program names the command in the refusal.
-func foldAccountGrammar(program string, args []string) ([]string, error) {
-	typed := args
-	named := map[string]bool{}
-	for {
-		next, provider, moved := foldAccountGrammarOnce(args)
-		if !moved {
-			break
+	if !c.is(loggedOut) {
+		if err := refuseInUnusableLoginSession(program, c.words); err != nil {
+			return err
 		}
-		named[provider] = true
-		args = next
 	}
-	for _, provider := range accountSlotProviders(args) {
-		named[provider] = true
+	// Not before the gate: to find the pool's own store may bring an older one over.
+	if r.store.Dir == "" {
+		if c.store != nil {
+			r.store = c.store()
+		} else if !c.is(hidden | quiet) {
+			r.store = accounts.DefaultCodexStore()
+		}
 	}
-	if named["codex"] && named["claude"] {
-		return nil, namesBothProvidersError(program, typed)
+	// The environment names the machine for this one command, before the storage that this machine is set to: a box takes what it
+	// can do, and "local" keeps every command here.
+	if c.box != nil && explicitServerTarget() != "" && !explicitLocalServerTarget() {
+		server, ok, err := r.selectedRemoteServer()
+		if err != nil {
+			// A name that is no box ends the command: the accounts here are not the ones that it is for.
+			return fmt.Errorf("%w; nothing was done. SUBROUTER_CODEX_SERVER=local before the command runs it on this machine", err)
+		}
+		if ok {
+			return c.box(r, ctx, server, args)
+		}
 	}
-	return args, nil
+	if c.team != nil && !explicitLocalServerTarget() {
+		stored, err := cloudModeConfig()
+		if err != nil {
+			return fmt.Errorf("load credential storage: %w", err)
+		}
+		if source := stored.EffectiveCredentialSource(); source == broker.CredentialSourceTeam || source == broker.CredentialSourceHosted {
+			return c.team(r, ctx, args)
+		}
+	}
+	return c.run(r, ctx, args)
 }
 
-// foldAccountGrammarOnce applies the first rule that reads args, and says
-// which provider's word it moved.
-func foldAccountGrammarOnce(args []string) ([]string, string, bool) {
-	if len(args) < 2 {
-		return args, "", false
-	}
-	first, second := strings.ToLower(args[0]), strings.ToLower(args[1])
-	rest := args[2:]
-	with := func(head ...string) []string { return append(head, rest...) }
+// readLine is the command that a line names and what stands after its words, or why the line is refused before anything is done.
+func readLine(program string, typed []string) (*command, []string, error) {
+	c, args := find(program, typed)
 	switch {
-	case first == "codex" && slices.Contains(codexAddWords, second),
-		first == "addr" && codexProviderWords[second]:
-		return with("add", "codex"), "codex", true
-	case first == "add" && codexProviderWords[second] && (args[0] != "add" || args[1] != "codex"):
-		// One provider word for every add, so team and hosted storage, which
-		// read only "codex", take `sr add openai` as this machine's pool does.
-		return with("add", "codex"), "codex", true
-	case first == "add" && claudeProviderWords[second] && (args[0] != "add" || args[1] != "claude"):
-		return with("add", "claude"), "claude", true
-	case first == "claude" && second == "add":
-		return with("add", "claude"), "claude", true
-	case first == "addr" && claudeProviderWords[second]:
-		return with("claude", "addr"), "claude", true
-	case first == "reset" && claudeProviderWords[second]:
-		return with("claude", "reset"), "claude", true
-	case first == "reset" && codexProviderWords[second]:
-		return with("codex", "reset"), "codex", true
-	case first == "codex" && isCodexBareAccountVerb(second):
-		return with(second), "codex", true
-	case isCodexBareAccountVerb(first) && codexProviderWords[second]:
-		return with(first), "codex", true
-	case claudeVerbFirstVerbs[first] && claudeProviderWords[second]:
-		return with("claude", first), "claude", true
-	case first == "codex" && len(args) == 2 && isAccountSelectorWord(args[1]):
-		// `sr <email>` is the account's own view; with any other word after
-		// it, the email is part of a Codex prompt.
-		return args[1:], "codex", true
+	case c == nil:
+		return nil, nil, unknownCommand(program, nil, typed[0])
+	case c.gone != "":
+		return nil, nil, goneError(program+" "+typed[0], c)
 	}
-	return args, "", false
+	if err := namesBothProviders(program, typed, c, args); err != nil {
+		return nil, nil, err
+	}
+	if len(args) > 0 && c.args == "" && !c.is(launch|ownFlags) && len(c.options()) == 0 && !asksForHelp(c, args) {
+		return nil, nil, unknownCommand(program, c, args[0])
+	}
+	return c, args, nil
 }
 
-// isAccountSelectorWord reports a word `sr <word>` reads as an account: it
-// names one with an @, and a prompt has a space or more words.
+// find is the row whose words a line begins with, as many as fit, and what stands after them. Words are read as they are typed.
+// Behind codex, and with a provider behind the verb, the case does not matter. Behind claude it does, but for add: there a word may
+// be the name of a login (claudeVerbTypo).
+func find(program string, typed []string) (*command, []string) {
+	if len(typed) == 0 {
+		if program == "sr" {
+			return index[""], nil
+		}
+		return index["help"], nil
+	}
+	switch first := typed[0]; {
+	case strings.Contains(first, "@"): // an account, by its email
+		return index["@"], typed
+	case strings.EqualFold(first, "codex") && len(typed) == 2 && isAccountSelectorWord(typed[1]): // the same, and no prompt
+		return index["@"], typed[1:]
+	case first == "--json" && len(typed) == 1: // upstream's, for the page that sr alone prints
+		return index["status"], typed
+	case program != "sr" && index["subrouter "+first] != nil: // sr accounts is the team's
+		return index["subrouter "+first], typed[1:]
+	}
+	for n := min(3, len(typed)); n > 0; n-- {
+		words := strings.Join(typed[:n], " ")
+		if len(strings.Fields(words)) != n { // a blank word, or a prompt
+			continue
+		}
+		if lower := strings.ToLower(words); n > 1 && (providerOf(typed[0]) == "codex" || providerOf(typed[1]) != "" || lower == "claude add") {
+			words = lower
+		}
+		if c := index[words]; c != nil {
+			return c, typed[n:]
+		}
+	}
+	return nil, typed
+}
+
+// isAccountSelectorWord reports a word that names an account by its email. A prompt has a space or more words.
 func isAccountSelectorWord(word string) bool {
 	return strings.Contains(word, "@") && !strings.HasPrefix(word, "-") && !strings.ContainsAny(word, " \t\r\n")
 }
 
+// providerOf is the provider that a word names, in any case and by any of its names.
 func providerOf(word string) string {
-	switch lower := strings.ToLower(word); {
-	case codexProviderWords[lower]:
-		return "codex"
-	case claudeProviderWords[lower]:
-		return "claude"
+	for provider, names := range providerNames {
+		if slices.Contains(names, strings.ToLower(word)) {
+			return provider
+		}
 	}
 	return ""
 }
 
-// accountSlotProviders is the providers a folded account command names: its
-// own (`add <provider>`, `claude <verb>`, `codex reset`) and a provider word
-// in its account slot, right after a verb the fold reads, when an account
-// follows it (`sr claude remove codex work`). Alone in the slot, or before an
-// option, the word is the account's name: the Claude store refuses provider
-// words only for new profiles, so an older one may be called codex. A bare
-// Codex verb names no provider of its own, and a verb the fold does not read
-// (help, move, push, rename) has no slot here.
-func accountSlotProviders(args []string) []string {
-	if len(args) < 2 {
+// asksForHelp is whether a line only wants the command explained: --help or -h among the command's own words, or help right after
+// them. `sr pick --help` used to pick, and `sr daemon stop --help` to stop the daemon. What stands behind --, or belongs to an
+// agent, is not read, and Codex prints its own.
+func asksForHelp(c *command, args []string) bool {
+	if len(args) == 0 || c.is(hidden) || c.words == "codex" {
+		return false
+	}
+	if args[0] == "help" && (!c.is(launch) || len(c.below()) > 0) {
+		return true
+	}
+	if c.is(launch) {
+		args = args[:1]
+	}
+	if end := slices.Index(args, "--"); end >= 0 {
+		args = args[:end]
+	}
+	return slices.Contains(args, "--help") || slices.Contains(args, "-h")
+}
+
+// namesBothProviders refuses a line that names one provider for its command and the other where the account stands. The later word
+// once won: `sr codex remove claude work` removed a Claude login. Alone in that place the word is a name, since a Claude login may
+// be called codex, but a Codex account is never called claude.
+func namesBothProviders(program string, typed []string, c *command, args []string) error {
+	if !c.is(either) || len(args) == 0 {
 		return nil
 	}
-	first, second := strings.ToLower(args[0]), strings.ToLower(args[1])
-	own, slot := "", 2
-	switch {
-	case first == "add":
-		own = providerOf(second)
-	case first == "claude" && foldReadsVerb(second):
-		own = "claude"
-	case first == "codex" && foldReadsVerb(second):
-		own = "codex"
-	case isCodexBareAccountVerb(first):
-		slot = 1
-	default:
+	provider, verb, two := strings.Cut(c.words, " ")
+	if !two {
+		provider, verb = "codex", c.words
+	}
+	other := providerOf(args[0])
+	alone := len(args) == 1 || strings.HasPrefix(args[1], "-")
+	if other == "" || other == provider || alone && (two || other != "claude") {
 		return nil
 	}
-	if slot+1 < len(args) && !strings.HasPrefix(args[slot+1], "-") {
-		return []string{own, providerOf(args[slot])}
-	}
-	return []string{own}
-}
-
-// foldReadsVerb reports a verb, lower-cased, that the fold reads beside a
-// provider word: add, addr, reset and the bare verbs of either provider.
-func foldReadsVerb(verb string) bool {
-	return slices.Contains(codexAddWords, verb) || verb == "reset" || isCodexBareAccountVerb(verb) || claudeVerbFirstVerbs[verb]
-}
-
-func isCodexVerb(word string) bool {
-	word = strings.ToLower(word)
-	_, answered := lookupCodexAccountCommand(word)
-	return slices.Contains(codexAddWords, word) || isCodexBareAccountVerb(word) || answered
-}
-
-func isClaudeVerb(word string) bool {
-	_, ok := claudeManagementSubcommands[strings.ToLower(word)]
-	return ok
-}
-
-// isClaudeCommandWord reports a verb `sr claude` dispatches: a Claude verb,
-// or run and proxy, the two that launch and so are not
-// claudeManagementSubcommands.
-func isClaudeCommandWord(word string) bool {
-	return isClaudeVerb(word) || word == "run" || word == "proxy"
-}
-
-// isClaudeCommandWordAsTyped is isClaudeCommandWord in the case the dispatch
-// matches: exactly as typed.
-func isClaudeCommandWordAsTyped(word string) bool {
-	_, ok := claudeManagementSubcommands[word]
-	return ok || word == "run" || word == "proxy"
-}
-
-// A "did you mean" offers only a command the dispatch would accept here:
-// its candidates are the tables above, less every word no help text this
-// machine shows names. That drops aliases (ls, rm, use), internal
-// verbs (breadcrumbs, why) and, on a machine without a box, every remote
-// command and server-only Claude verb, which the shown help strips (PATCHES
-// 17). A suggestion is only ever printed; nothing runs it.
-
-// srCommandWords is every first word `sr` offers: directSRCommands, and codex,
-// the launcher runForProgram dispatches before them.
-func srCommandWords() []string {
-	shown := helpCommandWords(visibleUsageText("sr"), "sr")
-	for word := range helpCommandWords(srRunner{}.helpText(), "sr") {
-		shown[word] = true
-	}
-	var words []string
-	for word := range shown {
-		if isDirectSRCommand(word) || word == "codex" {
-			words = append(words, word)
+	var offers []string
+	for _, provider := range []string{"codex", "claude"} {
+		if index[provider+" "+verb] != nil {
+			offers = append(offers, "`"+strings.Join(append([]string{program, provider, verb}, args[1:]...), " ")+"`")
 		}
 	}
-	slices.Sort(words)
-	return words
+	return fmt.Errorf("`%s %s` names two providers; name one: %s", program, strings.Join(typed, " "), strings.Join(offers, " or "))
 }
 
-// programCommandWords is every first word `sr` and `subrouter` offer:
-// srCommandWords, and completion, which runForProgram answers itself and
-// srRunner.run (`cx`) does not, as the help they print names it.
-func programCommandWords() []string {
-	words := srCommandWords()
-	if helpCommandWords(visibleUsageText("sr"), "sr")["completion"] {
-		words = append(words, "completion")
-	}
-	slices.Sort(words)
-	return words
+// goneWordError is the refusal of a word that is no command any more. main exits 2 on it.
+type goneWordError string
+
+func (e goneWordError) Error() string { return string(e) }
+
+func goneError(typed string, c *command) error {
+	return goneWordError(fmt.Sprintf("`%s` is gone. Now: %s", typed, c.gone))
 }
 
-func claudeVerbWords() []string {
-	var words []string
-	for word := range helpCommandWords(claudeHelpText(), "sr claude") {
-		if isClaudeCommandWord(word) {
-			words = append(words, word)
+// unknownCommand refuses a word that is no command, with the one that it was likely meant to be. below is the command that it
+// stands behind, nil for the first word.
+func unknownCommand(program string, below *command, word string) error {
+	message, before := fmt.Sprintf("unknown command %q", word), program+" "
+	var known []string
+	if below == nil {
+		known = nextWords()
+	} else {
+		message = fmt.Sprintf("unknown command: %s %s %s", program, below.words, word)
+		before = program + " " + below.words + " "
+		for _, c := range below.below() {
+			known = append(known, strings.TrimPrefix(c.words, below.words+" "))
+		}
+		if len(known) == 0 {
+			message = fmt.Sprintf("%s %s takes no %q", program, below.words, word)
+			if providerOf(word) == "codex" && isKnownCodexCommand(below.words) { // sr logout codex would end the session at cmux.com
+				message += didYouMean(program + " codex " + below.words)
+			}
+			return errors.New(message)
 		}
 	}
-	slices.Sort(words)
-	return words
+	if meant, ok := commandNearMiss(word, known); ok && !strings.HasPrefix(word, "-") {
+		return errors.New(message + didYouMean(before+meant))
+	}
+	if below != nil {
+		return fmt.Errorf("%s. There are: %s", message, strings.Join(known, ", "))
+	}
+	for _, c := range rows() { // sr move, for sr claude move
+		if strings.HasSuffix(c.words, " "+word) && c.shown() {
+			return errors.New(message + didYouMean(before+c.words))
+		}
+	}
+	return fmt.Errorf("%s. %s help all shows every one", message, program)
 }
 
-// helpCommandWords is the words a help text shows right after prefix at the
-// start of a line, each alternative of `a|b` on its own. A placeholder
-// (<name>, [args]) or an option is no word.
-func helpCommandWords(text, prefix string) map[string]bool {
-	head := strings.Fields(prefix)
-	words := map[string]bool{}
-	for _, line := range strings.Split(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) <= len(head) || !slices.Equal(fields[:len(head)], head) {
+// rows is the table without its sections.
+func rows() (all []*command) {
+	for _, section := range table {
+		for i := range section.rows {
+			all = append(all, &section.rows[i])
+		}
+	}
+	return all
+}
+
+// shown is whether help, Tab and suggestions bring a command up.
+func (c *command) shown() bool {
+	return !c.is(hidden) && c.gone == "" && (!c.is(needsBox) || knowsABox())
+}
+
+// below are the commands whose words begin with this one's.
+func (c *command) below() (all []*command) {
+	for _, row := range rows() {
+		if c.words != "" && strings.HasPrefix(row.words, c.words+" ") && row.shown() {
+			all = append(all, row)
+		}
+	}
+	return all
+}
+
+// nextWords is what may stand right after these words of a command, each by the name that help shows.
+func nextWords(before ...string) (next []string) {
+	for _, c := range rows() {
+		if !c.shown() || strings.HasPrefix(c.words, "subrouter ") {
 			continue
 		}
-		for _, word := range strings.Split(fields[len(head)], "|") {
-			if commandWordPattern.MatchString(word) {
-				words[word] = true
+		for _, spelling := range append(c.turned(c.words), c.words) {
+			words := strings.Fields(spelling)
+			if n := len(before); len(words) > n && slices.Equal(words[:n], before) && !slices.Contains(next, words[n]) {
+				next = append(next, words[n])
 			}
 		}
 	}
-	return words
+	slices.Sort(next)
+	return next
 }
 
-var commandWordPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-
-// srHelpColumn is where srHelp's descriptions start, after "  sr " and a
-// command of up to 19 more characters; a longer command has its description
-// on the next line.
-const srHelpColumn = 24
-
-// helpForProgram is help text written for sr, as srHelp holds it, laid out
-// for the program typed: each sr word becomes program, and each continuation
-// line moves as far as the command lines did, so it stays under their text.
-func helpForProgram(program, text string) string {
-	if program == "sr" {
-		return text
-	}
-	column := strings.Repeat(" ", srHelpColumn)
-	moved := strings.Repeat(" ", srHelpColumn+len(program)-len("sr"))
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if rest, ok := strings.CutPrefix(line, column); ok {
-			line = moved + rest
-		}
-		lines[i] = srWordPattern.ReplaceAllStringFunc(line, func(word string) string {
-			return strings.Replace(word, "sr", program, 1)
-		})
-	}
-	return strings.Join(lines, "\n")
-}
-
-// srWordPattern is the program's name in help text: sr as a word of its own.
-var srWordPattern = regexp.MustCompile(`(^|[ (])sr\b`)
-
-// refusalNear is the refusal of a mistyped command word, message, ending with
-// the command it was likely meant to be: prefix and the one of candidates the
-// word is a near miss of. It is nil when the word is an option or a near miss
-// of no single candidate.
-func refusalNear(message, word, prefix string, candidates []string) error {
-	if strings.HasPrefix(word, "-") {
-		return nil
-	}
-	command, ok := commandNearMiss(word, candidates)
-	if !ok {
-		return nil
-	}
-	return errors.New(message + didYouMean(prefix+command))
-}
-
-// unknownAccountCommand is srRunner's refusal of a first word it does not
-// dispatch (`cx stauts`): the command it was likely meant to be, or the help.
-func (r srRunner) unknownAccountCommand(word string) error {
-	message := fmt.Sprintf("unknown account command %q", word)
-	if refusal := refusalNear(message, word, r.programOrSubrouter()+" ", srCommandWords()); refusal != nil {
-		return refusal
-	}
-	return fmt.Errorf("%s\n%s", message, r.helpText())
-}
-
-// claudeVerbTypo refuses `sr claude <word>` when word is a near miss of one
-// Claude verb and no profile answers to it: one line and the verb it was
-// likely meant to be, before any launch path starts the daemon. A word a
-// profile answers to launches that profile, and a word near no verb goes on.
-// A verb in another case (`sr claude LIST`) is refused whatever profile
-// answers to it: the dispatch matches verbs as typed, so it would launch
-// Claude on whichever profile contains the word.
+// claudeVerbTypo refuses `sr claude <word>` before any launch starts the daemon, and Claude with the word as its task: a verb in
+// another case, whatever login has that name, and a word that is gone, or a letter or two from a verb, when no login has it.
 func (r srRunner) claudeVerbTypo(args []string) error {
-	if len(args) == 0 || isClaudeCommandWordAsTyped(args[0]) || strings.ContainsAny(args[0], " \t\r\n") {
+	if len(args) == 0 || index["claude "+args[0]] != nil || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], " \t\r\n") {
 		return nil
 	}
-	program := r.programOrSubrouter()
-	message := "unknown command: " + program + " claude " + args[0]
-	refusal := refusalNear(message, args[0], program+" claude ", claudeVerbWords())
-	if !strings.HasPrefix(args[0], "-") && isClaudeCommandWord(strings.ToLower(args[0])) {
-		if refusal != nil {
-			return refusal
+	program, word, lower := r.programOrSubrouter(), args[0], strings.ToLower(args[0])
+	unknown := fmt.Sprintf("unknown command: %s claude %s", program, word)
+	if c := index["claude "+lower]; c != nil {
+		if c.shown() {
+			unknown += didYouMean(program + " " + c.words)
 		}
-		// An alias, or a verb this machine's help does not show: no guess
-		// to offer (PATCHES 17), and still no launch.
-		return fmt.Errorf("%s\n%s", message, claudeHelpText())
+		return errors.New(unknown)
 	}
-	if refusal == nil {
+	meant, near := commandNearMiss(word, nextWords("claude"))
+	old := index[lower]
+	if gone := old != nil && old.gone != ""; !near && !gone {
 		return nil
 	}
-	if _, found, err := claude.DefaultStore().MatchProfile(args[0]); found || err != nil {
+	if _, found, err := claude.DefaultStore().MatchProfile(word); found || err != nil {
 		return nil
 	}
-	return refusal
+	if near {
+		return errors.New(unknown + didYouMean(program+" claude "+meant))
+	}
+	return goneError(program+" claude "+word, old)
 }
 
-// codexVerbNearMiss is the Codex account verb a word under `sr codex` was
-// likely meant to be, the one case where a guess changes what runs: the
-// launcher would send the word to Codex as its prompt. So it is narrow: a word
-// of two letters or more, one edit from exactly one account verb of three
-// letters or more. The caller has ruled out an option and a word the real
-// Codex CLI knows.
+// codexLauncher starts Codex, except for a word that is no prompt: a command that stands behind Codex's options, a verb that
+// only sr claude has, a word that is gone, or one letter from a verb. Codex would take it for its task, and that is a paid turn.
+// Each gets one line, with the way to send the word all the same. The word is the one that the launcher itself would read first
+// (codexFirstPositionalAt).
+func codexLauncher(program string, args []string) error {
+	i := codexFirstPositionalAt(args)
+	if i < 0 {
+		return codex(args)
+	}
+	word := args[i]
+	lower := strings.ToLower(word)
+	refuse := func(format string, said ...any) error {
+		asPrompt := strings.Join(slices.Concat([]string{program, "codex"}, args[:i], []string{"--", word}), " ")
+		return fmt.Errorf(format+"\nTo send %q to Codex as a prompt: %s", append(said, word, asPrompt)...)
+	}
+	switch claudes, old := index["claude "+lower], index[lower]; {
+	case index["codex "+lower] != nil:
+		return refuse("`%s codex %s` puts Codex's options before the command %s. Run it without them: %s", program, strings.Join(args, " "), lower,
+			strings.Join(append([]string{program, "codex"}, args[i:]...), " "))
+	case isKnownCodexCommand(word):
+	case claudes != nil && !claudes.is(launch):
+		return refuse("`%s codex %s` is no command. There are: %s", program, word, strings.Join(nextWords("codex"), ", "))
+	case old != nil && old.gone != "":
+		return refuse("%w", goneError(program+" codex "+word, old))
+	case i == 0:
+		if verb, ok := codexVerbNearMiss(word); ok { // or `sr codex ad <email>` is a prompt
+			return refuse("%q is not a Codex account command%s", word, didYouMean(program+" codex "+verb))
+		}
+	}
+	return codex(args)
+}
+
+// codexVerbNearMiss is the verb that a word under `sr codex` was likely meant to be, the one case where a guess changes what runs.
+// So it is narrow: a word of two letters or more, one edit from exactly one verb of three letters or more.
 func codexVerbNearMiss(word string) (string, bool) {
 	if len([]rune(word)) < 2 || strings.ContainsAny(word, " \t\r\n") {
 		return "", false
 	}
-	var verbs []string
-	for _, verb := range codexAccountVerbNames() {
-		if len(verb) >= 3 {
-			verbs = append(verbs, verb)
-		}
-	}
+	verbs := slices.DeleteFunc(nextWords("codex"), func(verb string) bool { return len(verb) < 3 })
 	closest := closestNames(word, verbs, func(distance, _ int) bool { return distance == 1 })
 	if len(closest) != 1 {
 		return "", false
@@ -404,81 +353,44 @@ func codexVerbNearMiss(word string) (string, bool) {
 	return closest[0], true
 }
 
-// namesBothProvidersError refuses a spelling that names both providers and
-// offers it under each provider that has its verb: typed without its
-// provider words, and with the verb in lower case, the one case the dispatch
-// reads every Claude verb in (`sr claude LIST` is refused; only add, which the
-// fold reads, is taken in any case). A Codex add takes only an email, so it
-// is offered only for one, or for none. With --server only
-// reset takes the flag under both providers; any other verb's offer would be
-// retired or refuse the flag, and offering just the provider whose form works
-// would steer a removal to it, so such a spelling gets no offer.
-func namesBothProvidersError(program string, typed []string) error {
-	refusal := fmt.Sprintf("`%s %s` names two providers, Codex and Claude; name one", program, strings.Join(typed, " "))
-	verb, end := "", len(typed)
-	for i, word := range typed {
-		if providerOf(word) != "" {
-			continue
-		}
-		if verb != "" {
-			end = i
-			break
-		}
-		verb = word
+// option is one line of a command's page that begins with a dash.
+type option struct{ name, value string }
+
+var (
+	optionLine = regexp.MustCompile(`(?m)^(-{1,2}[A-Za-z][a-z-]*)((?:\S| \S)*)  +\S`)
+	serverLine = regexp.MustCompile(`(?m)^--server .*\n?`)
+)
+
+// explained is the rest of a command's page, without --server on a machine that knows no box.
+func (c *command) explained() string {
+	if knowsABox() {
+		return c.more
 	}
-	if hasServerFlag(typed) && !strings.EqualFold(verb, "reset") {
-		return errors.New(refusal)
-	}
-	command := strings.Join(append([]string{strings.ToLower(verb)}, typed[end:]...), " ")
-	account := firstPositional(typed[end:])
-	var offers []string
-	if isCodexVerb(verb) && (!slices.Contains(codexAddWords, strings.ToLower(verb)) || account == "" || isBareEmail(account)) {
-		offers = append(offers, "`"+program+" codex "+command+"`")
-	}
-	if isClaudeVerb(verb) {
-		offers = append(offers, "`"+program+" claude "+command+"`")
-	}
-	return fmt.Errorf("%s: %s", refusal, strings.Join(offers, " or "))
+	return serverLine.ReplaceAllString(c.more, "")
 }
 
-// codexWordsWithNoCodexMeaning read as account commands (each is a `sr
-// claude` verb) but are neither a Codex account command nor a word the real
-// Codex CLI knows, so `sr codex <word>` would hand the word to Codex as its
-// prompt.
-var codexWordsWithNoCodexMeaning = map[string]bool{
-	"rename": true, "move": true, "push": true, "upload": true, "env": true,
+func (c *command) options() (all []option) {
+	for _, m := range optionLine.FindAllStringSubmatch(c.explained(), -1) {
+		all = append(all, option{m[1], m[2]})
+	}
+	return all
 }
 
-// codexLauncher runs `<program> codex …` (args[0] is "codex") once the fold
-// has taken the account commands out: the Codex launcher, except for such a
-// word or an account command after the launcher's own options, which get one
-// line and the way to send the word as a prompt anyway. The word is the one
-// the launcher would read first, after the options it skips
-// (codexFirstPositionalAt).
-func codexLauncher(program string, args []string) error {
-	launch := args[1:]
-	i := codexFirstPositionalAt(launch)
-	if i < 0 {
-		return codex(launch)
+// usageOf is the line that says how a command is typed. words are its row's.
+func usageOf(program, words string) string {
+	c := index[words]
+	line := strings.TrimSpace(program + " " + strings.TrimPrefix(c.words, "subrouter "))
+	if c.args != "" {
+		line += " " + c.args
 	}
-	word := launch[i]
-	asPrompt := strings.Join(append(append([]string{program, "codex"}, launch[:i]...), "--", word), " ")
-	switch {
-	case codexWordsWithNoCodexMeaning[strings.ToLower(word)]:
-		return fmt.Errorf("`%s codex %s` is not a Codex account command (those are: %s). To send \"%s\" to Codex as a prompt: %s",
-			program, word, strings.Join(codexAccountVerbNames(), ", "), word, asPrompt)
-	case isCodexVerb(word):
-		// Only ever after options: the fold and the dispatch take `sr codex
-		// <verb>` before the launcher is reached.
-		return fmt.Errorf("`%s codex %s` puts Codex options before the account command %s; run it without them: %s. "+
-			"To send \"%s\" to Codex as a prompt: %s", program, strings.Join(launch, " "), word,
-			strings.Join(append([]string{program, "codex"}, launch[i:]...), " "), word, asPrompt)
-	case i == 0 && !isKnownCodexCommand(word):
-		// Without this, `sr codex ad <email>` reaches Codex as the prompt "ad <email>".
-		if verb, ok := codexVerbNearMiss(word); ok {
-			return fmt.Errorf("%q is not a Codex account command%s\nTo send %q to Codex as a prompt: %s",
-				word, didYouMean(program+" codex "+verb), word, asPrompt)
+	for _, option := range c.options() {
+		if !strings.Contains(c.args, option.name) {
+			line += " [" + option.name + option.value + "]"
 		}
 	}
-	return codex(launch)
+	return "usage: " + line
+}
+
+func (r srRunner) usageError(words string) error {
+	return errors.New(usageOf(r.programOrSubrouter(), words))
 }
