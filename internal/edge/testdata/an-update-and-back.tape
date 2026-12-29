@@ -49,8 +49,8 @@ turn home claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrou
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
-  provider renews bx
   provider renews b1
+  provider renews bx
   provider renews c1
   provider renews m1
   provider renews mx
@@ -157,8 +157,8 @@ one: 1 resets claimed, the ended login serves by no login, a revoked token gets 
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
   provider renews signed-two
   provider renews spent-two
-  provider renews bx
   provider renews b1
+  provider renews bx
   provider renews c1
   provider messages as spent-two (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider renews m1
