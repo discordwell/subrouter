@@ -477,9 +477,10 @@ func (s *claudeCostStore) views(now time.Time) map[string]claudeCreditView {
 }
 
 // claudeAPIListCostUSD prices one response's usage at Anthropic API list
-// prices. Cache writes are priced at the 5-minute rate because the normalized
-// usage does not keep the TTL split, so 1-hour writes are under-metered.
+// prices. A cache write of which the answer does not say how long it lasts
+// counts as one of 5 minutes, which is what the API writes by default.
 func claudeAPIListCostUSD(model string, usage tokenUsage) float64 {
+	long := usage.CacheWrite1hInputTokens
 	return estimatedUSD(model, ledger.Tokens{New: max(usage.InputTokens-usage.CachedInputTokens-usage.CacheWriteInputTokens, 0),
-		Read: usage.CachedInputTokens, Write5m: usage.CacheWriteInputTokens, Output: usage.OutputTokens})
+		Read: usage.CachedInputTokens, Write5m: max(usage.CacheWriteInputTokens-long, 0), Write1h: long, Output: usage.OutputTokens})
 }

@@ -5668,7 +5668,7 @@ The example is abbreviated: each `by_model` entry has the full `tokens` and `api
 - Each daemon remembers only the threads it served. A warm session that subrouter moves to another daemon still reads `first` on the one it lands on, a client cause, though subrouter moved it.
 - A main thread's Haiku requests (titles, summaries) are turns of the same thread. The rebuild after one compares against it and reads `model`.
 - The thread memory is process memory, so the first rebuild of each thread after a restart reads `first`.
-- The Claude API key credit meter (`claudeAPIListCostUSD`) still prices by family through `bedrockPriceFor` and every write at the 5-minute rate, as before. §119 leaves it as it was.
+- The Claude API key credit meter (`claudeAPIListCostUSD`) counts at the prices of the same table, a cache write by how long it lasts.
 
 §119.5 See it.
 
