@@ -120,10 +120,11 @@ func runCleanupWith(controller service, store accounts.CodexStore, yes, purge bo
 	return nil
 }
 
-// clientsHere names the clients whose settings send them to this machine's daemon.
+// clientsHere names the clients whose settings send them to this machine's daemon, and one that a cleanup before left half done.
 func clientsHere() (names []string) {
 	if dir, err := defaultClaudeConfigDir(); err == nil {
-		if at, _ := claudeRoute(filepath.Join(dir, "settings.json")); at == throughUs {
+		file, _ := readClaudeConfigFile(filepath.Join(dir, "settings.json"))
+		if env, _ := file.value["env"].(map[string]any); ownClaudeEnv(env) || halfTakenBack(env) {
 			names = append(names, "Claude Code")
 		}
 	}
