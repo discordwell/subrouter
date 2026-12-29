@@ -1,6 +1,7 @@
 package grok
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -101,110 +102,73 @@ func (s Store) ListAccounts(_ context.Context) ([]account.Account, error) {
 	return []account.Account{credentialAccount(credential)}, nil
 }
 
-// refreshMu serializes refreshes process-wide. Whether xAI's refresh token is
-// single-use is unproven, but Claude's is, and a concurrent double-redemption
-// of a single-use token invalidates the credential — so refresh takes the lock
-// rather than finding out.
+// refreshMu serializes refreshes process-wide. Whether xAI spends a refresh
+// token on use is not known, and two that present the same spent one would end
+// the login.
 var refreshMu sync.Mutex
 
-// RefreshAccount refreshes the credential when its access token is near expiry
-// and writes the result back. Writing back matters because Subrouter owns this
-// file: a refreshed token that stays in memory only is lost on restart, and if
-// xAI rotates refresh tokens the stored one is already dead.
+// RefreshAccount returns acct with a login that serves: the one that is stored,
+// or a new one when that is near its end.
 func (s Store) RefreshAccount(ctx context.Context, client *http.Client, acct account.Account) (account.Account, error) {
-	refreshed, _, err := s.RefreshAccountIfNeeded(ctx, client, acct)
-	return refreshed, err
-}
-
-// AccountRefreshState re-reads acct and reports whether refreshing it could
-// mutate the credential file. Returning the re-read account keeps status from
-// using a token another process already rotated.
-func (s Store) AccountRefreshState(acct account.Account, now time.Time) (account.Account, bool, error) {
-	credential, ok, err := s.ReadLocalCredential(now)
-	if err != nil {
-		return acct, false, err
-	}
-	if !ok {
-		return acct, false, fmt.Errorf("Grok subscription credential was not found")
-	}
-	return credentialAccount(credential), credential.NeedsRefresh(now), nil
-}
-
-// RefreshAccountIfNeeded is RefreshAccount plus whether the credential file
-// changed, allowing CLI callers to publish the account generation only after a
-// refresh actually committed new tokens.
-func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, acct account.Account) (refreshed account.Account, didRefresh bool, err error) {
 	refreshMu.Lock()
 	defer refreshMu.Unlock()
-	refresh := func() error {
-		credential, ok, readErr := s.ReadLocalCredential(time.Now())
-		if readErr != nil {
-			return readErr
-		}
-		if !ok {
-			return fmt.Errorf("Grok subscription credential was not found")
-		}
-		if !credential.NeedsRefresh(time.Now()) {
-			refreshed = credentialAccount(credential)
-			return nil
-		}
-		config, discoverErr := discoverOAuthConfig(ctx, client)
-		if discoverErr != nil {
-			return discoverErr
-		}
-		room, roomErr := fsutil.HoldSuccessor(s.credentialPath(), "room")
-		if roomErr != nil {
-			return roomErr
-		}
-		defer room.Release()
-		refreshTime := time.Now()
-		token, refreshErr := oauthdevice.Refresh(ctx, client, config, credential.RefreshToken, refreshTime)
-		if refreshErr != nil {
-			return refreshErr
-		}
-		credential.AccessToken = token.AccessToken
-		if strings.TrimSpace(token.RefreshToken) != "" {
-			credential.RefreshToken = token.RefreshToken
-		}
-		if strings.TrimSpace(token.IDToken) != "" {
-			credential.IDToken = token.IDToken
-			if email := emailFromIDToken(token.IDToken); email != "" {
-				credential.Email = email
-			}
-		}
-		if strings.TrimSpace(token.TokenType) != "" {
-			credential.TokenType = token.TokenType
-		}
-		if strings.TrimSpace(token.Scope) != "" {
-			credential.Scope = token.Scope
-		}
-		credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
-		refreshed = credentialAccount(credential)
-		body, writeErr := credentialBody(credential)
-		if writeErr == nil {
-			writeErr = room.Save(body)
-		}
-		if writeErr != nil {
-			return fmt.Errorf("refreshed the Grok credential but could not write it back: %w", writeErr)
-		}
-		didRefresh = true
-		return nil
+	refreshed := acct
+	refresh := func() (err error) {
+		refreshed, err = s.refresh(ctx, client)
+		return err
 	}
+	var err error
 	if s.RefreshTransaction != nil {
 		err = s.RefreshTransaction(ctx, refresh)
 	} else {
 		err = refresh()
 	}
 	if err != nil {
-		// RefreshTransaction teardown runs after the mutation callback. If the
-		// credential write already committed, preserve that account generation
-		// while still surfacing the teardown failure.
-		if didRefresh {
-			return refreshed, true, err
-		}
-		return acct, false, err
+		return acct, err
 	}
-	return refreshed, didRefresh, nil
+	return refreshed, nil
+}
+
+func (s Store) refresh(ctx context.Context, client *http.Client) (account.Account, error) {
+	credential, ok, err := s.ReadLocalCredential(time.Now())
+	if err != nil {
+		return account.Account{}, err
+	}
+	if !ok {
+		return account.Account{}, fmt.Errorf("Grok subscription credential was not found")
+	}
+	if !credential.NeedsRefresh(time.Now()) {
+		return credentialAccount(credential), nil
+	}
+	config, err := discoverOAuthConfig(ctx, client)
+	if err != nil {
+		return account.Account{}, err
+	}
+	room, err := fsutil.HoldSuccessor(s.credentialPath(), "room")
+	if err != nil {
+		return account.Account{}, err
+	}
+	defer room.Release()
+	refreshTime := time.Now()
+	token, err := oauthdevice.Refresh(ctx, client, config, credential.RefreshToken, refreshTime)
+	if err != nil {
+		return account.Account{}, err
+	}
+	credential.AccessToken = token.AccessToken
+	credential.RefreshToken = cmp.Or(strings.TrimSpace(token.RefreshToken), credential.RefreshToken)
+	credential.IDToken = cmp.Or(strings.TrimSpace(token.IDToken), credential.IDToken)
+	credential.Email = cmp.Or(emailFromIDToken(token.IDToken), credential.Email)
+	credential.TokenType = cmp.Or(strings.TrimSpace(token.TokenType), credential.TokenType)
+	credential.Scope = cmp.Or(strings.TrimSpace(token.Scope), credential.Scope)
+	credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
+	body, err := credentialBody(credential)
+	if err == nil {
+		err = room.Save(body)
+	}
+	if err != nil {
+		return account.Account{}, fmt.Errorf("refreshed the Grok credential but could not write it back: %w", err)
+	}
+	return credentialAccount(credential), nil
 }
 
 func refreshedExpiry(previous, returned, now time.Time) time.Time {

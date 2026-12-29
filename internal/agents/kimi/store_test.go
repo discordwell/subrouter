@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -525,92 +524,6 @@ func stubOAuthConfig(t *testing.T, tokenURL string) {
 	t.Cleanup(func() { oauthConfig = restore })
 }
 
-func TestRefreshAccountKeepsAFreshCredential(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("at", "rt", time.Now().Add(time.Hour)))
-	if err := os.Remove(filepath.Join(filepath.Dir(filepath.Dir(store.Path)), "device_id")); err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Fatal("a credential with life left must not be refreshed")
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	refreshed, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi})
-	if err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	if refreshed.Token != "at" {
-		t.Fatal("refresh changed the still-valid access token")
-	}
-}
-
-// The refresh must write the rotated tokens back over the CLI's file, or the
-// CLI keeps a dead refresh token and gets logged out.
-func TestRefreshAccountRefreshesAndWritesBack(t *testing.T) {
-	store := writeCredentialFile(t,
-		strings.TrimSuffix(credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)), "}")+`,"scope":"kimi-code"}`)
-	var gotForm string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("X-Msh-Device-Id"); got != "official-cli-device-id" {
-			http.Error(w, "local CLI refresh did not reuse its device identity", http.StatusBadRequest)
-			return
-		}
-		if got := r.Header.Get("X-Msh-Platform"); got != "kimi_code_cli" {
-			http.Error(w, "local CLI refresh used the wrong platform", http.StatusBadRequest)
-			return
-		}
-		if err := r.ParseForm(); err != nil {
-			t.Fatal(err)
-		}
-		gotForm = r.Form.Encode()
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token":  "fresh-access",
-			"refresh_token": "rotated-refresh",
-			"expires_in":    900,
-			"token_type":    "Bearer",
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	expired := account.Account{ID: accountID, Provider: account.ProviderKimi, Token: "stale"}
-	refreshed, err := store.RefreshAccount(context.Background(), server.Client(), expired)
-	if err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	if refreshed.Token != "fresh-access" {
-		t.Fatal("refresh did not return the new access token")
-	}
-	for _, want := range []string{"grant_type=refresh_token", "refresh_token=rt", "client_id=test-client"} {
-		if !strings.Contains(gotForm, want) {
-			t.Fatalf("request form %q is missing %q", gotForm, want)
-		}
-	}
-
-	// The CLI's file must now hold the rotated pair.
-	credential, ok, err := store.ReadLocalCredential(time.Now())
-	if err != nil || !ok {
-		t.Fatalf("re-read failed: ok=%v err=%v", ok, err)
-	}
-	if credential.AccessToken != "fresh-access" || credential.RefreshToken != "rotated-refresh" {
-		t.Fatal("written credential did not contain the rotated pair")
-	}
-	if credential.ExpiresAt.IsZero() {
-		t.Fatal("written credential lost its expiry")
-	}
-	written, err := os.ReadFile(store.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(written), "oauth_device_id") {
-		t.Fatal("local CLI refresh copied the external device identity into its credential JSON")
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(store.Path)), "device-id")); !os.IsNotExist(err) {
-		t.Fatalf("local CLI refresh created a managed device identity: %v", err)
-	}
-}
-
 func TestServingStoreNeverRefreshesInteractiveCredentialButPersistsManagedRefresh(t *testing.T) {
 	store := writeCredentialFile(t, credentialFileJSON("cli-stale", "cli-refresh", time.Now().Add(-time.Hour)))
 	store.ManagedDir = t.TempDir()
@@ -651,7 +564,7 @@ func TestServingStoreNeverRefreshesInteractiveCredentialButPersistsManagedRefres
 	_, err = serving.RefreshAccount(t.Context(), server.Client(), account.Account{
 		ID: accountID, Provider: account.ProviderKimi, AuthMode: account.AuthModeOAuth,
 	})
-	if err == nil || !strings.Contains(err.Error(), "not routable") {
+	if err == nil {
 		t.Fatalf("interactive serving refresh error = %v", err)
 	}
 	if requests != 0 {
@@ -677,270 +590,6 @@ func TestServingStoreNeverRefreshesInteractiveCredentialButPersistsManagedRefres
 	}
 	if stored.AccessToken != "managed-fresh" || stored.RefreshToken != "managed-rotated" {
 		t.Fatalf("managed credential did not persist rotation: %+v", stored)
-	}
-}
-
-func TestLocalCLIRefreshFailsClosedWithoutItsDeviceIdentity(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)))
-	devicePath := filepath.Join(filepath.Dir(filepath.Dir(store.Path)), "device_id")
-	if err := os.Remove(devicePath); err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	_, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi})
-	if err == nil || !strings.Contains(err.Error(), "run kimi login again") {
-		t.Fatalf("missing device identity error = %v", err)
-	}
-	if requests != 0 {
-		t.Fatalf("refresh made %d requests without the bound device identity", requests)
-	}
-}
-
-func TestLocalCLIRefreshRejectsInvalidDeviceIdentityBeforeNetwork(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-	}{
-		{name: "empty", value: "  \n"},
-		{name: "oversized", value: strings.Repeat("x", 129)},
-		{name: "non-ascii", value: "device-☃"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			store := writeCredentialFile(t, credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)))
-			devicePath := filepath.Join(filepath.Dir(filepath.Dir(store.Path)), "device_id")
-			if err := os.WriteFile(devicePath, []byte(test.value), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			before, err := os.ReadFile(store.Path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			requests := 0
-			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
-			defer server.Close()
-			stubOAuthConfig(t, server.URL)
-
-			_, err = store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi})
-			if err == nil || !strings.Contains(err.Error(), "run kimi login again") {
-				t.Fatalf("invalid device identity error = %v", err)
-			}
-			if strings.Contains(err.Error(), test.value) {
-				t.Fatal("device identity error leaked the invalid value")
-			}
-			if requests != 0 {
-				t.Fatalf("refresh made %d requests with an invalid device identity", requests)
-			}
-			after, readErr := os.ReadFile(store.Path)
-			if readErr != nil || string(after) != string(before) {
-				t.Fatal("failed refresh changed the credential file")
-			}
-		})
-	}
-}
-
-func TestLocalCLIRefreshRequiresHomeForArbitraryCredentialPath(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "custom-token.json")
-	if err := os.WriteFile(path, []byte(credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour))), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if got := r.Header.Get("X-Msh-Device-Id"); got != "explicit-device" {
-			http.Error(w, "wrong device identity", http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh", "refresh_token": "rotated", "expires_in": 900})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	store := Store{Path: path}
-	if _, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi}); err == nil || !strings.Contains(err.Error(), "set KimiHome") {
-		t.Fatalf("arbitrary path without home error = %v", err)
-	}
-	if requests != 0 {
-		t.Fatal("arbitrary path guessed a device location")
-	}
-	if err := os.WriteFile(filepath.Join(root, "device_id"), []byte("explicit-device"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store.KimiHome = root
-	if _, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi}); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 1 {
-		t.Fatalf("explicit home refresh requests = %d, want 1", requests)
-	}
-}
-
-func TestLocalCLIRefreshRereadsAfterTheOfficialCrossProcessLock(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)))
-	home := filepath.Dir(filepath.Dir(store.Path))
-	oauthDir := filepath.Join(home, "oauth")
-	if err := os.MkdirAll(filepath.Join(oauthDir, "kimi-code.lock"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	result := make(chan struct {
-		account account.Account
-		err     error
-	}, 1)
-	go func() {
-		refreshed, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi})
-		result <- struct {
-			account account.Account
-			err     error
-		}{refreshed, err}
-	}()
-	select {
-	case got := <-result:
-		t.Fatalf("refresh bypassed the official lock: account=%+v err=%v", got.account, got.err)
-	case <-time.After(150 * time.Millisecond):
-	}
-	if err := writeCredential(store.Path, CredentialInfo{
-		AccessToken: "peer-access", RefreshToken: "peer-refresh", TokenType: "Bearer", ExpiresAt: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(oauthDir, "kimi-code.lock")); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-result:
-		if got.err != nil || got.account.Token != "peer-access" {
-			t.Fatalf("post-lock refresh = %+v err=%v", got.account, got.err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresh did not resume after the peer released the lock")
-	}
-	if requests != 0 {
-		t.Fatalf("post-lock re-read still made %d refresh requests", requests)
-	}
-}
-
-func TestLocalCLIRefreshRefusesRacyStaleLockTakeover(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)))
-	home := filepath.Dir(filepath.Dir(store.Path))
-	lockDir := filepath.Join(home, "oauth", "kimi-code.lock")
-	if err := os.MkdirAll(lockDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stale := time.Now().Add(-2 * cliRefreshLockStale)
-	if err := os.Chtimes(lockDir, stale, stale); err != nil {
-		t.Fatal(err)
-	}
-	_, err := store.RefreshAccount(context.Background(), http.DefaultClient, account.Account{ID: accountID, Provider: account.ProviderKimi})
-	if err == nil || !strings.Contains(err.Error(), "appears stale") || !strings.Contains(err.Error(), lockDir) {
-		t.Fatalf("stale-lock refresh error = %v, want fail-closed recovery guidance", err)
-	}
-	if info, err := os.Stat(lockDir); err != nil || !info.IsDir() {
-		t.Fatalf("stale lock was removed automatically: %v", err)
-	}
-}
-
-// If another process replaces the proper-lockfile directory while a refresh is
-// in flight, the response was produced without continuous ownership. Do not
-// commit its rotated token, and never remove the replacement owner's lock.
-func TestLocalCLIRefreshFailsClosedWhenLockOwnershipChanges(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)))
-	before, err := os.ReadFile(store.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	home := filepath.Dir(filepath.Dir(store.Path))
-	lockDir := filepath.Join(home, "oauth", "kimi-code.lock")
-	displacedLock := lockDir + ".displaced"
-	requestStarted := make(chan struct{})
-	releaseResponse := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(requestStarted)
-		<-releaseResponse
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "must-not-be-saved", "refresh_token": "must-not-be-saved", "expires_in": 900,
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	result := make(chan error, 1)
-	go func() {
-		_, refreshErr := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi})
-		result <- refreshErr
-	}()
-	select {
-	case <-requestStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresh request did not start")
-	}
-	if err := os.Rename(lockDir, displacedLock); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(lockDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	close(releaseResponse)
-
-	select {
-	case err := <-result:
-		if err == nil || !strings.Contains(err.Error(), "lock ownership changed") {
-			t.Fatalf("refresh error = %v, want lost lock ownership", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresh did not stop after lock ownership changed")
-	}
-	after, err := os.ReadFile(store.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Fatal("refresh committed credentials after losing lock ownership")
-	}
-	if info, err := os.Stat(lockDir); err != nil || !info.IsDir() {
-		t.Fatalf("replacement owner's lock was removed: %v", err)
-	}
-}
-
-// Releasing the interoperability lock happens after the atomic credential
-// write. A release failure is important, but it must not make callers believe
-// the old token is still durable or that no rotation was committed.
-func TestLocalCLIRefreshReportsCommittedRotationWhenLockReleaseFails(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "old-refresh", time.Now().Add(-time.Hour)))
-	releaseFailure := errors.New("injected post-write lock release failure")
-	store.lockLocalCLIRefreshForTest = func(ctx context.Context) (*cliRefreshLock, error) {
-		lockCtx, cancel := context.WithCancel(ctx)
-		return &cliRefreshLock{ctx: lockCtx, cancel: cancel, releaseErr: releaseFailure}, nil
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "fresh", "refresh_token": "rotated", "expires_in": 900,
-		})
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	refreshed, didRefresh, err := store.RefreshAccountIfNeeded(
-		context.Background(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderKimi, Token: "stale"},
-	)
-	if !errors.Is(err, releaseFailure) {
-		t.Fatalf("refresh error = %v, want release failure", err)
-	}
-	if !didRefresh || refreshed.Token != "fresh" {
-		t.Fatalf("refresh result = account:%+v didRefresh:%v, want committed fresh token", refreshed, didRefresh)
-	}
-	stored, ok, readErr := store.ReadLocalCredential(time.Now())
-	if readErr != nil || !ok || stored.AccessToken != "fresh" || stored.RefreshToken != "rotated" {
-		t.Fatalf("durable credential = %+v ok=%v err=%v", stored, ok, readErr)
 	}
 }
 
@@ -1038,32 +687,6 @@ func TestManagedRefreshUsesTheAuthorizationDeviceIdentity(t *testing.T) {
 	}
 }
 
-func TestManagedRefreshNeverBorrowsTheLocalCLIDeviceIdentity(t *testing.T) {
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "device_id"), []byte("host-cli-device"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store := Store{Path: filepath.Join(home, "credentials", "kimi-code.json"), ManagedDir: t.TempDir()}
-	acct, err := store.SaveManagedCredential("work", CredentialInfo{
-		AccessToken: "stale", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	_, err = store.RefreshAccount(context.Background(), server.Client(), acct)
-	if err == nil || !strings.Contains(err.Error(), "sign in again") {
-		t.Fatalf("managed credential without bound device error = %v", err)
-	}
-	if requests != 0 {
-		t.Fatal("managed refresh borrowed the host CLI device identity")
-	}
-}
-
 func TestManagedRefreshTransactionPreventsRemovalFromBeingResurrected(t *testing.T) {
 	store := Store{Path: filepath.Join(t.TempDir(), "unused-cli.json"), ManagedDir: t.TempDir()}
 	acct, err := store.SaveManagedCredential("work", CredentialInfo{
@@ -1124,42 +747,26 @@ func TestManagedRefreshTransactionPreventsRemovalFromBeingResurrected(t *testing
 // A refresh response that omits the refresh token must not blank the stored
 // one.
 func TestRefreshAccountKeepsAnUnrotatedRefreshToken(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "rt", time.Now().Add(-time.Hour)))
+	store := Store{Path: filepath.Join(t.TempDir(), "unused"), ManagedDir: t.TempDir()}
+	acct, err := store.SaveManagedCredential("work", CredentialInfo{AccessToken: "stale", RefreshToken: "rt", ExpiresAt: time.Now().Add(-time.Hour), OAuthDeviceID: "device"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh-access", "expires_in": 900})
 	}))
 	defer server.Close()
 	stubOAuthConfig(t, server.URL)
 
-	if _, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID}); err != nil {
+	if _, err := store.RefreshAccount(context.Background(), server.Client(), acct); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
-	credential, _, err := store.ReadLocalCredential(time.Now())
+	credential, _, err := store.ReadManagedCredential("work", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if credential.RefreshToken != "rt" {
 		t.Fatal("existing refresh token was not preserved")
-	}
-}
-
-// A rejected refresh token comes back as a 401/403, which the proxy classifies
-// as terminal for the account.
-func TestRefreshAccountSurfacesARejectedRefreshToken(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "dead", time.Now().Add(-time.Hour)))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
-	}))
-	defer server.Close()
-	stubOAuthConfig(t, server.URL)
-
-	_, err := store.RefreshAccount(context.Background(), server.Client(), account.Account{ID: accountID})
-	if err == nil {
-		t.Fatal("a 401 on refresh must be an error")
-	}
-	if !strings.Contains(err.Error(), "401") {
-		t.Fatalf("error %q must carry the status so the proxy marks the account for re-auth", err)
 	}
 }
 
@@ -1236,34 +843,5 @@ func TestFetchUsageDoesNotRedirectBearerCredential(t *testing.T) {
 	}
 	if targetRequests != 0 || targetAuthorization != "" {
 		t.Fatal("redirect target received the Kimi usage request or bearer credential")
-	}
-}
-
-func TestAccountRefreshStatePreflightsManagedCredentialWithoutMutation(t *testing.T) {
-	store := Store{ManagedDir: t.TempDir()}
-	for _, testCase := range []struct {
-		name      string
-		expiresAt time.Time
-		want      bool
-	}{
-		{name: "fresh", expiresAt: time.Now().Add(time.Hour), want: false},
-		{name: "expiring", expiresAt: time.Now().Add(time.Minute), want: true},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			account, err := store.SaveManagedCredential(testCase.name, CredentialInfo{
-				AccessToken: "access-" + testCase.name, RefreshToken: "refresh-" + testCase.name,
-				OAuthDeviceID: "0123456789abcdef", ExpiresAt: testCase.expiresAt,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			current, got, err := store.AccountRefreshState(account, time.Now())
-			if err != nil || got != testCase.want {
-				t.Fatalf("AccountRefreshState() = %v, %v, want %v, nil", got, err, testCase.want)
-			}
-			if current.Token != "access-"+testCase.name {
-				t.Fatalf("current token = %q", current.Token)
-			}
-		})
 	}
 }

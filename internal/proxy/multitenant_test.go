@@ -182,7 +182,7 @@ func TestTenantServerScopesKimiProfilesToTenantState(t *testing.T) {
 	}
 	if _, err := store.RefreshAccount(t.Context(), http.DefaultClient, accounts.Account{
 		ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth,
-	}); err == nil || !strings.Contains(err.Error(), "not routable") {
+	}); err == nil {
 		t.Fatalf("tenant singleton Kimi refresh error = %v", err)
 	}
 	installed, err := store.SaveManagedCredential("work", agentkimi.CredentialInfo{

@@ -26,7 +26,6 @@ var reference = time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
 func testConfig(server *httptest.Server) Config {
 	return Config{
 		ClientID:      "client",
-		ClientSecret:  "secret",
 		DeviceAuthURL: server.URL + "/device",
 		TokenURL:      server.URL + "/token",
 		Scope:         "openid offline_access",
@@ -58,7 +57,7 @@ func TestRequestCodeParsesTheDeviceAuthorization(t *testing.T) {
 	if want := reference.Add(10 * time.Minute); !code.ExpiresAt.Equal(want) {
 		t.Fatalf("ExpiresAt = %s, want %s", code.ExpiresAt, want)
 	}
-	for _, want := range []string{"client_id=client", "scope=openid", "client_secret=secret"} {
+	for _, want := range []string{"client_id=client", "scope=openid"} {
 		if !strings.Contains(gotForm, want) {
 			t.Fatal("device request form is missing an expected field")
 		}

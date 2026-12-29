@@ -24,16 +24,11 @@ import (
 // Config identifies one provider's device-flow endpoints and client.
 type Config struct {
 	ClientID string
-	// ClientSecret is optional. Installed-app clients often carry one, and it
-	// is not confidential; a provider that omits it simply leaves this empty.
-	ClientSecret string
 	// DeviceAuthURL issues device and user codes.
 	DeviceAuthURL string
 	// TokenURL exchanges an authorized device code, and later refresh tokens.
 	TokenURL string
 	Scope    string
-	// ExtraAuthParams are provider-specific fields on the device-code request.
-	ExtraAuthParams map[string]string
 	// Headers are provider-required client identity fields sent on device-code,
 	// polling, and refresh requests.
 	Headers map[string]string
@@ -112,12 +107,6 @@ func RequestCode(ctx context.Context, client *http.Client, cfg Config, now time.
 	if cfg.Scope != "" {
 		form.Set("scope", cfg.Scope)
 	}
-	if cfg.ClientSecret != "" {
-		form.Set("client_secret", cfg.ClientSecret)
-	}
-	for key, value := range cfg.ExtraAuthParams {
-		form.Set(key, value)
-	}
 	body, err := postForm(ctx, client, once, cfg.DeviceAuthURL, form, cfg.Headers)
 	if err != nil {
 		return Code{}, err
@@ -192,9 +181,6 @@ func Poll(ctx context.Context, client *http.Client, cfg Config, code Code, sleep
 			"device_code": {code.DeviceCode},
 			"grant_type":  {deviceCodeGrantType},
 		}
-		if cfg.ClientSecret != "" {
-			form.Set("client_secret", cfg.ClientSecret)
-		}
 		token, retry, err := exchange(ctx, client, once, cfg, form, now())
 		if err == nil {
 			return token, nil
@@ -232,9 +218,6 @@ func Refresh(ctx context.Context, client *http.Client, cfg Config, refreshToken 
 		"client_id":     {cfg.ClientID},
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refreshToken},
-	}
-	if cfg.ClientSecret != "" {
-		form.Set("client_secret", cfg.ClientSecret)
 	}
 	token, _, err := exchange(ctx, client, accounts.Exchange, cfg, form, now)
 	if err != nil {

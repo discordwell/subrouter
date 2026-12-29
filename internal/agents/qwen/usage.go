@@ -63,13 +63,6 @@ type usagePayload struct {
 	Per1WeekResetTime  *int64   `json:"per1WeekResetTime"`
 }
 
-// ConsoleConfigDir is the isolated Bailian CLI profile for one Subrouter
-// account. Keeping one directory per account avoids a global CLI profile
-// switch silently making every Qwen row report the same subscription.
-func ConsoleConfigDir(accountID string) string {
-	return ConsoleConfigDirIn(DefaultConsoleRoot(), accountID)
-}
-
 func DefaultConsoleRoot() string {
 	return filepath.Join(storepath.StateDir(), "qwen-console")
 }
@@ -90,18 +83,8 @@ func ConsoleConfigDirIn(root, accountID string) string {
 	return filepath.Join(root, safeFilename(accountID))
 }
 
-func ConsoleConfigPath(accountID string) string {
-	return ConsoleConfigPathIn(DefaultConsoleRoot(), accountID)
-}
-
 func ConsoleConfigPathIn(root, accountID string) string {
 	return filepath.Join(ConsoleConfigDirIn(root, accountID), "config.json")
-}
-
-// HasConsoleCredential reports whether status can query this account without
-// treating a missing optional profile as an error.
-func HasConsoleCredential(accountID string) (bool, error) {
-	return HasConsoleCredentialIn(DefaultConsoleRoot(), accountID)
 }
 
 func HasConsoleCredentialIn(root, accountID string) (bool, error) {
@@ -113,12 +96,6 @@ func HasConsoleCredentialIn(root, accountID string) (bool, error) {
 		return false, err
 	}
 	return strings.TrimSpace(config.AccessToken) != "", nil
-}
-
-// FetchUsage reads the account's isolated console credential and calls the
-// same international CLI gateway used by Alibaba's official Bailian CLI.
-func FetchUsage(ctx context.Context, client *http.Client, accountID string) (UsageDetails, error) {
-	return FetchUsageIn(ctx, client, DefaultConsoleRoot(), accountID)
 }
 
 func FetchUsageIn(ctx context.Context, client *http.Client, root, accountID string) (UsageDetails, error) {
@@ -142,12 +119,6 @@ func FetchUsageIn(ctx context.Context, client *http.Client, root, accountID stri
 		FiveHour: quotaWindow("5h", 5*time.Hour, payload.Per5HourPercentage, payload.Per5HourResetTime, now),
 		Weekly:   quotaWindow("7d", 7*24*time.Hour, payload.Per1WeekPercentage, payload.Per1WeekResetTime, now),
 	}, nil
-}
-
-// FetchSubscription returns the vendor-owned Lite/Pro identity for a Token
-// Plan. This avoids guessing the plan from an arbitrary local account label.
-func FetchSubscription(ctx context.Context, client *http.Client, accountID string) (SubscriptionDetails, error) {
-	return FetchSubscriptionIn(ctx, client, DefaultConsoleRoot(), accountID)
 }
 
 func FetchSubscriptionIn(ctx context.Context, client *http.Client, root, accountID string) (SubscriptionDetails, error) {

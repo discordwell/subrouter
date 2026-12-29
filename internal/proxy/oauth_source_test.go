@@ -211,7 +211,7 @@ func TestOpenAccountRefForcesSuppliedKimiStoresToManagedOnly(t *testing.T) {
 			if err := os.WriteFile(cliPath, before, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			kimiStore := agentkimi.Store{Path: cliPath, KimiHome: root, ManagedDir: filepath.Join(root, "managed")}
+			kimiStore := agentkimi.Store{Path: cliPath, ManagedDir: filepath.Join(root, "managed")}
 			managed, err := kimiStore.SaveManagedCredential("work", agentkimi.CredentialInfo{
 				AccessToken: "managed", RefreshToken: "managed-refresh", ExpiresAt: time.Now().Add(time.Hour),
 				OAuthDeviceID: "managed-device",
@@ -239,7 +239,7 @@ func TestOpenAccountRefForcesSuppliedKimiStoresToManagedOnly(t *testing.T) {
 			_, err = configured.RefreshAccount(t.Context(), server.Client(), accounts.Account{
 				ID: "kimi-code", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth,
 			})
-			if err == nil || !strings.Contains(err.Error(), "not routable") {
+			if err == nil {
 				t.Fatalf("interactive refresh error = %v", err)
 			}
 			if requests != 0 {

@@ -47,17 +47,3 @@ func (s Store) Authorize(ctx context.Context, client *http.Client, out io.Writer
 	credential.Email = emailFromIDToken(token.IDToken)
 	return credential, nil
 }
-
-// SignIn is the direct Store API: authorize, then persist to this store. The sr
-// command uses Authorize and SaveCredential separately so it can publish the
-// disk generation marker under the shared account transaction.
-func (s Store) SignIn(ctx context.Context, client *http.Client, out io.Writer) (CredentialInfo, error) {
-	credential, err := s.Authorize(ctx, client, out)
-	if err != nil {
-		return CredentialInfo{}, err
-	}
-	if _, err := s.SaveCredential(credential); err != nil {
-		return CredentialInfo{}, fmt.Errorf("signed in but could not write the credential: %w", err)
-	}
-	return credential, nil
-}

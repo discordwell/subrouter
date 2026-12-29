@@ -86,7 +86,7 @@ func TestTranscodeBedrockToSSEHappyPathByteIdentical(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, bytes.NewReader(stream), slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-east-1")
+	result := transcodeBedrock(rec, bytes.NewReader(stream), slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-east-1")
 
 	want := "event: message_start\ndata: " + startJSON + "\n\n" +
 		"event: message_delta\ndata: " + deltaJSON + "\n\n" +
@@ -109,7 +109,7 @@ func TestTranscodeBedrockToSSEMidstreamException(t *testing.T) {
 	)
 	var logBuf bytes.Buffer
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, bytes.NewReader(stream), slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-west-2")
+	result := transcodeBedrock(rec, bytes.NewReader(stream), slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-west-2")
 
 	out := rec.Body.String()
 	if !strings.Contains(out, "event: message_start") {
@@ -135,7 +135,7 @@ func TestTranscodeBedrockToSSETruncatedStream(t *testing.T) {
 	stream := buildEventStreamFrame(t, `{"type":"message_start","message":{"usage":{"input_tokens":3}}}`)
 	var logBuf bytes.Buffer
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, bytes.NewReader(stream), slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-east-1")
+	result := transcodeBedrock(rec, bytes.NewReader(stream), slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-east-1")
 
 	if result.ReadErr != io.EOF || result.SawMessageStop {
 		t.Fatalf("result = %+v, want EOF without message_stop", result)
@@ -158,7 +158,7 @@ func TestTranscodeBedrockToSSEMalformedHeadersDoNotBreakPayloadExtraction(t *tes
 	stopJSON := `{"type":"message_stop"}`
 	stream := buildMalformedHeaderEventFrame(t, stopJSON)
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, bytes.NewReader(stream), nil, "", "")
+	result := transcodeBedrock(rec, bytes.NewReader(stream), nil, "", "")
 	if !result.SawMessageStop {
 		t.Fatalf("result = %+v, want message_stop despite malformed headers", result)
 	}
@@ -169,7 +169,7 @@ func TestTranscodeBedrockToSSEMalformedHeadersDoNotBreakPayloadExtraction(t *tes
 	garbageHeaderLen := buildEventStreamFrame(t, stopJSON)
 	binary.BigEndian.PutUint32(garbageHeaderLen[4:8], 999)
 	rec = httptest.NewRecorder()
-	result = transcodeBedrockToSSE(rec, bytes.NewReader(garbageHeaderLen), nil, "", "")
+	result = transcodeBedrock(rec, bytes.NewReader(garbageHeaderLen), nil, "", "")
 	if !result.SawMessageStop {
 		t.Fatalf("result = %+v, want message_stop despite garbage headersLen", result)
 	}
@@ -262,7 +262,7 @@ func TestTranscodeBedrockIdleWatchdogAbortsSilentStream(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, watchdog, slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-east-1")
+	result := transcodeBedrock(rec, watchdog, slog.New(slog.NewTextHandler(&logBuf, nil)), "aw0", "us-east-1")
 
 	if !errors.Is(result.ReadErr, errBedrockStreamIdle) {
 		t.Fatalf("read err = %v, want errBedrockStreamIdle", result.ReadErr)
@@ -302,7 +302,7 @@ func TestBedrockIdleWatchdogSparesSlowButAliveStream(t *testing.T) {
 	defer watchdog.stop()
 
 	rec := httptest.NewRecorder()
-	result := transcodeBedrockToSSE(rec, watchdog, nil, "aw0", "us-east-1")
+	result := transcodeBedrock(rec, watchdog, nil, "aw0", "us-east-1")
 	if !result.SawMessageStop || result.ReadErr != nil {
 		t.Fatalf("result = %+v, want clean message_stop", result)
 	}
@@ -365,7 +365,7 @@ func TestTranscodeCarriesCacheCreationDetail(t *testing.T) {
 	start := `{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":25,"ephemeral_1h_input_tokens":75}}}}`
 	stream := append(buildEventStreamFrame(t, start), buildEventStreamFrame(t, `{"type":"message_stop"}`)...)
 	var out bytes.Buffer
-	result := transcodeBedrockToSSE(&out, bytes.NewReader(stream), nil, "src", "region")
+	result := transcodeBedrock(&out, bytes.NewReader(stream), nil, "src", "region")
 	if result.Usage.CacheCreation.Ephemeral5m != 25 || result.Usage.CacheCreation.Ephemeral1h != 75 {
 		t.Fatalf("cache_creation detail lost: %+v", result.Usage.CacheCreation)
 	}

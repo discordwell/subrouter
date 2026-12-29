@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -383,38 +382,6 @@ func TestRefreshAccountUsesProviderLifetimeWhenResponseOmitsExpiresIn(t *testing
 	}
 }
 
-func TestRefreshAccountReportsCommittedRotationWhenTransactionTeardownFails(t *testing.T) {
-	store := writeCredentialFile(t, credentialFileJSON("stale", "old-refresh", time.Now().Add(-time.Hour)))
-	teardownFailure := errors.New("injected transaction teardown failure")
-	store.RefreshTransaction = func(_ context.Context, mutate func() error) error {
-		if err := mutate(); err != nil {
-			return err
-		}
-		return teardownFailure
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "fresh", "refresh_token": "rotated", "expires_in": 3600,
-		})
-	}))
-	defer server.Close()
-	stubDiscovery(t, server.URL, server.URL)
-
-	refreshed, didRefresh, err := store.RefreshAccountIfNeeded(
-		t.Context(), server.Client(), account.Account{ID: accountID, Provider: account.ProviderGrok, Token: "stale"},
-	)
-	if !errors.Is(err, teardownFailure) {
-		t.Fatalf("refresh error = %v, want teardown failure", err)
-	}
-	if !didRefresh || refreshed.Token != "fresh" {
-		t.Fatalf("refresh result = account:%+v didRefresh:%v, want committed fresh token", refreshed, didRefresh)
-	}
-	stored, ok, readErr := store.ReadLocalCredential(time.Now())
-	if readErr != nil || !ok || stored.AccessToken != "fresh" || stored.RefreshToken != "rotated" {
-		t.Fatalf("durable credential = %+v ok=%v err=%v", stored, ok, readErr)
-	}
-}
-
 // A rejected refresh token comes back as a 401/403, which the proxy classifies
 // as terminal for the account.
 func TestRefreshAccountSurfacesARejectedRefreshToken(t *testing.T) {
@@ -565,7 +532,10 @@ func TestSignInWritesTheCredentialFile(t *testing.T) {
 	stubDiscovery(t, server.URL, server.URL)
 
 	var out strings.Builder
-	credential, err := store.SignIn(context.Background(), server.Client(), &out)
+	credential, err := store.Authorize(context.Background(), server.Client(), &out)
+	if err == nil {
+		_, err = store.SaveCredential(credential)
+	}
 	if err != nil {
 		t.Fatalf("sign-in failed: %v", err)
 	}
@@ -592,33 +562,5 @@ func TestSignInWritesTheCredentialFile(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("credential file mode = %o, want 0600", perm)
-	}
-}
-
-func TestAccountRefreshStatePreflightsCredentialWithoutMutation(t *testing.T) {
-	for _, testCase := range []struct {
-		name      string
-		expiresAt time.Time
-		want      bool
-	}{
-		{name: "fresh", expiresAt: time.Now().Add(time.Hour), want: false},
-		{name: "expiring", expiresAt: time.Now().Add(time.Minute), want: true},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			store := Store{Path: filepath.Join(t.TempDir(), "oauth.json")}
-			account, err := store.SaveCredential(CredentialInfo{
-				AccessToken: "access", RefreshToken: "refresh", ExpiresAt: testCase.expiresAt,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			current, got, err := store.AccountRefreshState(account, time.Now())
-			if err != nil || got != testCase.want {
-				t.Fatalf("AccountRefreshState() = %v, %v, want %v, nil", got, err, testCase.want)
-			}
-			if current.Token != "access" {
-				t.Fatalf("current token = %q", current.Token)
-			}
-		})
 	}
 }

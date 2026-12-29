@@ -23,14 +23,6 @@ type ProviderKeyProbe struct {
 	Credits         *accounts.CreditsInfo
 }
 
-// ProbeProviderKey asks the provider's registry-declared health endpoint
-// whether an API key is accepted. Quota visibility is deliberately separate:
-// a valid inference key may not be authorized to read a membership quota API.
-func ProbeProviderKey(ctx context.Context, client *http.Client, provider accounts.Provider, upstream, token string) (state string, models int) {
-	probe := ProbeProviderKeyStatus(ctx, client, provider, upstream, token)
-	return probe.State, probe.Models
-}
-
 // ProbeProviderKeyStatus verifies the inference credential and, when the
 // provider exposes it at the same endpoint, returns key-scoped quota details.
 func ProbeProviderKeyStatus(ctx context.Context, client *http.Client, provider accounts.Provider, upstream, token string) ProviderKeyProbe {

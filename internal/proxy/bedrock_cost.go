@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -239,20 +238,4 @@ func bedrockModelShortName(model string) string {
 		m = m[idx+1:]
 	}
 	return m
-}
-
-// sortedBedrockModels returns model keys sorted by descending spend for stable
-// display.
-func sortedBedrockModels(byModel map[string]BedrockModelCost) []string {
-	keys := make([]string, 0, len(byModel))
-	for k := range byModel {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if byModel[keys[i]].TotalUSD != byModel[keys[j]].TotalUSD {
-			return byModel[keys[i]].TotalUSD > byModel[keys[j]].TotalUSD
-		}
-		return keys[i] < keys[j]
-	})
-	return keys
 }

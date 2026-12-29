@@ -1,6 +1,7 @@
 package kimi
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -8,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,9 +57,6 @@ const accountID = "kimi-code"
 type Store struct {
 	// Path is the credential file. Empty means the CLI's default location.
 	Path string
-	// KimiHome overrides the Kimi Code home used to resolve the CLI's sibling
-	// device_id file. It is primarily useful for isolated imports and tests.
-	KimiHome string
 	// ManagedDir holds Subrouter-owned OAuth profiles. Empty uses the portable
 	// Subrouter state directory unless Path points at an isolated test fixture.
 	ManagedDir string
@@ -70,9 +67,6 @@ type Store struct {
 	// account pool. Its rotating refresh-token chain belongs to the CLI; a
 	// daemon that redeems it can silently sign the interactive client out.
 	managedOnly bool
-	// lockLocalCLIRefreshForTest injects failures at the official CLI lock
-	// boundary without weakening the production filesystem lock.
-	lockLocalCLIRefreshForTest func(context.Context) (*cliRefreshLock, error)
 }
 
 var deviceIDMu sync.Mutex
@@ -86,17 +80,13 @@ func (s Store) oauthConfig() (oauthdevice.Config, error) {
 }
 
 func oauthConfigForDevice(deviceID string) oauthdevice.Config {
-	return oauthConfigForDevicePlatform(deviceID, "kimi_cli")
-}
-
-func oauthConfigForDevicePlatform(deviceID, platform string) oauthdevice.Config {
 	hostname, _ := os.Hostname()
 	cfg := oauthConfig
 	cfg.Headers = map[string]string{
 		// This public client ID is registered for the Kimi CLI platform. Keep
 		// the platform identifier aligned with that public-client contract while
 		// identifying this implementation in the version field.
-		"X-Msh-Platform":     platform,
+		"X-Msh-Platform":     "kimi_cli",
 		"X-Msh-Version":      "subrouter",
 		"X-Msh-Device-Name":  asciiHeaderValue(hostname, "subrouter-host"),
 		"X-Msh-Device-Model": runtime.GOOS + " " + runtime.GOARCH,
@@ -173,68 +163,19 @@ func (s Store) ForServing() Store {
 	return s
 }
 
-func (s Store) cliHome() (string, error) {
-	if home := strings.TrimSpace(s.KimiHome); home != "" {
-		return filepath.Clean(home), nil
-	}
-	if s.Path != "" {
-		credentialDir := filepath.Dir(s.Path)
-		if filepath.Base(s.Path) == "kimi-code.json" && filepath.Base(credentialDir) == "credentials" {
-			return filepath.Dir(credentialDir), nil
-		}
-		return "", fmt.Errorf("cannot derive Kimi Code home from custom credential path; set KimiHome")
-	}
-	if home := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); home != "" {
-		return filepath.Clean(home), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".kimi-code"), nil
-}
-
 func (s Store) credentialPath() string {
 	if s.Path != "" {
 		return s.Path
 	}
-	home, err := s.cliHome()
-	if err != nil {
-		return ""
+	home := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME"))
+	if home == "" {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		home = filepath.Join(user, ".kimi-code")
 	}
 	return filepath.Join(home, "credentials", "kimi-code.json")
-}
-
-// localCLIDeviceID reads the identity the official Kimi Code client stores
-// beside its credentials. It never creates a replacement: an OAuth refresh
-// must use the same identity as the original authorization.
-func (s Store) localCLIDeviceID() (string, error) {
-	home, err := s.cliHome()
-	if err != nil {
-		return "", fmt.Errorf("resolve Kimi Code device identity: %w; run kimi login again", err)
-	}
-	path := filepath.Join(home, "device_id")
-	info, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("read Kimi Code device identity: %w; run kimi login again", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("Kimi Code device identity is not a regular file; run kimi login again")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("read Kimi Code device identity: %w; run kimi login again", err)
-	}
-	defer func() { _ = file.Close() }()
-	body, err := io.ReadAll(io.LimitReader(file, 130))
-	if err != nil {
-		return "", fmt.Errorf("read Kimi Code device identity: %w; run kimi login again", err)
-	}
-	value := strings.TrimSpace(string(body))
-	if len(body) > 129 || ValidateOAuthDeviceID(value) != nil {
-		return "", fmt.Errorf("Kimi Code device identity is empty or invalid; run kimi login again")
-	}
-	return value, nil
 }
 
 func (s Store) managedDir() string {
@@ -428,182 +369,80 @@ func (s Store) AccountInventoryCount(ctx context.Context) (int, error) {
 	return len(ids), err
 }
 
-// refreshMu serializes refreshes process-wide. Whether Kimi's refresh token is
-// single-use is unproven, but Claude's is, and a concurrent double-redemption
-// of a single-use token invalidates the credential for both the proxy and the
-// CLI — so refresh takes the lock rather than finding out.
+// refreshMu serializes refreshes process-wide. Kimi spends a refresh token on
+// use, so two that present the same one end the login.
 var refreshMu sync.Mutex
 
-// RefreshAccount refreshes the credential when its access token is near expiry
-// and writes the result back to the CLI's credential file. Writing back is
-// what keeps the CLI itself signed in: if Kimi rotates the refresh token on
-// use, a proxy that keeps the new token to itself would log the CLI out.
+// RefreshAccount returns acct with a login that serves: the one that is stored,
+// or a new one when that is near its end.
 func (s Store) RefreshAccount(ctx context.Context, client *http.Client, acct account.Account) (account.Account, error) {
-	refreshed, _, err := s.RefreshAccountIfNeeded(ctx, client, acct)
-	return refreshed, err
-}
-
-// AccountRefreshState re-reads acct and reports whether refreshing it could
-// mutate its credential file. Returning the re-read account keeps a status
-// fast path from using a token another process already rotated.
-func (s Store) AccountRefreshState(acct account.Account, now time.Time) (account.Account, bool, error) {
-	path, label, source, err := s.accountCredentialPath(acct.ID)
-	if err != nil {
-		return acct, false, err
-	}
-	credential, ok, err := readCredential(path, now)
-	if err != nil {
-		return acct, false, err
-	}
-	if !ok {
-		return acct, false, fmt.Errorf("Kimi credential for %s was not found", acct.ID)
-	}
-	if storedLabel := strings.TrimSpace(credential.AccountLabel); storedLabel != "" {
-		label = storedLabel
-	}
-	current := credentialAccount(acct.ID, label, source, credential)
-	return current, credential.NeedsRefresh(now), nil
-}
-
-// RefreshAccountIfNeeded is RefreshAccount plus whether it committed a new
-// credential, allowing local CLI callers to publish the account generation
-// only when disk state actually changed.
-func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, acct account.Account) (refreshed account.Account, didRefresh bool, err error) {
 	refreshMu.Lock()
 	defer refreshMu.Unlock()
-	refresh := func() (refreshErr error) {
-		path, label, source, pathErr := s.accountCredentialPath(acct.ID)
-		if pathErr != nil {
-			return pathErr
-		}
-		credential, ok, readErr := readCredential(path, time.Now())
-		if readErr != nil {
-			return readErr
-		}
-		if !ok {
-			return fmt.Errorf("Kimi credential for %s was not found", acct.ID)
-		}
-		if storedLabel := strings.TrimSpace(credential.AccountLabel); storedLabel != "" {
-			label = storedLabel
-		}
-		if !credential.NeedsRefresh(time.Now()) {
-			refreshed = credentialAccount(acct.ID, label, source, credential)
-			return nil
-		}
-		var cliLock *cliRefreshLock
-		if acct.ID == accountID {
-			var lockErr error
-			if s.lockLocalCLIRefreshForTest != nil {
-				cliLock, lockErr = s.lockLocalCLIRefreshForTest(ctx)
-			} else {
-				cliLock, lockErr = s.lockLocalCLIRefresh(ctx)
-			}
-			if lockErr != nil {
-				return lockErr
-			}
-			defer func() {
-				if releaseErr := cliLock.Release(); releaseErr != nil && refreshErr == nil {
-					refreshErr = releaseErr
-				}
-			}()
-			// A peer CLI may have rotated and stored the token while this
-			// process waited. Re-read under the shared lock and avoid spending
-			// the replacement refresh token when it is already fresh.
-			credential, ok, readErr = readCredential(path, time.Now())
-			if readErr != nil {
-				return readErr
-			}
-			if !ok {
-				return fmt.Errorf("Kimi credential for %s was removed while waiting for its OAuth refresh lock", acct.ID)
-			}
-			if !credential.NeedsRefresh(time.Now()) {
-				refreshed = credentialAccount(acct.ID, label, source, credential)
-				return nil
-			}
-			if lockErr = cliLock.Check(); lockErr != nil {
-				return lockErr
-			}
-		}
-		var cfg oauthdevice.Config
-		if deviceID := strings.TrimSpace(credential.OAuthDeviceID); deviceID != "" {
-			if validateErr := ValidateOAuthDeviceID(deviceID); validateErr != nil {
-				return fmt.Errorf("Kimi credential for %s has an invalid OAuth device identity", acct.ID)
-			}
-			cfg = oauthConfigForDevice(deviceID)
-		} else if acct.ID == accountID {
-			// The official Kimi Code credential schema stores its stable device
-			// identity in <KIMI_CODE_HOME>/device_id, not in the token JSON.
-			// Reuse it exactly and never generate or borrow a managed identity.
-			deviceID, deviceErr := s.localCLIDeviceID()
-			if deviceErr != nil {
-				return deviceErr
-			}
-			cfg = oauthConfigForDevicePlatform(deviceID, "kimi_code_cli")
-		} else {
-			return fmt.Errorf("Kimi credential for %s is missing its OAuth device identity; sign in again", acct.ID)
-		}
-		refreshCtx := ctx
-		if cliLock != nil {
-			refreshCtx = cliLock.Context()
-		}
-		room, roomErr := fsutil.HoldSuccessor(path, "room")
-		if roomErr != nil {
-			return roomErr
-		}
-		defer room.Release()
-		refreshTime := time.Now()
-		token, tokenErr := oauthdevice.Refresh(refreshCtx, client, cfg, credential.RefreshToken, refreshTime)
-		if tokenErr != nil {
-			if cliLock != nil {
-				if lockErr := cliLock.Check(); lockErr != nil {
-					return lockErr
-				}
-			}
-			return tokenErr
-		}
-		credential.AccessToken = token.AccessToken
-		if strings.TrimSpace(token.RefreshToken) != "" {
-			credential.RefreshToken = token.RefreshToken
-		}
-		if strings.TrimSpace(token.TokenType) != "" {
-			credential.TokenType = token.TokenType
-		}
-		if strings.TrimSpace(token.Scope) != "" {
-			credential.Scope = token.Scope
-		}
-		credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
-		if cliLock != nil {
-			if lockErr := cliLock.Check(); lockErr != nil {
-				return lockErr
-			}
-		}
-		refreshed = credentialAccount(acct.ID, label, source, credential)
-		body, writeErr := credentialBody(credential)
-		if writeErr == nil {
-			writeErr = room.Save(body)
-		}
-		if writeErr != nil {
-			return fmt.Errorf("refreshed the Kimi credential but could not write it back: %w", writeErr)
-		}
-		didRefresh = true
-		return nil
+	refreshed := acct
+	refresh := func() (err error) {
+		refreshed, err = s.refresh(ctx, client, acct.ID)
+		return err
 	}
+	var err error
 	if s.RefreshTransaction != nil {
 		err = s.RefreshTransaction(ctx, refresh)
 	} else {
 		err = refresh()
 	}
 	if err != nil {
-		// The CLI lock is released after writeCredential commits. A release
-		// failure must remain visible because lock ownership is uncertain, but
-		// it cannot turn a durable token rotation back into the stale input
-		// account or claim that no mutation occurred.
-		if didRefresh {
-			return refreshed, true, err
-		}
-		return acct, false, err
+		return acct, err
 	}
-	return refreshed, didRefresh, nil
+	return refreshed, nil
+}
+
+func (s Store) refresh(ctx context.Context, client *http.Client, id string) (account.Account, error) {
+	path, label, source, err := s.accountCredentialPath(id)
+	if err != nil {
+		return account.Account{}, err
+	}
+	credential, ok, err := readCredential(path, time.Now())
+	if err != nil {
+		return account.Account{}, err
+	}
+	if !ok {
+		return account.Account{}, fmt.Errorf("Kimi credential for %s was not found", id)
+	}
+	if storedLabel := strings.TrimSpace(credential.AccountLabel); storedLabel != "" {
+		label = storedLabel
+	}
+	if !credential.NeedsRefresh(time.Now()) {
+		return credentialAccount(id, label, source, credential), nil
+	}
+	deviceID := strings.TrimSpace(credential.OAuthDeviceID)
+	if deviceID == "" {
+		return account.Account{}, fmt.Errorf("Kimi credential for %s is missing its OAuth device identity; sign in again", id)
+	}
+	if ValidateOAuthDeviceID(deviceID) != nil {
+		return account.Account{}, fmt.Errorf("Kimi credential for %s has an invalid OAuth device identity", id)
+	}
+	room, err := fsutil.HoldSuccessor(path, "room")
+	if err != nil {
+		return account.Account{}, err
+	}
+	defer room.Release()
+	refreshTime := time.Now()
+	token, err := oauthdevice.Refresh(ctx, client, oauthConfigForDevice(deviceID), credential.RefreshToken, refreshTime)
+	if err != nil {
+		return account.Account{}, err
+	}
+	credential.AccessToken = token.AccessToken
+	credential.RefreshToken = cmp.Or(strings.TrimSpace(token.RefreshToken), credential.RefreshToken)
+	credential.TokenType = cmp.Or(strings.TrimSpace(token.TokenType), credential.TokenType)
+	credential.Scope = cmp.Or(strings.TrimSpace(token.Scope), credential.Scope)
+	credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
+	body, err := credentialBody(credential)
+	if err == nil {
+		err = room.Save(body)
+	}
+	if err != nil {
+		return account.Account{}, fmt.Errorf("refreshed the Kimi credential but could not write it back: %w", err)
+	}
+	return credentialAccount(id, label, source, credential), nil
 }
 
 func refreshedExpiry(previous, returned, now time.Time) time.Time {
@@ -618,13 +457,6 @@ func refreshedExpiry(previous, returned, now time.Time) time.Time {
 }
 
 func (s Store) accountCredentialPath(id string) (path, label, source string, err error) {
-	id = strings.TrimSpace(id)
-	if id == "" || id == accountID {
-		if s.managedOnly {
-			return "", "", "", fmt.Errorf("Kimi CLI credential is not routable; add an isolated profile with sr kimi login <label>")
-		}
-		return s.credentialPath(), "Kimi Code", "kimi-code credentials file", nil
-	}
 	filename, err := managedFilename(id)
 	if err != nil {
 		return "", "", "", err

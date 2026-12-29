@@ -105,7 +105,7 @@ func TestQwenConsoleCredentialSyncRefusesWhatItCannotShow(t *testing.T) {
 		}
 	}
 	for _, account := range []string{"qwen-token:missing", "qwen-token:work"} {
-		if _, err := agentqwen.ExportConsoleCredential(account); err == nil {
+		if _, err := agentqwen.ExportConsoleCredentialIn(agentqwen.DefaultConsoleRoot(), account); err == nil {
 			t.Errorf("a login was kept for %s", account)
 		}
 	}
