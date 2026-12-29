@@ -93,16 +93,13 @@ func parseKeyCreditExpiry(value string) (time.Time, error) {
 }
 
 func printKeyCredit(out io.Writer, id string, status proxy.ClaudeCreditStatus) {
-	more := ""
-	if status.State != "" {
-		more = ", " + status.State
-	}
+	defaulted := ""
 	if status.Defaulted {
-		more += " (defaulted; set with sr key-credit set)"
+		defaulted = " (defaulted; set with sr key-credit set)"
 	}
-	fmt.Fprintf(out, "%s  $%.2f of $%.2f left, expires %s%s\n",
+	fmt.Fprintf(out, "%s  $%.2f of $%.2f left, expires %s, burn $%.2f/h, %s%s\n",
 		strings.TrimPrefix(id, "claude:"), status.RemainingUSD, status.GrantUSD,
-		status.ExpiresAt.UTC().Format("2006-01-02 15:04Z"), more)
+		status.ExpiresAt.UTC().Format("2006-01-02 15:04Z"), status.BurnPerHour, status.Pace, defaulted)
 }
 
 func (r srRunner) keyCreditRequest(ctx context.Context, server srServerConfig, method string, payload any, out any) error {

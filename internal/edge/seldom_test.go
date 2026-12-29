@@ -394,13 +394,16 @@ var seldom = []Scenario{
 		// merged here, ec86e8cb, answered on that day. What it says and we do not is named in docs/upgrades.md.
 		mac := s.lab.machine("mac")
 		mac.up()
+		mac.key(vendor{name: "claude"}, "anthropic-key")
 		mac.hold(liked("m1"), &Account{Name: "x1", Codex: true, Week: 40})
 		mac.chat("s1", opus).turn()
 		mac.chat("s2", gpt).turn()
-		for _, name := range []string{"health", "usage-status", "traffic", "device-usage"} {
+		for _, name := range []string{"health", "usage-status", "traffic", "device-usage", "claude-key-credit"} {
 			_, body := mac.call("GET", "/_subrouter/"+name, nil)
 			s.lacks(name, body)
 		}
+		// Upstream's said: anthropic-key  $200.00 of $200.00 left, expires 2027-01-28 16:59Z, burn $0.00/h, on schedule (defaulted; set with sr key-credit set)
+		s.say("sr key-credit: %s", mac.says("key-credit"))
 	}},
 	{"what-the-daemon-says-of-its-chats", virtual, func(s *Stage) {
 		// The owner's status line shows for each chat the account and the machine that it runs on.

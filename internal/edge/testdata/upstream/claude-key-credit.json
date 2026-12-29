@@ -1,0 +1,12 @@
+{
+ "claude:anthropic-key": {
+  "grant_usd": 200,
+  "spent_usd": 0,
+  "remaining_usd": 200,
+  "burn_usd_per_hour": 0,
+  "period_start": "2026-12-29T16:59:02Z",
+  "expires_at": "2027-01-28T16:59:02Z",
+  "defaulted": true,
+  "pace": "on schedule"
+ }
+}

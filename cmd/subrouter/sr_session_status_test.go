@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,7 +188,14 @@ func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
 	runs := launched("runs")
 	defer runs.ended(nil)
 	_ = launched("died").held.Close() // as the system does for a process that is killed
-	serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	serveLocalPeerView(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_subrouter/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]proxy.SessionView{{Assignment: session.Assignment{SessionID: "ended",
+			Spent: []session.Spent{{Place: session.Place{Account: "bob", On: "box"}, From: time.Now(), To: time.Now(), InputTokens: 7, OutputTokens: 2, CostUSD: 0.01}}}}})
+	})
 	runner.sayChatEnded(io.Discard, launched("ended"), errors.New("exit status 3"), "sr claude proxy --resume")
 	// A launch as upstream's sr wrote it, which had crashed or still runs.
 	old := launchNote{ID: "00ff", Agent: "claude", PID: 1, Cwd: "/work/theirs", StartedAt: time.Now(), Sessions: []string{"theirs"}}
@@ -216,6 +224,17 @@ func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Bytes(), &rows); err != nil {
 		t.Fatalf("%v\n%s", err, out)
+	}
+	// testdata/upstream-sessions.json is what upstream's sr answered on 2026-12-29. How it had counted by itself is not among what we keep.
+	recorded, err := os.ReadFile("testdata/upstream-sessions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := jsonFields(t, out.Bytes())
+	for field := range jsonFields(t, recorded) {
+		if !ours[field] && !regexp.MustCompile(`last_counters|unattributed|worked_at|checked_at`).MatchString(field) {
+			t.Errorf("sr sessions --json has no %s any more", field)
+		}
 	}
 	said := map[string]string{}
 	for _, row := range rows {
@@ -249,6 +268,32 @@ func TestSessionsSayWhatBecameOfEachLaunch(t *testing.T) {
 			t.Errorf("sr sessions does not say %q:\n%s", want, out)
 		}
 	}
+}
+
+// jsonFields is every field of an answer, by its path.
+func jsonFields(t *testing.T, body []byte) map[string]bool {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]bool{}
+	var walk func(at string, value any)
+	walk = func(at string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, inner := range value {
+				fields[at+"."+name] = true
+				walk(at+"."+name, inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(at+"[]", inner)
+			}
+		}
+	}
+	walk("", answer)
+	return fields
 }
 
 func TestClaudeResumeSessionID(t *testing.T) {

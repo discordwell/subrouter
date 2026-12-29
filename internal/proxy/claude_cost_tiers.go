@@ -168,11 +168,13 @@ type ClaudeCreditStatus struct {
 	GrantUSD     float64   `json:"grant_usd"`
 	SpentUSD     float64   `json:"spent_usd"`
 	RemainingUSD float64   `json:"remaining_usd"`
+	BurnPerHour  float64   `json:"burn_usd_per_hour"`
 	PeriodStart  time.Time `json:"period_start"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	Defaulted    bool      `json:"defaulted,omitempty"`
-	// State says why nothing is left; "" while the key has credit.
-	State string `json:"pace,omitempty"`
+	// Pace says whether the credit will be spent before it expires, or why
+	// nothing is left.
+	Pace string `json:"pace"`
 }
 
 func claudeCreditStatusFromView(view claudeCreditView) *ClaudeCreditStatus {
@@ -181,10 +183,11 @@ func claudeCreditStatusFromView(view claudeCreditView) *ClaudeCreditStatus {
 		GrantUSD:     round(view.AmountUSD),
 		SpentUSD:     round(view.SpentUSD),
 		RemainingUSD: round(view.RemainingUSD),
+		BurnPerHour:  round(view.BurnPerHour),
 		PeriodStart:  view.PeriodStart.UTC(),
 		ExpiresAt:    view.ExpiresAt.UTC(),
 		Defaulted:    view.Defaulted,
-		State:        view.State,
+		Pace:         view.Pace,
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -44,12 +45,23 @@ const (
 	// claudeCostStateFlushInterval bounds how long metered spend stays only
 	// in memory, and how stale another worker's writes can look.
 	claudeCostStateFlushInterval = 15 * time.Second
+	// claudeCreditBurnTau is how far back the burn of a key looks: spend from
+	// so long ago counts for a third.
+	claudeCreditBurnTau = 6 * time.Hour
+	// claudeCreditFinal is the end of a grant's month, in which nothing that is
+	// left can be put off any more.
+	claudeCreditFinal = 48 * time.Hour
 	// claudeCostLockWait is how long a write waits for another worker's.
 	claudeCostLockWait = 2 * time.Second
 )
 
-// What sr says of a key that has nothing left.
+// What sr says of the pace of a key's credit: whether it will be spent before it expires. Nothing goes by it, since a key is
+// used after every plan.
 const (
+	claudeCreditOnSchedule = "on schedule"
+	claudeCreditOnPace     = "on pace"
+	claudeCreditBehind     = "behind"
+	claudeCreditLastDays   = "final 48h"
 	claudeCreditSpent      = "spent"
 	claudeCreditReprobe    = "spent, re-probing"
 	claudeCreditMeteredOut = "metered out"
@@ -62,8 +74,16 @@ type claudeCreditKeyState struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 	ExpirySet   bool      `json:"expiry_set,omitempty"`
 	SpentUSD    float64   `json:"spent_usd"`
-	ExhaustedAt time.Time `json:"exhausted_at,omitzero"`
-	ProbeAfter  time.Time `json:"probe_after,omitzero"`
+	// BurnUSDPerHour is the burn as it was at BurnUpdatedAt (burn).
+	BurnUSDPerHour float64   `json:"burn_usd_per_hour,omitempty"`
+	BurnUpdatedAt  time.Time `json:"burn_updated_at,omitzero"`
+	ExhaustedAt    time.Time `json:"exhausted_at,omitzero"`
+	ProbeAfter     time.Time `json:"probe_after,omitzero"`
+}
+
+// burn is the key's spend an hour, lately.
+func (s claudeCreditKeyState) burn(now time.Time) float64 {
+	return s.BurnUSDPerHour * math.Exp(-max(0, now.Sub(s.BurnUpdatedAt).Hours())/claudeCreditBurnTau.Hours())
 }
 
 type claudeCostStateFile struct {
@@ -198,6 +218,7 @@ func (s *claudeCostStore) applyPendingLocked(file *claudeCostStateFile, now time
 		}
 		rollClaudeCreditPeriod(state, now)
 		state.SpentUSD += usd
+		state.BurnUSDPerHour, state.BurnUpdatedAt = state.burn(now)+usd/claudeCreditBurnTau.Hours(), now
 	}
 	for id := range s.successes {
 		if state := file.Keys[id]; state != nil {
@@ -382,12 +403,13 @@ type claudeCreditView struct {
 	AmountUSD    float64
 	SpentUSD     float64
 	RemainingUSD float64
+	BurnPerHour  float64
 	PeriodStart  time.Time
 	ExpiresAt    time.Time
 	Defaulted    bool
 	// HeldUntil is set while a spent-balance hold excludes the key.
 	HeldUntil time.Time
-	State     string
+	Pace      string
 }
 
 func evaluateClaudeCredit(state claudeCreditKeyState, now time.Time) claudeCreditView {
@@ -399,16 +421,27 @@ func evaluateClaudeCredit(state claudeCreditKeyState, now time.Time) claudeCredi
 		PeriodStart:  state.PeriodStart,
 		ExpiresAt:    state.ExpiresAt,
 		Defaulted:    !state.AmountSet || !state.ExpirySet,
+		BurnPerHour:  state.burn(now),
 	}
+	month, left := state.ExpiresAt.Sub(state.PeriodStart).Hours(), state.ExpiresAt.Sub(now)
+	due := state.AmountUSD * (1 - left.Hours()/max(month, 1)) // spent evenly over the month
 	switch {
 	case !state.ExhaustedAt.IsZero() && now.Before(state.ProbeAfter):
-		view.HeldUntil, view.State = state.ProbeAfter, claudeCreditSpent
+		view.HeldUntil, view.Pace = state.ProbeAfter, claudeCreditSpent
 	case !state.ExhaustedAt.IsZero():
-		view.State = claudeCreditReprobe
+		view.Pace = claudeCreditReprobe
 	case view.RemainingUSD <= 0:
 		// The meter is an estimate: the key is used until Anthropic itself
 		// reports the balance spent.
-		view.State = claudeCreditMeteredOut
+		view.Pace = claudeCreditMeteredOut
+	case left <= claudeCreditFinal:
+		view.Pace = claudeCreditLastDays
+	case view.BurnPerHour*left.Hours() >= 1.2*view.RemainingUSD: // with something to spare
+		view.Pace = claudeCreditOnPace
+	case due-state.SpentUSD > 0.1*state.AmountUSD: // the first days of a month say nothing
+		view.Pace = claudeCreditBehind
+	default:
+		view.Pace = claudeCreditOnSchedule
 	}
 	return view
 }

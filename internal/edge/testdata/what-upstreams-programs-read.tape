@@ -7,4 +7,6 @@ health lacks overload_retry_held.claude recovery_counters.claude.exhausted recov
 usage-status lacks nothing
 traffic lacks failures[].at failures[].error_class failures[].method failures[].path failures[].retry_path failures[].status
 device-usage lacks nothing
+claude-key-credit lacks nothing
+sr key-credit: anthropic-key  $200.00 of $200.00 left, expires DATE 00:00Z, burn $0.00/h, on schedule (defaulted; set with sr key-credit set)
 read usage: m1 x1
