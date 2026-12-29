@@ -166,20 +166,31 @@ func (s Server) readBehind(older time.Duration) (ago time.Duration, read <-chan 
 func (s Server) outdateReadings(now time.Time) {
 	r := s.AccountRef
 	loaded, _ := r.Snapshot()
-	r.usageWindowsMu.Lock()
-	defer r.usageWindowsMu.Unlock()
+	reading := func(key string) usageWindowsEntry {
+		r.usageWindowsMu.Lock()
+		defer r.usageWindowsMu.Unlock()
+		return r.usageWindows[key]
+	}
 	for _, account := range oauthAccounts(loaded) {
 		key := account.ID + "\x00" + string(account.Provider)
-		entry, asked := r.usageWindows[key], r.usageWindows[key].measuredAt()
+		entry := reading(key)
+		asked := entry.measuredAt()
 		if asked.IsZero() || !entry.orderAt.IsZero() {
 			continue
 		}
+		// The scheduler is asked without the lock of the readings: it asks for the accounts itself, and a renewed
+		// login holds those while it waits for the readings.
 		if s.SchedulerRef != nil && s.SchedulerRef.RefusedSince(schedulerAccountProvider(account.Provider), account.ID, asked) ||
 			slices.ContainsFunc(entry.windows, func(w accounts.UsageWindow) bool {
 				rolled := w.ResetTime(entry.at).Add(time.Second) // providers name the second
 				return rolled.After(asked) && !rolled.After(now)
 			}) {
-			r.outdateUsageLocked(key, now)
+			r.usageWindowsMu.Lock()
+			if entry := r.usageWindows[key]; entry.measuredAt().Equal(asked) { // nobody has read it since
+				entry.at = now.Add(-usageWindowsTTL)
+				r.usageWindows[key] = entry
+			}
+			r.usageWindowsMu.Unlock()
 		}
 	}
 }

@@ -309,3 +309,42 @@ func TestAnOlderReadingOpensNoRefusedLogin(t *testing.T) {
 		s.Lifecycle.WaitBackground(t.Context())
 	})
 }
+
+// Found when lanes were joined on 2026-12-29: a look at the usage page asked the scheduler while it held the readings, the
+// scheduler asks for the logins that are out, and so for the accounts, while it holds itself, and a renewed login holds the
+// accounts while it takes over its reading. With one dead login on the machine the three could wait for each other for good.
+func TestALookARenewalAndATurnAtItsLimitDoNotWaitForEachOther(t *testing.T) {
+	ref := cacheTestAccountRef(t, clockUsageTransport{})
+	login := func(id string, n int) accounts.Account {
+		return accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: fmt.Sprint(id, n), CredentialVersion: fmt.Sprint(id, n)}
+	}
+	ref.accounts = []accounts.Account{login("a", 0), login("b", 0), login("dead", 0)}
+	server := Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
+		{AccountID: "a", Headroom: 1, ShortHeadroom: 1}, {AccountID: "b", Headroom: 1, ShortHeadroom: 1}}))}.normalized()
+	server.refuseLogin(login("dead", 0), loginRefusal{Kind: loginDenied})
+	ref.usageWindows = map[string]usageWindowsEntry{"a\x00codex": {at: time.Now()}, "b\x00codex": {at: time.Now()}}
+	var all sync.WaitGroup
+	for _, act := range []func(n int){
+		func(int) { server.outdateReadings(time.Now()) },
+		func(int) {
+			server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderCodex, "a", "", time.Now().Add(time.Hour))
+		},
+		func(int) { server.SchedulerRef.Get() },
+		func(n int) { ref.replace(login("b", n)) },
+	} {
+		for range 2 {
+			all.Go(func() {
+				for n := range 20_000 {
+					act(n)
+				}
+			})
+		}
+	}
+	over := make(chan struct{})
+	go func() { all.Wait(); close(over) }()
+	select {
+	case <-over:
+	case <-time.After(20 * time.Second):
+		t.Fatal("they wait for each other for good")
+	}
+}
