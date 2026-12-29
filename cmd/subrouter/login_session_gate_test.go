@@ -128,7 +128,7 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 
 // A refused command returns before any credential, network or launchd step: exit 2, and the state dir, the Codex home and the Claude
 // config byte for byte as they were. PATH is empty, so nothing could reach launchctl, a browser or an agent from here either. Which
-// commands are refused is a column of the table (TestTheTableOfCommands); an update is by what it is given.
+// commands are refused is a column of the table (TestNoCommandActsAfterTheLoginHasEnded); an update is by what it is given.
 func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
 	for _, args := range [][]string{{"claude", "use", "other"}, {"codex", "write", "tests"}, {"storage", "local"}, {"update", "v9.9.9"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

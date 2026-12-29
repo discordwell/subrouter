@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,8 +20,7 @@ import (
 )
 
 // Every command, on a machine without a box and on one with: each way to type it reaches it and nothing else does, `sr help all`
-// names it, --help explains it and does not run it, Tab offers its words, and a shell whose macOS login has ended runs it only when
-// its row says so. The words once stood in 19 lists, and each forgot some: `sr help` left out sr config, and a machine without a box
+// names it, --help explains it and does not run it, and Tab offers its words. The words once stood in 19 lists, and each forgot some: `sr help` left out sr config, and a machine without a box
 // was told neither of sr serve nor of sr box (2026-12-28).
 func TestTheTableOfCommands(t *testing.T) {
 	var ran *command
@@ -121,21 +121,16 @@ func TestTheTableOfCommands(t *testing.T) {
 			}
 		})
 	}
-	t.Run("an ended login", func(t *testing.T) {
-		sandboxHostConfig(t)
-		endedLoginSession(t, endedSupersetSession())
-		for _, c := range rows() {
-			if c.run == nil || c.words == "@" || c.words == "subrouter accounts" {
-				continue
-			}
-			ran = nil
-			err := (srRunner{program: "sr", out: io.Discard, errOut: io.Discard}).run(t.Context(), append(strings.Fields(c.words), strings.Fields(strings.Repeat("x ", min(1, len(c.args))))...))
-			var refusal *loginSessionRefusal
-			if allowed := !errors.As(err, &refusal); allowed != c.is(loggedOut) || allowed != (ran == c) && c.words != "help" {
-				t.Errorf("sr %s: %v", c.words, err)
-			}
-		}
-	})
+}
+
+// typedOut is a row as somebody types it on the machine of seedEndedSessionHome.
+func typedOut(c *command) []string {
+	who := "a@example.com"
+	if strings.HasPrefix(c.words, "claude ") {
+		who = "other"
+	}
+	places := strings.NewReplacer("[", "", "]", "", "<account>|<chat>", who, "<account>", who, "<email>", who, "hosted|team|local|legacy", "local")
+	return strings.Fields(strings.TrimPrefix(c.words, "@") + " " + places.Replace(c.args))
 }
 
 // Every command that starts nothing, the hidden ones too, on a machine with an account. A row that gets no store looks for its accounts
@@ -148,13 +143,49 @@ func TestEveryCommandKnowsTheAccountsOfThisMachine(t *testing.T) {
 		t.Run(c.words, func(t *testing.T) {
 			seedEndedSessionHome(t)
 			t.Chdir(t.TempDir())
-			args := strings.Fields(strings.TrimPrefix(c.words, "@"))
-			if strings.HasPrefix(strings.TrimPrefix(c.args, "["), "<") {
-				args = append(args, "a@example.com")
-			}
-			err := (srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, client: http.DefaultClient}).run(t.Context(), args)
+			err := (srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, client: http.DefaultClient}).run(t.Context(), typedOut(c))
 			if left, _ := filepath.Glob("*"); len(left) > 0 {
-				t.Errorf("sr %s leaves %q in the current folder: %v", strings.Join(args, " "), left, err)
+				t.Errorf("sr %s leaves %q in the current folder: %v", strings.Join(typedOut(c), " "), left, err)
+			}
+		})
+	}
+}
+
+// Every command in a shell whose macOS login has ended, beside a daemon that is installed. The mark loggedOut lets a row run there,
+// and what has it may start nothing and change no file: what stops half-way, or the daemon that it stops, cannot be mended from there.
+func TestNoCommandActsAfterTheLoginHasEnded(t *testing.T) {
+	nothing, err := os.Open(os.DevNull) // the status line of Claude Code reads it to its end
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := os.Stdin
+	t.Cleanup(func() { os.Stdin = was; _ = nothing.Close() })
+	os.Stdin = nothing
+	for _, c := range rows() {
+		if c.run == nil {
+			continue
+		}
+		t.Run(c.words, func(t *testing.T) {
+			home := seedEndedSessionHome(t)
+			endedLoginSession(t, endedSupersetSession())
+			putFile(t, userSystemdUnitPath(home, defaultSystemdServiceName), "")
+			putFile(t, launchAgentPath(home, defaultDaemonLabel), "")
+			for _, program := range []string{"systemctl", "launchctl", "claude", "codex", "open", "xdg-open"} {
+				path := filepath.Join(os.Getenv("PATH"), program)
+				putFile(t, path, "#!/bin/sh\necho \"$0 $*\" >> '"+home+"/started'\n")
+				if err := os.Chmod(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.is(launch|daemonLog) && !c.is(hidden) { // an agent, or a service that would not end
+				was := c.run
+				t.Cleanup(func() { c.run = was })
+				c.run = func(srRunner, context.Context, []string) error { putFile(t, home+"/started", c.words); return nil }
+			}
+			before := snapshotTree(t, home)
+			err := (srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, client: http.DefaultClient}).run(t.Context(), typedOut(c))
+			if after := snapshotTree(t, home); !equalTrees(withoutLockFiles(before), withoutLockFiles(after)) {
+				t.Errorf("sr %s: %v\n%s\n%s", strings.Join(typedOut(c), " "), err, diffTrees(before, after), after["started"])
 			}
 		})
 	}
