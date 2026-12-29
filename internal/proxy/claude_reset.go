@@ -24,6 +24,7 @@ package proxy
 // moves on to another reset by itself (§170.4, §170.5, last_claim.go).
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -471,6 +472,8 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		if request.lastMinutes && cached.status != nil {
 			reads = &resetPacer{}
 		}
+		over := s.claimWaits(dryRun, account, request.GrantID)
+		defer func() { over(cmp.Or(response.Refusal, response.Error)) }()
 		live, err := s.readClaudeResetStatus(work, caller, account, request.since, reads)
 		// A page that says nothing of the resets is no answer about them (§170.7).
 		silent := err == nil && (live.status == nil || agentclaude.ResetStatusUnread(live.status)) && (!request.readLive || request.lastMinutes)
@@ -506,6 +509,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		default:
 			state, metersAt = live, live.at
 		}
+		over("")
 	}
 	// The reads may have waited out 429s: judge the grant now.
 	now = time.Now()

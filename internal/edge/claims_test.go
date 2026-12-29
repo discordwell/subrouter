@@ -782,6 +782,18 @@ func (m *Machine) knowsTheResetOf(a *Account) int {
 	return 0
 }
 
+// waited says what the logs of these machines have of claims that waited for a page.
+func (s *Stage) waited(machines ...*Machine) {
+	for _, m := range machines {
+		log, _ := os.ReadFile(m.log.Name())
+		for _, line := range strings.Split(string(log), "\n") {
+			if _, said, ok := strings.Cut(line, " level="); ok && strings.Contains(said, `msg="saved resets: `) && strings.Contains(said, " waited=") {
+				s.say("  the log of %s: %s", m.name, said)
+			}
+		}
+	}
+}
+
 // watch reads the usage page every minute, as another machine, a status line or an open board does, and holds it against what
 // the providers said.
 func (s *Stage) watch(m *Machine) {

@@ -86,6 +86,12 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 			result.Lost, result.Unconfirmed = earlier.lost(true), true
 		}
 	}
+	reset := ""
+	if ask.auto != nil {
+		reset = ask.auto.latch.Reset
+	}
+	over := s.claimWaits(ask.dryRun, account, reset)
+	defer func() { over(result.Error) }()
 	history := ref.history()
 	before, beforeAt, err := ref.fetchCodexPage(ctx, ref.client, account, ask.since)
 	if err == nil {
@@ -166,6 +172,9 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 				err = accounts.NoRateLimitResetCredit(account)
 			}
 		}
+	}
+	if err == nil {
+		over("")
 	}
 	if err == nil && ask.approve != nil {
 		err = ask.approve(before.Windows, credit, time.Now())

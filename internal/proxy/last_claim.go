@@ -222,6 +222,86 @@ func (s Server) notAsSeen(account accounts.Account, last autoResetLatch, changed
 	return "the account is not as you saw it: " + changed + ". No reset was used. Ask again to use the next one"
 }
 
+const (
+	claimWaitsMessage  = "saved resets: a claim waits for a page of its provider, which is slow"
+	claimGoesOnMessage = "saved resets: the page has come, and the claim goes on"
+	claimGaveUpMessage = "saved resets: the claim that waited for the page is given up, and nothing was sent"
+)
+
+const (
+	// claimWaitSaid is how long a claim waits for a page of its provider before somebody is told, and claimWaitAgain
+	// how long nobody is told again of an account whose claims are all given up.
+	claimWaitSaid  = 10 * time.Second
+	claimWaitAgain = time.Hour
+)
+
+// claimWait is what waits for a page to claim a reset of one account: a turn at the wall for each chat, and the claim.
+type claimWait struct {
+	since time.Time
+	count int
+	told  *time.Timer
+	said  bool
+}
+
+// claimWaits has the log name an account whose claim waits for a page of its provider for longer than claimWaitSaid, and
+// say when that is over, which is when over is called first: the claim goes on, or ends unsent for the reason that over
+// is given. reset is the one that it is about to use, "" for the account's next one. A look that sends nothing in the end (dry) is no claim.
+func (s Server) claimWaits(dry bool, account accounts.Account, reset string) (over func(why string)) {
+	if dry {
+		return func(string) {}
+	}
+	memory, key := s.AccountRef.sharedAutoResets(), autoResetKey(account)
+	fields := func(since time.Time) []any {
+		return []any{"account", autoResetLabel(s.autoResetRow(account), cmp.Or(account.Label, account.ID)), "provider", string(accountProviderOrCodex(account)),
+			"reset", cmp.Or(reset, "the next one"), "waited", time.Since(since).Round(time.Second).String()}
+	}
+	memory.mu.Lock()
+	defer memory.mu.Unlock()
+	wait := memory.waits[key]
+	if wait == nil {
+		wait = &claimWait{since: time.Now()}
+		wait.told = time.AfterFunc(claimWaitSaid, func() {
+			memory.mu.Lock()
+			line, now := key+"\x00waits", memory.now()
+			if last, before := memory.lines[line]; !before || now.Sub(last) >= claimWaitAgain {
+				wait.said, memory.lines[line] = true, now
+			}
+			if d := memory.last[key]; memory.running[key] != nil { // for sr status
+				d.Reason += "; it waits for a slow page of its provider since " + rfc3339(now.Add(-claimWaitSaid))
+				memory.last[key] = d
+			}
+			said := wait.said
+			memory.mu.Unlock()
+			if said && s.Logger != nil {
+				s.Logger.Warn(claimWaitsMessage, fields(wait.since)...)
+			}
+		})
+		memory.waits[key] = wait
+	}
+	wait.count++
+	called := false
+	return func(why string) {
+		if called {
+			return
+		}
+		called = true
+		memory.mu.Lock()
+		wait.count--
+		last, said := wait.count == 0, wait.said
+		if last {
+			delete(memory.waits, key)
+		}
+		memory.mu.Unlock()
+		switch {
+		case !last || wait.told.Stop() || s.Logger == nil:
+		case why == "":
+			s.Logger.Warn(claimGoesOnMessage, fields(wait.since)...)
+		case said:
+			s.Logger.Warn(claimGaveUpMessage, append(fields(wait.since), "reason", why)...)
+		}
+	}
+}
+
 // claimRequest is one request for a reset, just before it goes out.
 type claimRequest struct {
 	id           string
