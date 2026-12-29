@@ -26,6 +26,9 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 	}{
 		{"reset alice@example.com", []string{"email=alice%40example.com"}, ""},
 		{"reset alice@example.com --dry-run", []string{"dry_run=true&email=alice%40example.com"}, ""},
+		{"reset --best", []string{"best=true"}, ""}, // as upstream's bare sr reset
+		{"reset --min-wait 1d --best --dry-run", []string{"best=true&dry_run=true&min_wait_seconds=86400"}, ""},
+		{"reset alice@example.com --best", nil, "--best chooses"},
 		{"reset --min-wait 1d", nil, "--min-wait applies"},
 		{"reset --gto -n 5", []string{alice}, ""}, // bob is at his spend cap, which no credit lifts
 		{"reset --all --yes", []string{"all=true&dry_run=true", alice, bob}, ""},

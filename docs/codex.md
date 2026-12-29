@@ -246,7 +246,7 @@ SUBROUTER_TEST_CODEX_BINARY="$(command -v codex)" go test ./internal/proxy -run 
 ### Redeeming a reset credit by hand (`sr reset`)
 
 A reset credit is finite and never renews, so nothing is spent unless you name
-an account, `--all` or `--gto`.
+an account, `--best`, `--all` or `--gto`.
 
 - **Cooked** means one rule everywhere (`accounts.WeeklyCookedWindow`, shared by
   `sr status`, `sr switch`, `sr reset` and the server): a fully used
@@ -268,6 +268,10 @@ an account, `--all` or `--gto`.
   does the same now: an older `sr` spends a credit on those words.
 - `sr reset <email>` resets that account. Flags work on either side of the
   email.
+- `sr reset --best` redeems for the one cooked account that a credit helps most:
+  first one whose credit is about to expire, else the one with the longest
+  weekly wait. It does not ask. This is what a bare `sr reset` does in upstream's
+  program.
 - `sr reset --all` lists what it would redeem, with each account's weekly wait
   and credit expiry, and asks before spending. Without a terminal it refuses;
   pass `--yes` to confirm from a script. It then redeems exactly the listed
@@ -275,7 +279,7 @@ an account, `--all` or `--gto`.
 - `sr reset --gto` redeems on the account where a credit skips the longest
   weekly wait, and `-n N` on the first N of them. It says what a credit is
   worth there, and does not ask.
-- `--min-wait D` (e.g. `1d`, `12h`) with `--all` or `--candidates` skips
+- `--min-wait D` (e.g. `1d`, `12h`) with `--best`, `--all` or `--candidates` skips
   accounts whose weekly window resets on its own within `D`.
 - `--candidates` lists what `--all` would redeem, without redeeming.
 - `--local` is this machine's accounts, also when the environment names a box.
