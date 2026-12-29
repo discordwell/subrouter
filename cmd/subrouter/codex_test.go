@@ -293,6 +293,38 @@ func TestCodexRemoteControlManagementDoesNotResolveProxy(t *testing.T) {
 	}
 }
 
+// `codex remote-control start` leaves a server behind, and the pool still answers
+// at the address that it was given once the command has ended (found 2026-12-29).
+func TestTheServerThatRemoteControlLeavesReachesThePool(t *testing.T) {
+	home := sandboxHostConfig(t)
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, http.StatusOK).URL+"/v1")
+	bin, record := filepath.Join(home, "codex-fake"), filepath.Join(home, "record")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+shellQuote(record)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBROUTER_CODEX_BIN", bin)
+	if err := codex([]string{"remote-control", "start"}); err != nil {
+		t.Fatal(err)
+	}
+	words, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, address, _ := strings.Cut(string(words), "model_providers.subrouter.base_url=\"")
+	address, _, given := strings.Cut(address, "/v1\"")
+	if !given {
+		t.Fatalf("the server was given no address: %s", words)
+	}
+	answer, err := http.Get(address + "/_subrouter/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("%s says %s", address, answer.Status)
+	}
+}
+
 func TestCodexArgsDoesNotInjectIntoDesktopAppLauncher(t *testing.T) {
 	got := codexArgs([]string{"app", "/tmp/project"}, "http://127.0.0.1:31415/v1", "", "")
 	want := []string{"app", "/tmp/project"}
@@ -406,7 +438,8 @@ func TestCodexModelArgUsesLastOverrideBeforeTerminator(t *testing.T) {
 	got := codexModelArg([]string{
 		"-m", "first",
 		"--model=second",
-		"-m=third",
+		"-m=also-second",
+		"-mthird",
 		"--",
 		"--model=prompt-value",
 	})
