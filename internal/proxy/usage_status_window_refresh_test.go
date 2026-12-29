@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -46,8 +47,9 @@ func TestAnAnswerIsNoReadingOfAllAccounts(t *testing.T) {
 	}
 }
 
-// The limits in an answer are from when its question went out. An account that refused another chat meanwhile is still shut: the
-// answer opened it once, and routing went straight back to it.
+// The limits in an answer are those of the account that gave it, also when that is not the one that was chosen, and are from when its
+// question went out. An account that refused another chat meanwhile is still shut: the answer opened it once, and routing went
+// straight back to it.
 func TestAnAnswerOlderThanARefusalOpensNothing(t *testing.T) {
 	server, store, upstream, _ := e2eMeasuredServer(t, map[string]string{"ann": weekOf(40, 30*time.Hour), "bee": weekOf(10, 100*time.Hour)})
 	e2eMeasure(t, server)
@@ -61,6 +63,7 @@ func TestAnAnswerOlderThanARefusalOpensNothing(t *testing.T) {
 	upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
 		switch {
 		case account != "ann":
+			saysItsLimits(w, "0.7")
 			return false
 		case first:
 			first = false
@@ -83,7 +86,13 @@ func TestAnAnswerOlderThanARefusalOpensNothing(t *testing.T) {
 	if got := <-slow; got.ServedBy != "ann" {
 		t.Errorf("the slow turn is served by %q (%d)", got.ServedBy, got.Status)
 	}
-	if ann := server.usagePage(t, "")["ann"].Normalized; ann == nil || ann.Usable || ann.NewSession.Reason != selectacct.VerdictExhausted {
+	page := server.usagePage(t, "")
+	for account, want := range map[string]float64{"ann": 30, "bee": 70} {
+		if i := slices.IndexFunc(page[account].Windows, func(w accounts.UsageWindow) bool { return w.Name == "5h" }); i < 0 || page[account].Windows[i].UsedPercent != want {
+			t.Errorf("%s has %+v, want %v%% of its five hours used, as its own answer said", account, page[account].Windows, want)
+		}
+	}
+	if ann := page["ann"].Normalized; ann == nil || ann.Usable || ann.NewSession.Reason != selectacct.VerdictExhausted {
 		t.Errorf("after both the account that refused is published as %+v", ann)
 	}
 }
