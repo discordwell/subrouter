@@ -35,7 +35,7 @@ sr.example.com {
 
 ### Members who bring their own machine
 
-`--sharing-policy` is for a server that lends a team's logins to the daemons of its members, which then call the provider themselves. It says how many of them may share one account: six addresses in 30 days, and one at a time, until ten minutes after its last request. It refuses nobody until you start the server with `--multi-tenant --sharing-policy enforce`. The default, `observe`, only logs `machine sharing decision` with what it would have refused, and `off` does not even count. Each team has a record of its own, `machine-bindings.json` in its folder. A laptop that moves to another network counts as another machine, as it does for the provider.
+`--sharing-policy` is for a server that lends a team's logins to the daemons of its members, which then call the provider themselves. It says how many of them may share one account: six addresses in 30 days, and one at a time, until ten minutes after its last request. It refuses nobody until you start the server with `--multi-tenant --sharing-policy enforce`. With `--multi-tenant` alone it is `observe`, which only logs `machine sharing decision` with what it would have refused. `off` does not even count. Each team has a record of its own, `machine-bindings.json` in its folder. A laptop that moves to another network counts as another machine, as it does for the provider.
 
 ## Short permissions for a sandbox
 
