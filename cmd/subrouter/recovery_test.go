@@ -3,44 +3,29 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+// sr recover finds a chat of Claude Code that ended in an error, with the output of the tasks that it had, by where Claude Code keeps
+// them, and says so to the agent that goes on.
 func TestRecoveryFixture(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
 	root := t.TempDir()
-	p := filepath.Join(root, "projects", "demo")
-	if err := os.MkdirAll(p, 0700); err != nil {
-		t.Fatal(err)
-	}
-	id := "11111111-1111-1111-1111-111111111111"
-	if err := os.WriteFile(filepath.Join(p, id+".jsonl"), []byte("{\"cwd\":\"/work\",\"message\":{\"content\":\"API Error: capacity\"}}\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	tr := filepath.Join(root, "tasks", id, "tasks")
-	if err := os.MkdirAll(tr, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tr, "task.output"), []byte("result: failure\ncontinue"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	putFile(t, filepath.Join(root, "projects/demo", id+".jsonl"), `{"cwd":"/work","message":{"content":"API Error: capacity"}}`+"\n")
+	putFile(t, filepath.Join(root, "tasks", id, "tasks/task.output"), "result: failure\ncontinue")
 	t.Setenv("SUBROUTER_CLAUDE_SESSION_ROOT", filepath.Join(root, "projects"))
 	t.Setenv("SUBROUTER_RECOVERY_TASK_ROOTS", filepath.Join(root, "tasks"))
 	var out bytes.Buffer
 	if err := runRecoveryCommand([]string{"list", "--json"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	var got []recoverySession
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatal(err)
+	var found []recoverySession
+	if err := json.Unmarshal(out.Bytes(), &found); err != nil || len(found) != 1 || found[0].ID != id || found[0].Lifecycle != "errored" || len(found[0].Tasks) != 1 {
+		t.Fatalf("%v: %s", err, &out)
 	}
-	if len(got) != 1 || got[0].ID != id || got[0].Lifecycle != "errored" || len(got[0].Tasks) != 1 {
-		t.Fatalf("%+v", got)
-	}
-	prompt := recoveryPrompt(got[0], "task")
-	if !strings.Contains(prompt, "API Error") || !strings.Contains(prompt, "task.output") {
-		t.Fatal(prompt)
+	if prompt := recoveryPrompt(found[0], "task"); !strings.Contains(prompt, "API Error") || !strings.Contains(prompt, "task.output") {
+		t.Error(prompt)
 	}
 }

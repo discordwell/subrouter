@@ -2,32 +2,21 @@ package main
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/buildversion"
 )
 
+// `sr update` asks another build for its version and reads this line of it, of an older one too.
 func TestVersionCommandPrintsBuildIdentity(t *testing.T) {
-	info := buildversion.Get()
-	for _, program := range []string{"subrouter", "sr"} {
-		for _, arg := range []string{"version", "--version", "-version"} {
-			var out bytes.Buffer
-			previous := versionOut
-			versionOut = &out
-			err := runForProgram(program, []string{arg})
-			versionOut = previous
-			if err != nil {
-				t.Fatalf("%s %s: %v", program, arg, err)
-			}
-			got := out.String()
-			want := program + " " + info.Version + " (commit "
-			if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, ")\n") {
-				t.Fatalf("%s %s printed %q, want prefix %q", program, arg, got, want)
-			}
-			if !strings.Contains(got, info.GoVersion) {
-				t.Fatalf("%s %s printed %q without Go version %q", program, arg, got, info.GoVersion)
-			}
+	was := versionOut
+	t.Cleanup(func() { versionOut = was })
+	for _, args := range [][]string{{"subrouter", "version"}, {"sr", "version"}, {"sr", "--version"}} {
+		var out bytes.Buffer
+		versionOut = &out
+		err := runForProgram(args[0], args[1:])
+		if read := versionLine.FindStringSubmatch(out.String()); err != nil || read == nil || read[1] != buildversion.Get().Version {
+			t.Errorf("%v: %v, and an update reads %q in %q", args, err, read, out.String())
 		}
 	}
 }

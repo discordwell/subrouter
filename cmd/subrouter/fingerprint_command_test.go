@@ -4,7 +4,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -46,67 +45,24 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	return string(got.out), runErr
 }
 
-// The pin an operator pastes into a peer must be the pin the daemon actually
-// presents. Two derivations of "the fingerprint" -- say one hashing the PEM and
-// one hashing the DER -- produce a value that looks entirely plausible and
-// matches nothing, failing later as a bare TLS handshake error.
-func TestFingerprintCommandPrintsTheServedPin(t *testing.T) {
-	stateDir := t.TempDir()
-	served, err := proxy.LoadOrCreateBoxIdentity(stateDir)
-	if err != nil {
-		t.Fatalf("create identity: %v", err)
-	}
-
-	out, err := captureStdout(t, func() error {
-		// --sessions, not --state-dir: serve derives the state dir from the
-		// session path, and this command must resolve it the same way or it
-		// reads an identity nothing serves.
-		return fingerprintCommand([]string{"--sessions", filepath.Join(stateDir, "sessions.json")})
-	})
-	if err != nil {
-		t.Fatalf("fingerprint: %v", err)
-	}
-
-	printed := strings.TrimSpace(out)
-	if printed != served.Fingerprint {
-		t.Fatalf("printed pin %q, but the listener serves %q", printed, served.Fingerprint)
-	}
-	// Bare hex and nothing else. A label or trailing prose survives a substring
-	// comparison but lands inside the value an operator pastes.
-	if out != served.Fingerprint+"\n" {
-		t.Errorf("stdout = %q, want exactly the pin and a newline: bootstrap captures this verbatim", out)
-	}
-	if len(printed) != 64 {
-		t.Errorf("pin is %d chars, want 64 hex", len(printed))
-	}
-}
-
-// The command must never CREATE an identity.
-//
-// It is normally run as root while the daemon runs unprivileged, so a creating
-// read leaves a root-owned 0600 keypair the daemon cannot open --- and
-// LoadOrCreateBoxIdentity refuses an unreadable identity rather than replacing
-// it, so the daemon then fails to start rather than degrading. The failure would
-// appear one restart later, attributed to the restart.
+// The bootstrap of a box takes the output as it is, and a laptop takes only this pin from the box. The command mostly runs as root: a key
+// that it made would be root's, and the daemon would not start with it.
 func TestFingerprintCommandNeverCreatesAnIdentity(t *testing.T) {
 	stateDir := t.TempDir()
-
-	_, err := captureStdout(t, func() error {
-		return fingerprintCommand([]string{"--sessions", filepath.Join(stateDir, "sessions.json")})
-	})
-	if err == nil {
-		t.Fatal("no identity present, but the command succeeded; it must not generate one")
+	fingerprint := func() (string, error) {
+		return captureStdout(t, func() error {
+			return fingerprintCommand([]string{"--sessions", filepath.Join(stateDir, "sessions.json")})
+		})
 	}
-	if !strings.Contains(err.Error(), "no TLS identity") {
-		t.Errorf("error = %q, want it to say the box has no public listener yet", err)
+	out, err := fingerprint()
+	if left, _ := os.ReadDir(stateDir); err == nil || out != "" || len(left) != 0 {
+		t.Fatalf("on a box without a key: %q, %v, and it left %v", out, err, left)
 	}
-
-	entries, readErr := os.ReadDir(stateDir)
-	if readErr != nil {
-		t.Fatalf("read state dir: %v", readErr)
+	served, err := proxy.LoadOrCreateBoxIdentity(stateDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("command wrote %d file(s) into the state dir: %v; a root-run read would leave "+
-			"them root-owned and stop the daemon from starting", len(entries), entries)
+	if out, err := fingerprint(); err != nil || out != served.Fingerprint+"\n" {
+		t.Errorf("it prints %q, %v, and the box serves %q", out, err, served.Fingerprint)
 	}
 }

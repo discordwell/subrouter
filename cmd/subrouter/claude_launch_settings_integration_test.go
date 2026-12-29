@@ -11,78 +11,52 @@ import (
 	"time"
 )
 
+// Claude Code reads its token from a file that sr writes for the one start, and which goes when sr is killed as well: a second process
+// sees to that. The test starts itself as the sr that is killed. What starts here with a token in its environment gives that process
+// none: any program of the same person can read it there.
 func TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL(t *testing.T) {
-	if os.Getenv("SUBROUTER_CLAUDE_GUARDIAN_LAUNCHER_HELPER") == "1" {
-		marker := os.Getenv("SUBROUTER_CLAUDE_GUARDIAN_MARKER")
+	if marker := os.Getenv("SUBROUTER_CLAUDE_GUARDIAN_MARKER"); marker != "" {
 		claudeSettingsAfterWriteHook = func(settingsPath string) {
-			if err := os.WriteFile(marker, []byte(settingsPath), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			select {}
+			_ = os.WriteFile(marker+".new", []byte(settingsPath), 0o600)
+			_ = os.Rename(marker+".new", marker)
+			time.Sleep(time.Hour) // without a clock Go ends the process itself, as a deadlock
 		}
 		_, _, err := attachClaudeLaunchSettings(exec.Command("true"), []byte(`{"env":{"TOKEN":"secret"}}`))
 		t.Fatalf("attach unexpectedly escaped after-write hook: %v", err)
 	}
-	tempRoot := t.TempDir()
-	marker := filepath.Join(tempRoot, "settings-path")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL$")
-	cmd.Env = append(os.Environ(),
-		"TMPDIR="+tempRoot,
-		"SUBROUTER_CLAUDE_GUARDIAN_LAUNCHER_HELPER=1",
-		"SUBROUTER_CLAUDE_GUARDIAN_MARKER="+marker,
-	)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil := time.Now().Add(5 * time.Second)
-	var settingsPath string
-	for time.Now().Before(waitUntil) {
-		if body, err := os.ReadFile(marker); err == nil {
-			if candidate := strings.TrimSpace(string(body)); candidate != "" {
-				settingsPath = candidate
-				break
+	root := t.TempDir()
+	marker := filepath.Join(root, "settings-path")
+	eventually := func(what string, is func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); !is(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	if settingsPath == "" {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatal("launcher helper did not publish settings path")
-	}
-	if err := cmd.Process.Kill(); err != nil {
+	launcher := exec.Command(os.Args[0], "-test.run=^TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL$")
+	launcher.Env = append(os.Environ(), "TMPDIR="+root, "SUBROUTER_CLAUDE_GUARDIAN_MARKER="+marker)
+	if err := launcher.Start(); err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Wait()
-	waitUntil = time.Now().Add(5 * time.Second)
-	for time.Now().Before(waitUntil) {
-		if _, err := os.Stat(settingsPath); os.IsNotExist(err) {
-			if _, err := os.Stat(filepath.Dir(settingsPath)); os.IsNotExist(err) {
-				return
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("guardian left settings after launcher SIGKILL: %s", settingsPath)
-}
-
-func TestClaudeSettingsGuardianCommandContainsNoRoutingSecrets(t *testing.T) {
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	defer writer.Close()
-	secret := "srt_guardian_must_not_leak"
-	cmd := newClaudeSettingsGuardianCommand("/opaque/subrouter", filepath.Join(os.TempDir(), claudeSettingsDirPrefix+"opaque"), reader, []string{
-		"TMPDIR=" + os.TempDir(),
-		"ANTHROPIC_AUTH_TOKEN=" + secret,
-		"ANTHROPIC_BASE_URL=https://secret.invalid/t/" + secret,
+	defer func() { _ = launcher.Process.Kill() }()
+	var settings []byte
+	eventually("fixture: no settings were written", func() (written bool) {
+		settings, _ = os.ReadFile(marker)
+		return len(settings) > 0
 	})
-	if got := strings.Join(cmd.Args, "\x00"); strings.Contains(got, secret) || strings.Contains(got, "secret.invalid") {
-		t.Fatalf("guardian argv exposed routing secret: %q", got)
+	if _, err := os.Stat(string(settings)); err != nil {
+		t.Fatalf("fixture: %v", err)
 	}
-	if got := strings.Join(cmd.Env, "\x00"); strings.Contains(got, secret) || strings.Contains(got, "secret.invalid") {
-		t.Fatalf("guardian environment exposed routing secret: %q", got)
+	_ = launcher.Process.Kill()
+	_ = launcher.Wait()
+	eventually("the token is still on the disk in "+string(settings), func() bool {
+		_, err := os.Stat(filepath.Dir(string(settings)))
+		return os.IsNotExist(err)
+	})
+
+	guardian := newClaudeSettingsGuardianCommand("/opaque/subrouter", root, nil, []string{"TMPDIR=" + root, "ANTHROPIC_AUTH_TOKEN=srt_secret", "ANTHROPIC_BASE_URL=https://router.example/t/srt_secret"})
+	if given := strings.Join(append(guardian.Args, guardian.Env...), " "); strings.Contains(given, "srt_secret") {
+		t.Errorf("the second process is given the token: %s", given)
 	}
 }

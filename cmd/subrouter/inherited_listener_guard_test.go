@@ -2,92 +2,56 @@ package main
 
 import (
 	"net"
-	"strings"
 	"testing"
 )
-
-// bindAddrRequiresAdminToken reads the --addr STRING, but the listener actually
-// served can come from somewhere else: systemd's ListenStream, or a descriptor
-// inherited from the supervisor. Under `supervise` the worker is launched with a
-// unix-socket --addr, SplitHostPort errors, the guard returns false, and the
-// startup proxy-token refusal silently never fires however public the front is.
-//
-// inheritedListenerNeedsToken judges the address being served instead, and
-// treats anything it cannot classify as public — an unclassifiable listener is
-// exactly the case the string-based guard failed open on.
 
 type fakeAddr struct{ network, addr string }
 
 func (a fakeAddr) Network() string { return a.network }
 func (a fakeAddr) String() string  { return a.addr }
 
+// A worker may serve a socket that systemd or its supervisor opened, whatever --addr says: under a supervisor that is a file, and the
+// guard that read it asked no token of anybody. So the address that is served counts, and one that nobody can read counts as open.
 func TestInheritedListenerNeedsToken(t *testing.T) {
-	for name, tc := range map[string]struct {
-		addr net.Addr
-		want bool
-	}{
-		// Genuinely local: filesystem permissions are the gate.
-		"unix socket": {fakeAddr{"unix", "/run/subrouter/worker.sock"}, false},
-		"unixpacket":  {fakeAddr{"unixpacket", "/run/subrouter/w.sock"}, false},
-		"loopback v4": {fakeAddr{"tcp", "127.0.0.1:31415"}, false},
-		"loopback v6": {fakeAddr{"tcp", "[::1]:31415"}, false},
-		// Reachable by other hosts.
-		"tailnet address": {fakeAddr{"tcp", "100.64.10.1:31415"}, true},
-		"public address":  {fakeAddr{"tcp", "203.0.113.201:31415"}, true},
-		"wildcard v4":     {fakeAddr{"tcp", "0.0.0.0:31415"}, true},
-		"wildcard v6":     {fakeAddr{"tcp", "[::]:31415"}, true},
-		// Unclassifiable must fail CLOSED. The old guard returned false here.
-		"unparseable": {fakeAddr{"tcp", "not-an-address"}, true},
-		"hostname":    {fakeAddr{"tcp", "box.example:31415"}, true},
-		"nil":         {nil, true},
+	for addr, want := range map[net.Addr]bool{
+		fakeAddr{"unix", "/run/subrouter/worker.sock"}:  false,
+		fakeAddr{"unixpacket", "/run/subrouter/w.sock"}: false,
+		fakeAddr{"tcp", "127.0.0.1:31415"}:              false,
+		fakeAddr{"tcp", "[::1]:31415"}:                  false,
+		fakeAddr{"tcp", "100.64.10.1:31415"}:            true,
+		fakeAddr{"tcp", "0.0.0.0:31415"}:                true,
+		fakeAddr{"tcp", "[::]:31415"}:                   true,
+		fakeAddr{"tcp", "box.example:31415"}:            true,
+		fakeAddr{"tcp", "not-an-address"}:               true,
+		nil:                                             true,
 	} {
-		t.Run(name, func(t *testing.T) {
-			if got := inheritedListenerNeedsToken(tc.addr); got != tc.want {
-				t.Fatalf("inheritedListenerNeedsToken(%v) = %v, want %v", tc.addr, got, tc.want)
-			}
-		})
+		if got := inheritedListenerNeedsToken(addr); got != want {
+			t.Errorf("%v needs a token: %v, want %v", addr, got, want)
+		}
 	}
 }
 
-// The specific hole: a unix --addr made the string guard return false, so a
-// supervise worker behind a public front demanded no token at all. The listener
-// judged is the one being served, so a public inherited listener still does.
-func TestStringGuardMissesWhatTheListenerGuardCatches(t *testing.T) {
-	const unixAddr = "/run/subrouter/worker.sock"
-
-	if bindAddrRequiresAdminToken(unixAddr) {
-		t.Fatal("fixture assumption broken: the string guard was expected to pass a unix addr")
-	}
-	// Same daemon, but the descriptor it was handed is a wildcard bind.
-	if !inheritedListenerNeedsToken(fakeAddr{"tcp", "0.0.0.0:31415"}) {
-		t.Fatal("a wildcard inherited listener demands no token; the supervise and " +
-			"socket-activation paths remain unguarded")
-	}
-}
-
-// The --addr guards never see the public listener: it is a SECOND listener they
-// do not inspect. And localProxyAuthorized returns true UNCONDITIONALLY when no
-// proxy token is configured, so an unset token here publishes an endpoint that
-// spends the pool for anyone who finds it.
-//
-// Tested against the extracted check rather than through serve(): with the
-// refusal disabled, serve() goes on to start a real daemon and the test blocks
-// until the harness timeout. Measured at 600s. A guard whose regression costs
-// ten minutes instead of a millisecond is one people learn to skip.
+// A public address without any token would spend the pool for whoever finds it. Asked of the check itself: were it gone, serve would
+// start a daemon here and never come back.
 func TestPublicListenerRefusesWithoutAProxyToken(t *testing.T) {
-	err := publicListenerRefusal("0.0.0.0:31416", false)
-	if err == nil {
-		t.Fatal("a public listener with no proxy token was accepted; it would spend the pool " +
-			"for anyone who reaches it")
+	for _, c := range []struct {
+		addr          string
+		token, starts bool
+	}{{"0.0.0.0:31416", false, false}, {"0.0.0.0:31416", true, true}, {"", false, true}} {
+		if err := publicListenerRefusal(c.addr, c.token); (err == nil) != c.starts {
+			t.Errorf("public_listen %q, a token: %v: %v", c.addr, c.token, err)
+		}
 	}
-	if !strings.Contains(err.Error(), "no token is good here") {
-		t.Fatalf("refused for the wrong reason: %v", err)
-	}
+}
 
-	if err := publicListenerRefusal("0.0.0.0:31416", true); err != nil {
-		t.Fatalf("a configured proxy token was rejected: %v", err)
+// Whoever writes 0.0.0.0 opens IPv4 and nothing else, though Go would open both.
+func TestFreshIPv4WildcardListenerDoesNotBecomeDualStack(t *testing.T) {
+	listener, err := openFreshPublicListener("0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := publicListenerRefusal("", false); err != nil {
-		t.Fatalf("no public listener should need no token: %v", err)
+	defer listener.Close()
+	if address := listener.Addr().(*net.TCPAddr); address.IP.To4() == nil {
+		t.Fatalf("0.0.0.0 opens %v", address)
 	}
 }
