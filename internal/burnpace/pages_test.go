@@ -66,6 +66,8 @@ func pages() map[string]Snapshot {
 			BoxCurrent("cellar", ago(10*time.Minute), claude("c-one", 60, 0.1), claude("c-two", 20, 3), claude("l-one", 90, 40)),
 			BoxBodiless("barn", "dial tcp: connection refused"),
 		}},
+		// Its ceiling goes up to 168× at its roll, and the page had a line for each half (2026-12-29).
+		"one-account":      {Local: Answered(claude("only", 40, 60))},
 		"no-signal":        {Local: Answered(claude("a", 3, 100), claude("b", 2, 100), claude("just-begun", 0, 167))},
 		"no-accounts":      {Local: Answered()},
 		"nothing-measured": {Local: Answered(nobody...), BoxesUnread: "HTTP 500"},
