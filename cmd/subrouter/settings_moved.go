@@ -421,12 +421,15 @@ func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value st
 	case "spare_scarce_models":
 		value = map[bool]string{true: "on", false: "off"}[truthy(value)]
 	case "turns_per_account":
-		left, err := turnsFrom(value, set)
+		left, queues, err := turnsFrom(value, set)
 		if err != nil {
 			return nil, err
 		}
 		if *settings = next; left != "" {
 			b.Left = append(b.Left, name+": "+left)
+		}
+		if queues {
+			b.Gone = append(b.Gone, name+", its queues (how many turns wait for an account is no setting any more)")
 		}
 		return keys, nil
 	case "accounts.<name>.keep", "accounts.<name>.pinned_only":
@@ -471,9 +474,12 @@ func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value st
 }
 
 // turnsFrom sets how many turns run at once by the file that said so until December 2026. A limit there rose by itself up to tune.max,
-// 24 where nobody said another, unless tune.on was false.
-func turnsFrom(path string, set func(key, value string) error) (left string, err error) {
+// 24 where nobody said another, unless tune.on was false. queues is a file that said how many wait, too.
+func turnsFrom(path string, set func(key, value string) error) (left string, queues bool, err error) {
 	var file struct {
+		Queue      *int           `json:"queue"`
+		Spill      *int           `json:"spill_queue"`
+		Closed     *int           `json:"closed_queue"`
 		Limit      int            `json:"limit"`
 		PerModel   map[string]int `json:"per_model"`
 		PerAccount map[string]int `json:"per_account"`
@@ -484,7 +490,7 @@ func turnsFrom(path string, set func(key, value string) error) (left string, err
 	}
 	body, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(body, &file) != nil {
-		return "", errors.New("it cannot be read, so the usual number of turns runs at once on an account: sr config set turns_per_account <number>")
+		return "", false, errors.New("it cannot be read, so the usual number of turns runs at once on an account: sr config set turns_per_account <number>")
 	}
 	most := file.Limit
 	if on := file.Tune.On; (on == nil || *on) && (file.Limit > 0 || file.Tune.Max > 0) {
@@ -492,18 +498,18 @@ func turnsFrom(path string, set func(key, value string) error) (left string, err
 	}
 	if most > 0 {
 		if err := set("turns_per_account", fmt.Sprint(most)); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	for _, account := range slices.Sorted(maps.Keys(file.PerAccount)) {
 		if err := set("accounts."+strings.TrimSpace(account)+".turns", fmt.Sprint(file.PerAccount[account])); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if len(file.PerModel) > 0 {
 		left = "no model has a number of its own any more: sr config set turns_per_account <number>, or accounts.<name>.turns"
 	}
-	return left, nil
+	return left, file.Queue != nil || file.Spill != nil || file.Closed != nil, nil
 }
 
 // nobody is a row that was never good. It says that there was a token of that role, so that nobody gets in for the lack of one.
