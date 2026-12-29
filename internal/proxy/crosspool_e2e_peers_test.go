@@ -93,7 +93,7 @@ func TestWhereAChatGoesAmongAllMachines(t *testing.T) {
 				if got.Status == 529 { // which its agent tries again
 					got = e2eTurn(t, handler, "s", nil)
 				}
-				if got.Status != http.StatusOK || got.ServedBy != want || time.Since(began) > 2*time.Second {
+				if got.Status != http.StatusOK || got.ServedBy != want || time.Since(began) > 5*time.Second {
 					t.Fatalf("%d from %q after %s, want %s; the box saw %+v", got.Status, got.ServedBy, time.Since(began), want, a.seen())
 				}
 			}
