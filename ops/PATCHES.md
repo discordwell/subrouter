@@ -2019,23 +2019,15 @@ cap, we just say no more ... This one will not take more". A bucket with `closed
 more waiting is closed: `admissionControl.closed(key)`, and `closed: true` in traffic. Routing
 does not read it yet, so new and warm sessions keep queueing and spilling as before.
 
-**Minute lines.** Once a minute, each bucket busy in that minute logs `admission minute`:
-`limit`, `effective_limit`, `active`, `queued`, `peak_active`, `peak_queued`, `peak_demand`
-(running plus waiting at its busiest), `served`, `waited`, `wait_avg_ms`, `wait_max_ms`,
-`spills_out`, `spills_in`, `queue_full`, `pauses` (pauses begun) and `abandoned` (clients that
-gave up while queued). The five sessions that
-fanned out furthest log `admission minute session` with `session_prefix`, `peak`, `active`,
-`queued` and `account`. The daemon log keeps them across restarts. A minute whose
-`peak_demand` is at most N, with `queue_full=0` and `spills_out=0`, is one a limit of N would
-have run with no wait. With tuning on, read `limit` too: it is the limit that minute ran.
-`grep 'admission minute ' | grep -E 'peak_demand=(7|8|9|10|11|12) ' | grep 'queue_full=0' |
-grep 'spills_out=0'` lists the minutes a limit of 12 would have absorbed whole.
+**In the log.** Each pause begins with `an account rests after a 429`: `provider`, `account`,
+`model`, `seconds`, `comes_back_slowly` and `running`, the turns that were under way. Each step of
+tuning is a line of its own (above). What runs and waits now is in `/_subrouter/traffic`.
 
 On 2026-11-19 the box ran a 2026-11-17 binary, from before the upstream merge, with no gate at
 all. Its first build from main brings the gate, and this file, with it.
 
 - Knobs: `<state dir>/admission.json` (absent: 6/64/8/16, tuning on from 4 to 24)
-- Code: `internal/proxy/admission_limits.go` (`parseAdmissionLimits`, `setLimits`, `closed`, `admissionLimitsFile`, `AccountRef.StartAdmission`), `internal/proxy/admission_tune.go` (`tune`, `backoff`), `internal/proxy/admission_minute.go` (`rollMinute`, `logMinute`, `runAdmission`), `internal/proxy/admission.go`, `cmd/subrouter/serve.go`
+- Code: `internal/proxy/admission_limits.go` (`parseAdmissionLimits`, `setLimits`, `closed`, `admissionLimitsFile`, `AccountRef.StartAdmission`), `internal/proxy/admission_tune.go` (`tune`, `backoff`, `runTuning`), `internal/proxy/admission.go`, `cmd/subrouter/serve.go`
 
 ## Verification
 
