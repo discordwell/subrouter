@@ -15,6 +15,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 // buildEventStreamFrame wraps an Anthropic streaming event JSON in a minimal AWS
@@ -75,7 +76,7 @@ func TestEverySpendIsCountedAtTheTablesPrices(t *testing.T) {
 			p, _, _ := models.PriceOn(model.ID, day)
 			bedrock, _ := models.Bedrock(model.ID)
 			check(model.ID, p.New+p.Read+p.ShortWrite+p.Output, map[string]float64{
-				"a Claude key": claudeAPIListCostUSD(model.ID, tokenUsage{InputTokens: 3 * m, CachedInputTokens: m, CacheWriteInputTokens: m, OutputTokens: m}),
+				"a Claude key": claudeAPIListCostUSD(model.ID, tokencount.Usage{InputTokens: 3 * m, CachedInputTokens: m, CacheWriteInputTokens: m, OutputTokens: m}),
 				"Bedrock":      bedrockUsage{InputTokens: m, CacheReadTokens: m, CacheWriteTokens: m, OutputTokens: m}.costUSD(bedrock),
 			})
 		}

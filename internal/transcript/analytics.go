@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/discordwell/subrouter/internal/tokencount"
 )
 
 type Usage struct {
@@ -168,18 +170,9 @@ func usageRecordsFromFile(path string) ([]usageRecord, error) {
 			continue
 		}
 		eventTime, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
-		for _, usage := range extractUsageRecords(body) {
-			usage.Timestamp = eventTime
-			if usage.User == "" {
-				usage.User = user
-			}
-			if usage.Account == "" {
-				usage.Account = account
-			}
-			if bytesValue, ok := numericValue(event.Payload["bytes"]); ok {
-				usage.Usage.PayloadBytes = bytesValue
-			}
-			records = append(records, usage)
+		if model, usage, ok := usageOf(body); ok {
+			usage.PayloadBytes, _ = numericValue(event.Payload["bytes"])
+			records = append(records, usageRecord{Timestamp: eventTime, User: user, Account: account, Model: model, Usage: usage})
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -188,15 +181,20 @@ func usageRecordsFromFile(path string) ([]usageRecord, error) {
 	return records, nil
 }
 
-func extractUsageRecords(body []byte) []usageRecord {
-	var records []usageRecord
-	for _, payload := range jsonPayloads(body) {
-		record, ok := usageRecordFromPayload(payload)
-		if ok {
-			records = append(records, record)
-		}
-	}
-	return records
+// usageOf is what the answer in body used. It is false for a body that names no usage, as that of
+// a request.
+func usageOf(body []byte) (model string, usage Usage, ok bool) {
+	reader := tokencount.NewBody("")
+	reader.Write(body)
+	answer := reader.Finish()
+	return answer.Model, Usage{
+		Requests:          1,
+		InputTokens:       answer.InputTokens,
+		CachedInputTokens: answer.CachedInputTokens,
+		OutputTokens:      answer.OutputTokens,
+		ReasoningTokens:   answer.ReasoningOutputTokens,
+		TotalTokens:       answer.InputTokens + answer.OutputTokens,
+	}, answer.InputTokens+answer.OutputTokens > 0
 }
 
 type bodyChunkAccumulator struct {
@@ -281,66 +279,6 @@ func isBodyChunkedSummary(event Event) bool {
 func boolField(values map[string]any, key string) bool {
 	value, _ := values[key].(bool)
 	return value
-}
-
-func jsonPayloads(body []byte) []map[string]any {
-	var payload map[string]any
-	if json.Unmarshal(body, &payload) == nil {
-		return []map[string]any{payload}
-	}
-
-	var payloads []map[string]any
-	scanner := bufio.NewScanner(strings.NewReader(string(body)))
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		line = strings.TrimPrefix(line, "data:")
-		line = strings.TrimSpace(line)
-		if line == "" || line == "[DONE]" {
-			continue
-		}
-		var item map[string]any
-		if json.Unmarshal([]byte(line), &item) == nil {
-			payloads = append(payloads, item)
-		}
-	}
-	return payloads
-}
-
-func usageRecordFromPayload(payload map[string]any) (usageRecord, bool) {
-	var container map[string]any
-	var model string
-	if response, ok := mapValue(payload["response"]); ok {
-		container = response
-		model, _ = stringValue(response["model"])
-	} else {
-		container = payload
-		model, _ = stringValue(payload["model"])
-	}
-
-	usageMap, ok := mapValue(container["usage"])
-	if !ok {
-		return usageRecord{}, false
-	}
-	usage := Usage{
-		InputTokens:  numberField(usageMap, "input_tokens", "prompt_tokens"),
-		OutputTokens: numberField(usageMap, "output_tokens", "completion_tokens"),
-		TotalTokens:  numberField(usageMap, "total_tokens"),
-	}
-	if details, ok := mapValue(usageMap["input_tokens_details"]); ok {
-		usage.CachedInputTokens = numberField(details, "cached_tokens")
-	}
-	if details, ok := mapValue(usageMap["output_tokens_details"]); ok {
-		usage.ReasoningTokens = numberField(details, "reasoning_tokens")
-	}
-	if usage.TotalTokens == 0 {
-		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
-	}
-	if usage.TotalTokens == 0 && usage.InputTokens == 0 && usage.OutputTokens == 0 {
-		return usageRecord{}, false
-	}
-	usage.Requests = 1
-	return usageRecord{Model: model, Usage: usage}, true
 }
 
 func buildAnalytics(records []usageRecord) Analytics {
@@ -462,20 +400,6 @@ func (u *Usage) add(other Usage) {
 	u.ReasoningTokens += other.ReasoningTokens
 	u.TotalTokens += other.TotalTokens
 	u.PayloadBytes += other.PayloadBytes
-}
-
-func numberField(values map[string]any, names ...string) int64 {
-	for _, name := range names {
-		if value, ok := numericValue(values[name]); ok {
-			return value
-		}
-	}
-	return 0
-}
-
-func mapValue(value any) (map[string]any, bool) {
-	out, ok := value.(map[string]any)
-	return out, ok
 }
 
 func clonePayload(payload map[string]any) map[string]any {

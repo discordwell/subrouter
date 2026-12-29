@@ -13,25 +13,6 @@ import (
 	"time"
 )
 
-func TestAzureCodexUsageFromJSONAndSSE(t *testing.T) {
-	usage, model, ok := azureCodexUsageFromBody([]byte(`{"object":"response","model":"gpt-5.3-codex","usage":{"input_tokens":1738,"output_tokens":16,"input_tokens_details":{"cached_tokens":1536,"cache_write_tokens":0},"output_tokens_details":{"reasoning_tokens":8}}}`))
-	if !ok || model != "gpt-5.3-codex" {
-		t.Fatalf("json usage = %+v %q %v", usage, model, ok)
-	}
-	if usage.InputTokens != 1738 || usage.CachedTokens != 1536 || usage.OutputTokens != 16 || usage.ReasoningTokens != 8 {
-		t.Fatalf("json usage = %+v", usage)
-	}
-	stream := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-5.3-codex\"}}\n\n" +
-		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.3-codex\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":0}}}}\n\n"
-	usage, model, ok = azureCodexUsageFromBody([]byte(stream))
-	if !ok || model != "gpt-5.3-codex" || usage.InputTokens != 10 || usage.OutputTokens != 4 {
-		t.Fatalf("sse usage = %+v %q %v", usage, model, ok)
-	}
-	if _, _, ok := azureCodexUsageFromBody([]byte(`{"object":"response","model":"gpt-5.3-codex"}`)); ok {
-		t.Fatal("a response with no usage reported usage")
-	}
-}
-
 func TestAzureCodexCostBodyRecordsOnceOnClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "azure-cost.jsonl")
 	moment := time.Date(2026, 8, 18, 4, 0, 0, 0, time.UTC)

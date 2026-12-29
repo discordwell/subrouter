@@ -278,26 +278,26 @@ type hourTurns struct {
 func turnsOf(rows []TokenUsageRow) accountTurns {
 	out := accountTurns{}
 	for _, row := range rows {
-		key, counts, ok := tokenUsageKeyForRow(row)
+		key, ok := row.key()
 		if !ok || key.Provider != string(accounts.ProviderClaude) && key.Provider != string(accounts.ProviderCodex) || key.AccountID == tokenUsageFallbackAccount {
 			continue
 		}
-		tokens := tokenomicsTokensOf(counts).ledger()
-		tokens.Expired = counts.CacheRebuildWriteTokens["expired"]
+		tokens := tokenomicsTokensOf(row.Usage).ledger()
+		tokens.Expired = row.CacheRebuildWriteTokens["expired"]
 		for _, cause := range tokenUsageRebuildCauses {
 			if cause.whose == tokenUsageBySubrouter {
-				tokens.Switched += counts.CacheRebuildWriteTokens[cause.name]
+				tokens.Switched += row.CacheRebuildWriteTokens[cause.name]
 			}
 		}
 		if key.Provider == string(accounts.ProviderCodex) { // it names no cache writes, so its switches are counted by themselves
-			tokens.Switched = counts.AccountSwitchInputTokens
+			tokens.Switched = row.AccountSwitchInputTokens
 		}
-		if written := counts.CacheWriteInputTokens; written > 0 {
-			short := float64(counts.CacheWrite5mInputTokens) / float64(written)
+		if written := row.CacheWriteInputTokens; written > 0 {
+			short := float64(row.CacheWrite5mInputTokens) / float64(written)
 			tokens.SwitchedShort, tokens.ExpiredShort = ledger.Part(tokens.Switched, short), ledger.Part(tokens.Expired, short)
 		}
 		of := ledger.Of{Provider: key.Provider, Account: key.AccountID}
-		out[of] = append(out[of], hourTurns{key.Hour, key.Model, counts.Requests, tokens})
+		out[of] = append(out[of], hourTurns{key.Hour, key.Model, row.Requests, tokens})
 	}
 	return out
 }

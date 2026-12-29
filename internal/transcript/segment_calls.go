@@ -273,7 +273,7 @@ func (w *segmentWriter) noteWebSocketMessage(seg *sessionSegment, item *segmentI
 		// A chunked message ends here; its bytes went through feed.
 		call.usage.endMessage()
 	}
-	if call.usage.done {
+	if call.usage.reader.Answer().Ended {
 		w.closeCall(call, true)
 		delete(w.wsCalls, connection)
 	}
@@ -426,22 +426,22 @@ func (w *segmentWriter) closeCall(call *callRow, websocket bool) {
 		return
 	}
 	call.emitted = true
-	usage := call.usage.result()
-	call.row.InputTokens = usage.input
-	call.row.CachedInputTokens = usage.cached
-	call.row.CacheWriteTokens = usage.cacheWrite
-	call.row.OutputTokens = usage.output
-	call.row.ReasoningTokens = usage.reasoning
-	call.row.StopReason = usage.stop
-	call.row.ResponseModel = usage.model
-	call.row.ThinkingBlocks = usage.thinkingBlocks
-	call.row.ThinkingChars = usage.thinkingChars
-	call.row.ThinkingSignatureBytes = usage.signatureBytes
-	call.row.RedactedThinkingBytes = usage.redactedBytes
-	call.row.ReasoningEncryptedBytes = usage.encryptedBytes
-	call.row.ReasoningSummaryChars = usage.summaryChars
+	answer, thinking := call.usage.result()
+	call.row.InputTokens = answer.InputTokens
+	call.row.CachedInputTokens = answer.CachedInputTokens
+	call.row.CacheWriteTokens = answer.CacheWriteInputTokens
+	call.row.OutputTokens = answer.OutputTokens
+	call.row.ReasoningTokens = answer.ReasoningOutputTokens
+	call.row.StopReason = answer.Stop
+	call.row.ResponseModel = answer.Model
+	call.row.ThinkingBlocks = thinking.blocks
+	call.row.ThinkingChars = thinking.chars
+	call.row.ThinkingSignatureBytes = thinking.signatureBytes
+	call.row.RedactedThinkingBytes = thinking.redactedBytes
+	call.row.ReasoningEncryptedBytes = thinking.encryptedBytes
+	call.row.ReasoningSummaryChars = thinking.summaryChars
 	if websocket {
-		call.row.Complete = usage.done
+		call.row.Complete = answer.Ended
 	}
 	end := call.touched
 	if !call.firstByte.IsZero() {

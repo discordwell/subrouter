@@ -1,6 +1,10 @@
 package proxy
 
-import "time"
+import (
+	"time"
+
+	"github.com/discordwell/subrouter/internal/tokencount"
+)
 
 // Cache rebuilds (PATCHES §119): a turn that wrote more of the prompt cache
 // than it read wrote most of its prompt again. The recorder remembers each
@@ -91,14 +95,14 @@ func tokenUsageRebuildCauseOf(turn tokenUsageThreadTurn) string {
 // tokenUsageRebuilt reports a turn that wrote more of the prompt cache than
 // it read. Only Anthropic's usage names cache writes this way, so a Codex
 // turn never is one.
-func tokenUsageRebuilt(usage tokenUsage, ok bool) bool {
+func tokenUsageRebuilt(usage tokencount.Usage, ok bool) bool {
 	return ok && usage.AnthropicShaped && usage.CacheWriteInputTokens > usage.CachedInputTokens
 }
 
 // noteThreadLocked remembers a successful turn as its thread's latest, and
 // returns the cause of a rebuild, "" for a turn that is not one. The caller
 // holds mu.
-func (t *TokenUsageRecorder) noteThreadLocked(turn tokenUsageTurn, this tokenUsageThread, usage tokenUsage, ok bool) string {
+func (t *TokenUsageRecorder) noteThreadLocked(turn tokenUsageTurn, this tokenUsageThread, usage tokencount.Usage, ok bool) string {
 	seen := tokenUsageThreadTurn{
 		tracked: turn.sessionKey != "",
 		this:    this,

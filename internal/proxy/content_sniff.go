@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"net/http"
-	"strings"
 )
 
 // chatgpt.com's Codex Responses endpoint streams SSE with no Content-Type at
@@ -60,13 +59,6 @@ func sniffBodyKind(prefix []byte) (kind sniffedBodyKind, decided bool) {
 		}
 	}
 	return sniffedUnknown, !partial
-}
-
-// contentTypeNeedsSniff reports whether a response's Content-Type leaves its
-// body kind open: absent, or neither JSON nor an event stream.
-func contentTypeNeedsSniff(contentType string) bool {
-	contentType = strings.ToLower(contentType)
-	return !strings.Contains(contentType, "json") && !strings.Contains(contentType, "text/event-stream")
 }
 
 // sniffContentTypeTransport labels an upstream response that arrives with no

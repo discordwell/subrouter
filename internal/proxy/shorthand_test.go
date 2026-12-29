@@ -21,11 +21,6 @@ func withUsageHistoryMaxBytes(limit int64) usageHistoryOption {
 
 func (l *tokenUsageLRU[V]) len() int { return l.order.Len() }
 
-func tokenUsageFromWebSocketMessage(body []byte) (usage tokenUsage, model string, ok bool, terminal bool) {
-	usage, model, _, ok, terminal = tokenUsageTurnFromWebSocketMessage(body)
-	return usage, model, ok, terminal
-}
-
 // WithTokenUsageClock sets the recorder's clock, including for the
 // compaction the constructor runs.
 func WithTokenUsageClock(now func() time.Time) TokenUsageRecorderOption {
