@@ -160,6 +160,10 @@ func serveBadly(fault string) error {
 	var logins atomic.Value
 	if fault == "refuses" || fault == "loses" || fault == "bars" || fault == "unready" {
 		before, _, _ := (srRunner{}).daemonSettings(context.Background(), false)
+		for tries := 0; fault == "loses" && len(before.Logins) == 0 && tries < 100; tries++ { // two workers may change places just now
+			time.Sleep(20 * time.Millisecond)
+			before, _, _ = (srRunner{}).daemonSettings(context.Background(), false)
+		}
 		logins.Store(before.Logins) // null where nobody answers, as for the first worker, and then nobody misses any
 	}
 	handed, err := handedSockets()
@@ -244,7 +248,7 @@ func serveBadly(fault string) error {
 		outside(public)
 	}
 	loses := func() {
-		if names, _ := logins.Load().([]string); fault == "loses" {
+		if names, _ := logins.Load().([]string); fault == "loses" && len(names) > 0 {
 			time.AfterFunc(300*time.Millisecond, func() { logins.Store(names[1:]) })
 		}
 	}
