@@ -5,7 +5,6 @@ repo="discordwell/subrouter"
 version="${SUBROUTER_VERSION:-latest}"
 install_dir="${SUBROUTER_INSTALL_DIR:-}"
 install_aliases="${SUBROUTER_INSTALL_ALIASES:-1}"
-version_file="${SUBROUTER_VERSION_FILE:-}"
 
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -88,19 +87,10 @@ if [ -z "$install_dir" ]; then
   fi
 fi
 
-# GCP auto-update and verification compare this marker with the release bytes
-# on disk. Non-root installs remain side-effect free unless the caller chooses
-# a version-file path explicitly.
-if [ -z "$version_file" ] && [ "$goos" = "linux" ] && [ "$(id -u)" = "0" ]; then
-  version_file="/etc/subrouter-version"
-fi
-
 tmp_dir="$(mktemp -d)"
 staged_binary=""
-staged_version=""
 cleanup() {
   [ -z "$staged_binary" ] || rm -f -- "$staged_binary"
-  [ -z "$staged_version" ] || rm -f -- "$staged_version"
   rm -rf "$tmp_dir"
 }
 trap cleanup EXIT INT TERM
@@ -129,50 +119,17 @@ if [ "$expected" != "$actual" ]; then
   exit 1
 fi
 
-# Stage every required destination before replacing the working binary. This
-# prevents a read-only or malformed version-marker path from turning a failed
-# install into a successful binary update with stale metadata.
+# Staged beside its place and renamed over it, so a failure leaves the working program as it is.
+binary_path="$install_dir/subrouter"
+if [ -e "$binary_path" ] && [ ! -f "$binary_path" ]; then
+  echo "install target is not a regular file: $binary_path" >&2
+  exit 1
+fi
 mkdir -p "$install_dir"
 staged_binary="$(mktemp "$install_dir/.subrouter.install.XXXXXX")"
 install -m 0755 "$tmp_dir/subrouter" "$staged_binary"
-if [ -n "$version_file" ]; then
-  version_dir="$(dirname "$version_file")"
-  mkdir -p "$version_dir"
-  if { [ -e "$version_file" ] || [ -L "$version_file" ]; } && [ ! -f "$version_file" ]; then
-    echo "version marker target is not a regular file: $version_file" >&2
-    exit 1
-  fi
-  staged_version="$(mktemp "$version_dir/.subrouter-version.install.XXXXXX")"
-  printf 'v%s\n' "$version" >"$staged_version"
-  chmod 0644 "$staged_version"
-fi
-
-binary_path="$install_dir/subrouter"
-had_binary=0
-if [ -e "$binary_path" ]; then
-  [ -f "$binary_path" ] || {
-    echo "install target is not a regular file: $binary_path" >&2
-    exit 1
-  }
-  cp -p "$binary_path" "$tmp_dir/previous-subrouter"
-  had_binary=1
-fi
-
 mv -f "$staged_binary" "$binary_path"
 staged_binary=""
-if [ -n "$version_file" ]; then
-  if ! mv -f "$staged_version" "$version_file"; then
-    if [ "$had_binary" = "1" ]; then
-      install -m 0755 "$tmp_dir/previous-subrouter" "$binary_path.rollback"
-      mv -f "$binary_path.rollback" "$binary_path"
-    else
-      rm -f "$binary_path"
-    fi
-    echo "could not install version marker; restored the previous binary" >&2
-    exit 1
-  fi
-  staged_version=""
-fi
 
 echo "Installed Subrouter $version to $binary_path"
 
