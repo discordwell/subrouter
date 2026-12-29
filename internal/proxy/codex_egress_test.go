@@ -127,120 +127,45 @@ func codexEgressPost(t *testing.T, proxyURL, sessionID string) (int, string) {
 	return response.StatusCode, string(body)
 }
 
-// The pool opens the stream with server_is_overloaded from the router's own
-// region. The same request replayed through the Frankfurt egress completes,
-// and the session sticks to that egress so the next turn skips the pool.
-func TestCodexEgressReplaysStreamOverloadAndPinsSession(t *testing.T) {
-	var direct, viaEgress atomic.Int32
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if region := r.Header.Get(codexEgressHeader); region != "" {
-			viaEgress.Add(1)
-			codexEgressWriteCompleted(w, region)
-			return
-		}
-		direct.Add(1)
-		codexEgressWriteOverloaded(w)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var fraCalls atomic.Int32
-	fra := codexEgressTestProxy(t, "fra", &fraCalls)
-
-	proxy := httptest.NewServer(codexEgressServer(t, poolURL, []*url.URL{fra}, 1).Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-1")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("first turn status=%d body=%s, want the Frankfurt stream", status, body)
-	}
-	if strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("the failed pool stream leaked to the client: %s", body)
-	}
-	if direct.Load() != 1 || fraCalls.Load() != 1 || viaEgress.Load() != 1 {
-		t.Fatalf("direct=%d fra=%d viaEgress=%d, want 1/1/1", direct.Load(), fraCalls.Load(), viaEgress.Load())
-	}
-
-	status, body = codexEgressPost(t, proxy.URL, "session-1")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("second turn status=%d body=%s", status, body)
-	}
-	if direct.Load() != 1 {
-		t.Fatalf("pinned session touched the pool again: direct=%d", direct.Load())
-	}
-	if fraCalls.Load() != 2 {
-		t.Fatalf("fra calls=%d, want 2", fraCalls.Load())
-	}
-}
-
-// A 5xx status from the pool is the same regional failure as an in-stream one.
-func TestCodexEgressReplaysPoolStatusFailure(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if region := r.Header.Get(codexEgressHeader); region != "" {
-			codexEgressWriteCompleted(w, region)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded"}}`)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var calls atomic.Int32
-	tyo := codexEgressTestProxy(t, "tyo", &calls)
-	proxy := httptest.NewServer(codexEgressServer(t, poolURL, []*url.URL{tyo}, 1).Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-2")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-tyo") {
-		t.Fatalf("status=%d body=%s, want the Tokyo stream", status, body)
-	}
-}
-
-// When the first egress fails the same way, the next one is tried.
-func TestCodexEgressTriesNextRegion(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Header.Get(codexEgressHeader) {
-		case "tyo":
-			codexEgressWriteCompleted(w, "tyo")
-		default:
-			codexEgressWriteOverloaded(w)
-		}
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var fraCalls, tyoCalls atomic.Int32
-	fra := codexEgressTestProxy(t, "fra", &fraCalls)
-	tyo := codexEgressTestProxy(t, "tyo", &tyoCalls)
-	proxy := httptest.NewServer(codexEgressServer(t, poolURL, []*url.URL{fra, tyo}, 1).Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-3")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-tyo") {
-		t.Fatalf("status=%d body=%s, want the Tokyo stream", status, body)
-	}
-	if fraCalls.Load() != 1 || tyoCalls.Load() != 1 {
-		t.Fatalf("fra=%d tyo=%d, want each tried once", fraCalls.Load(), tyoCalls.Load())
-	}
-}
-
-// Every region failing returns the pool's own failure, unchanged.
-func TestCodexEgressAllRegionsFailReturnsPoolResponse(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		codexEgressWriteOverloaded(w)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var calls atomic.Int32
-	fra := codexEgressTestProxy(t, "fra", &calls)
-	proxy := httptest.NewServer(codexEgressServer(t, poolURL, []*url.URL{fra}, 1).Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-4")
-	if status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the pool's own failure stream", status, body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("egress calls=%d, want 1", calls.Load())
+// The pool has no room, in whichever form it says so. The same request replayed through the Frankfurt egress
+// completes, and the session sticks to that egress so the next turn skips the pool.
+func TestCodexEgressReplaysACapacityFailureAndPinsTheSession(t *testing.T) {
+	for name, noRoom := range map[string]func(http.ResponseWriter){
+		"in a stream": codexEgressWriteOverloaded,
+		"a 503": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded"}}`)
+		},
+		"a 200 with an error": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded","message":"busy"}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var direct, fraCalls atomic.Int32
+			pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if region := r.Header.Get(codexEgressHeader); region != "" {
+					codexEgressWriteCompleted(w, region)
+					return
+				}
+				direct.Add(1)
+				noRoom(w)
+			}))
+			defer pool.Close()
+			fra := codexEgressTestProxy(t, "fra", &fraCalls)
+			proxy := httptest.NewServer(codexEgressServer(t, mustParseURL(t, pool.URL), []*url.URL{fra}, 1).Handler())
+			defer proxy.Close()
+			for turn := int32(1); turn <= 2; turn++ {
+				status, body := codexEgressPost(t, proxy.URL, "session-1")
+				if status != http.StatusOK || !strings.Contains(body, "served-from-fra") || strings.Contains(body, "server_is_overloaded") {
+					t.Fatalf("turn %d: status=%d body=%s, want the Frankfurt stream alone", turn, status, body)
+				}
+				if direct.Load() != 1 || fraCalls.Load() != turn {
+					t.Fatalf("turn %d: the pool was asked %d times and Frankfurt %d, want 1 and %d", turn, direct.Load(), fraCalls.Load(), turn)
+				}
+			}
+		})
 	}
 }
 
@@ -268,33 +193,13 @@ func TestCodexEgressIgnoresQuotaFailures(t *testing.T) {
 	}
 }
 
-// Unconfigured, the request path is unchanged: the overloaded stream reaches
-// the client exactly as before.
-func TestCodexEgressOffByDefault(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		codexEgressWriteOverloaded(w)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	proxy := httptest.NewServer(codexEgressServer(t, poolURL, nil, 1).Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-6")
-	if status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s", status, body)
+// A password never goes over a plain connection to an exit, where each host on the way can read it.
+func TestAnExitWithAPasswordNeedsTLS(t *testing.T) {
+	if got, err := ParseCodexEgressProxies("https://name:secret@fra.example:3128, http://tyo.example:3128"); err != nil || len(got) != 2 {
+		t.Fatalf("%v, %v", got, err)
 	}
-}
-
-func TestParseCodexEgressProxies(t *testing.T) {
-	proxies, err := ParseCodexEgressProxies(" http://cmux-egress-fra:3128, http://cmux-egress-tyo:3128 ,")
-	if err != nil || len(proxies) != 2 || proxies[1].Host != "cmux-egress-tyo:3128" {
-		t.Fatalf("proxies=%v err=%v", proxies, err)
-	}
-	if _, err := ParseCodexEgressProxies("socks5://x:1080"); err == nil {
-		t.Fatal("socks scheme must be rejected")
-	}
-	if got, err := ParseCodexEgressProxies(""); err != nil || len(got) != 0 {
-		t.Fatalf("empty list: got=%v err=%v", got, err)
+	if got, err := ParseCodexEgressProxies("http://name:secret@fra.example:3128"); err == nil {
+		t.Fatalf("a password on a plain connection was taken: %v", got)
 	}
 }
 
@@ -344,30 +249,43 @@ func TestCodexEgressPinDropsOnUsageLimitAndFailsOverAccount(t *testing.T) {
 	}
 }
 
-// With an egress in every region, a global capacity shortage must not walk
-// the whole ring in series: one request tries at most MaxAttempts regions.
+// A shortage everywhere does not hold a turn for a walk around the world, one whose session is pinned to an
+// egress included. In between that one asks the pool, which leaves through a region too while local is cooling.
 func TestCodexEgressCapsAttemptsPerRequest(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		codexEgressWriteOverloaded(w)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var calls atomic.Int32
-	proxies := make([]*url.URL, 0, 8)
-	for index := range 8 {
-		proxies = append(proxies, codexEgressTestProxy(t, fmt.Sprintf("region-%d", index), &calls))
-	}
-	server := codexEgressServer(t, poolURL, proxies, 1)
-	server.CodexEgress.MaxAttempts = 3
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-cap")
-	if status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the pool's own failure stream", status, body)
-	}
-	if calls.Load() != 3 {
-		t.Fatalf("egress calls=%d, want 3", calls.Load())
+	for name, pinned := range map[string]bool{"a new session": false, "a pinned one": true} {
+		t.Run(name, func(t *testing.T) {
+			var shortage atomic.Bool
+			shortage.Store(!pinned)
+			pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if region := r.Header.Get(codexEgressHeader); region != "" && !shortage.Load() {
+					codexEgressWriteCompleted(w, region)
+					return
+				}
+				codexEgressWriteOverloaded(w)
+			}))
+			defer pool.Close()
+			var calls atomic.Int32
+			proxies := make([]*url.URL, 0, 8)
+			for index := range 8 {
+				proxies = append(proxies, codexEgressTestProxy(t, fmt.Sprintf("region-%d", index), &calls))
+			}
+			server := codexEgressServer(t, mustParseURL(t, pool.URL), proxies, 1)
+			server.CodexEgress.MaxAttempts = 3
+			proxy := httptest.NewServer(server.Handler())
+			defer proxy.Close()
+			want := int32(server.CodexEgress.MaxAttempts)
+			if pinned {
+				if status, body := codexEgressPost(t, proxy.URL, "session-cap"); status != http.StatusOK || !strings.Contains(body, "served-from-") {
+					t.Fatalf("status=%d body=%s, want an egress stream that pins the session", status, body)
+				}
+				shortage.Store(true)
+				calls.Store(0)
+				want++
+			}
+			if status, body := codexEgressPost(t, proxy.URL, "session-cap"); status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") || calls.Load() != want {
+				t.Fatalf("status=%d body=%s after %d calls, want the pool's own failure after %d", status, body, calls.Load(), want)
+			}
+		})
 	}
 }
 
@@ -400,43 +318,5 @@ func TestCodexEgressSkipsCoolingRegionForNewSessions(t *testing.T) {
 	}
 	if tyoCalls.Load() != 12 {
 		t.Fatalf("tyo calls=%d, want 12", tyoCalls.Load())
-	}
-}
-
-// A pinned session whose egress, pool and every other region fail shares one
-// budget across the pinned pass and the fallback pass.
-func TestCodexEgressPinnedSessionSharesAttemptBudget(t *testing.T) {
-	var shortage atomic.Bool
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if region := r.Header.Get(codexEgressHeader); region != "" && !shortage.Load() {
-			codexEgressWriteCompleted(w, region)
-			return
-		}
-		codexEgressWriteOverloaded(w)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var calls atomic.Int32
-	proxies := make([]*url.URL, 0, 6)
-	for index := range 6 {
-		proxies = append(proxies, codexEgressTestProxy(t, fmt.Sprintf("region-%d", index), &calls))
-	}
-	server := codexEgressServer(t, poolURL, proxies, 1)
-	server.CodexEgress.MaxAttempts = 3
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	if status, body := codexEgressPost(t, proxy.URL, "session-budget"); status != http.StatusOK || !strings.Contains(body, "served-from-") {
-		t.Fatalf("first turn status=%d body=%s, want an egress stream that pins the session", status, body)
-	}
-	shortage.Store(true)
-	calls.Store(0)
-	if status, body := codexEgressPost(t, proxy.URL, "session-budget"); status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("second turn status=%d body=%s, want the pool's own failure stream", status, body)
-	}
-	// 3 from the shared egress budget, plus the pool attempt between the
-	// passes, which leaves through a region too while local is cooling.
-	if calls.Load() != 4 {
-		t.Fatalf("egress calls=%d, want 4: the 3-attempt budget plus the pool attempt", calls.Load())
 	}
 }

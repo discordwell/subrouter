@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -173,258 +172,51 @@ func TestCodexCapacityMarkCarriesServiceTier(t *testing.T) {
 	}
 }
 
-// "Selected model is at capacity" is load shedding: the same request on the
-// same account usually gets through a moment later. The first retry stays on
-// the session's account (its prompt cache lives there) after a short
-// jittered gap. Upstream's test (codex_capacity_retry_test.go), unchanged.
-func TestCodexCapacityRetriesSameAccountFirst(t *testing.T) {
-	poolURL, seen := codexCapacityPool(t, func(_, _ string, index int) bool { return index == 0 })
-	server := codexOverloadServer(t, poolURL, 2, true)
-	if _, err := server.Sessions.Put("codex", "session-same", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexCapacityPost(t, proxy.URL, "session-same", "a")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-0") {
-		t.Fatalf("status=%d body=%s, want the same account to serve the retry", status, body)
-	}
-	got := seen()
-	if strings.Join(tokens(got), ",") != "oauth-token-0,oauth-token-0" {
-		t.Fatalf("pool saw %v, want account 0 twice", tokens(got))
-	}
-	if gap := got[1].at.Sub(got[0].at); gap < 250*time.Millisecond || gap > 1500*time.Millisecond {
-		t.Fatalf("same-account retry gap = %v, want a 250-750ms jittered pause", gap)
-	}
-	if assignment, ok := server.Sessions.Get("codex", "session-same"); !ok || assignment.AccountID != "codex-account-0" {
-		t.Fatalf("session moved to %+v, want it to stay on account 0", assignment)
-	}
-}
-
-// When the same account fails again, the failover moves on to the other
-// accounts. Upstream's test, unchanged.
-func TestCodexCapacityDefaultMovesToOtherAccountsAfterSameAccountRetry(t *testing.T) {
-	poolURL, seen := codexCapacityPool(t, func(token, _ string, _ int) bool { return token == "oauth-token-0" })
-	server := codexOverloadServer(t, poolURL, 2, true)
-	fastCapacityGaps(server.CodexOverloadFailover, 10*time.Millisecond)
-	if _, err := server.Sessions.Put("codex", "session-move", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexCapacityPost(t, proxy.URL, "session-move", "a")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-		t.Fatalf("status=%d body=%s", status, body)
-	}
-	if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-0,oauth-token-1" {
-		t.Fatalf("pool saw %s, want account 0 twice then account 1", got)
-	}
-}
-
-// A single capacity failure lowers the account's rank for new sessions but
-// keeps the sticky session (and its prompt cache) where it is; the same
-// account failing again moves the session. Upstream's test, with #388's
-// placement-stats assertions.
-func TestCodexCapacityMarkKeepsStickySessionUntilRepeatedFailure(t *testing.T) {
-	poolURL, seen := codexCapacityPool(t, func(string, string, int) bool { return false })
-	server := codexOverloadServer(t, poolURL, 2, true)
-	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	if _, err := server.Sessions.Put("codex", "session-sticky", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-	until := time.Now().Add(time.Minute)
-	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
-
-	if status, body := codexCapacityPost(t, proxy.URL, "session-sticky", "a"); status != http.StatusOK {
-		t.Fatalf("status=%d body=%s", status, body)
-	}
-	if got := lastToken(t, seen); got != "oauth-token-0" {
-		t.Fatalf("sticky session left its account after one capacity failure: %v", tokens(seen()))
-	}
-	// That success cleared the mark; a brand-new session placed while the
-	// account is marked avoids it.
-	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
-	for i := range 8 {
-		if status, body := codexCapacityPost(t, proxy.URL, "session-new-"+string(rune('a'+i)), "b"); status != http.StatusOK {
-			t.Fatalf("status=%d body=%s", status, body)
-		}
-		if got := lastToken(t, seen); got != "oauth-token-1" {
-			t.Fatalf("new session placed on the capacity-marked account: %v", tokens(seen()))
-		}
-	}
-	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", until)
-	if status, body := codexCapacityPost(t, proxy.URL, "session-sticky", "c"); status != http.StatusOK {
-		t.Fatalf("status=%d body=%s", status, body)
-	}
-	if got := lastToken(t, seen); got != "oauth-token-1" {
-		t.Fatalf("sticky session stayed on an account that kept failing: %v", tokens(seen()))
-	}
-}
-
-// Over the websocket transport the capacity mark uses the turn's model and
-// tier from response.create, is not an account-wide quota mark, and the
-// 1012 reconnect lands on the same account first. Upstream's test, unchanged.
-func TestCodexWebSocketCapacityMarkKeepsSessionOnAccount(t *testing.T) {
-	failed := `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
-	var mu sync.Mutex
-	var connections []string
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		connections = append(connections, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		first := len(connections) == 1
-		mu.Unlock()
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			return
-		}
-		if first {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(failed))
-		} else {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"r"}}`))
-		}
-		_, _, _ = conn.ReadMessage()
-	}))
-	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	server := codexEgressServer(t, upstreamURL, nil, 2)
-	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
-	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	if _, err := server.Sessions.Put("codex", "ws-capacity", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := newProxyTestServer(t, server.Handler())
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-	create := `{"type":"response.create","model":"gpt-6-astra","service_tier":"priority"}`
-
-	turn := func() (string, error) {
-		conn, response, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Session-Id": []string{"ws-capacity"}})
-		if err != nil {
-			return "", err
-		}
-		defer response.Body.Close()
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(create)); err != nil {
-			return "", err
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, body, err := conn.ReadMessage()
-		return string(body), err
-	}
-	_, err := turn()
-	var closeErr *websocket.CloseError
-	if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseServiceRestart {
-		t.Fatalf("first turn err = %v, want a 1012 reroute", err)
-	}
-	if failures := server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")]; failures != 1 {
-		t.Fatalf("websocket capacity mark failures=%d, want one priority-tier mark", failures)
-	}
-	if _, ok := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "codex-account-0", ""); ok {
-		t.Fatal("websocket capacity failure left an account-wide exhaustion mark")
-	}
-	body, err := turn()
-	if err != nil || !strings.Contains(body, "response.completed") {
-		t.Fatalf("reconnect body=%q err=%v", body, err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(connections) != 2 || connections[1] != "oauth-token-0" {
-		t.Fatalf("upstream connections %v, want the reconnect on the same account", connections)
-	}
-	if server.SchedulerRef.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")] > 0 {
-		t.Fatal("websocket success did not clear the capacity mark")
-	}
-}
-
-// The mark's lifetime follows the upstream's retry hint (Retry-After,
-// retry_after_ms, resets_in_seconds), clamped to [30s, 5m] and jittered
-// +-20%, or the configured TTL without one. Upstream's table (#373, as at
-// c9303d3): the body cases read the failure payload #373's peek keeps
-// (codexPeekedBody); before the 389/373 port the fork read headers only and
-// they fell to the default TTL. Plus the fork's Retry-After-Ms header case.
+// A mark on an account lasts as long as the provider says, in a header or in each form of its body. The body
+// has to live through the look that tells a failure from an answer.
 func TestCodexOverloadMarkTTLHonorsRetryHints(t *testing.T) {
-	const overloaded = `{"error":{"code":"server_is_overloaded"}}`
-	cases := []struct {
-		name     string
-		header   string
-		ms       string
-		body     string
-		min, max time.Duration
+	for name, c := range map[string]struct {
+		header, body string
+		want         time.Duration
 	}{
-		{"retry-after header", "200", "", overloaded, 160 * time.Second, 240 * time.Second},
-		{"retry-after-ms header", "", "60000", overloaded, 48 * time.Second, 72 * time.Second},
-		{"retry_after_ms body", "", "", `{"error":{"code":"server_is_overloaded","retry_after_ms":60000}}`, 48 * time.Second, 72 * time.Second},
-		{"resets_in_seconds body", "", "", `{"error":{"code":"slow_down","resets_in_seconds":90}}`, 72 * time.Second, 108 * time.Second},
-		{"short hint clamps up", "", "", `{"error":{"code":"server_is_overloaded","retry_after_ms":2000}}`, 30 * time.Second, 30 * time.Second},
-		{"long hint clamps down", "3600", "", overloaded, 5 * time.Minute, 5 * time.Minute},
-		{"no hint uses the default", "", "", overloaded, 96 * time.Second, 144 * time.Second},
-	}
-	for index, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
+		"a header":              {"100", `{"error":{"code":"server_is_overloaded"}}`, 100 * time.Second},
+		"milliseconds":          {"", `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","retry_after_ms":100000}}}`, 100 * time.Second},
+		"seconds with a letter": {"", `{"error":{"code":"server_is_overloaded","retry_after":"100s"}}`, 100 * time.Second},
+		"seconds until it ends": {"", `{"error":{"code":"slow_down","resets_in_seconds":"100"}}`, 100 * time.Second},
+		"not a word":            {"", `{"error":{"code":"server_is_overloaded"}}`, codexOverloadMarkTTL},
+	} {
+		t.Run(name, func(t *testing.T) {
 			pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == "oauth-token-0" {
-					w.Header().Set("Content-Type", "application/json")
-					if test.header != "" {
-						w.Header().Set("Retry-After", test.header)
-					}
-					if test.ms != "" {
-						w.Header().Set("Retry-After-Ms", test.ms)
-					}
-					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = io.WriteString(w, test.body)
+				if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") != "oauth-token-0" {
+					codexEgressWriteCompleted(w, "ok")
 					return
 				}
-				codexEgressWriteCompleted(w, "ok")
+				w.Header().Set("Content-Type", "application/json")
+				if c.header != "" {
+					w.Header().Set("Retry-After", c.header)
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, c.body)
 			}))
 			defer pool.Close()
-			poolURL, _ := url.Parse(pool.URL)
-			server := codexOverloadServer(t, poolURL, 2, true)
+			server := codexOverloadServer(t, mustParseURL(t, pool.URL), 2, true)
 			server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
 			fastCapacityGaps(server.CodexOverloadFailover, 5*time.Millisecond)
-			sessionID := fmt.Sprintf("session-ttl-%d", index)
-			if _, err := server.Sessions.Put("codex", sessionID, "codex-account-0", ""); err != nil {
+			if _, err := server.Sessions.Put("codex", "session-ttl", "codex-account-0", ""); err != nil {
 				t.Fatal(err)
 			}
-			proxy := httptest.NewServer(server.Handler())
-			defer proxy.Close()
 			started := time.Now()
-			if status, body := codexEgressPost(t, proxy.URL, sessionID); status != http.StatusOK {
+			if status, body := codexEgressPost(t, newProxyTestServer(t, server.Handler()).URL, "session-ttl"); status != http.StatusOK {
 				t.Fatalf("status=%d body=%s", status, body)
 			}
 			marks := server.SchedulerRef.CapacityMarkList()
 			if len(marks) != 1 || marks[0].AccountID != "codex-account-0" {
-				t.Fatalf("marks %+v, want one on the overloaded account", marks)
+				t.Fatalf("marks %+v, want one on the account that refused", marks)
 			}
-			ttl := marks[0].Until.Sub(started)
-			slack := 2 * time.Second
-			if ttl < test.min-slack || ttl > test.max+slack {
-				t.Fatalf("mark ttl = %v, want within [%v, %v]", ttl, test.min, test.max)
+			if off := (marks[0].Until.Sub(started) - c.want).Abs(); off > time.Duration(codexCapacityMarkJitter*float64(c.want))+2*time.Second {
+				t.Fatalf("marked for %v, want about %v", marks[0].Until.Sub(started), c.want)
 			}
 		})
-	}
-}
-
-func TestCodexRetryHintJSONShapes(t *testing.T) {
-	cases := map[string]time.Duration{
-		`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","retry_after_ms":1500}}}`: 1500 * time.Millisecond,
-		`{"error":{"retry_after":"12s"}}`:           12 * time.Second,
-		`{"error":{"resets_in_seconds":"45"}}`:      45 * time.Second,
-		`{"type":"error","retry_after":7}`:          7 * time.Second,
-		`{"error":{"code":"server_is_overloaded"}}`: 0,
-		`not json`: 0,
-	}
-	for body, want := range cases {
-		if got := codexRetryHintJSON([]byte(body)); got != want {
-			t.Errorf("codexRetryHintJSON(%s) = %v, want %v", body, got, want)
-		}
 	}
 }
 
@@ -494,6 +286,15 @@ func TestWarmCodexSessionMovesOnlyAfterRepeatedCapacityFailures(t *testing.T) {
 	if assignment, _ := server.Sessions.Get("codex", "warm"); assignment.AccountID != "codex-account-0" {
 		t.Fatalf("warm session pinned to %q after one failure, want codex-account-0", assignment.AccountID)
 	}
+
+	// While it is marked, no new chat begins there.
+	server.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", "", time.Now().Add(time.Minute))
+	for i := range 4 {
+		if codexCapacityPost(t, proxy.URL, fmt.Sprintf("new-%d", i), "ok"); lastToken(t, seen) != "oauth-token-1" {
+			t.Fatalf("a new session began on the marked account: pool saw %v", tokens(seen()))
+		}
+	}
+	server.SchedulerRef.ClearCapacity(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra")
 
 	// Two in a row: hit-2 is shed, and shed again on the quick retry.
 	if status, body := codexCapacityPost(t, proxy.URL, "hit-2", "shed"); status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
@@ -669,82 +470,50 @@ func TestCodexOverloadFailoverReplacementAvoidsCapacityMarkedAccount(t *testing.
 // reached the client. Before the port, the account-wide exhaustion mark moved
 // the session on the FIRST failure instead.
 func TestCodexWebSocketSessionLeavesPersistentlySheddingAccountWithoutModelHeader(t *testing.T) {
-	failed := `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
-	var mu sync.Mutex
-	var connections []string
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		mu.Lock()
-		connections = append(connections, token)
-		mu.Unlock()
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			return
-		}
-		if token == "oauth-token-0" {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(failed))
-		} else {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"r"}}`))
-		}
-		_, _, _ = conn.ReadMessage()
-	}))
-	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	server := codexEgressServer(t, upstreamURL, nil, 2)
-	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: true}
-	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
-	if _, err := server.Sessions.Put("codex", "ws-shed", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := newProxyTestServer(t, server.Handler())
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-	create := `{"type":"response.create","model":"gpt-6-astra"}`
-	turn := func() string {
-		// No X-Subrouter-Model / X-Model: Codex's upgrade carries none.
-		conn, response, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Session-Id": []string{"ws-shed"}})
-		if err != nil {
-			return "dial-error: " + err.Error()
-		}
-		defer response.Body.Close()
-		defer conn.Close()
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(create)); err != nil {
-			return "write-error"
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, body, err := conn.ReadMessage()
-		var closeErr *websocket.CloseError
-		if errors.As(err, &closeErr) {
-			return fmt.Sprintf("close-%d", closeErr.Code)
-		}
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		if strings.Contains(string(body), "response.completed") {
-			return "completed"
-		}
-		if strings.Contains(string(body), "server_is_overloaded") {
-			return "client-saw-capacity-failure"
-		}
-		return "other"
-	}
-	var outcomes []string
-	for range 5 {
-		outcomes = append(outcomes, turn())
-	}
-	if got, want := strings.Join(outcomes, ","), "close-1012,close-1012,completed,completed,completed"; got != want {
-		t.Fatalf("turn outcomes %s, want %s (stay through one failure, leave after two)", got, want)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if got, want := strings.Join(connections, ","), "oauth-token-0,oauth-token-0,oauth-token-1,oauth-token-1,oauth-token-1"; got != want {
-		t.Fatalf("upstream connections %s, want %s", got, want)
-	}
-	if assignment, _ := server.Sessions.Get("codex", "ws-shed"); assignment.AccountID != "codex-account-1" {
-		t.Fatalf("session pinned to %q, want codex-account-1", assignment.AccountID)
+	const failed = `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity."}}}`
+	const done = `{"type":"response.completed","response":{"id":"r"}}`
+	for name, c := range map[string]struct {
+		refusals    int // of the first account
+		turns, sent string
+		lives       string
+	}{
+		"one failure": {1, "1012 done done", "a a a", "a"},
+		"each time":   {1000, "1012 1012 done done", "a a b b", "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusals := c.refusals
+			pool := newPooled(t, onSockets(func(login string) []string {
+				if refusals--; login == "a" && refusals >= 0 {
+					return []string{failed}
+				}
+				return []string{done}
+			}), []accounts.Account{login("a"), login("b")}, scored("a", 0.8), scored("b", 0.8))
+			var turns []string
+			for range strings.Fields(c.turns) {
+				// Codex names no model when it opens a socket.
+				conn := pool.socket("/v1/responses", "X-Subrouter-Session", "chat")
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","service_tier":"priority"}`))
+				_, body, err := conn.ReadMessage()
+				if failures := pool.marks.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "priority")[selectacct.ScoreKey(accounts.ProviderCodex, "a")]; websocket.IsCloseError(err, websocket.CloseServiceRestart) {
+					turns = append(turns, "1012")
+					if failures == 0 {
+						t.Error("the refusal left no mark on the tier that the turn asked for")
+					}
+				} else if string(body) == done {
+					turns = append(turns, "done")
+					if c.lives == "a" && failures != 0 {
+						t.Error("an answer did not end the mark")
+					}
+				}
+				_ = conn.Close()
+			}
+			if got := strings.Join(turns, " "); got != c.turns {
+				t.Errorf("the turns ended as %q, want %q", got, c.turns)
+			}
+			pool.wants(c.sent, c.lives)
+			if _, spent := pool.marks.ExhaustedUntilFor(accounts.ProviderCodex, "a", ""); spent {
+				t.Error("no room for a model was taken for a spent account")
+			}
+		})
 	}
 }

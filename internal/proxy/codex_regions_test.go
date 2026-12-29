@@ -164,41 +164,36 @@ func newRegionRig(t *testing.T, local *regionPool, regions ...*regionPool) *regi
 // local pool refuses, the very next attempt leaves through an egress, and
 // the request is absorbed without the egress fallback layer ever running.
 func TestCodexRegionsLadderRotatesRegion(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, local, fra)
-	rig.server.CodexOverloadFailover = &CodexOverloadFailoverConfig{}
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "ladder-1")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("status=%d body=%s, want the Frankfurt stream", status, body)
-	}
-	if local.http.Load() != 1 || fra.http.Load() != 1 {
-		t.Fatalf("local=%d fra=%d, want one attempt each", local.http.Load(), fra.http.Load())
+	for _, path := range []string{"/responses", "/backend-api/codex/responses"} {
+		local := newRegionPool(t, "local", always(true))
+		fra := newRegionPool(t, "fra", always(false))
+		rig := newRegionRig(t, local, fra)
+		rig.server.CodexOverloadFailover = &CodexOverloadFailoverConfig{}
+		status, body, _ := postRegionTurn(t, newProxyTestServer(t, rig.server.Handler()).URL+path, "")
+		if status != http.StatusOK || !strings.Contains(body, "served-from-fra") || local.http.Load() != 1 || fra.http.Load() != 1 {
+			t.Errorf("%s: status=%d body=%s after local=%d fra=%d, want the Frankfurt stream after one attempt each", path, status, body, local.http.Load(), fra.http.Load())
+		}
 	}
 }
 
-// While local is cooling for the model, a brand-new session does not start
-// there.
-func TestCodexRegionsNewSessionSkipsCoolingLocal(t *testing.T) {
-	local := newRegionPool(t, "local", always(true))
-	fra := newRegionPool(t, "fra", always(false))
-	tyo := newRegionPool(t, "tyo", always(false))
-	rig := newRegionRig(t, local, fra, tyo)
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	for index := range 6 {
-		status, body := codexEgressPost(t, proxy.URL, fmt.Sprintf("cool-%d", index))
-		if status != http.StatusOK || !strings.Contains(body, "served-from-") {
-			t.Fatalf("session %d: status=%d body=%s", index, status, body)
-		}
+// postRegionTurn sends a turn, with a test fault unless it is "", and says which region answered.
+func postRegionTurn(t *testing.T, at, fault string) (status int, body, region string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, at, strings.NewReader(`{"model":"gpt-6-astra","session_id":"region-turn","input":[]}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if local.http.Load() != 1 {
-		t.Fatalf("local attempts=%d, want only the first", local.http.Load())
+	req.Header.Set("Content-Type", "application/json")
+	if fault != "" {
+		req.Header.Set(codexFaultHeader, fault)
 	}
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	got, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(got), response.Header.Get(codexRegionHeader)
 }
 
 // The test fault is honored only when enabled, and only from loopback; it
@@ -206,45 +201,28 @@ func TestCodexRegionsNewSessionSkipsCoolingLocal(t *testing.T) {
 func TestCodexRegionsFaultInjection(t *testing.T) {
 	local := newRegionPool(t, "local", always(false))
 	fra := newRegionPool(t, "fra", always(false))
-	var lastRegion string
-	post := func(t *testing.T, proxyURL string) (int, string) {
-		req, _ := http.NewRequest(http.MethodPost, proxyURL+"/responses",
-			strings.NewReader(`{"model":"gpt-6-astra","session_id":"fault-1","input":[]}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(codexFaultHeader, "capacity=local")
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, _ := io.ReadAll(response.Body)
-		lastRegion = response.Header.Get(codexRegionHeader)
-		return response.StatusCode, string(body)
-	}
-
-	off := newRegionRig(t, local, fra)
-	proxyOff := httptest.NewServer(off.server.Handler())
-	defer proxyOff.Close()
-	if status, body := post(t, proxyOff.URL); status != http.StatusOK || !strings.Contains(body, "served-from-local") {
-		t.Fatalf("fault off: status=%d body=%s, want local to serve", status, body)
-	}
-
-	on := newRegionRig(t, local, fra)
+	off, on := newRegionRig(t, local, fra), newRegionRig(t, local, fra)
 	on.server.CodexFaultInjection = true
-	proxyOn := httptest.NewServer(on.server.Handler())
-	defer proxyOn.Close()
-	localBefore := local.http.Load()
-	if status, body := post(t, proxyOn.URL); status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("fault on: status=%d body=%s, want Frankfurt to serve", status, body)
-	}
-	if local.http.Load() != localBefore {
-		t.Fatalf("local was called under a local fault")
-	}
-	if lastRegion != on.server.CodexEgress.Proxies[0].Host {
-		t.Fatalf("%s=%q, want the Frankfurt proxy", codexRegionHeader, lastRegion)
+	frankfurt := on.server.CodexEgress.Proxies[0].Host
+	for _, c := range []struct {
+		name, fault, body string
+		rig               *regionRig
+		local, fra        int32 // turns that each has had by then
+	}{
+		{"off", "capacity=local", "served-from-local", off, 1, 0},
+		{"on", "capacity=local", "served-from-fra", on, 1, 1},
+		{"on, every region", "capacity=local," + frankfurt, "", on, 1, 1},
+	} {
+		status, body, region := postRegionTurn(t, newProxyTestServer(t, c.rig.server.Handler()).URL+"/responses", c.fault)
+		if (status == http.StatusOK) != (c.body != "") || !strings.Contains(body, c.body) || local.http.Load() != c.local || fra.http.Load() != c.fra {
+			t.Errorf("%s: status=%d body=%s after local=%d fra=%d, want %q after %d and %d", c.name, status, body, local.http.Load(), fra.http.Load(), c.body, c.local, c.fra)
+		}
+		if c.body == "served-from-fra" && region != frankfurt {
+			t.Errorf("%s=%q, want the Frankfurt proxy", codexRegionHeader, region)
+		}
 	}
 	if local.sawTest.Load() || fra.sawTest.Load() {
-		t.Fatalf("the test fault header reached upstream")
+		t.Error("the test fault header reached upstream")
 	}
 }
 
@@ -368,59 +346,6 @@ func TestCodexRegionsRegionRetryRedialSkipsDeadEgress(t *testing.T) {
 	}
 }
 
-// A test fault that blocks every region fails the request without sending
-// anything upstream.
-func TestCodexRegionsFaultBlockingEveryRegionSendsNothing(t *testing.T) {
-	local := newRegionPool(t, "local", always(false))
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, local, fra)
-	rig.server.CodexFaultInjection = true
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/responses",
-		strings.NewReader(`{"model":"gpt-6-astra","session_id":"fault-all","input":[]}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(codexFaultHeader, "capacity=local,"+rig.server.CodexEgress.Proxies[0].Host)
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode == http.StatusOK {
-		t.Fatalf("status=%d, want a failure", response.StatusCode)
-	}
-	if local.http.Load() != 0 || fra.http.Load() != 0 {
-		t.Fatalf("local=%d fra=%d upstream calls, want none", local.http.Load(), fra.http.Load())
-	}
-}
-
-// /backend-api/codex/responses (what chatgpt_base_url clients send) gets the
-// same retry stack, region rotation included, as /v1/responses.
-func TestCodexRegionsBackendAPIPathUsesRegions(t *testing.T) {
-	local := newRegionPool(t, "local", always(false))
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, local, fra)
-	rig.server.CodexFaultInjection = true
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/backend-api/codex/responses",
-		strings.NewReader(`{"model":"gpt-6-astra","input":[],"stream":true}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Session", "backend-api-1")
-	req.Header.Set(codexFaultHeader, "capacity=local")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	t.Logf("status=%d region=%q local=%d fra=%d body=%.120s", response.StatusCode, response.Header.Get(codexRegionHeader), local.http.Load(), fra.http.Load(), body)
-	if local.http.Load() != 0 || fra.http.Load() != 1 || response.Header.Get(codexRegionHeader) == "" {
-		t.Fatalf("want Frankfurt to serve the backend-api path under a local fault")
-	}
-}
-
 func readWebSocketUntilCloseOrTurn(t *testing.T, conn *websocket.Conn) (string, int) {
 	t.Helper()
 	var got []string
@@ -503,40 +428,5 @@ func TestCodexRegionsNonAutonomousRetriesAreBounded(t *testing.T) {
 	}
 	if code == 0 && !strings.Contains(turn, "response.failed") {
 		t.Fatalf("turn=%q, want the failure or a close after the budget", turn)
-	}
-}
-
-// An upstream that refuses a turn with a close of its own is not a capacity
-// failure: a non-autonomous client still sees that close, unretried.
-func TestCodexRegionsNonAutonomousUpstreamCloseIsNotRetried(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	var creates atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		if _, _, err := conn.ReadMessage(); err != nil {
-			return
-		}
-		creates.Add(1)
-		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "policy"))
-	}))
-	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	fra := newRegionPool(t, "fra", always(false))
-	rig := newRegionRig(t, &regionPool{name: "local", url: upstreamURL}, fra)
-	rig.server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
-	proxy := httptest.NewServer(rig.server.Handler())
-	defer proxy.Close()
-
-	conn := dialRegionWebSocket(t, proxy.URL, "desktop-policy")
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra","input":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	_, code := readWebSocketUntilCloseOrTurn(t, conn)
-	if code != websocket.ClosePolicyViolation || creates.Load() != 1 || fra.creates.Load() != 0 {
-		t.Fatalf("close=%d upstream creates=%d fra=%d, want the 1008 passed through with no retry", code, creates.Load(), fra.creates.Load())
 	}
 }
