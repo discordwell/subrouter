@@ -488,7 +488,7 @@ var movingAway = []Scenario{
 		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second, unread: time.Minute})
 	}},
 	{"a-box-moves-and-its-old-address-is-asked-for-a-while", virtual, func(s *Stage) {
-		s.moved(move{gap: 2 * time.Minute, told: 45 * time.Second, private: true})
+		s.moved(move{gap: 2 * time.Minute, told: 30 * time.Second, private: true}) // with 45 the waits are three minutes, where roughly has a step
 	}},
 	{"a-box-moves-and-lacks-its-tokens-for-ten-seconds", virtual, func(s *Stage) {
 		s.moved(move{gap: 2 * time.Minute, told: 10 * time.Second, noList: 10 * time.Second})
