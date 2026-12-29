@@ -65,6 +65,10 @@ type e2eUpstream struct {
 }
 
 func (u *e2eUpstream) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/_subrouter/") { // another test's front, whose box had this port before
+		http.NotFound(w, r)
+		return
+	}
 	account := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-")
 	u.mu.Lock()
 	u.hits = append(u.hits, account)
