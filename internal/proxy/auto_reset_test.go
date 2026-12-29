@@ -465,24 +465,23 @@ func TestTheUnderOnePercentCondition(t *testing.T) {
 		t.Fatalf("the week's own wall: %+v, want a would-claim with nothing left", got)
 	}
 
-	// The same through the daemon: a Fable wall, a week reset next, the week
-	// read at 98% used.
-	for _, nearEmpty := range []bool{true, false} {
-		setAutoResetForTest(t, AutoResetShadow, nearEmpty)
+	// The same through the daemon: a refusal at Fable's limit, and one that names no limit, a week
+	// reset next, and the week read at 98% used.
+	for _, c := range []struct {
+		limit     string
+		nearEmpty bool
+		want      AutoResetVerdict
+	}{{"7d_oi", true, AutoResetRefusedByCondition}, {"", true, AutoResetRefusedByCondition}, {"7d_oi", false, AutoResetWouldClaim}} {
+		setAutoResetForTest(t, AutoResetShadow, c.nearEmpty)
 		d := newAutoResetClaude(t, map[string]*autoResetProfile{
-			"held": {week: 98, fable: 99, block: cedarBlock(autoResetWeekGrant("week_reset", 1, true)), turn: claudeWall("7d_oi")},
+			"held": {week: 98, fable: 99, block: cedarBlock(autoResetWeekGrant("week_reset", 1, true)), turn: claudeWall(c.limit)},
 		})
 		d.turn("pinned", "claude-fable-5-2", "held")
-		decision, _ := d.decision("held")
-		want := AutoResetRefusedByCondition
-		if !nearEmpty {
-			want = AutoResetWouldClaim
+		if decision, _ := d.decision("held"); decision.Verdict != c.want || decision.Kind != "week" {
+			t.Errorf("the refusal names %q, condition on %v: decision %+v, want %s on the week reset", c.limit, c.nearEmpty, decision, c.want)
 		}
-		if decision.Verdict != want || decision.Kind != "week" {
-			t.Fatalf("condition on %v: decision %+v, want %s on the week reset", nearEmpty, decision, want)
-		}
-		if lines := wouldClaimLines(d.logs); (len(lines) == 1) != !nearEmpty {
-			t.Fatalf("condition on %v: %d would-claim lines", nearEmpty, len(lines))
+		if lines := wouldClaimLines(d.logs); (len(lines) == 1) != (c.want == AutoResetWouldClaim) {
+			t.Errorf("the refusal names %q, condition on %v: %d would-claim lines", c.limit, c.nearEmpty, len(lines))
 		}
 	}
 }
