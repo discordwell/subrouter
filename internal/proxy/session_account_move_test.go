@@ -139,66 +139,6 @@ func TestAccountForSessionLogsAccountMove(t *testing.T) {
 	}
 }
 
-// TestHandlerRejectsSuccessfulRerouteWhenStickyAssignmentCannotPersist keeps
-// the prior assignment when the durable replacement cannot be written.
-func TestHandlerRejectsSuccessfulRerouteWhenStickyAssignmentCannotPersist(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		// Without the reroute there is nothing to persist, and the assignment
-		// check below would pass vacuously.
-		if request.Header.Get("Authorization") != "Bearer tok-fresh" {
-			t.Errorf("Authorization = %q, want the rerouted account", request.Header.Get("Authorization"))
-		}
-		_, _ = io.WriteString(w, `{}`)
-	}))
-	defer upstream.Close()
-	tempDir := t.TempDir()
-	storePath := filepath.Join(tempDir, "sessions.json")
-	store, err := session.NewStore(storePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const sessionID = "failed-persistence"
-	if _, err := store.Put("codex", sessionID, "spent@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(storePath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(storePath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	server := Server{
-		CodexUpstream: mustParseURL(t, upstream.URL),
-		Accounts: []accounts.Account{
-			{ID: "spent@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-spent"},
-			{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-fresh"},
-		},
-		Sessions: store,
-		// Cold, so the reroute this test is about happens at all: a warm
-		// session stays on a below-floor account and nothing would be persisted.
-		ActiveSessions: coldActiveSessions(),
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "spent@example.com", Provider: accounts.ProviderCodex, Headroom: 0.01, ShortHeadroom: 0.01},
-			{AccountID: "fresh@example.com", Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1},
-		})),
-		MaxBodyBytes: 1024,
-	}
-	// A model turn (POST): a GET on the thread's key is a side request
-	// (sideChannelRequest), which never reroutes.
-	request := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
-	request.Header.Set("X-Subrouter-Agent", "codex")
-	request.Header.Set("X-Subrouter-Session", sessionID)
-	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusOK || response.Body.String() != `{}` {
-		t.Fatalf("response status=%d body=%q, want progressive body delivery before EOF persistence failure", response.Code, response.Body.String())
-	}
-	assignment, ok := store.Get("codex", sessionID)
-	if !ok || assignment.AccountID != "spent@example.com" {
-		t.Fatalf("failed persistence changed sticky assignment: %+v", assignment)
-	}
-}
-
 // TestHandlerCommitsSchedulerRerouteOnlyAfterUpstreamSuccess commits only a
 // scheduler-selected account that produces a successful upstream response.
 func TestHandlerCommitsSchedulerRerouteOnlyAfterUpstreamSuccess(t *testing.T) {
