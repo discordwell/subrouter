@@ -5,69 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
-
-func TestIrreparableClaudeRefreshFailureClassification(t *testing.T) {
-	for _, tc := range []struct {
-		errorText string
-		want      bool
-	}{
-		{`Claude OAuth refresh failed: 400 Bad Request: {"error":"invalid_grant"}`, true},
-		{"OAuth refresh_token_reused", true},
-		{"Claude OAuth refresh failed: 429 Too Many Requests", false},
-		{"Claude OAuth refresh failed: 503 Service Unavailable", false},
-		{"unauthorized", false},
-		{"unreadable credential", false},
-	} {
-		got := agentclaude.RefreshTokenRefused(errors.New(tc.errorText))
-		if got != tc.want {
-			t.Errorf("RefreshTokenRefused(%q) = %t, want %t", tc.errorText, got, tc.want)
-		}
-	}
-	if agentclaude.RefreshTokenRefused(nil) {
-		t.Fatal("nil must not mean an irreparable refresh failure")
-	}
-}
-
-func TestDeadClaudeRefreshIsRememberedBeyondFormerTTL(t *testing.T) {
-	ref := &AccountRef{}
-	account := accounts.Account{
-		ID:                "claude-personal",
-		Provider:          accounts.ProviderClaude,
-		AuthMode:          accounts.AuthModeOAuth,
-		Token:             "expired-token",
-		CredentialVersion: "single-use-grant-v1",
-	}
-	ref.noteCredResult(account, errors.New(`Claude OAuth refresh failed: 400: {"error":"invalid_grant"}`))
-	key := credFailureKey(account)
-	ref.credFailMu.Lock()
-	failure := ref.credFail[key]
-	failure.at = time.Now().Add(-credFailureTTL - time.Second)
-	ref.credFail[key] = failure
-	ref.credFailMu.Unlock()
-
-	if _, blocked := ref.terminalCredFailure(account); !blocked {
-		t.Fatal("rejected single-use grant became eligible for repeated refresh after TTL")
-	}
-	_, err := ref.Refresh(context.Background(), account)
-	if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("cached refresh failure was not returned without a new upstream request: %v", err)
-	}
-
-	// A new OAuth grant changes the credential identity and can be tried
-	// immediately, without waiting for a cooldown or explicit cache reset.
-	repaired := account
-	repaired.CredentialVersion = "fresh-grant-v2"
-	repaired.Token = "new-token"
-	if _, blocked := ref.terminalCredFailure(repaired); blocked {
-		t.Fatal("freshly authenticated credential inherited previous failure")
-	}
-}
 
 // A dead verdict is keyed by the credential identity held in memory, which
 // changes only on a reload, a usage-status sweep or a restart. The profile's

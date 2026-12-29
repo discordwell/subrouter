@@ -649,8 +649,7 @@ func TestQwenAnthropicUnauthorizedMarksSharedTokenPlanCredential(t *testing.T) {
 			scheduler := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{
 				AccountID: stored.ID, Provider: accounts.ProviderQwenToken, Headroom: 1, ShortHeadroom: 1,
 			}}))
-			server := Server{AccountRef: ref, SchedulerRef: scheduler}
-			server.accountListSnapshotContext(context.Background())
+			server := Server{AccountRef: ref, SchedulerRef: scheduler}.normalized()
 
 			server.markAccountExhaustedFromResponseForAccount(
 				requestAccount, "", http.StatusUnauthorized, http.Header{},

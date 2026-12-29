@@ -256,9 +256,8 @@ func (s Server) reloadAccounts(ctx context.Context) (accountCount int, scoredCou
 		_ = transactionLock.Close()
 		return 0, 0, err
 	}
-	loaded, accountGeneration, credentialRevision := s.AccountRef.CredentialSnapshot()
 	if s.SchedulerRef != nil {
-		s.SchedulerRef.AdvanceAccountGenerationWithAccounts(accountGeneration, credentialRevision, SchedulerAccounts(loaded))
+		s.SchedulerRef.AdvanceAccountGenerationWithAccounts(accountGeneration, SchedulerAccounts(loaded))
 	}
 	if err := transactionLock.Close(); err != nil {
 		return 0, 0, err

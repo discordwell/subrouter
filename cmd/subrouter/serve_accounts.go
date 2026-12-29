@@ -44,7 +44,6 @@ func (w *worker) openAccounts() (err error) {
 	codexStore.RequireIsolatedOAuth = true
 	claudeStore := agentclaude.DefaultStoreForReadOnlyInspection()
 	oauthSources := []proxy.OAuthAccountSource{agentkimi.ServingStore(), agentgrok.DefaultStore()}
-	var credentialRevision uint64
 	if w.credentialBroker == nil {
 		w.accountRef, err = proxy.OpenAccountRefWithSources(context.Background(), codexStore, claudeStore, &http.Client{
 			Timeout:   15 * time.Second,
@@ -64,10 +63,7 @@ func (w *worker) openAccounts() (err error) {
 			slog.Default().Warn("these accounts take pinned sessions only; the pool places no new session or failover on them and claims none of their resets",
 				"accounts", strings.Join(pinOnly, ","))
 		}
-		var generation, revision uint64
-		w.initialAccounts, generation, revision = w.accountRef.CredentialSnapshot()
-		w.accountGeneration = generation
-		credentialRevision = revision
+		w.initialAccounts, w.accountGeneration = w.accountRef.Snapshot()
 		w.codexAccounts, w.claudeAccounts = schedulerAccountsByProvider(w.initialAccounts)
 	}
 	// Start with optimistic fallback scores so the proxy begins accepting
@@ -80,7 +76,7 @@ func (w *worker) openAccounts() (err error) {
 	// Both scheduler pools are seeded, Codex and Claude (PATCHES.md §9); the
 	// keyed and credential-only providers stay out (see fallbackScores).
 	w.schedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(fallbackScores(append(append([]accounts.Account(nil), w.codexAccounts...), w.claudeAccounts...))))
-	w.schedulerRef.AdvanceAccountGenerationWithAccounts(w.accountGeneration, credentialRevision, initialSchedulerCredentialAccounts(w.initialAccounts))
+	w.schedulerRef.AdvanceAccountGenerationWithAccounts(w.accountGeneration, proxy.SchedulerAccounts(w.initialAccounts))
 	// Route Claude on the previous worker's saved windows until the first live
 	// sweep; without them every Claude account reads as fully healthy at
 	// start. This runs before the Codex startup score tasks begin, so it can
@@ -119,10 +115,6 @@ func schedulerAccountsByProvider(all []accounts.Account) (codex, claude []accoun
 		}
 	}
 	return codex, claude
-}
-
-func initialSchedulerCredentialAccounts(all []accounts.Account) []accounts.Account {
-	return proxy.SchedulerAccounts(all)
 }
 
 // requiresStartupScoreReadiness keeps non-Codex-only servers available. The

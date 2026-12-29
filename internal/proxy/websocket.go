@@ -172,7 +172,7 @@ func (s Server) openSocket(w http.ResponseWriter, r *http.Request, up *socketUpg
 	dialed := time.Now()
 	conn, response, region, err := s.dialCodexWebSocket(r.Context(), plan, at.String(), headers)
 	if err == nil {
-		s.hearLogin(account, nil, dialed)
+		s.logins().works(account, dialed, byTurn)
 		return &openedSocket{conn: conn, response: response, url: at.String(), host: at.Host, headers: headers, region: region, plan: plan, ends: ends}, false
 	}
 	ends()

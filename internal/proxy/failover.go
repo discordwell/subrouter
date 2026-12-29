@@ -709,7 +709,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			kind := t.server.noteClaudeCredentialResponse(
 				accounts.Account{ID: accountID, Provider: t.provider, CredentialVersion: deathCredential},
 				response.StatusCode, response.Header, peekResponseBodyPrefix(response),
-				t.session, t.path,
 			)
 			if kind == agentclaude.CredentialDeathOrgOAuthDisallowed && !persistentAuthorizationDenial {
 				persistentAuthorizationDenial = true

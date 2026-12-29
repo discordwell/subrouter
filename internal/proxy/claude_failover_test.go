@@ -82,7 +82,7 @@ func claudeFailoverServer(t *testing.T) (Server, *session.Store) {
 			return scores, len(scores)
 		},
 	}
-	return server, store
+	return server.normalized(), store
 }
 
 func TestUsageLimitRetryTransportClaudeFailsOverOn429(t *testing.T) {

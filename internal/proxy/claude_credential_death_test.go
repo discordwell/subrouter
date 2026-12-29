@@ -147,13 +147,9 @@ func TestAnEndedClaudeLoginLeavesAtItsFirstAnswer(t *testing.T) {
 		t.Fatalf("a credential reached the log; logs=\n%s", logs)
 	}
 
-	statuses := server.withClaudeCostTiers([]AccountUsageStatus{
-		{AccountStatus: AccountStatus{ID: "revoked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
-		{AccountStatus: AccountStatus{ID: "orgoff@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
-	})
-	for i, want := range []string{agentclaude.CredentialDeathRevoked, agentclaude.CredentialDeathOrgOAuthDisallowed} {
-		if statuses[i].RevokedSince.IsZero() || statuses[i].RevokedKind != want {
-			t.Errorf("status = %+v, want %s and since when", statuses[i], want)
+	for id, kind := range map[string]string{"revoked@example.com": agentclaude.CredentialDeathRevoked, "orgoff@example.com": agentclaude.CredentialDeathOrgOAuthDisallowed} {
+		if refusal := server.claudeCosts.refusals()[id]; string(refusal.Kind) != kind || refusal.FirstSeen.IsZero() || refusal.RequestID == "" {
+			t.Errorf("%s: %+v is on disk, want %s", id, refusal, kind)
 		}
 	}
 }
@@ -223,17 +219,17 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 		AccountRef:   ref,
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{futureExhaustedQuota(account, time.Now().Add(3*time.Hour))})),
 	}
-	dead := func() bool {
-		_, dead := ref.claudeCostStore().snapshot().Revoked[account.ID]
-		return dead
-	}
 	for range 4 {
 		server.scoreAccounts(context.Background(), []accounts.Account{account})
 	}
-	if got := transport.calls("tok"); got != 1 || !dead() {
-		t.Fatalf("%d questions, want exactly one within the interval; dead = %v", got, dead())
+	if got := transport.calls("tok"); got != 1 {
+		t.Fatalf("%d questions, want exactly one within the interval", got)
+	}
+	if refusal, refused := ref.logins().of(ref.credentialSnapshot(account.Provider, account.ID)); !refused || refusal.Kind != loginRevoked || refusal.Source != "probe" {
+		t.Fatalf("the probe left %+v, want a revoked login", refusal)
 	}
 
+	// A new sign-in is another login: it is asked with, and works.
 	transport.set(http.StatusOK, `{"id":"msg_probe","type":"message"}`)
 	if err := ref.claudeStore.ImportProfileCredential(account.ID, agentclaude.CredentialInfo{
 		AccessToken: "tok-relogged", RefreshToken: "ref-relogged", SubscriptionType: "max",
@@ -250,7 +246,7 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 	if transport.calls("tok-relogged") == 0 {
 		t.Fatal("the new login was not asked")
 	}
-	if dead() {
-		t.Fatal("after the new sign-in the record still stands")
+	if _, refused := ref.logins().of(relogged); refused {
+		t.Fatal("the new login counts as refused")
 	}
 }

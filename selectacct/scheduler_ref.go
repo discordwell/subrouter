@@ -1,8 +1,6 @@
 package selectacct
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 	"sync"
 	"time"
@@ -61,15 +59,10 @@ type SchedulerRef struct {
 	refreshMarkSeq     uint64
 	revisionMarkSeq    uint64
 	revisionMarkSeqSet bool
-	// credentialRefusals holds, by ScoreKey, the last refusal of each account's
-	// login. It is separate from quota/model evidence and counts for the
-	// credential that was refused: a replacement ends it at once, and late
-	// reports from in-flight work are rejected.
-	credentialRefusals     map[string]credentialRefusal
-	credentialFingerprints map[string]string
-	credentialRevision     uint64
+	// loginsOut is asked for the accounts whose login does not work (AskLoginsOut).
+	loginsOut func(now time.Time) map[string]time.Time
 	// accountAliases is AccountAliases() of the account list last published
-	// with the credential fingerprints, attached to every Get so reserves
+	// here, attached to every Get so reserves
 	// configured by email or label resolve for accounts whose ID is an opaque
 	// "codex-owner-<hash>". Replaced wholesale, never mutated in place, so
 	// schedulers already handed out keep a consistent table.
@@ -79,11 +72,6 @@ type SchedulerRef struct {
 	// rotation proves that account state recovered, so those events must not
 	// clear this overlay.
 	accountUnavailableUntil map[string]time.Time
-	// credentialUnavailable records persistent authorization or entitlement
-	// denials for the exact credential that observed them (upstream #585). A
-	// credential reload changes the fingerprint, which makes the old denial
-	// inactive immediately.
-	credentialUnavailable map[string]struct{}
 	// incompatibleUntil records account/model exclusions learned from upstream
 	// entitlement errors. Usage refreshes cannot supersede these marks because
 	// quota headroom says nothing about whether an account supports a model.
@@ -135,9 +123,10 @@ func (r *SchedulerRef) Get() Scheduler {
 // markedLocked is the scores with every refusal that stands at now laid over them.
 func (r *SchedulerRef) markedLocked(now time.Time) Scheduler {
 	scheduler := applyExhaustionMarks(r.scheduler, r.exhaustedUntil, now)
-	scheduler = applyExhaustionMarks(scheduler, r.activeCredentialExhaustionLocked(now), now)
+	loginsOut, loginsAlwaysOut := r.loginsOutLocked(now)
+	scheduler = applyExhaustionMarks(scheduler, loginsOut, now)
 	scheduler = applyExhaustionMarks(scheduler, r.accountUnavailableUntil, now)
-	scheduler = applyPersistentCredentialMarks(scheduler, r.activeCredentialUnavailableLocked())
+	scheduler = applyLoginsAlwaysOut(scheduler, loginsAlwaysOut)
 	scheduler = applyExhaustionMarks(scheduler, r.incompatibleUntil, now)
 	return scheduler
 }
@@ -213,7 +202,7 @@ func (r *SchedulerRef) ExplicitBlockedUntilFor(
 	r.pruneExpired(now)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.persistentCredentialBlockedLocked(provider, accountID) {
+	if r.loginAlwaysOutLocked(provider, accountID) {
 		return time.Time{}, true
 	}
 	return r.explicitBlockedUntilLocked(provider, accountID, model, now)
@@ -293,7 +282,7 @@ func (r *SchedulerRef) blockedUntilLocked(
 	now time.Time,
 ) (time.Time, bool) {
 	scheduler := r.markedLocked(now)
-	if r.persistentCredentialBlockedLocked(provider, accountID) {
+	if r.loginAlwaysOutLocked(provider, accountID) {
 		return time.Time{}, true
 	}
 	if !scheduler.ForModel(model).Exhausted(provider, accountID) {
@@ -575,25 +564,20 @@ func (r *SchedulerRef) AdvanceAccountGeneration(generation uint64) {
 	r.advanceAccountGenerationLocked(generation)
 }
 
-// AdvanceAccountGenerationWithAccounts advances the snapshot and publishes
-// the credential identity currently attached to each routing account. Existing
-// exclusions remain effective for unchanged tokens; repaired tokens do not
-// inherit them.
-func (r *SchedulerRef) AdvanceAccountGenerationWithAccounts(generation, credentialRevision uint64, accounts []account.Account) {
+// AdvanceAccountGenerationWithAccounts is AdvanceAccountGeneration that also
+// drops the marks of accounts that are gone, and takes the names of the others.
+func (r *SchedulerRef) AdvanceAccountGenerationWithAccounts(generation uint64, accounts []account.Account) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if generation < r.accountGeneration {
-		return
-	}
-	if generation == r.accountGeneration && credentialRevision <= r.credentialRevision && r.credentialFingerprints != nil {
+	if generation < r.accountGeneration || generation == r.accountGeneration && r.accountAliases != nil {
 		return
 	}
 	r.advanceAccountGenerationLocked(generation)
 	r.pruneExhaustedMarksForAccountsLocked(accounts)
-	r.takeCredentialsLocked(credentialRevision, accounts)
+	r.accountAliases = AccountAliases(accounts)
 }
 
 // pruneExhaustedMarksForAccountsLocked removes quota marks for accounts that
@@ -602,8 +586,7 @@ func (r *SchedulerRef) AdvanceAccountGenerationWithAccounts(generation, credenti
 // missing usage refresh cannot make a recently rejected account eligible
 // again: a refresh that carries no score for an account keeps its mark
 // (retainExhaustedExpiriesForScoreKeysLocked), and this is where a mark whose
-// account is gone ends. A persistent credential denial for a removed account
-// goes with it.
+// account is gone ends.
 func (r *SchedulerRef) pruneExhaustedMarksForAccountsLocked(accounts []account.Account) {
 	present := make(map[string]struct{}, len(accounts))
 	for _, candidate := range accounts {
@@ -634,41 +617,6 @@ func (r *SchedulerRef) pruneExhaustedMarksForAccountsLocked(accounts []account.A
 			delete(r.exhaustedMarkedAt, key)
 		}
 	}
-	for key := range r.credentialRefusals {
-		if _, exists := present[key]; !exists {
-			delete(r.credentialRefusals, key)
-		}
-	}
-	for key := range r.credentialUnavailable {
-		parts := strings.SplitN(key, "\x00", 3)
-		if len(parts) != 3 {
-			delete(r.credentialUnavailable, key)
-			continue
-		}
-		if _, exists := present[ScoreKey(account.Provider(parts[0]), parts[1])]; !exists {
-			delete(r.credentialUnavailable, key)
-		}
-	}
-}
-
-// SyncAccountCredentials publishes token rotations that occur within an
-// account generation (for example, a successful OAuth refresh). It does not
-// invalidate score work; it only changes which credential-scoped exclusions
-// apply to the current snapshot.
-func (r *SchedulerRef) SyncAccountCredentials(generation, credentialRevision uint64, accounts []account.Account) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if generation != r.accountGeneration || credentialRevision < r.credentialRevision {
-		return false
-	}
-	if credentialRevision == r.credentialRevision && r.credentialFingerprints != nil {
-		return true
-	}
-	r.takeCredentialsLocked(credentialRevision, accounts)
-	return true
 }
 
 func (r *SchedulerRef) advanceAccountGenerationLocked(generation uint64) {
@@ -975,179 +923,34 @@ func (r *SchedulerRef) markExhaustedUntilLocked(provider account.Provider, accou
 	r.updatedAt = now
 }
 
-// credentialRefusal is what was last heard about a credential that does not
-// work. It keeps the account out of the choice until until, when the account is
-// tried again. That is no news about the credential: the refusal stands until
-// the credential is replaced or accepted (CredentialAccepted).
-type credentialRefusal struct {
-	fingerprint string
-	at, until   time.Time
-	cause       error // what refused it, nil for the provider's 401
-}
-
-func (r *SchedulerRef) refuseCredentialLocked(scoreKey, fingerprint string, until time.Time, cause error) {
-	if r.credentialRefusals == nil {
-		r.credentialRefusals = make(map[string]credentialRefusal)
-	}
-	r.credentialRefusals[scoreKey] = credentialRefusal{fingerprint: fingerprint, at: time.Now(), until: until, cause: cause}
-}
-
-// takeSnapshotLocked takes over a list of accounts unless a newer one is known, and
-// reports whether it holds that credential of the account.
-func (r *SchedulerRef) takeSnapshotLocked(provider account.Provider, accountID, credentialIdentity string, accountGeneration, credentialRevision uint64, accounts []account.Account) (scoreKey, fingerprint string, held bool) {
-	if accountGeneration < r.accountGeneration ||
-		(accountGeneration == r.accountGeneration && credentialRevision < r.credentialRevision) {
-		return "", "", false
-	}
-	publishesSnapshot := accountGeneration > r.accountGeneration
-	if publishesSnapshot {
-		r.advanceAccountGenerationLocked(accountGeneration)
-	}
-	if credentialRevision > r.credentialRevision || r.credentialFingerprints == nil {
-		publishesSnapshot = true
-		r.takeCredentialsLocked(credentialRevision, accounts)
-	}
-	if publishesSnapshot {
-		r.pruneExhaustedMarksForAccountsLocked(accounts)
-	}
-	scoreKey, fingerprint = ScoreKey(provider, accountID), credentialFingerprint(credentialIdentity)
-	return scoreKey, fingerprint, r.credentialFingerprints[scoreKey] == fingerprint
-}
-
-// takeCredentialsLocked takes over what the accounts sign in with, and their other names.
-func (r *SchedulerRef) takeCredentialsLocked(credentialRevision uint64, accounts []account.Account) {
-	r.credentialRevision = credentialRevision
-	r.credentialFingerprints = make(map[string]string, len(accounts))
-	for _, candidate := range accounts {
-		r.credentialFingerprints[ScoreKey(candidate.Provider, candidate.ID)] = credentialFingerprint(candidate.CredentialIdentity())
-	}
-	r.accountAliases = AccountAliases(accounts)
-}
-
-// MarkCredentialExhaustedForSnapshot atomically publishes a coherent account
-// snapshot and records a terminal failure against the credential in that same
-// snapshot. This closes the reload window where AccountRef has advanced but a
-// separate scheduler-generation sync has not arrived yet.
-func (r *SchedulerRef) MarkCredentialExhaustedForSnapshot(
-	provider account.Provider,
-	accountID string,
-	credentialIdentity string,
-	until time.Time,
-	cause error,
-	accountGeneration uint64,
-	credentialRevision uint64,
-	accounts []account.Account,
-) bool {
-	if r == nil || accountID == "" {
-		return false
-	}
+// AskLoginsOut has every look at the accounts ask out for those that stay out
+// because their login does not work, by ScoreKey: until when, or the zero time
+// for as long as they have that login. Nothing about a login is kept here.
+func (r *SchedulerRef) AskLoginsOut(out func(now time.Time) map[string]time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	scoreKey, fingerprint, held := r.takeSnapshotLocked(provider, accountID, credentialIdentity, accountGeneration, credentialRevision, accounts)
-	if !held {
-		return false
-	}
-	r.refuseCredentialLocked(scoreKey, fingerprint, until, cause)
-	return true
+	r.loginsOut = out
 }
 
-// MarkCredentialUnavailableForSnapshot permanently excludes the exact
-// credential that received a persistent authorization or entitlement denial
-// (upstream #585). A later credential update changes the fingerprint and
-// restores eligibility; usage refreshes cannot supersede the denial. Like
-// MarkCredentialExhaustedForSnapshot it publishes the snapshot it was
-// observed against, aliases included.
-func (r *SchedulerRef) MarkCredentialUnavailableForSnapshot(
-	provider account.Provider,
-	accountID string,
-	credentialIdentity string,
-	accountGeneration uint64,
-	credentialRevision uint64,
-	accounts []account.Account,
-) bool {
-	if r == nil || accountID == "" {
-		return false
+func (r *SchedulerRef) loginsOutLocked(now time.Time) (until map[string]time.Time, always map[string]struct{}) {
+	if r.loginsOut == nil {
+		return nil, nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	scoreKey, fingerprint, held := r.takeSnapshotLocked(provider, accountID, credentialIdentity, accountGeneration, credentialRevision, accounts)
-	if !held {
-		return false
-	}
-	if r.credentialUnavailable == nil {
-		r.credentialUnavailable = make(map[string]struct{})
-	}
-	r.credentialUnavailable[scoreKey+"\x00"+fingerprint] = struct{}{}
-	r.updatedAt = time.Now()
-	return true
-}
-
-func credentialFingerprint(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
-// activeCredentialExhaustionLocked is until when the choice leaves an account
-// alone for its refused credential.
-func (r *SchedulerRef) activeCredentialExhaustionLocked(now time.Time) map[string]time.Time {
-	active := make(map[string]time.Time)
-	for scoreKey, refusal := range r.credentialRefusals {
-		if current, tracked := r.credentialFingerprints[scoreKey]; tracked && current != refusal.fingerprint || !refusal.until.After(now) {
-			continue
+	until, always = make(map[string]time.Time), make(map[string]struct{})
+	for scoreKey, at := range r.loginsOut(now) {
+		if at.IsZero() {
+			always[scoreKey+"\x00"] = struct{}{}
+		} else if at.After(now) {
+			until[scoreKey+"\x00"] = at
 		}
-		active[scoreKey+"\x00"] = refusal.until
 	}
-	return active
+	return until, always
 }
 
-func (r *SchedulerRef) activeCredentialUnavailableLocked() map[string]struct{} {
-	active := make(map[string]struct{})
-	for key := range r.credentialUnavailable {
-		parts := strings.SplitN(key, "\x00", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		scoreKey := ScoreKey(account.Provider(parts[0]), parts[1])
-		if current, tracked := r.credentialFingerprints[scoreKey]; tracked && current != parts[2] {
-			continue
-		}
-		active[poolScopedExhaustionKey(account.Provider(parts[0]), parts[1], "")] = struct{}{}
-	}
-	return active
-}
-
-func (r *SchedulerRef) persistentCredentialBlockedLocked(provider account.Provider, accountID string) bool {
-	_, ok := r.activeCredentialUnavailableLocked()[poolScopedExhaustionKey(provider, accountID, "")]
-	return ok
-}
-
-// CredentialRefused reports an account whose current credential was refused
-// when it was last heard of, and what refused it. No time brings it back.
-func (r *SchedulerRef) CredentialRefused(provider account.Provider, accountID string) (cause error, refused bool) {
-	if r == nil {
-		return nil, false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	key := ScoreKey(provider, accountID)
-	if refusal, ok := r.credentialRefusals[key]; ok && refusal.fingerprint == r.credentialFingerprints[key] {
-		return refusal.cause, true
-	}
-	return nil, r.persistentCredentialBlockedLocked(provider, accountID)
-}
-
-// CredentialAccepted ends the refusal of a credential that the provider took
-// for a request sent after it.
-func (r *SchedulerRef) CredentialAccepted(provider account.Provider, accountID, credentialIdentity string, asked time.Time) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := ScoreKey(provider, accountID)
-	if refusal, ok := r.credentialRefusals[key]; ok && refusal.fingerprint == credentialFingerprint(credentialIdentity) && asked.After(refusal.at) {
-		delete(r.credentialRefusals, key)
-	}
+func (r *SchedulerRef) loginAlwaysOutLocked(provider account.Provider, accountID string) bool {
+	_, always := r.loginsOutLocked(time.Now())
+	_, out := always[poolScopedExhaustionKey(provider, accountID, "")]
+	return out
 }
 
 // MarkAccountUnavailableUntil excludes an account because of state that is
@@ -1192,12 +995,13 @@ func (r *SchedulerRef) ExhaustedUntilFor(provider account.Provider, accountID, p
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	key := poolScopedExhaustionKey(provider, accountID, poolKey)
-	if poolKey == "" && r.persistentCredentialBlockedLocked(provider, accountID) {
+	if poolKey == "" && r.loginAlwaysOutLocked(provider, accountID) {
 		return time.Time{}, true
 	}
 	until, ok := r.exhaustedUntil[key]
-	if credentialUntil, credentialOK := r.activeCredentialExhaustionLocked(time.Now())[key]; credentialOK && (!ok || credentialUntil.After(until)) {
-		until, ok = credentialUntil, true
+	loginsOut, _ := r.loginsOutLocked(time.Now())
+	if loginUntil, loginOut := loginsOut[key]; loginOut && (!ok || loginUntil.After(until)) {
+		until, ok = loginUntil, true
 	}
 	if accountUntil, accountOK := r.accountUnavailableUntil[key]; accountOK && (!ok || accountUntil.After(until)) {
 		until, ok = accountUntil, true
@@ -1220,7 +1024,8 @@ func (r *SchedulerRef) expiryMarksLocked(now time.Time) map[string]time.Time {
 			marks[key] = until
 		}
 	}
-	for key, until := range r.activeCredentialExhaustionLocked(now) {
+	loginsOut, _ := r.loginsOutLocked(now)
+	for key, until := range loginsOut {
 		if until.After(marks[key]) {
 			marks[key] = until
 		}
@@ -1228,10 +1033,9 @@ func (r *SchedulerRef) expiryMarksLocked(now time.Time) map[string]time.Time {
 	return marks
 }
 
-// applyPersistentCredentialMarks zeroes every account whose current credential
-// carries a persistent denial (upstream #585). It has no expiry: the denial
-// ends only when the credential changes (activeCredentialUnavailableLocked).
-func applyPersistentCredentialMarks(base Scheduler, blocked map[string]struct{}) Scheduler {
+// applyLoginsAlwaysOut zeroes every account that stays out for as long as it
+// has its login. The far reset keeps failover from trying it as a last resort.
+func applyLoginsAlwaysOut(base Scheduler, blocked map[string]struct{}) Scheduler {
 	if len(blocked) == 0 {
 		return base
 	}
@@ -1259,6 +1063,7 @@ func applyPersistentCredentialMarks(base Scheduler, blocked map[string]struct{})
 		score.Headroom = 0
 		score.ShortHeadroom = 0
 		score.ModelScores = nil
+		score.ExhaustedResetAt, score.ExhaustedResetUnknown = time.Now().Add(365*24*time.Hour), false
 		next.scores[scoreKey] = score
 	}
 	return next
@@ -1645,7 +1450,7 @@ func (r *SchedulerRef) SetUpdatedAt(updatedAt time.Time) {
 //
 // It deliberately does NOT touch incompatibleUntil: a reset restores quota, and
 // says nothing about whether the account is entitled to a model. Nor the
-// credential or account-state exclusions (credentialRefusals,
+// login or account-state exclusions (AskLoginsOut,
 // accountUnavailableUntil): a reset credit revives quota, not a dead token or
 // an organization that disabled OAuth.
 func (r *SchedulerRef) ClearExhausted(provider account.Provider, accountID string) {

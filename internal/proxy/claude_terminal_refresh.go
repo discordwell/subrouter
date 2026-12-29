@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,57 +12,19 @@ import (
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
-// A provider-rejected single-use refresh chain cannot recover by repeating
-// the same request. Keep this tiny negative marker across Mac-mini worker
-// restarts. Each credential gets a separate atomic file so concurrent workers
-// never overwrite other accounts' failures. No token or upstream body is saved.
-func (r *AccountRef) claudeTerminalRefreshMarkerPath(account accounts.Account) string {
-	if r == nil || account.Provider != accounts.ProviderClaude || r.claudeStore.Dir == "" {
-		return ""
+// olderClaudeMark is how a build from before 2026-12-29 wrote down that the refresh token of a Claude login was refused, in a file
+// for each. Nothing writes one any more. It goes when no machine has such a build to come from.
+func (r *AccountRef) olderClaudeMark(account accounts.Account) (words string, marked bool) {
+	if account.Provider != accounts.ProviderClaude || r.claudeStore.Dir == "" {
+		return "", false
 	}
-	digest := sha256.Sum256([]byte(credFailureKey(account)))
-	return filepath.Join(r.claudeStore.Dir, "terminal-refresh", hex.EncodeToString(digest[:])+".status")
-}
-
-func (r *AccountRef) persistedClaudeTerminalFailure(account accounts.Account) (error, bool) {
-	path := r.claudeTerminalRefreshMarkerPath(account)
-	if path == "" {
-		return nil, false
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
-	}
-	switch reason := strings.TrimSpace(string(body)); reason {
-	case "invalid_grant", "refresh_token_reused":
-		return errors.New(reason), true
-	default:
-		return nil, false
-	}
-}
-
-func (r *AccountRef) persistClaudeTerminalFailure(account accounts.Account, err error) {
-	if err == nil || !agentclaude.RefreshTokenRefused(err) {
-		return
-	}
-	path := r.claudeTerminalRefreshMarkerPath(account)
-	if path == "" {
-		return
-	}
-	reason := "invalid_grant"
-	if strings.Contains(strings.ToLower(err.Error()), "refresh_token_reused") {
-		reason = "refresh_token_reused"
-	}
-	if mkdirErr := os.MkdirAll(filepath.Dir(path), 0o700); mkdirErr != nil {
-		slog.Warn("cannot persist terminal Claude credential state", "error", mkdirErr)
-		return
-	}
-	if writeErr := fsutil.WriteFileAtomic(path, []byte(reason+"\n"), 0o600); writeErr != nil {
-		slog.Warn("cannot persist terminal Claude credential state", "error", writeErr)
-	}
+	login := sha256.Sum256([]byte(account.CredentialIdentity()))
+	name := sha256.Sum256([]byte(string(account.Provider) + "\x00" + account.ID + "\x00" + string(login[:])))
+	body, err := os.ReadFile(filepath.Join(r.claudeStore.Dir, "terminal-refresh", hex.EncodeToString(name[:])+".status"))
+	words = strings.TrimSpace(string(body))
+	return words, err == nil && (words == "invalid_grant" || words == "refresh_token_reused")
 }
 
 // ClaudeLoginRefused is how the provider refused the login that a Claude
@@ -78,13 +39,14 @@ func ClaudeLoginRefused(store accounts.CodexStore, claudeStore agentclaude.Store
 		ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: login.AccessToken,
 		CredentialVersion: accountpkg.OAuthCredentialVersion(login.AccessToken, login.RefreshToken),
 	}
-	if reason, refused := ref.persistedClaudeTerminalFailure(account); refused {
-		return reason.Error()
+	refusal, refused := ref.logins().of(account)
+	switch {
+	case !refused:
+		return ""
+	case refusal.Kind == loginNotRenewed:
+		return refusal.ErrorMessage
 	}
-	if _, revoked := claudeCredentialRevokedSince(ref.claudeCostStore(), account); revoked {
-		return "revoked"
-	}
-	return ""
+	return "revoked"
 }
 
 // LoginEnded reports whether a usage-status row's error says that only a new

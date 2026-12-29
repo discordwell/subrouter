@@ -269,9 +269,8 @@ type Server struct {
 	// revoked OAuth credentials (claude_credit_state.go). Nil disables
 	// credit pacing; keys then route in their ordinary tier.
 	claudeCosts *claudeCostStore
-	// claudeHealthFallback tracks Claude credential deaths for a server
-	// without an AccountRef; with one, the ref's tracker is used.
-	claudeHealthFallback *claudeCredentialHealth
+	// ownLogins is the book of logins of a server without an AccountRef.
+	ownLogins *loginBook
 	// FableBedrockPrimary, when true, routes Claude Fable requests to AWS Bedrock
 	// FIRST, before the subscription pool, instead of using Bedrock only as a
 	// fallback. It only takes effect when the Bedrock gateway is configured; a
@@ -383,13 +382,11 @@ func (s Server) normalized() Server {
 	} else if s.claudeCosts != nil && s.AccountRef != nil {
 		s.AccountRef.claudeCosts.CompareAndSwap(nil, s.claudeCosts)
 	}
-	if s.AccountRef == nil && s.claudeHealthFallback == nil {
-		s.claudeHealthFallback = newClaudeCredentialHealth(s.Logger)
+	if s.AccountRef == nil && s.ownLogins == nil {
+		s.ownLogins = &loginBook{kept: s.claudeCosts}
 	}
-	s.claudeHealth().setLogger(s.Logger)
-	if s.AccountRef != nil && s.SchedulerRef != nil {
-		hear := s.hearLogin
-		s.AccountRef.loginHeard.Store(&hear)
+	if s.SchedulerRef != nil {
+		s.SchedulerRef.AskLoginsOut(func(now time.Time) map[string]time.Time { return s.logins().out(s.loaded, now) })
 	}
 	return s
 }

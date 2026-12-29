@@ -63,26 +63,17 @@ func (s Server) markRefusedSocket(account accounts.Account, poolModel string, re
 // sign-in, or with what the provider asks for where it holds the account.
 type refusedLogin struct {
 	accountID string
-	cause     error // what was heard about it, nil for the provider's 401 to a turn
+	cause     error // what was heard about it, nil for the provider's refusal of a turn
 }
 
-// refusedLogin reports an account whose login does not work, by the mark that the
-// choice goes by (markCredentialRefused) or by what is on record for its
-// credential.
+// refusedLogin reports an account whose login does not work.
 func (s Server) refusedLogin(account accounts.Account) (refusedLogin, bool) {
 	login := refusedLogin{accountID: account.ID}
 	if account.AuthMode != accounts.AuthModeOAuth {
 		return login, false
 	}
-	if cause, dead := s.AccountRef.terminalCredFailure(account); dead {
-		login.cause = cause
-		return login, true
-	}
-	if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
-		return login, true
-	}
-	cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID)
-	login.cause = cause
+	refusal, refused := s.logins().of(account)
+	login.cause = refusal.cause
 	return login, refused
 }
 

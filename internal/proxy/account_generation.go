@@ -892,7 +892,6 @@ func (r *AccountRef) evictSnapshotForAccountRollbackLocked() (bool, uint64) {
 	}
 	r.accounts = nil
 	r.accountGeneration++
-	r.credentialRevision++
 	generation := r.accountGeneration
 	r.mu.Unlock()
 	r.invalidateUsageStatusSnapshotPersistence()

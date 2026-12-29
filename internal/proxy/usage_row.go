@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -148,6 +149,31 @@ type AccountUsageStatus struct {
 	// (PATCHES §119). Outside normalized, like burn. Absent with the token
 	// recorder off.
 	Tokenomics AccountTokenomics `json:"tokenomics,omitempty"`
+}
+
+// showRefusal puts on the row why its login does not work.
+func (row *AccountUsageStatus) showRefusal(refusal loginRefusal) {
+	words := "the provider answered 401 Unauthorized to a turn"
+	if refusal.cause != nil {
+		words = refusal.cause.Error()
+	}
+	switch kind := loginKinds[refusal.Kind]; {
+	case kind.spent:
+		row.AuthValid, row.Error, row.LoginUnusable = false, cmp.Or(row.Error, words), words
+	case kind.again == never:
+		row.AuthValid, row.RevokedSince, row.RevokedKind = false, refusal.FirstSeen, string(refusal.Kind)
+	default:
+		row.LoginUnusable = words
+	}
+	row.CredentialRefused = row.CredentialRefused || !row.AuthValid
+}
+
+// notRenewed is the row of an account whose login could not be renewed.
+func (row *AccountUsageStatus) notRenewed(err error) {
+	row.AuthValid, row.Error, row.CredentialRefused = false, err.Error(), isTerminalCredentialError(err)
+	if refreshReachedNoVerdict(err) {
+		row.AuthChecked, row.SweepCut = false, true
+	}
 }
 
 // NormalizedUsage is the provider-independent view of an account's capacity, as

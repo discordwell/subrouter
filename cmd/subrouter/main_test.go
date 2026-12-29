@@ -16,7 +16,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 func TestStandaloneUsageFetchOnlyRunsWhenAutoSwitchIsDisabled(t *testing.T) {
@@ -67,35 +66,6 @@ func TestSchedulerAccountsByProviderExcludesNonCodexPools(t *testing.T) {
 		scores[0].AccountID != "codex" || scores[0].Provider != accounts.ProviderCodex ||
 		scores[1].AccountID != "claude" || scores[1].Provider != accounts.ProviderClaude {
 		t.Fatalf("fallback scores = %+v, want exactly the Codex and Claude pool accounts", scores)
-	}
-}
-
-func TestInitialSchedulerCredentialSnapshotIncludesNonCodexProvidersAtSameRevision(t *testing.T) {
-	const (
-		generation = uint64(7)
-		revision   = uint64(11)
-	)
-	all := []accounts.Account{
-		{ID: "codex", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "codex-token"},
-		{ID: "qwen-token:work", Provider: accounts.ProviderQwenAnthropic, AuthMode: accounts.AuthModeAPIKey, Token: "qwen-key"},
-	}
-	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(fallbackScores(all)))
-	initial := initialSchedulerCredentialAccounts(all)
-	ref.AdvanceAccountGenerationWithAccounts(generation, revision, initial)
-
-	// The first all-account refresh can legitimately carry the same revision as
-	// startup. Its no-op must be safe because startup already fingerprinted the
-	// non-Codex credential under its shared scheduler provider.
-	if !ref.SyncAccountCredentials(generation, revision, proxy.SchedulerAccounts(all)) {
-		t.Fatal("same-revision credential sync was rejected")
-	}
-	qwen := all[1]
-	ref.MarkCredentialExhaustedForSnapshot(
-		accounts.ProviderQwenToken, qwen.ID, qwen.CredentialIdentity(), time.Now().Add(time.Hour), nil,
-		generation, revision, proxy.SchedulerAccounts(all),
-	)
-	if _, blocked := ref.ExhaustedUntilFor(accounts.ProviderQwenToken, qwen.ID, ""); !blocked {
-		t.Fatal("startup snapshot omitted same-revision Qwen credential")
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/ledger"
 )
@@ -25,8 +24,8 @@ import (
 // prices, and a "credit balance is too low" hold that lasts until the period
 // rolls over (with one re-probe a day).
 //
-// It also records Claude OAuth credentials that Anthropic has revoked, so
-// they stay out of routing until the credential changes, across restarts.
+// Its second list is the refusals of logins that last until a new sign-in, of
+// every provider (loginBook).
 //
 // Several workers share one state file during a canary rollout, so every
 // write is a locked read-modify-write and metered spend is added as a delta.
@@ -66,34 +65,13 @@ type claudeCreditKeyState struct {
 	ProbeAfter  time.Time `json:"probe_after,omitzero"`
 }
 
-type claudeRevokedState struct {
-	CredentialFingerprint string    `json:"credential_fingerprint"`
-	FirstSeen             time.Time `json:"first_seen"`
-	// The evidence of the death. Entries written before these fields existed
-	// carry none; their kind is "revoked".
-	Kind         string `json:"kind,omitempty"`
-	Status       int    `json:"status,omitempty"`
-	ErrorType    string `json:"error_type,omitempty"`
-	ErrorMessage string `json:"error_message,omitempty"`
-	RequestID    string `json:"request_id,omitempty"`
-	Source       string `json:"source,omitempty"`
-}
-
-// kind is the death kind, defaulting entries recorded before kinds existed.
-func (s claudeRevokedState) kind() string {
-	if s.Kind == "" {
-		return agentclaude.CredentialDeathRevoked
-	}
-	return s.Kind
-}
-
 type claudeCostStateFile struct {
 	Keys    map[string]*claudeCreditKeyState `json:"keys"`
-	Revoked map[string]claudeRevokedState    `json:"revoked"`
+	Revoked map[string]loginRefusal          `json:"revoked"`
 }
 
 func newClaudeCostStateFile() claudeCostStateFile {
-	return claudeCostStateFile{Keys: map[string]*claudeCreditKeyState{}, Revoked: map[string]claudeRevokedState{}}
+	return claudeCostStateFile{Keys: map[string]*claudeCreditKeyState{}, Revoked: map[string]loginRefusal{}}
 }
 
 func (f claudeCostStateFile) clone() claudeCostStateFile {
@@ -115,6 +93,7 @@ type claudeCostStore struct {
 	mu        sync.Mutex
 	cache     claudeCostStateFile
 	loadedAt  time.Time
+	onDisk    os.FileInfo // the file that Revoked was read from
 	pending   map[string]float64
 	successes map[string]bool
 	lastFlush time.Time
@@ -153,7 +132,7 @@ func (s *claudeCostStore) readLocked() (claudeCostStateFile, error) {
 		file.Keys = map[string]*claudeCreditKeyState{}
 	}
 	if file.Revoked == nil {
-		file.Revoked = map[string]claudeRevokedState{}
+		file.Revoked = map[string]loginRefusal{}
 	}
 	return file, nil
 }
@@ -360,57 +339,33 @@ func (s *claudeCostStore) set(accountID string, amount float64, expiresAt time.T
 	})
 }
 
-func claudeCredentialFingerprint(identity string) string {
+func loginFingerprint(identity string) string {
 	sum := sha256.Sum256([]byte("claude-credential\x00" + identity))
 	return hex.EncodeToString(sum[:12])
 }
 
-// markDead records a dead credential with its evidence. It reports the
-// stored state and whether this call is the alive-to-dead transition. A
-// later answer for the same dead credential keeps the first evidence, except
-// that an entry recorded without evidence gains it.
-func (s *claudeCostStore) markDead(accountID, credentialIdentity string, evidence claudeRevokedState) (claudeRevokedState, bool) {
-	fingerprint := claudeCredentialFingerprint(credentialIdentity)
-	var stored claudeRevokedState
-	transition := false
-	_ = s.mutate(func(file *claudeCostStateFile, now time.Time) {
-		existing, ok := file.Revoked[accountID]
-		if ok && existing.CredentialFingerprint == fingerprint {
-			if existing.Kind == "" && evidence.Kind != "" {
-				first := existing.FirstSeen
-				existing = evidence
-				existing.CredentialFingerprint, existing.FirstSeen = fingerprint, first
-				file.Revoked[accountID] = existing
-			}
-			stored = existing
-			return
+// refusals is the second list as the file has it now, not to be changed. Another worker or a command may have added to it a
+// moment ago, and a refresh token that was refused there is not sent again here.
+func (s *claudeCostStore) refusals() map[string]loginRefusal {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, err := os.Stat(s.path)
+	if err == nil && (s.onDisk == nil || !os.SameFile(info, s.onDisk) || !info.ModTime().Equal(s.onDisk.ModTime()) || info.Size() != s.onDisk.Size()) {
+		if file, err := s.readLocked(); err == nil {
+			s.cache.Revoked, s.onDisk = file.Revoked, info
 		}
-		stored = evidence
-		stored.CredentialFingerprint, stored.FirstSeen = fingerprint, now.UTC()
-		file.Revoked[accountID] = stored
-		transition = true
-	})
-	return stored, transition
+	}
+	return s.cache.Revoked
 }
 
-// clearDead removes accountID's dead record, returning it when one existed.
-func (s *claudeCostStore) clearDead(accountID string) (claudeRevokedState, bool) {
-	var prior claudeRevokedState
-	found := false
-	_ = s.mutate(func(file *claudeCostStateFile, _ time.Time) {
-		prior, found = file.Revoked[accountID]
-		if found {
-			delete(file.Revoked, accountID)
-		}
-	})
-	return prior, found
-}
-
-// revokedSince reports whether accountID's current credential is the one
+// claudeRevokedSince reports whether accountID's current credential is the one
 // recorded as revoked.
 func claudeRevokedSince(file claudeCostStateFile, accountID, credentialIdentity string) (time.Time, bool) {
 	state, ok := file.Revoked[accountID]
-	if !ok || credentialIdentity == "" || state.CredentialFingerprint != claudeCredentialFingerprint(credentialIdentity) {
+	if !ok || credentialIdentity == "" || state.Login != loginFingerprint(credentialIdentity) {
 		return time.Time{}, false
 	}
 	return state.FirstSeen, true

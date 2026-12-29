@@ -59,12 +59,11 @@ func TestARowSaysWhatItsMarkCovers(t *testing.T) {
 			AccountStatus: AccountStatus{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}})
 		loaded = append(loaded, accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth})
 	}
-	if !ref.MarkCredentialExhaustedForSnapshot(accounts.ProviderCodex, "refused", loaded[1].CredentialIdentity(), time.Now().Add(time.Hour), nil, 1, 1, loaded) {
-		t.Fatal("the refused login was not marked")
-	}
+	server := Server{SchedulerRef: ref, AccountRef: &AccountRef{accounts: loaded}}.normalized()
+	server.markAccountExhaustedCredentialForAccount(loaded[1])
 	ref.MarkExhaustedUntil(accounts.ProviderCodex, "spent", "", time.Now().Add(time.Hour))
 
-	out := Server{SchedulerRef: ref}.withRequestTimeExhaustionWindows(rows)
+	out := server.withRequestTimeExhaustionWindows(server.withLogins(rows))
 
 	for i, want := range []struct {
 		windows, measured int
@@ -77,7 +76,7 @@ func TestARowSaysWhatItsMarkCovers(t *testing.T) {
 	}
 	// An account that was never read has a mark and no meter, and says so.
 	rows[0].Windows = nil
-	if row := (Server{SchedulerRef: ref}).withRequestTimeExhaustionWindows(rows)[0]; row.MeasuredWindows == nil || len(row.MeasuredWindows) != 0 {
+	if row := server.withRequestTimeExhaustionWindows(rows)[0]; row.MeasuredWindows == nil || len(row.MeasuredWindows) != 0 {
 		t.Errorf("measured = %#v, want an empty list", row.MeasuredWindows)
 	}
 }

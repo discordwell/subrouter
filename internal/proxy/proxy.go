@@ -1258,8 +1258,8 @@ func (s Server) proxyHandler() http.Handler {
 				}
 			}
 			noteExchangeLocalAnswer(r.Context(), responseAccount, upstream)
-			if response.StatusCode >= 200 && response.StatusCode < 300 {
-				s.hearLogin(responseAccount, nil, requestStarted)
+			if response.StatusCode >= 200 && response.StatusCode < 300 && !claudeControlPlaneRequest(requestProvider, r) {
+				s.logins().works(responseAccount, requestStarted, byTurn)
 			}
 			s.captureResponseBodyForRequest(response, r.Context(), transcriptRequestID, sessionAgentType, sessionID, responseAccount, requestPoolModel, retryPoolModel, proxyRequest.URL.Path)
 			if targetAccountID != "" {

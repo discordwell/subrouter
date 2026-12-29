@@ -400,12 +400,13 @@ func TestATurnThatWorksEndsTheRefusalOfItsLogin(t *testing.T) {
 			}
 			daemon := httptest.NewServer(server.Handler())
 			defer daemon.Close()
-			server.markCredentialRefused(one, 0, nil) // and the account is tried again at once
+			server.refuseLogin(one, loginRefusal{Kind: loginDenied})
+			time.Sleep(time.Millisecond) // the turn is asked for later
 			if _, refused := server.refusedLogin(one); !refused {
 				t.Fatal("the refusal ended with its mark")
 			}
 			path := map[accounts.Provider]string{accounts.ProviderClaude: "/v1/messages", accounts.ProviderCodex: "/v1/responses"}[tc.provider]
-			headers := http.Header{"X-Subrouter-Agent": {string(tc.provider)}, "X-Subrouter-Session": {"sess"}}
+			headers := http.Header{"X-Subrouter-Agent": {string(tc.provider)}, "X-Subrouter-Session": {"sess"}, "X-Subrouter-Account-Id": {"one"}}
 			var response *http.Response
 			if tc.socket {
 				var conn *websocket.Conn

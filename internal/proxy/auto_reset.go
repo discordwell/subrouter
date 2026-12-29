@@ -1200,11 +1200,11 @@ func autoResetMeterOf(provider accounts.Provider, window accounts.UsageWindow) (
 
 // autoResetDeadCredential says why account's credential is dead, or "".
 func (s Server) autoResetDeadCredential(account accounts.Account) string {
-	if failure, dead := s.AccountRef.terminalCredFailure(account); dead {
-		return failure.Error()
-	}
-	if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
-		return "Anthropic revoked it"
+	if login, refused := s.refusedLogin(account); refused {
+		if login.cause == nil {
+			return "the provider refused it"
+		}
+		return login.cause.Error()
 	}
 	return ""
 }

@@ -233,7 +233,7 @@ func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time
 // mark and is not resting. An account without a weekly window, or a usage-based
 // seat, never reads as unstarted and so never gets here.
 func (s Server) selfStartAllowed(account accounts.Account, provider accounts.Provider) bool {
-	if _, dead := s.AccountRef.terminalCredFailure(account); dead {
+	if _, refused := s.refusedLogin(account); refused {
 		return false
 	}
 	// Only its pinned sessions spend a pin-only account (§98).
