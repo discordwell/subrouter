@@ -105,28 +105,83 @@ func runTurn(t *testing.T, conn *websocket.Conn, events <-chan socketEvent) {
 	}
 }
 
-func TestRetiringClosesAnIdleCodexWebSocketWith1012(t *testing.T) {
+// hereAndOnABox plays a story for a Codex socket on an account of this daemon, and for one that it passes on to a box.
+func hereAndOnABox(t *testing.T, story func(t *testing.T, serve func(*url.URL, *Lifecycle) (dial func(session string) *websocket.Conn))) {
 	t.Parallel()
-	var creates atomic.Int64
-	release := make(chan struct{})
-	close(release)
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
+	for name, server := range map[string]func(*testing.T, *url.URL, *Lifecycle) Server{
+		"here": shutdownDrainTestServer,
+		"on a box": func(t *testing.T, upstream *url.URL, lifecycle *Lifecycle) Server {
+			return Server{RemotePool: NewRemotePool(daemonBefore(t, upstream), "peer-token", ""), Sessions: newSessionStore(t), Lifecycle: lifecycle}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			story(t, func(upstream *url.URL, lifecycle *Lifecycle) func(string) *websocket.Conn {
+				subrouter := newProxyTestServer(t, server(t, upstream, lifecycle).Handler())
+				t.Cleanup(subrouter.Close)
+				return func(session string) *websocket.Conn {
+					conn := dialShutdownDrainSocket(t, subrouter.URL, session)
+					t.Cleanup(func() { _ = conn.Close() })
+					return conn
+				}
+			})
+		})
+	}
+}
 
-	fresh := dialShutdownDrainSocket(t, subrouter.URL, "fresh-session")
-	defer fresh.Close()
-	freshEvents := readSocketOnceRelayed(t, fresh)
-	between := dialShutdownDrainSocket(t, subrouter.URL, "between-turns-session")
-	defer between.Close()
-	betweenEvents := readSocket(between)
-	runTurn(t, between, betweenEvents)
+func TestRetiringClosesAnIdleCodexWebSocketWith1012(t *testing.T) {
+	hereAndOnABox(t, func(t *testing.T, serve func(*url.URL, *Lifecycle) func(string) *websocket.Conn) {
+		var creates atomic.Int64
+		release, lifecycle := make(chan struct{}, 1), NewLifecycle()
+		dial := serve(startTurnHoldingCodexUpstream(t, &creates, release), lifecycle)
+		fresh, between, busy := dial("fresh-session"), dial("between-turns-session"), dial("busy-session")
+		freshEvents, betweenEvents, busyEvents := readSocketOnceRelayed(t, fresh), readSocket(between), readSocket(busy)
+		release <- struct{}{}
+		runTurn(t, between, betweenEvents)
+		if err := busy.WriteMessage(websocket.TextMessage, []byte(testResponseCreate)); err != nil {
+			t.Fatal(err)
+		}
+		if event := nextSocketEvent(t, busyEvents, "response.created"); event.err != nil {
+			t.Fatalf("a turn did not start: %v", event.err)
+		}
 
-	lifecycle.Retire()
-	expectServiceRestart(t, freshEvents, "on an idle socket that never ran a turn, after Retire,")
-	expectServiceRestart(t, betweenEvents, "on an idle socket between turns, after Retire,")
-	waitForWebSocketTurns(t, lifecycle, 0, "after both idle sockets closed")
+		lifecycle.Retire()
+		expectServiceRestart(t, freshEvents, "on an idle socket that never ran a turn, after Retire,")
+		expectServiceRestart(t, betweenEvents, "on an idle socket between turns, after Retire,")
+		expectNothing(t, busyEvents, 300*time.Millisecond, "a turn in flight at Retire must run to its end")
+		close(release)
+		if event := nextSocketEvent(t, busyEvents, "response.completed"); event.err != nil || !strings.Contains(event.body, "response.completed") {
+			t.Fatalf("the turn in flight at Retire did not finish: body=%q err=%v", event.body, event.err)
+		}
+		expectServiceRestart(t, busyEvents, "right after its turn finished")
+		waitForWebSocketTurns(t, lifecycle, 0, "after all sockets closed")
+	})
+}
+
+func TestASocketOpenedAfterRetireServesItsFirstTurnThenCloses1012(t *testing.T) {
+	hereAndOnABox(t, func(t *testing.T, serve func(*url.URL, *Lifecycle) func(string) *websocket.Conn) {
+		var creates atomic.Int64
+		release, lifecycle := make(chan struct{}), NewLifecycle()
+		close(release)
+		dial := serve(startTurnHoldingCodexUpstream(t, &creates, release), lifecycle)
+		lifecycle.Retire()
+		conn := dial("late-session")
+		events := readSocket(conn)
+		expectNothing(t, events, 200*time.Millisecond, "a socket opened after Retire must stay open for its first turn")
+		runTurn(t, conn, events)
+		expectServiceRestart(t, events, "after the first turn of a socket opened after Retire")
+		if got := creates.Load(); got != 1 {
+			t.Fatalf("the provider saw %d turns, want the socket's one", got)
+		}
+		waitForWebSocketTurns(t, lifecycle, 0, "after the late socket closed")
+	})
+}
+
+func TestRetiringAfterAnErrorThatDidNotEndTheTurnLetsTheTurnFinish(t *testing.T) {
+	hereAndOnABox(t, func(t *testing.T, serve func(*url.URL, *Lifecycle) func(string) *websocket.Conn) {
+		sendRest, lifecycle := make(chan struct{}), NewLifecycle()
+		dial := serve(startErrorMidTurnCodexUpstream(t, sendRest), lifecycle)
+		expectErrorMidTurnSurvivesRetire(t, dial("error-mid-turn-session"), lifecycle, sendRest)
+	})
 }
 
 func TestATurnQueuedBehindOneInFlightAtRetireIsServed(t *testing.T) {
@@ -225,32 +280,6 @@ func TestATurnRacingRetireIsServedWholeOrNeverForwarded(t *testing.T) {
 	t.Logf("%d turns served whole, %d redirected before reaching upstream", served, redirected)
 }
 
-func TestASocketOpenedAfterRetireServesItsFirstTurnThenCloses1012(t *testing.T) {
-	t.Parallel()
-	var creates atomic.Int64
-	release := make(chan struct{})
-	close(release)
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-	lifecycle.Retire()
-
-	const sockets = 2
-	for i := range sockets {
-		conn := dialShutdownDrainSocket(t, subrouter.URL, fmt.Sprintf("late-session-%d", i))
-		defer conn.Close()
-		events := readSocket(conn)
-		expectNothing(t, events, 200*time.Millisecond, "a socket opened after Retire must stay open for its first turn")
-		runTurn(t, conn, events)
-		expectServiceRestart(t, events, "after the first turn of a socket opened after Retire")
-	}
-	if got := creates.Load(); got != sockets {
-		t.Fatalf("upstream saw %d response.create, want one per socket opened after Retire (%d)", got, sockets)
-	}
-	waitForWebSocketTurns(t, lifecycle, 0, "after every late socket closed")
-}
-
 func startErrorMidTurnCodexUpstream(t *testing.T, sendRest <-chan struct{}) *url.URL {
 	t.Helper()
 	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
@@ -316,17 +345,4 @@ func expectErrorMidTurnSurvivesRetire(t *testing.T, conn *websocket.Conn, lifecy
 		}
 	}
 	expectServiceRestart(t, events, "once the retired socket's upstream went quiet")
-}
-
-func TestRetiringAfterAnErrorThatDidNotEndTheTurnLetsTheTurnFinish(t *testing.T) {
-	t.Parallel()
-	sendRest := make(chan struct{})
-	upstreamURL := startErrorMidTurnCodexUpstream(t, sendRest)
-	lifecycle := NewLifecycle()
-	subrouter := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, lifecycle).Handler())
-	defer subrouter.Close()
-	conn := dialShutdownDrainSocket(t, subrouter.URL, "error-mid-turn-session")
-	defer conn.Close()
-
-	expectErrorMidTurnSurvivesRetire(t, conn, lifecycle, sendRest)
 }

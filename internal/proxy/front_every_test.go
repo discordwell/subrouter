@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"log/slog"
+	"net"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 // Every server of this package's tests has a front, as serve's has. A tenant's has
 // none. It waits for nothing unless the test has given the server a frontWait.
 func init() {
+	// The first look for a name makes what every later one waits on. A test on a fake clock must not be the first.
+	_, _ = net.LookupHost("localhost")
 	haveFront = func(s *Server) {
 		if s.Front == nil && !s.tenantControlAuthorized {
 			(&frontWait{}).on(s)

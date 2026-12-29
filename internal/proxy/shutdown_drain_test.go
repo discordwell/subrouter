@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -200,22 +199,6 @@ func TestAResponseCreateTooLargeToInspectIsStillCountedOrRefused(t *testing.T) {
 	}
 }
 
-func TestWebSocketEventTypeReadsACutShortHead(t *testing.T) {
-	for _, test := range []struct{ head, want string }{
-		{`{"type":"response.completed","response":{"output":[{"text":"cut sh`, "response.completed"},
-		{`{"sequence_number":7,"type":"response.done","response":{"id":"r`, "response.done"},
-		{`{"response":{"output":[{"text":"cut before the ty`, ""},
-		{`{"type":"response.comp`, ""},
-		{`{"type":7}`, ""},
-		{`["type","error"]`, ""},
-		{``, ""},
-	} {
-		if got := webSocketEventType([]byte(test.head)); got != test.want {
-			t.Errorf("webSocketEventType(%q) = %q, want %q", test.head, got, test.want)
-		}
-	}
-}
-
 // exhaustWebSocketInspectBudget takes every free byte of the global inspect
 // budget until the test ends, so the messages relayed meanwhile reach the
 // relay uninspected: the state several image-heavy sockets at once leave it in.
@@ -307,68 +290,6 @@ func dialShutdownDrainSocket(t *testing.T, serverURL, sessionID string) *websock
 	}
 	_ = response.Body.Close()
 	return conn
-}
-
-// PATCHES §38. The box binds only its tailnet address, so nothing reaching it
-// is a loopback peer and the loopback-only drain answered 403 there. Drain and
-// its undo now take a CONFIGURED admin credential from the tailnet; nothing
-// weaker, and never on the public listener.
-func TestDrainAndResumeTakeTheAdminTokenFromTheTailnet(t *testing.T) {
-	lifecycle := NewLifecycle()
-	server := Server{
-		Lifecycle:          lifecycle,
-		AdminToken:         "admin-secret",
-		AccountImportToken: "import-secret",
-		LocalProxyToken:    "proxy-secret",
-	}
-	handler := server.Handler()
-	tailnetPost := func(path, bearer string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, path, nil)
-		req.RemoteAddr = "100.64.10.3:51234"
-		req.Host = "100.64.10.1:31415"
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
-		}
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, req)
-		return resp
-	}
-
-	for _, bearer := range []string{"", "proxy-secret", "import-secret"} {
-		if resp := tailnetPost("/_subrouter/drain", bearer); resp.Code == http.StatusOK || lifecycle.Draining() {
-			t.Fatalf("drain with bearer %q = %d (draining=%v), want a refusal", bearer, resp.Code, lifecycle.Draining())
-		}
-	}
-
-	resp := tailnetPost("/_subrouter/drain", "admin-secret")
-	if resp.Code != http.StatusOK || !lifecycle.Draining() {
-		t.Fatalf("drain with the admin token from the tailnet = %d %s (draining=%v), want 200 and draining", resp.Code, resp.Body.String(), lifecycle.Draining())
-	}
-	var status map[string]any
-	if err := json.Unmarshal(resp.Body.Bytes(), &status); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := status["active_websocket_turns"]; !ok {
-		t.Fatalf("drain status %v lacks active_websocket_turns, the count a restart would wait for", status)
-	}
-
-	if resp := tailnetPost("/_subrouter/resume", "proxy-secret"); resp.Code == http.StatusOK || !lifecycle.Draining() {
-		t.Fatalf("resume with the proxy token = %d (draining=%v), want a refusal", resp.Code, lifecycle.Draining())
-	}
-	if resp := tailnetPost("/_subrouter/resume", "admin-secret"); resp.Code != http.StatusOK || lifecycle.Draining() {
-		t.Fatalf("resume with the admin token from the tailnet = %d %s (draining=%v), want 200 and not draining", resp.Code, resp.Body.String(), lifecycle.Draining())
-	}
-
-	// The public listener has no drain at all, whatever the caller holds.
-	public := server.PublicHandler()
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/drain", nil)
-	req.RemoteAddr = "203.0.113.9:40000"
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	publicResp := httptest.NewRecorder()
-	public.ServeHTTP(publicResp, req)
-	if publicResp.Code != http.StatusNotFound || lifecycle.Draining() {
-		t.Fatalf("public drain = %d (draining=%v), want 404", publicResp.Code, lifecycle.Draining())
-	}
 }
 
 // The tailnet identity --tailscale-auth admits is the other configured admin

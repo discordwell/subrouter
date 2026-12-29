@@ -107,14 +107,8 @@ func TestWarmCodexSessionKeepsItsBurnRefusedAccount(t *testing.T) {
 	server, active, store := hotCodexFixture(t, burnRefusedCodexScore())
 	markCodexIdle(active, "s1", 5*time.Minute)
 	assertCodexSessionStays(t, server, store, "last turn 5m ago")
-}
-
-func TestInFlightCodexSessionKeepsItsBurnRefusedAccount(t *testing.T) {
-	server, active, store := hotCodexFixture(t, burnRefusedCodexScore())
-	// Begin stamps lastSeen, so the 3h idle mark must come AFTER it: only the
-	// in-flight count keeps this session warm.
-	end := active.Begin("codex", "s1")
-	defer end()
+	// A turn that runs keeps it warm however long the last one is ago. Begin stamps the time, so the mark comes after it.
+	defer active.Begin("codex", "s1")()
 	markCodexIdle(active, "s1", 3*time.Hour)
 	assertCodexSessionStays(t, server, store, "turn in flight")
 }

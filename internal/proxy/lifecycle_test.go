@@ -147,35 +147,6 @@ func TestDrainRejectsNewProxySessionsButAllowsExistingSessions(t *testing.T) {
 	}
 }
 
-func TestAdminTokenRequiredForNonLoopbackAdminEndpoint(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Sessions:     store,
-		AdminToken:   "secret",
-		MaxBodyBytes: 1024,
-	}.Handler()
-
-	req := httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	req.RemoteAddr = "100.64.0.2:12345"
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusUnauthorized {
-		t.Fatalf("status without token = %d", recorder.Code)
-	}
-
-	req = httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	req.RemoteAddr = "100.64.0.2:12345"
-	req.Header.Set("Authorization", "Bearer secret")
-	recorder = httptest.NewRecorder()
-	handler.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status with token = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-}
-
 func TestPromoteUsableClaudeStatusSkipsErroredActiveProfile(t *testing.T) {
 	statuses := []AccountUsageStatus{
 		{

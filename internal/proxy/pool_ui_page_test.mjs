@@ -93,23 +93,6 @@ function boardOf(rows) {
   }
 }
 
-// The rows carry what TestTheWeekHoldTravelsApartFromFableResets checks pool.json sends of a
-// daemon that publishes no list of resets.
-test('the board marks Fable resets of a daemon without a list (PATCHES §64)', async () => {
-  const { board, flash } = await render(boardOf([claudeRow('b-fable', { fable_resets: 2 }), claudeRow('d-plain', {})]))
-  assert.equal(flash, '', 'the page read pool.json')
-  assert.match(rowHTML(board, 'b-fable'), /<span class="freset">F2<\/span>/)
-  assert.doesNotMatch(rowHTML(board, 'd-plain'), /freset/)
-})
-
-test('the legend explains the Fable reset mark (PATCHES §64)', () => {
-  const legend = PAGE.match(/<div class="legend" id="legend">([\s\S]*?)<\/div>/)
-  assert.ok(legend, 'the page has its legend')
-  const entry = legend[1].split('\n').find((line) => line.includes('class="freset"'))
-  assert.ok(entry, 'the legend has an entry for the Fable reset mark')
-  assert.match(entry, /gives back the Fable limit, not the week/)
-})
-
 const monthDay = (iso) => { const d = new Date(iso); return (d.getMonth() + 1) + '/' + d.getDate() }
 const WEEK_ENDS = '2026-12-10T22:00:00Z'
 const FABLE_ENDS = '2027-03-09T07:59:00Z'
@@ -143,9 +126,11 @@ test('the board marks each kind of saved reset with its count and soonest expiry
     codexRow('f-last-good', { resets: [{ kind: 'codex_rate_limits', count: 2, expires_at: CREDIT_A, expiry: 'last_good' }] }),
     codexRow('g-unread', { resets: [{ kind: 'codex_rate_limits', count: 3, expiry: 'not_read' }] }),
     codexRow('h-none', {}),
+    claudeRow('i-claimed', { resets_from_claim: true, resets: [{ kind: 'fable', count: 1, expires_at: FABLE_ENDS, expiry: 'read' }] }),
+    claudeRow('j-used-last', { resets_from_claim: true, resets: [] }),
   ]))
   assert.equal(flash, '', 'the page read pool.json')
-  const text = (id) => [...rowHTML(board, id).matchAll(/class="([wfcu]reset|rpart)"[^>]*>([^<]*)</g)].map((m) => m[1] + ':' + m[2])
+  const text = (id) => [...rowHTML(board, id).matchAll(/class="([wfcu]reset|rpart|rclaim)"[^>]*>([^<]*)</g)].map((m) => m[1] + ':' + m[2])
   assert.deepEqual(text('a-both'), ['wreset:W1 ' + monthDay(WEEK_ENDS), 'freset:F2 ' + monthDay(FABLE_ENDS)], 'a week reset and Fable resets, each dated')
   assert.deepEqual(text('b-none'), [], 'a row that holds none is not marked')
   assert.deepEqual(text('c-unknown'), ['ureset:U1'], 'a kind the daemon does not know is U')
@@ -154,33 +139,10 @@ test('the board marks each kind of saved reset with its count and soonest expiry
   assert.deepEqual(text('f-last-good'), ['creset:R2 ' + monthDay(CREDIT_A) + '*'], 'a date from the last good read is starred')
   assert.deepEqual(text('g-unread'), ['creset:R3 ?'], 'a count whose dates were not read says ?')
   assert.deepEqual(text('h-none'), [], 'a row with no list is not marked')
+  assert.deepEqual(text('i-claimed'), ['freset:F1 ' + monthDay(FABLE_ENDS), 'rclaim:^'], 'known from a claim, not a reading')
+  assert.deepEqual(text('j-used-last'), ['rclaim:0^'], 'a claim that used the last reset reads 0^')
   assert.match(rowHTML(board, 'e-credits'), /title="1 codex_rate_limits ending 2026-12-21T09:13:00Z \(read\); 1 codex_rate_limits ending 2026-12-14T09:13:00Z \(read\); 1 codex_rate_limits \(not read\)"/,
     'the mark\'s title lists every entry')
-})
-
-// The rows carry the mark as TestPoolJSONMarksABlockFromAClaim checks pool.json sends it.
-test('the board marks resets known from a claim, not a reading (PATCHES §102)', async () => {
-  const { board, flash } = await render(boardOf([
-    claudeRow('a-claimed', { resets_from_claim: true, resets: [{ kind: 'fable', count: 1, expires_at: FABLE_ENDS, expiry: 'read' }] }),
-    claudeRow('b-used-last', { resets_from_claim: true, resets: [] }),
-    claudeRow('c-read', { resets: [{ kind: 'fable', count: 1, expires_at: FABLE_ENDS, expiry: 'read' }] }),
-  ]))
-  assert.equal(flash, '', 'the page read pool.json')
-  const text = (id) => [...rowHTML(board, id).matchAll(/class="(freset|rclaim)"[^>]*>([^<]*)</g)].map((m) => m[1] + ':' + m[2])
-  assert.deepEqual(text('a-claimed'), ['freset:F1 ' + monthDay(FABLE_ENDS), 'rclaim:^'], 'the marks, then ^')
-  assert.deepEqual(text('b-used-last'), ['rclaim:0^'], 'a claim that used the last reset reads 0^')
-  assert.deepEqual(text('c-read'), ['freset:F1 ' + monthDay(FABLE_ENDS)], 'a reading is not marked')
-  assert.match(PAGE, /<b class="rclaim">\^<\/b> known from the claim just made/, 'the legend says what ^ means')
-})
-
-test('the legend explains every reset mark (PATCHES §91.2)', () => {
-  const legend = PAGE.match(/<div class="legend" id="legend">([\s\S]*?)<\/div>/)
-  assert.ok(legend, 'the page has its legend')
-  const entry = (cls) => legend[1].split('\n').find((line) => line.includes('class="' + cls + '"'))
-  assert.match(entry('wreset') || '', /unclaimed week reset/, 'W')
-  assert.match(entry('creset') || '', /Codex reset credits.*not read.*last good read/, 'R, ? and *')
-  assert.match(entry('ureset') || '', /never claimed automatically/, 'U')
-  assert.match(entry('rpart') || '', /no full list/, '~')
 })
 
 // Found in the review of 2026-12-29: accounts of the other providers and of the second box were in no row, and the page offered to

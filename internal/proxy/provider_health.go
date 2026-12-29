@@ -96,8 +96,7 @@ func decodeOpenRouterKeyProbe(probe ProviderKeyProbe, body io.Reader) ProviderKe
 	}
 	if json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&payload) != nil ||
 		payload.Data.Limit == nil || payload.Data.LimitRemaining == nil ||
-		*payload.Data.Limit < 0 || math.IsNaN(*payload.Data.Limit) || math.IsInf(*payload.Data.Limit, 0) ||
-		math.IsNaN(*payload.Data.LimitRemaining) || math.IsInf(*payload.Data.LimitRemaining, 0) {
+		*payload.Data.Limit < 0 { // a decoded number is finite
 		return probe
 	}
 	limit := *payload.Data.Limit
