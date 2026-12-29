@@ -60,24 +60,29 @@ func TestTheOldFoldersAccountsComeOnceAndStayRemoved(t *testing.T) {
 	}
 }
 
-// A daemon and a command start together on a new machine.
+// A daemon and a command start together on a new machine. One of them is a moment later, and not each time at the same step.
 func TestTwoFirstStartsAtOnceBothFindTheAccounts(t *testing.T) {
-	root := t.TempDir()
-	old, target := filepath.Join(root, "old"), filepath.Join(root, "state", "codex")
-	names := []string{"accounts/a.json", "accounts/b.json", "accounts/c.json"}
-	put(t, old, names...)
-	var both sync.WaitGroup
-	for range 2 {
-		both.Go(func() {
-			if err := MigrateCodexDir(target, old); err != nil {
-				t.Error(err)
-			}
-			for _, name := range names {
-				if !there(target, name) {
-					t.Error(name, "is not there")
+	for range 30 {
+		root := t.TempDir()
+		old, target := filepath.Join(root, "old"), filepath.Join(root, "state", "codex")
+		names := []string{"accounts/a.json", "accounts/b.json", "accounts/c.json"}
+		put(t, old, names...)
+		var both sync.WaitGroup
+		start := make(chan bool)
+		for range 2 {
+			both.Go(func() {
+				<-start
+				if err := MigrateCodexDir(target, old); err != nil {
+					t.Error(err)
 				}
-			}
-		})
+				for _, name := range names {
+					if !there(target, name) {
+						t.Error(name, "is not there")
+					}
+				}
+			})
+		}
+		close(start)
+		both.Wait()
 	}
-	both.Wait()
 }
