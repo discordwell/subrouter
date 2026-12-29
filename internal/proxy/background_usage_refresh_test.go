@@ -144,10 +144,9 @@ func TestStaleUsageScoresRefreshOffTheRequestPath(t *testing.T) {
 	}
 }
 
-// An account reload -- any `sr` command that changes the account files, the
-// startup coordinator's reload -- advances the account generation, which
-// zeroes the refresh clock and keeps every score. The request after it used to
-// read that zero as "never scored" and run the whole sweep inline. The scores
+// An account reload -- any `sr` command that changes the account files --
+// advances the account generation, which zeroes the refresh clock and keeps
+// every score. The request after it used to read that zero as "never scored" and run the whole sweep inline. The scores
 // are stale, not absent: the request routes on them and the sweep runs behind.
 func TestStaleUsageScoresAfterAnAccountReloadRefreshOffTheRequestPath(t *testing.T) {
 	account := accounts.Account{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "a-token"}
@@ -156,7 +155,7 @@ func TestStaleUsageScoresAfterAnAccountReloadRefreshOffTheRequestPath(t *testing
 	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
 		{AccountID: account.ID, Provider: account.Provider, Headroom: 0.9, ShortHeadroom: 0.9},
 	}))
-	// What reloadIfDiskGenerationChanged and the startup coordinator do.
+	// What reloadIfDiskGenerationChanged does.
 	loaded, generation, err := ref.ReloadSnapshot()
 	if err != nil || len(loaded) != 1 {
 		// The count, never the accounts: an Account prints its tokens.

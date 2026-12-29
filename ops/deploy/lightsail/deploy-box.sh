@@ -1235,7 +1235,7 @@ else
     503)
       if printf '%s' "$READY_BODY" | grep -E '"startup_ready"[[:space:]]*:[[:space:]]*false' >/dev/null &&
         ! printf '%s' "$READY_BODY" | grep -E '"draining"[[:space:]]*:[[:space:]]*true' >/dev/null; then
-        echo "   /_subrouter/ready (no token) -> 503 startup_ready:false   (mounted; startup scores pending, see step 9)"
+        echo "   /_subrouter/ready (no token) -> 503 startup_ready:false   (mounted; it still reads its accounts, see step 9)"
       else
         rollback "/_subrouter/ready answered 503 without startup_ready:false (draining?): $(printf '%s' "$READY_BODY" | tr -s ' \n' ' ')"
       fi ;;
@@ -1344,8 +1344,8 @@ done
 if [ "$READY_OK" = 1 ]; then
   echo "   /_subrouter/ready: ok"
 else
-  echo "   WARNING: /_subrouter/ready is still not ok after ${READY_WAIT}s. The first Codex usage"
-  echo "   sweep has five seconds, so look at the daemon's log"
+  echo "   WARNING: /_subrouter/ready is still not ok after ${READY_WAIT}s. The first reading of the"
+  echo "   accounts has ten seconds at most, so look at the daemon's log"
 fi
 
 echo "== 10. Codex credential isolation (the new binary, as $SVC_USER) =="
