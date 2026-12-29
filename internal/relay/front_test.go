@@ -512,7 +512,7 @@ func TestTheClientReadsWhatABoxSaid(t *testing.T) {
 	for _, reason := range []string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable} {
 		stories = append(stories, story{"here a b", "new", refuses(reason), refuses(reason), nil, "200 b", "b"})
 	}
-	for i, c := range stories {
+	for _, c := range stories {
 		inWorld(t, c.boxes, func(w *world) {
 			w.livesOn("warm", "a")
 			for _, box := range w.boxes {
@@ -520,10 +520,10 @@ func TestTheClientReadsWhatABoxSaid(t *testing.T) {
 			}
 			got := w.ask(c.chat)
 			if fmt.Sprint(got.code, " ", got.text) != c.want || got.took > 0 || w.home(c.chat) != c.lives {
-				t.Errorf("story %d: %v, and the chat lives on %q, want %q and %q", i, got, w.home(c.chat), c.want, c.lives)
+				t.Errorf("a %s chat among %q: %v, and it lives on %q, want %q and %q", c.chat, c.boxes, got, w.home(c.chat), c.want, c.lives)
 			}
 			if got.code == 429 && got.head.Get("Retry-After") != "60" || got.code/100 == 4 && got.head.Get(ReasonHeader) != "" {
-				t.Errorf("story %d: what only the front should read, or a wait that is too long: %v", i, got.head)
+				t.Errorf("a %s chat that got %q reads what only the front should, or a wait that is too long: %v", c.chat, c.want, got.head)
 			}
 		})
 	}
