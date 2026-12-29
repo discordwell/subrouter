@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // What tests call by a shorter name than the program does.
@@ -43,4 +49,14 @@ func startNativeProxyRelay(targetRoot string, spec nativeProxySpec, sessionID, p
 func claudeSettingsForLocal(path, root string) (routed, configured bool) {
 	routed, missing := claudeRoutedSettingsForLocal(path, root)
 	return routed, routed && len(missing) == 0
+}
+
+// emptyClaudeProfile lists an account that has a folder and no login.
+func emptyClaudeProfile(t *testing.T, store claude.Store, name string) string {
+	t.Helper()
+	folder := filepath.Join(store.InstancesDir(), name)
+	if err := errors.Join(os.MkdirAll(folder, 0o700), store.RegisterProfile(name, name)); err != nil {
+		t.Fatal(err)
+	}
+	return folder
 }

@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -1167,24 +1168,14 @@ func (s Store) prepareSharedState(instancePath string) (err error) {
 	}
 	defer func() { err = errors.Join(err, sharedLock.Close()) }()
 
-	for _, name := range claudeHighGrowthDirs {
-		source := filepath.Join(instancePath, name)
-		target := filepath.Join(s.SharedStateDir, name)
-		if err := migrateDirectoryToShared(source, target); err != nil {
-			return fmt.Errorf("share %s: %w", name, err)
-		}
-	}
-	for _, name := range claudeSharedDirs {
-		if err := migrateDirectoryToShared(filepath.Join(instancePath, name), filepath.Join(s.SharedStateDir, name)); err != nil {
-			return fmt.Errorf("share %s: %w", name, err)
-		}
+	// One that cannot be shared keeps none of the others back.
+	for _, name := range slices.Concat(claudeHighGrowthDirs, claudeSharedDirs) {
+		err = errors.Join(err, migrateDirectoryToShared(filepath.Join(instancePath, name), filepath.Join(s.SharedStateDir, name)))
 	}
 	for _, name := range claudeLinkWhenAbsentDirs {
-		if err := linkSharedDirectoryWhenAbsent(filepath.Join(instancePath, name), filepath.Join(s.SharedStateDir, name)); err != nil {
-			return fmt.Errorf("share %s: %w", name, err)
-		}
+		err = errors.Join(err, linkSharedDirectoryWhenAbsent(filepath.Join(instancePath, name), filepath.Join(s.SharedStateDir, name)))
 	}
-	return nil
+	return err
 }
 
 // claudeLinkWhenAbsentDirs are shared with the user's Claude home only in
@@ -1218,7 +1209,9 @@ func linkSharedDirectoryWhenAbsent(source, target string) error {
 }
 
 // migrateDirectoryToShared makes source a link to target, after moving what is
-// in it there.
+// in it there. The error names what did not move. When this user may not move it,
+// such as a folder that root made, it is set aside, so that the rest is shared
+// now, and the next launch tries it again.
 func migrateDirectoryToShared(source, target string) error {
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		return err
@@ -1227,11 +1220,21 @@ func migrateDirectoryToShared(source, target string) error {
 	if err != nil {
 		return err
 	}
+	var left error
+	aside, siblings := source+".not-moved-", []os.DirEntry(nil)
+	if siblings, err = os.ReadDir(filepath.Dir(source)); err != nil {
+		return err
+	}
+	for _, sibling := range siblings {
+		if folder := filepath.Join(filepath.Dir(source), sibling.Name()); strings.HasPrefix(folder, aside) {
+			left = errors.Join(left, moveInto(folder, target), removeIfEmpty(folder))
+		}
+	}
 	for range 10 {
 		info, err := os.Lstat(source)
 		if errors.Is(err, os.ErrNotExist) {
 			if err := os.Symlink(target, source); !errors.Is(err, os.ErrExist) {
-				return err
+				return errors.Join(left, err)
 			}
 			continue // another launch, or a Claude Code, made it meanwhile
 		}
@@ -1241,30 +1244,36 @@ func migrateDirectoryToShared(source, target string) error {
 		// The shared folder itself, by a link or because the profile's folder is
 		// one to ~/.claude. A move would find each file there already and delete it.
 		if here, err := os.Stat(source); err == nil && os.SameFile(here, shared) {
-			return nil
+			return left
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			elsewhere, _ := os.Readlink(source)
-			return fmt.Errorf("existing symlink points to %s", elsewhere)
+			return fmt.Errorf("%s is a link to %s", source, elsewhere)
 		}
 		if !info.IsDir() {
-			return errors.New("existing profile state is not a directory")
+			return fmt.Errorf("%s is not a folder", source)
 		}
-		if err := moveInto(source, target); err != nil {
-			return err
-		}
-		if err := removeIfEmpty(source); err != nil {
-			return err
+		switch err := moveInto(source, target); {
+		case errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EXDEV):
+			left = errors.Join(left, err)
+			if err := os.Rename(source, fmt.Sprint(aside, time.Now().UnixNano())); err != nil {
+				return errors.Join(left, err)
+			}
+		case err != nil:
+			return errors.Join(left, err)
+		default:
+			if err := removeIfEmpty(source); err != nil {
+				return errors.Join(left, err)
+			}
 		}
 	}
 	return fmt.Errorf("%s is being written to", source)
 }
 
 // moveInto moves what is in from into to and writes over nothing: what has a
-// name that is taken gets another. A file is linked and not copied, so one that
-// is being written goes on at its new place. It can be stopped anywhere and run
-// again.
-func moveInto(from, to string) error {
+// name that is taken gets another. What cannot be moved stays, and is in the
+// error. It can be stopped anywhere and run again.
+func moveInto(from, to string) (left error) {
 	entries, err := os.ReadDir(from)
 	if err != nil {
 		return err
@@ -1275,11 +1284,9 @@ func moveInto(from, to string) error {
 		for index := 1; errors.Is(err, os.ErrExist); index++ {
 			err = moveEntry(entry.Type(), source, fmt.Sprintf("%s.subrouter-legacy-%d", target, index))
 		}
-		if err != nil {
-			return fmt.Errorf("move %s: %w", source, err)
-		}
+		left = errors.Join(left, err)
 	}
-	return nil
+	return left
 }
 
 // moveEntry answers os.ErrExist when target is something else already.
@@ -1304,15 +1311,20 @@ func moveEntry(kind os.FileMode, source, target string) error {
 			return err
 		}
 	case 0:
+		// Linked and not copied, so a file that is being written goes on there.
 		if err := os.Link(source, target); err != nil {
 			here, hereErr := os.Lstat(source)
 			there, thereErr := os.Lstat(target)
+			if errors.Is(thereErr, os.ErrNotExist) {
+				// Linux gives no second name to a file of root's.
+				return os.Rename(source, target)
+			}
 			if hereErr != nil || thereErr != nil || !os.SameFile(here, there) {
 				return err
 			} // else a move that was stopped has linked it
 		}
 	default:
-		return errors.New("neither a file, a folder nor a link")
+		return fmt.Errorf("%s is neither a file, a folder nor a link", source)
 	}
 	return os.Remove(source)
 }

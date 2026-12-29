@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -84,5 +86,68 @@ func TestSRClaudeFlagAndProfileLaunchesGoThroughTheLocalPool(t *testing.T) {
 				t.Fatalf("pool launch lost the agent marker: %+v", settings.Env)
 			}
 		})
+	}
+}
+
+// One thing in a profile's folder that this user may not move keeps none of its
+// other chats out of ~/.claude (on 2026-12-29 a chat that root had made did, for
+// good and without a word). The launch says in one line what stays and why, runs,
+// and tries it again the next time.
+func TestALaunchSharesEveryChatThatCanMove(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("nothing is closed to root")
+	}
+	home := sandboxHostConfig(t)
+	launchTargetEnv(t, healthServer(t, http.StatusOK).URL)
+	writeRecordingClaudeCLIWithArgs(t)
+	profile, shared := emptyClaudeProfile(t, claude.DefaultStore(), "work"), filepath.Join(home, ".claude")
+	for _, name := range []string{"projects/-a/chat", "projects/-closed/chat", "projects/-roots/chat", "projects/-z/chat", "sessions/key", "todos/list"} {
+		putFile(t, filepath.Join(profile, name), name)
+	}
+	// Linux gives no second name to a file of root's, so it has to be renamed.
+	// Where nobody may do this without a password it is a chat like the others.
+	_ = exec.Command("sudo", "-n", "chown", "0:0", filepath.Join(profile, "projects/-roots/chat")).Run()
+	if err := os.Chmod(filepath.Join(profile, "projects/-closed"), 0); err != nil {
+		t.Fatal(err)
+	}
+	launch := func() string {
+		t.Helper()
+		var said strings.Builder
+		runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: &said}
+		if err := runner.claude(t.Context(), []string{"work"}); err != nil {
+			t.Fatalf("%v\n%s", err, said.String())
+		}
+		return said.String()
+	}
+	there := func(name string) bool {
+		_, err := os.Stat(filepath.Join(shared, name))
+		return err == nil
+	}
+
+	said := launch()
+	for _, name := range []string{"projects/-a/chat", "projects/-roots/chat", "projects/-z/chat", "sessions/key", "todos/list"} {
+		if !there(name) {
+			t.Errorf("%s is not beside the others", name)
+		}
+	}
+	if link, err := os.Readlink(filepath.Join(profile, "projects")); err != nil || link != filepath.Join(shared, "projects") {
+		t.Errorf("new chats go to %q (%v), want the shared folder", link, err)
+	}
+	if strings.Count(said, "-closed") != 1 || !strings.Contains(said, "permission denied") {
+		t.Errorf("the launch says\n%s\nwant once that -closed was left, and why", said)
+	}
+
+	left, err := filepath.Glob(filepath.Join(profile, "projects.not-moved-*", "-closed"))
+	if err != nil || len(left) != 1 {
+		t.Fatalf("what was left is at %q (%v)", left, err)
+	}
+	if err := os.Chmod(left[0], 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if said := launch(); strings.Contains(said, "-closed") || !there("projects/-closed/chat") {
+		t.Errorf("the next launch leaves it again, and says\n%s", said)
+	}
+	if left, _ := filepath.Glob(filepath.Join(profile, "*.not-moved-*")); len(left) != 0 {
+		t.Errorf("%q is left over", left)
 	}
 }
