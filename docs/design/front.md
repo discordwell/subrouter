@@ -19,6 +19,7 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
    | has no account for the turn | asks the next box |
    | passes on a 403 of Claude that says nothing of the account | asks the next box for the same model, and the chat goes there if that one serves it. Else the client gets this 403, and the turn waits for nobody |
    | says "later": it restarts, reaches no provider, has no memory free for one more turn, meets too many requests from this machine at once, or its account rests for up to a minute or puts the turn off without a word of when | waits if the chat's cache is there, and else asks the next one |
+   | says that its account rests, and names no time for which it waits itself: the rest is longer than a minute, or its window may be spent | passes that on if the chat's cache is there, and else asks the next one |
    | says "later, and only here": a provider may be running the turn | waits, and asks no other box |
    | does not know this machine's token (401) | treats that as "later" for a minute, and then as "no account" |
    | is silent | waits if the chat's cache is there, and else asks the next one |
