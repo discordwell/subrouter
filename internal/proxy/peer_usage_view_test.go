@@ -119,7 +119,7 @@ func TestALookForTokenFiguresIsAPlainOneWithTokenFigures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const well, fails, hangs = "answers", "fails", "hangs"
 		plain, detailed, used := well, well, 0
-		pool := NewRemotePool("http://box.test", "peer-token", "").WithName("box")
+		pool := NewRemotePool("http://127.0.0.1:1", "peer-token", "").WithName("box")
 		pool.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			does, tokens := plain, ""
 			if r.URL.Query().Get("detail") != "" {
