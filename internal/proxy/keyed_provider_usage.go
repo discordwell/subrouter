@@ -2,8 +2,10 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -166,6 +168,28 @@ func (s Server) withKeyedProviderHealth(ctx context.Context, statuses []AccountU
 	}
 	wg.Wait()
 	return out
+}
+
+// keyOutOfMoney is whether the vendor says with an error that a key has no money
+// or no plan left. The vendors share no status for it: OpenRouter, Together and
+// DeepSeek say 402, OpenRouter 403 where the key has a limit of its own,
+// Fireworks 412 for an account that it suspended, OpenCode Zen 401, and Z.AI and
+// Qwen 429. All but 402 have other meanings too, so there the words count.
+func keyOutOfMoney(status int, body []byte) bool {
+	switch status {
+	case http.StatusPaymentRequired:
+		return true
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusPreconditionFailed, http.StatusTooManyRequests:
+	default:
+		return false
+	}
+	var event map[string]any
+	if json.Unmarshal(body, &event) != nil {
+		return false
+	}
+	words := strings.ToLower(providerErrorMessage(event))
+	return slices.ContainsFunc([]string{"credits", "credit balance", "credit limit", "insufficient balance", "quota exceeded", "usage limit", "spending limit", "budget limit",
+		"key limit", "monthly limit", "suspended", "package has expired"}, func(said string) bool { return strings.Contains(words, said) })
 }
 
 // responseKeyedCredentialFailure identifies an upstream rejection of the exact

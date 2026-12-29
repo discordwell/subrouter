@@ -33,9 +33,9 @@ func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Acco
 		s.markAccountExhaustedCredentialForAccount(account)
 		return
 	}
-	// Kimi is the exception: its documented quota limits are 403s, and the
-	// caller reaches this method only after matching an exact quota message.
-	if status == http.StatusForbidden && account.Provider != accounts.ProviderKimi && account.Provider != accounts.ProviderClaude {
+	// Of a provider by key the caller has read in the words of the 403 that no
+	// money or plan is left (keyOutOfMoney, responseKimiUsageLimit).
+	if _, keyed := keyedProviderFor(account.Provider); status == http.StatusForbidden && !keyed && account.Provider != accounts.ProviderClaude {
 		s.SchedulerRef.MarkAccountUnavailableUntil(
 			schedulerAccountProvider(account.Provider), account.ID, time.Now().Add(credentialExhaustionTTL),
 		)
