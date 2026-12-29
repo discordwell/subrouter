@@ -16,17 +16,19 @@ import (
 // was so for 24 of 25 such turns (2026-12-22), and each cost three minutes. After
 // a change of network, too, each open connection is dead and the box is fine: a
 // chat that lives there finds out by its first turn, and any other one looks
-// before it goes.
+// before it goes. A request without a body, such as a list, is numbered too.
 func TestATurnThatNeverCameIsSentAgain(t *testing.T) {
+	const turn = `{"model":"m"}`
 	for _, c := range []struct {
-		places, chat string
-		quiet, took  time.Duration
-		asked        int
+		places, chat, body string
+		quiet, took        time.Duration
+		asked              int
 	}{
-		{"a", "warm", 0, askAfter, 1},
-		{"a", "new", 0, askAfter, 1},
-		{"here a", "warm", 20 * second, askAfter, 1},
-		{"here a", "new", 20 * second, askAnew, 0},
+		{"a", "warm", turn, 0, askAfter, 1},
+		{"a", "warm", "", 0, askAfter, 1},
+		{"a", "new", turn, 0, askAfter, 1},
+		{"here a", "warm", turn, 20 * second, askAfter, 1},
+		{"here a", "new", turn, 20 * second, askAnew, 0},
 	} {
 		inWorld(t, c.places, func(w *world) {
 			w.livesOn("warm", "a")
@@ -34,27 +36,12 @@ func TestATurnThatNeverCameIsSentAgain(t *testing.T) {
 			time.Sleep(c.quiet)
 			a := w.box("a")
 			a.cut(nil)
-			if got := w.ask(c.chat); got.code != 200 || got.took != c.took || a.runs() != 2 || a.questions() != c.asked {
-				t.Errorf("a %s chat: %v, and the box ran %d turns and was asked %d times", c.chat, got, a.runs()-1, a.questions())
+			if got := w.ask(c.chat, "body", c.body); got.code != 200 || got.took != c.took || a.runs() != 2 || a.questions() != c.asked {
+				t.Errorf("a %s chat with the body %q: %v, and the box ran %d turns and was asked %d times", c.chat, c.body, got, a.runs()-1, a.questions())
 			}
+			w.wants("the next turn", w.ask("warm"), "a", 0, 0)
 		})
 	}
-}
-
-// A request without a body, such as the list of models, is numbered too.
-func TestARequestWithoutABodyIsSentAgain(t *testing.T) {
-	inWorld(t, "a", func(w *world) {
-		w.livesOn("s", "a")
-		w.box("a").cut(nil)
-		r := w.request(w.Context(), "s", "path", "/v1/models")
-		r.Method, r.Body, r.ContentLength = http.MethodGet, http.NoBody, 0
-		at := time.Now()
-		response, err := w.client.Do(r)
-		if err != nil || response.StatusCode != 200 || time.Since(at) != askAfter {
-			t.Fatal(response, err, time.Since(at))
-		}
-		response.Body.Close()
-	})
 }
 
 // The network was away for longer than that. The turn asks when its box is back,
@@ -84,52 +71,36 @@ func TestAnswersToOtherChatsSayNothingOfATurn(t *testing.T) {
 		time.Sleep(quietAfter + second) // so that a new chat looks first, and opens a connection
 		w.box("a").cut(nil)
 		sent, others := w.sends("s"), 0
-		for {
-			select {
-			case got := <-sent:
-				if w.wants("a turn on a dead connection", got, "a", askAfter, askAfter+second); others < 3 {
-					t.Errorf("only %d other turns were answered meanwhile", others)
-				}
-				return
-			default:
-				if got := w.ask(fmt.Sprint("other", others)); got.code == 200 && got.took < askAfter {
-					others++
-				}
-				time.Sleep(second)
+		for i := range 4 {
+			if got := w.ask(fmt.Sprint("other", i)); got.code == 200 && got.took < askAfter {
+				others++
 			}
+			time.Sleep(second / 2)
+		}
+		if w.wants("a turn on a dead connection", <-sent, "a", askAfter, askAfter+second); others < 3 {
+			t.Errorf("only %d other turns were answered meanwhile", others)
 		}
 	})
 }
 
 // The box said that it does not have a turn, and then it comes after all. The
-// front has sent it again by then, so the first one must not run.
+// front has sent it again by then, so the first one must not run. When that "no" is
+// lost on the way, the front hears it from the turn itself.
 func TestALateTurnDoesNotRun(t *testing.T) {
-	inWorld(t, "a", func(w *world) {
-		w.livesOn("s", "a")
-		a := w.box("a")
-		goOn := a.stall()
-		w.wants("sent again", w.ask("s"), "a", askAfter, askAfter)
-		goOn()
-		time.Sleep(minute)
-		if a.lates() != 1 || a.runs() != 2 {
-			t.Errorf("%d turns came late and the box ran %d, want 1 and 2", a.lates(), a.runs())
-		}
-	})
-}
-
-// The box takes a turn back, and its "no" is lost on the way.
-func TestATurnWhoseNoIsLostIsSentAgain(t *testing.T) {
-	inWorld(t, "a", func(w *world) {
-		w.livesOn("s", "a")
-		a := w.box("a")
-		goOn := a.stall()
-		a.mute.Store(true)
-		time.AfterFunc(20*second, goOn)
-		w.wants("the box took the turn back, and nobody heard it", w.ask("s"), "a", 20*second, 22*second)
-		if a.lates() != 1 || a.runs() != 2 {
-			t.Errorf("%d turns came late and the box ran %d, want 1 and 2", a.lates(), a.runs())
-		}
-	})
+	for _, lost := range []bool{false, true} {
+		inWorld(t, "a", func(w *world) {
+			w.livesOn("s", "a")
+			a := w.box("a")
+			a.mute.Store(lost)
+			time.AfterFunc(20*second, a.stall())
+			took := map[bool]time.Duration{false: askAfter, true: 20 * second}[lost]
+			w.wants(fmt.Sprintf("sent again, its no is lost: %t", lost), w.ask("s"), "a", took, took+2*second)
+			time.Sleep(minute)
+			if a.lates() != 1 || a.runs() != 2 {
+				t.Errorf("%d turns came late and the box ran %d, want 1 and 2", a.lates(), a.runs())
+			}
+		})
+	}
 }
 
 // The box has the turn, and the connection to it dies. Nobody else runs it, and
@@ -207,21 +178,28 @@ func TestInDoubtATurnIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// The box took the turn and has been away ever since. Whatever others would say,
-// the client reads that the turn may have run.
+// The box took the turn and has been away ever since. No other box may have it, also of a chat
+// that could go anywhere, and the client reads that it may have run.
 func TestTheClientReadsThatItsTurnMayHaveRun(t *testing.T) {
-	inWorld(t, "here a b", func(w *world) {
-		w.livesOn("s", "a")
-		a := w.box("a")
-		a.says(func(_ http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			a.away(errSilent)
-			<-r.Context().Done()
+	for _, chat := range []string{"warm", "new"} {
+		inWorld(t, "here a b", func(w *world) {
+			w.livesOn("warm", "a")
+			w.likes.Store("new", "a")
+			a, here := w.box("a"), w.box("here").turns()
+			a.says(func(_ http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				a.away(errSilent)
+				<-r.Context().Done()
+			})
+			got := w.ask(chat)
+			if chat == "new" {
+				here++ // which sent it to a
+			}
+			if got.code != 502 || !strings.Contains(got.text, failedDuring) || got.took != DefaultWait || a.runs() != 2 || w.box("b").turns() > 0 || w.box("here").turns() != here {
+				t.Errorf("a %s chat: %v, and the box ran %d turns", chat, got, a.runs()-1)
+			}
 		})
-		if got := w.ask("s"); got.code != 502 || !strings.Contains(got.text, failedDuring) || got.took != DefaultWait || a.runs() != 2 || w.box("b").turns() > 0 {
-			t.Errorf("%v, and the box ran %d turns", got, a.runs()-1)
-		}
-	})
+	}
 }
 
 // A long body on a thin line is no lost turn. It is one once nothing more of it

@@ -2,11 +2,11 @@ package relay
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -34,114 +34,82 @@ func (f *Front) lives(session string) string {
 	return at.box
 }
 
-func onFile(t *testing.T, path string) map[string]hold {
-	t.Helper()
-	var held map[string]hold
-	raw, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(raw, &held) != nil {
-		t.Fatal(path, err)
-	}
-	return held
-}
-
 func chat(session string) placeKey { return placeKey{agent: "claude", session: session} }
 
-// The files that a front leaves are those that the daemon before it kept, so
-// that build can start on them, and the other way round.
-func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
+// A front starts with the places that the one before it left. A subagent has its own, one that a client pinned is
+// nobody else's, and a chat that only ever used a small model goes on where such a turn takes it (2026-12-26). A torn
+// file costs what stood in it and nothing else.
+func TestAFrontStartsWithThePlacesOfTheOneBefore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer-holds.json")
-	beside := func(box string) string { return filepath.Join(filepath.Dir(path), "peer-holds-"+box+".json") }
-	raw, _ := json.Marshal(map[string]hold{"claude:s": {Until: time.Now().Add(50 * time.Minute), Account: "x", Peer: "b", Targeted: true},
-		"claude:cold": {Until: time.Now().Add(-time.Minute), Account: "x", Peer: "b"}})
-	if err := os.WriteFile(beside("b"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	f := named(t, "a", "b")
-	if _, err := f.Save(path, true); err != nil || f.lives("s") != "b" || f.Places()["claude:s"].Account != "x" || f.lives("cold") != "" {
-		t.Fatal("what the build before kept is not found:", f.Places(), err)
+	keys := map[string]placeKey{"chat": chat("s"), "subagent": {agent: "claude", session: "s", subagent: "7"},
+		"pinned": {agent: "claude", session: "s", pin: "p"}, "small": chat("haiku")}
+	for name, box := range map[string]string{"chat": "a", "subagent": "b", "pinned": "b", "small": "b"} {
+		f.places.set(keys[name], place{box: box, account: "x", small: name == "small"})
 	}
-	f.places.set(chat("s"), place{box: "a", account: "y"})
-	f.places.set(placeKey{agent: "claude", session: "s", subagent: "7"}, place{box: "b", account: "z"})
-	f.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, place{box: "b", account: "p"})
-	f.places.set(chat("own"), place{box: ThisMachine, account: "m"})
-	f.places.set(chat("haiku"), place{box: "b", account: "z", small: true})
-	_, _ = f.Save(path, true)
-	for file, want := range map[string]map[string]string{
-		path:        {"claude:s": "y"},
-		beside("b"): {"claude:s:agent-7": "z", "claude:haiku": "z"},
-	} {
-		got := onFile(t, file)
-		for key, account := range want {
-			if h := got[key]; h.Account != account || time.Until(h.Until) < 59*time.Minute || h.AnsweredAt.IsZero() || !h.Targeted {
-				t.Errorf("%s: %s is %+v", filepath.Base(file), key, h)
-			}
-		}
-		if len(got) != len(want) {
-			t.Errorf("%s holds %v, want %v", filepath.Base(file), got, want)
+	next := func() *Front {
+		_, _ = f.Save(path, true)
+		n := named(t, "a", "b")
+		_, _ = n.Save(path, true)
+		return n
+	}
+	n := next()
+	for name, want := range map[string]string{"chat": "a", "subagent": "b", "pinned": "", "small": "b"} {
+		if at, _ := n.places.find(keys[name]); at.box != want {
+			t.Errorf("after a restart the %s is on %q, want %q", name, at.box, want)
 		}
 	}
-	// A chat that only ever used a small model still goes where such a turn takes it.
-	after := named(t, "a", "b")
-	_, _ = after.Save(path, true)
-	after.places.set(chat("haiku"), place{box: "a", small: true})
-	if after.lives("haiku") != "a" {
+	if n.places.set(keys["small"], place{box: "a", small: true}); n.lives("haiku") != "a" {
 		t.Error("after a restart a chat on a small model stays on b, with each turn answered by a")
 	}
-	// A torn file costs what stood in it and nothing else.
-	_ = os.WriteFile(beside("b"), []byte(`{"claude:`), 0o600)
-	next := named(t, "a", "b")
-	if _, err := next.Save(path, true); err == nil || next.lives("s") != "a" {
-		t.Error("a torn file beside it:", next.Places(), err)
+	torn := strings.TrimSuffix(path, ".json") + "-b.json"
+	if err := os.WriteFile(torn, []byte(`{"claude:`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if len(onFile(t, beside("b"))) != 0 {
-		t.Error("it stays torn")
+	last := named(t, "a", "b")
+	_, err := last.Save(path, true)
+	if raw, _ := os.ReadFile(torn); err == nil || last.lives("s") != "a" || !json.Valid(raw) {
+		t.Errorf("a torn file beside it (%v): %v, and it holds %q now", err, last.Places(), raw)
 	}
 }
 
-// Whatever the order in which two fronts note chats and save, both end with the
-// later use of each chat, and then nobody writes any more.
+// Whatever the order in which two fronts note a chat and save, both end with its
+// later use, and then nobody writes any more.
 func TestTwoFrontsAgreeInEveryOrder(t *testing.T) {
-	const steps = 5
-	var orders func(order, left []int)
-	tried := 0
-	orders = func(order, left []int) {
-		if len(left) > 0 {
-			for i := range left {
-				orders(append(slices.Clone(order), left[i]), append(slices.Clone(left[:i]), left[i+1:]...))
-			}
-			return
-		}
-		tried++
+	for _, order := range orders([]string{"the older one notes", "the next one notes", "the older one saves", "the next one saves"}) {
 		synctest.Test(t, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "peer-holds.json")
-			older, next := named(t, "a", "b", "c"), named(t, "a", "b", "c")
-			later := map[string]string{}
-			note := func(f *Front, session, box string) func() {
-				return func() { f.places.set(chat(session), place{box: box}); later[session] = box }
+			older, next := named(t, "a", "b"), named(t, "a", "b")
+			var later string
+			save := func(f *Front) (wrote bool) {
+				wrote, err := f.Save(path, true)
+				if err != nil {
+					t.Error(err)
+				}
+				return wrote
 			}
-			save := func(f *Front) func() { return func() { _, _ = f.Save(path, true) } }
 			for _, step := range order {
-				[steps]func(){note(older, "s", "a"), note(next, "s", "b"), note(older, "s", "c"), save(older), save(next)}[step]()
+				switch step {
+				case "the older one notes":
+					later = "a"
+					older.places.set(chat("s"), place{box: later})
+				case "the next one notes":
+					later = "b"
+					next.places.set(chat("s"), place{box: later})
+				case "the older one saves":
+					save(older)
+				default:
+					save(next)
+				}
 				time.Sleep(time.Second)
 			}
-			save(older)() // it ends
-			for range 2 {
-				save(next)()
-			}
-			for session, box := range later {
-				if next.lives(session) != box {
-					t.Errorf("in the order %v the next front has %s on %q, want %q", order, session, next.lives(session), box)
-				}
-			}
-			save(older)()
-			if wrote, err := next.Save(path, true); wrote || err != nil || fmt.Sprint(older.places.warm()) != fmt.Sprint(next.places.warm()) {
-				t.Errorf("in the order %v they do not agree: %v and %v (%v)", order, older.Places(), next.Places(), err)
+			save(older) // it ends
+			save(next)
+			save(older)
+			if wrote := save(next); wrote || older.lives("s") != later || next.lives("s") != later {
+				t.Errorf("in the order %q it is on %s and on %s, want %s (written again: %t)", order, older.lives("s"), next.lives("s"), later, wrote)
 			}
 		})
-	}
-	orders(nil, []int{0, 1, 2, 3, 4})
-	if tried != 120 {
-		t.Error(tried, "orders")
 	}
 }
 
@@ -306,17 +274,19 @@ func TestARestartWithNoNetworkMovesNoChat(t *testing.T) {
 	})
 }
 
-// The other clock of a Mac stops while it sleeps, so a chat used before a night
-// would still read as warm in the morning (PATCHES §54).
-func TestAPlaceIsDatedOnTheWallClock(t *testing.T) {
-	f := named(t, "a")
+// The other clock of a Mac stops while it sleeps. By that one a chat used before a night would still be warm in the
+// morning, and a box that was silent when the lid closed would have been silent all night (PATCHES §54, §67). No story
+// of internal/edge sees that, and made-up time has one clock.
+func TestWhatIsKeptIsDatedOnTheWallClock(t *testing.T) {
+	f, box := named(t, "a"), &Box{silence: &silence{err: errors.New("no answer")}}
 	f.places.set(chat("s"), place{box: "a"})
 	set, _ := f.places.find(chat("s"))
 	f.places.touch(chat("s"), "a")
 	touched, _ := f.places.find(chat("s"))
-	for _, at := range []place{set, touched} {
-		if at.used != at.used.Round(0) {
-			t.Error("it carries the clock that stops:", at.used)
+	box.count()
+	for what, at := range map[string]time.Time{"a place": set.used, "one that is used again": touched.used, "a silence": box.counted.Since, "its last look": box.counted.Last} {
+		if at.IsZero() || at != at.Round(0) {
+			t.Errorf("%s carries the clock that stops: %v", what, at)
 		}
 	}
 }

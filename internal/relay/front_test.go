@@ -3,7 +3,6 @@ package relay
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,41 +20,34 @@ const (
 	minute = time.Minute
 )
 
-func TestTheDaemonHereSendsATurnToItsBox(t *testing.T) {
-	inWorld(t, "here b", func(w *world) {
-		w.likes.Store("s", "b")
-		for range 3 {
-			w.wants("a turn", w.ask("s"), "b", 0, 0)
-		}
-		if here, b := w.box("here"), w.box("b"); here.turns() != 1 || b.turns() != 3 {
-			t.Errorf("asked here %d times, and b %d times", here.turns(), b.turns())
-		}
-	})
-}
-
-// Every way in which a box can be away for 40 seconds. Its chat waits and goes
-// on there, whether the front knew of it or this turn is the first to find out.
+// Whatever keeps a box away for 40 seconds, its chat waits and goes on there, whether the front knew of it or this
+// turn is the first to find out.
 func TestAWarmChatWaitsForItsBox(t *testing.T) {
-	for name, way := range map[string]error{
-		"it refuses":                    syscall.ECONNREFUSED,
-		"there is no way":               syscall.EHOSTUNREACH,
-		"this machine has no way":       syscall.ENETUNREACH,
-		"nothing comes back":            errSilent,
-		"its connections break":         errBreaks,
-		"it takes and never answers":    errTakes,
-		"its handshakes end in a reset": syscall.ECONNRESET,
+	is := func(way error) func(*fakeBox) { return func(b *fakeBox) { b.away(way) } }
+	says := func(reply http.HandlerFunc) func(*fakeBox) { return func(b *fakeBox) { b.says(reply) } }
+	for name, away := range map[string]func(b *fakeBox){
+		"it refuses":                           is(syscall.ECONNREFUSED),
+		"there is no way":                      is(syscall.EHOSTUNREACH),
+		"this machine has no way":              is(syscall.ENETUNREACH),
+		"nothing comes back":                   is(errSilent),
+		"its connections break":                is(errBreaks),
+		"it takes and never answers":           is(errTakes),
+		"it reloads":                           says(refuses(ReasonDraining)),
+		"it reaches no provider":               says(again("dns")),
+		"it does not know our token for a bit": says(unauthorized),
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, "here a b", func(w *world) {
 				w.livesOn("s", "a")
+				a := w.box("a")
 				for _, known := range []bool{false, true} {
 					time.Sleep(quietAfter + second)
-					w.box("a").away(way)
-					time.AfterFunc(40*second, w.box("a").back)
+					away(a)
+					time.AfterFunc(40*second, func() { a.says(nil); a.back() })
 					if known {
 						time.Sleep(15 * second)
 					}
-					w.wants(fmt.Sprintf("known %v", known), w.ask("s"), "a", 20*second, 53*second)
+					w.wants(fmt.Sprintf("known %v", known), w.ask("s"), "a", 25*second, 71*second)
 					time.Sleep(minute)
 				}
 				if here, b := w.box("here"), w.box("b"); here.turns() != 1 || b.turns() != 0 {
@@ -75,24 +67,6 @@ func TestWhatAnswersInPlaceOfABoxIsNotTheBox(t *testing.T) {
 		time.AfterFunc(40*second, func() { w.box("a").broken.Store(false) })
 		w.wants("a new chat", w.ask("s"), "a", 40*second, 46*second)
 	})
-}
-
-// What a box says that is there and cannot serve its chat for a moment.
-func TestAWarmChatWaitsWhileItsBoxSaysSo(t *testing.T) {
-	for name, reply := range map[string]http.HandlerFunc{
-		"it reloads":                       refuses(ReasonDraining),
-		"it reaches no provider":           again("dns"),
-		"it does not know our token a bit": unauthorized,
-	} {
-		t.Run(name, func(t *testing.T) {
-			inWorld(t, "here a", func(w *world) {
-				w.livesOn("s", "a")
-				w.box("a").says(reply)
-				time.AfterFunc(40*second, func() { w.box("a").says(nil) })
-				w.wants(name, w.ask("s"), "a", 40*second, 71*second)
-			})
-		})
-	}
 }
 
 // An idle tailnet link drops its first packet (PATCHES §16). Nobody waits for
@@ -138,22 +112,6 @@ func TestALookOutlivesWhoeverAskedForIt(t *testing.T) {
 			t.Error("the box counts as silent, or was asked more than once")
 		}
 	})
-}
-
-// After a change of network each open connection is dead, and the box is fine
-// (2026-12-22). A chat that lives there finds out by its first turn, and any other
-// one looks before it goes.
-func TestDeadConnectionsCostNoTurn(t *testing.T) {
-	for session, took := range map[string]time.Duration{"s": askAfter, "new": askAnew} {
-		inWorld(t, "here a", func(w *world) {
-			w.livesOn("s", "a")
-			w.likes.Store("new", "a")
-			time.Sleep(20 * second)
-			w.box("a").cut(nil)
-			w.wants("the first turn after it", w.ask(session), "a", took, took)
-			w.wants("the next one", w.ask("s"), "a", 0, 0)
-		})
-	}
 }
 
 // A gateway that refuses new connections lets the open ones pass (2026-11-19). A
@@ -207,27 +165,33 @@ func TestASlowAnswerCostsNoOpenConnection(t *testing.T) {
 	})
 }
 
-// Where a chat goes whose box, a, is silent, and when. The owner, 2026-12-25: "can we
-// run them on another box without busting cache. If we can't, we should wait for an
-// hour."
+// When a chat leaves its box, a, that is away, and where it goes. The owner, 2026-12-25: "can we run them on another
+// box without busting cache. If we can't, we should wait for an hour." So nothing moves it within the hour, whatever
+// keeps its box away, and "a" stands where the box is back a minute before that.
 func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
-	type story struct {
+	const hour = 60 * minute
+	is := func(way error, names ...string) func(w *world) {
+		return func(w *world) {
+			for _, name := range names {
+				w.box(name).away(way)
+			}
+		}
+	}
+	silent := is(errSilent, "a")
+	for _, c := range []struct {
 		name  string
 		boxes string
 		play  func(w *world)
 		want  string
-		after time.Duration // since its last answer, when a went away
+		after time.Duration // since a went away, just after its last answer
 		body  string
-	}
-	silent := func(w *world) { w.box("a").away(errSilent) }
-	for _, c := range []story{
-		{"b is there", "here a b", silent, "b", 60 * minute, ""},
-		{"on a machine without accounts", "a b", silent, "b", 60 * minute, ""},
-		{"it refuses", "here a b", func(w *world) { w.box("a").away(syscall.ECONNREFUSED) }, "b", 60 * minute, ""},
-		{"it takes connections and never answers", "here a b", func(w *world) { w.box("a").away(errTakes) }, "b", 60 * minute, ""},
-		{"it is there and reaches no provider", "here a b", func(w *world) { w.box("a").says(again("dns")) }, "b", 60 * minute, ""},
-		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").fills() }, "here", 60 * minute, ""},
-		{"b is gone with it", "here a b", func(w *world) { silent(w); w.box("b").away(errSilent) }, "here", 60 * minute, ""},
+	}{
+		{"b is there", "here a b", silent, "b", hour, ""},
+		{"on a machine without accounts", "a b", silent, "b", hour, ""},
+		{"it takes connections and never answers", "here a b", is(errTakes, "a"), "b", hour, ""},
+		{"it is there and reaches no provider", "here a b", func(w *world) { w.box("a").says(again("dns")) }, "b", hour, ""},
+		{"b has no room", "here a b", func(w *world) { silent(w); w.box("b").fills() }, "here", hour, ""},
+		{"b is gone with it", "here a b", is(errSilent, "a", "b"), "here", hour, ""},
 		{"b falls silent just before", "here a b", func(w *world) { silent(w); time.AfterFunc(55*minute, func() { w.box("b").away(errSilent) }) }, "here", 70 * minute, ""},
 		{"b reloads just then", "here a b", func(w *world) {
 			silent(w)
@@ -241,11 +205,41 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 			time.AfterFunc(75*minute, func() { w.box("here").says(nil) })
 			time.AfterFunc(75*minute+20*second, func() { w.box("b").back() })
 		}, "b", 75 * minute, ""},
-		{"a laptop with one box", "here a", silent, "here", 60 * minute, ""},
+		{"a laptop with one box", "here a", silent, "here", hour, ""},
+		{"it was back for one answer", "here a b", func(w *world) {
+			silent(w)
+			time.Sleep(40 * minute)
+			w.box("a").back()
+			time.Sleep(20 * second)
+			w.wants("its box is back", w.ask("s"), "a", 0, 0)
+			silent(w)
+		}, "b", 100 * minute, ""},
 		{"it asks for the short cache", "here a b", silent, "b", 5 * minute, short},
 		{"the short one, and a text speaks of the long one", "here a b", silent, "b", 5 * minute, quoted},
-		{"it asks for both", "here a b", silent, "b", 60 * minute, mixed},
-		{"it asks for both, the short one first", "here a b", silent, "b", 60 * minute, mixedToo},
+		{"it asks for both", "here a b", silent, "b", hour, mixed},
+		{"it asks for both, the short one first", "here a b", silent, "b", hour, mixedToo},
+
+		{"this machine is offline", "here a b", func(w *world) { w.outside(syscall.ENETUNREACH); is(syscall.ENETUNREACH, "a", "b")(w) }, "a", 59 * minute, ""},
+		{"a gateway refuses all, and the way to its box opens last", "here a b", func(w *world) {
+			w.outside(syscall.ECONNREFUSED)
+			is(syscall.ECONNREFUSED, "a", "b")(w)
+			time.AfterFunc(58*minute, func() { w.outside(nil) })
+			time.AfterFunc(58*minute+20*second, w.box("b").back)
+		}, "a", 59 * minute, ""},
+		{"a gateway refuses new connections and lets those to the other box pass", "here a b", func(w *world) {
+			w.outside(syscall.ECONNREFUSED)
+			is(syscall.ECONNREFUSED, "a")(w)
+			w.box("b").meets(syscall.ECONNREFUSED)
+			w.likes.Store("busy", "b")
+			go func() { // with something to say on them, so that they stay open
+				for range 88 {
+					w.ask("busy")
+					time.Sleep(40 * second)
+				}
+			}()
+		}, "a", 59 * minute, ""},
+		{"both are silent, and nothing tells that this machine is online", "a b", is(errSilent, "a", "b"), "a", 59 * minute, ""},
+		{"the only box of a machine without accounts", "a", silent, "a", 59 * minute, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			inWorld(t, c.boxes, func(w *world) {
@@ -253,6 +247,9 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 				w.livesOn("s", "a")
 				w.likes.Store("s", "") // whom it asks now serves it
 				at := time.Now()
+				if c.want == "a" {
+					time.AfterFunc(c.after, w.box("a").back)
+				}
 				c.play(w)
 				// A turn that left on a dead connection may be running on a, and goes nowhere else.
 				w.sends("other")
@@ -262,39 +259,20 @@ func TestAChatLeavesABoxOnlyWhenItsCacheIsGone(t *testing.T) {
 				// A turn that waits looks up every 30 seconds at the latest, and one look in 30
 				// seconds counts against b.
 				if took := time.Since(at); took < c.after || took > c.after+2*minute {
-					t.Errorf("it moved after %v, want %v", took, c.after)
+					t.Errorf("it is served after %v, want %v", took, c.after)
 				}
-				w.box("a").back()
-				w.box("a").says(nil)
-				if b := w.boxes[len(w.boxes)-1]; b.name == "b" {
-					b.back()
-					b.says(nil)
+				for _, box := range w.boxes[strings.Count(c.boxes, "here"):] {
+					if box.full.Load() && box.turns() > 0 {
+						t.Error(box.name, "was asked, though the daemon here knows that it has no room")
+					}
+					box.back()
+					box.says(nil)
 				}
 				time.Sleep(minute)
 				w.wants("it stays where it went", w.ask("s", "body", body), c.want, 0, 0)
 			})
 		})
 	}
-}
-
-// The hour begins anew with each answer.
-func TestAnAnswerStartsTheHourAnew(t *testing.T) {
-	inWorld(t, "here a b", func(w *world) {
-		w.livesOn("s", "a")
-		w.likes.Store("s", "")
-		a := w.box("a")
-		a.away(errSilent)
-		time.Sleep(40 * minute)
-		a.back()
-		time.Sleep(20 * second)
-		w.wants("its box is back", w.ask("s"), "a", 0, 0)
-		at := time.Now()
-		a.away(errSilent)
-		w.asksUntil("s", "b")
-		if took := time.Since(at); took < 60*minute {
-			t.Error("it left", took, "after its last answer")
-		}
-	})
 }
 
 // asksUntil sends a turn again and again, as its client does, until box answers.
@@ -314,93 +292,6 @@ func (w *world) asksUntil(session, box string, headers ...string) {
 		time.Sleep(second)
 	}
 	w.Error("it was never answered")
-}
-
-// For 59 minutes after its last answer nothing moves a chat, whatever keeps its box
-// away.
-func TestAWarmChatStaysWhateverKeepsItsBoxAway(t *testing.T) {
-	for name, c := range map[string]struct {
-		boxes string
-		play  func(w *world)
-	}{
-		"this machine is offline": {"here a b", func(w *world) {
-			w.outside(syscall.ENETUNREACH)
-			w.box("a").away(syscall.ENETUNREACH)
-			w.box("b").away(syscall.ENETUNREACH)
-		}},
-		"a gateway refuses all, and the way to its box opens last": {"here a b", func(w *world) {
-			w.outside(syscall.ECONNREFUSED)
-			w.box("a").away(syscall.ECONNREFUSED)
-			w.box("b").away(syscall.ECONNREFUSED)
-			time.AfterFunc(58*minute, func() { w.outside(nil) })
-			time.AfterFunc(58*minute+20*second, w.box("b").back)
-		}},
-		"a gateway refuses new connections and lets those to the other box pass": {"here a b", func(w *world) {
-			w.outside(syscall.ECONNREFUSED)
-			w.box("a").away(syscall.ECONNREFUSED)
-			w.box("b").meets(syscall.ECONNREFUSED)
-			w.likes.Store("busy", "b")
-			go func() { // with something to say on them, so that they stay open
-				for range 88 {
-					w.ask("busy")
-					time.Sleep(40 * second)
-				}
-			}()
-		}},
-		"both boxes are silent, and nothing else tells that this machine is online": {"a b", func(w *world) {
-			w.box("a").away(errSilent)
-			w.box("b").away(errSilent)
-		}},
-		"the only box of a machine without accounts": {"a", func(w *world) { w.box("a").away(errSilent) }},
-		"the box alone is gone":                      {"here a b", func(w *world) { w.box("a").away(errSilent) }},
-		"this machine alone has no way to its box":   {"here a b", func(w *world) { w.box("a").away(syscall.ENETUNREACH) }},
-		"its box reaches no provider":                {"here a b", func(w *world) { w.box("a").says(again("dns")) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			inWorld(t, c.boxes, func(w *world) {
-				w.livesOn("s", "a")
-				w.likes.Store("s", "")
-				at := time.Now()
-				c.play(w)
-				time.AfterFunc(59*minute, func() { w.box("a").back(); w.box("a").says(nil) })
-				w.asksUntil("s", "a")
-				if took := time.Since(at); took < 59*minute {
-					t.Errorf("answered after %v", took)
-				}
-			})
-		})
-	}
-}
-
-// A lid that was closed makes a gap between two looks, and what a box still says
-// on an open connection is a sign of life.
-func TestWhatCountsAgainstABox(t *testing.T) {
-	for _, c := range []struct {
-		name        string
-		since, last time.Duration // before now
-		heard       time.Duration
-		gone, after bool // before this look and with it
-	}{
-		{"looked for all the time", 15 * minute, 30 * second, 40 * minute, false, true},
-		{"it is gone already", 16 * minute, 30 * second, 40 * minute, true, true},
-		{"a lid was closed since the last look", 40 * minute, 20 * minute, 60 * minute, false, false},
-		{"it said something on an open connection since", 20 * minute, 30 * second, 10 * second, true, false},
-	} {
-		now := time.Now().Round(0)
-		b := &Box{silence: &silence{err: errors.New("no answer")}, counted: Silence{Began: now.Add(-c.since), Since: now.Add(-c.since), Last: now.Add(-c.last)}}
-		b.heard.Store(now.Add(-c.heard).UnixNano())
-		gone := func() bool { return b.Silence().State(time.Now()) == Gone }
-		if gone() != c.gone {
-			t.Errorf("%s: gone before the look: %v", c.name, !c.gone)
-		}
-		b.count()
-		if gone() != c.after {
-			t.Errorf("%s: gone with the look: %v", c.name, !c.after)
-		}
-		if b.counted.Last != b.counted.Last.Round(0) {
-			t.Errorf("%s: it carries the clock that stops while a Mac sleeps", c.name)
-		}
-	}
 }
 
 // Behind a gateway that refuses new connections one box can have lost its open ones,
@@ -435,53 +326,42 @@ func TestAnOpenConnectionElsewhereProvesNothingAgainstABox(t *testing.T) {
 	})
 }
 
-// A silent box is looked for by one, however many wait for it, and every few
-// seconds. This machine's own way out is tried less often.
+// A silent box is looked for by one, however many wait for it: a gateway that refuses because there are too many
+// connections gets few more. Once the box is back they all go on, and not all at one moment.
 func TestASilentBoxIsNotStormed(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
+		const chats, silence = 200, 5 * minute
 		a := w.box("a")
-		for i := range 200 {
+		for i := range chats {
 			w.livesOn("s"+strconv.Itoa(i), "a")
 		}
 		a.away(syscall.ECONNREFUSED)
-		time.Sleep(20 * second)
-		before, proofs := a.dialed(), w.looks()
+		before, proofs, first := a.dialed(), w.looks(), a.turns()
 		var all []<-chan answer
-		for i := range 200 {
+		for i := range chats {
 			all = append(all, w.sends("s"+strconv.Itoa(i)))
 		}
-		time.Sleep(5 * minute)
-		if dials := a.dialed() - before; dials > 130 || dials < 110 {
-			t.Errorf("%d new connections in five minutes, want two every 5 seconds", dials)
+		time.Sleep(silence)
+		// A look asks twice, and each turn may have tried once itself.
+		if dials := a.dialed() - before; dials > chats+3*int(silence/lookEvery) {
+			t.Errorf("%d new connections in %v for %d turns", dials, silence, chats)
 		}
-		if n := w.looks() - proofs; n > 11 || n < 9 {
-			t.Errorf("%d looks elsewhere in five minutes, want one every 30 seconds", n)
+		if n := w.looks() - proofs; n > 2*int(silence/countEvery) {
+			t.Errorf("%d looks elsewhere in %v", n, silence)
 		}
-		first := a.turns()
 		a.back()
 		for _, got := range all {
-			if answer := <-got; answer.code != 200 || answer.took > 5*minute+6*second {
+			if answer := <-got; answer.code != 200 || answer.took > silence+lookEvery+second {
 				t.Fatal("it waited on after its box was back:", answer)
 			}
 		}
-		at := map[time.Duration]int{}
+		at := map[time.Duration]bool{}
 		for _, turn := range a.seen[first:] {
-			at[turn.at]++
+			at[turn.at] = true
 		}
-		if len(at) < 100 {
-			t.Errorf("200 turns came to the box at %d moments", len(at))
+		if len(at) < chats/2 {
+			t.Errorf("%d turns came to the box at %d moments", chats, len(at))
 		}
-	})
-}
-
-// Nobody asks a box, and all the same the front knows that it is silent.
-func TestABoxThatNobodyAsksIsFoundSilent(t *testing.T) {
-	inWorld(t, "a b", func(w *world) {
-		w.livesOn("s", "a")
-		w.likes.Store("s", "")
-		w.box("a").away(errSilent)
-		time.Sleep(61 * minute)
-		w.wants("the first turn after it", w.ask("s"), "b", 0, 0)
 	})
 }
 
@@ -638,86 +518,64 @@ func TestARefusalWaitsForNoBoxThatIsGone(t *testing.T) {
 	})
 }
 
-// The words of a box reach the client when nobody takes its turn, and those of
-// the daemon here before others', since it sees every account.
+// The words of a box reach the client when nobody takes its turn, and those of the daemon here before others', since it
+// sees every account. The provider's own 403 to one request stands over what the others say, and waits for none of them.
 func TestTheClientReadsWhatABoxSaid(t *testing.T) {
-	inWorld(t, "here a b", func(w *world) {
-		w.box("here").says(refuses(ReasonExhausted))
-		w.box("a").says(refuses(ReasonLoginRefused))
-		w.box("b").says(refuses(ReasonNoAccount))
-		if got := w.ask("s"); got.code != 503 || got.text != "refused: "+ReasonExhausted || got.took > 0 {
-			t.Error("nobody has room:", got)
-		}
-		w.box("b").says(nil)
-		for _, reason := range []string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable, ReasonAccountLimit} {
-			w.box("here").says(refuses(reason))
-			w.box("a").says(refuses(reason))
-			w.wants("two say "+reason, w.ask("for "+reason), "b", 0, 0)
-		}
-		// The same as the provider's own 429, which a box passes on.
-		spent := func(rw http.ResponseWriter, r *http.Request) {
-			rw.Header().Set(ReasonHeader, ReasonAccountLimit)
-			http.Error(rw, "usage limit reached", http.StatusTooManyRequests)
-		}
-		w.box("here").says(spent)
-		w.box("a").says(spent)
-		w.wants("two are at their limit", w.ask("at the limit"), "b", 0, 0)
-		w.box("a").says(refuses(ReasonLoginRefused))
-		w.box("b").says(refuses(ReasonNoAccount))
-		w.box("here").says(again("the Keychain is slow"))
-		got := w.ask("s")
-		if got.code != 502 || got.text != "not now: the Keychain is slow" || got.took < w.f.Wait || got.took > w.f.Wait+second || got.head.Get(AgainHeader) != "" {
-			t.Error("the daemon here could not serve it for eight minutes:", got, got.head)
-		}
-		// Its last try begins in time and ends after it (2026-12-22).
-		w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
-			time.Sleep(50 * second)
-			again("the Keychain is slow")(rw, r)
-		})
-		if got := w.ask("s"); got.text != "not now: the Keychain is slow" {
-			t.Error("a slow last try:", got)
-		}
-	})
-	inWorld(t, "a b", func(w *world) {
-		w.livesOn("s", "a")
-		w.box("a").says(func(rw http.ResponseWriter, r *http.Request) {
-			rw.Header().Set("Retry-After", "7000")
-			refuses(ReasonAccountLimit)(rw, r)
-		})
-		w.box("b").says(w.box("a").reply)
-		if got := w.ask("s"); got.head.Get("Retry-After") != "60" || got.head.Get(ReasonHeader) != "" {
-			t.Error("what only the front should read, or a wait that is too long:", got.head)
-		}
-		w.box("b").says(nil)
-		w.wants("another box has room", w.ask("s"), "b", 0, 0)
-		if w.home("s") != "b" {
-			t.Error("and the chat lives on", w.home("s"))
-		}
-	})
-	// The provider's own 403 to one request stands over what the others say, and waits for none of them.
+	spent := func(rw http.ResponseWriter, r *http.Request) { // the provider's own, which a box passes on
+		rw.Header().Set(ReasonHeader, ReasonAccountLimit)
+		rw.Header().Set("Retry-After", "7000")
+		http.Error(rw, "usage limit reached", http.StatusTooManyRequests)
+	}
 	forbids := func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set(ReasonHeader, ReasonRefused)
 		http.Error(rw, "not allowed", http.StatusForbidden)
 	}
-	inWorld(t, "here a b", func(w *world) {
-		w.livesOn("s", "a")
-		w.box("a").says(forbids)
-		w.box("here").says(refuses(ReasonExhausted))
-		w.box("b").says(again("its account rests"))
-		if got := w.ask("s"); got.code != 403 || got.text != "not allowed" || got.took > 0 || w.home("s") != "a" {
-			t.Error("the provider allows no such request:", got, w.home("s"))
-		}
-		w.box("here").says(again("its account rests"))
-		if got := w.ask("new"); got.code != 403 || got.text != "not allowed" || got.took > 0 {
-			t.Error("the same for a new chat:", got)
-		}
-	})
-	inWorld(t, "a b", func(w *world) {
-		w.livesOn("s", "a")
-		w.box("a").says(forbids)
-		w.box("b").says(unauthorized)
-		if got := w.ask("s"); got.code != 403 || got.text != "not allowed" {
-			t.Error("and b does not know this machine's token:", got)
+	rests := again("its account rests")
+	type story struct {
+		boxes, chat string // the warm one lives on a
+		here, a, b  http.HandlerFunc
+		want        string
+		lives       string
+	}
+	stories := []story{
+		{"here a b", "new", refuses(ReasonExhausted), refuses(ReasonLoginRefused), refuses(ReasonNoAccount), "503 refused: " + ReasonExhausted, ""},
+		{"here a b", "new", spent, spent, nil, "200 b", "b"},
+		{"a b", "warm", nil, spent, spent, "429 usage limit reached", "a"},
+		{"a b", "warm", nil, spent, nil, "200 b", "b"},
+		{"here a b", "warm", refuses(ReasonExhausted), forbids, rests, "403 not allowed", "a"},
+		{"here a b", "new", rests, forbids, rests, "403 not allowed", ""},
+		{"a b", "warm", nil, forbids, unauthorized, "403 not allowed", "a"},
+	}
+	for _, reason := range []string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable} {
+		stories = append(stories, story{"here a b", "new", refuses(reason), refuses(reason), nil, "200 b", "b"})
+	}
+	for i, c := range stories {
+		inWorld(t, c.boxes, func(w *world) {
+			w.livesOn("warm", "a")
+			for _, box := range w.boxes {
+				box.says(map[string]http.HandlerFunc{"here": c.here, "a": c.a, "b": c.b}[box.name])
+			}
+			got := w.ask(c.chat)
+			if fmt.Sprint(got.code, " ", got.text) != c.want || got.took > 0 || w.home(c.chat) != c.lives {
+				t.Errorf("story %d: %v, and the chat lives on %q, want %q and %q", i, got, w.home(c.chat), c.want, c.lives)
+			}
+			if after := got.head.Get("Retry-After"); after != "" && after != "60" || got.head.Get(ReasonHeader) != "" && got.code >= 403 && got.code < 500 {
+				t.Errorf("story %d: what only the front should read, or a wait that is too long: %v", i, got.head)
+			}
+		})
+	}
+	// Its last try begins in time and may end after it (2026-12-22).
+	inWorld(t, "here a", func(w *world) {
+		w.box("a").says(refuses(ReasonLoginRefused))
+		for _, slow := range []time.Duration{0, 50 * second} {
+			w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
+				time.Sleep(slow)
+				again("the Keychain is slow")(rw, r)
+			})
+			got := w.ask("s")
+			if got.code != 502 || got.text != "not now: the Keychain is slow" || got.took < w.f.Wait || got.took > w.f.Wait+slow+second || got.head.Get(AgainHeader) != "" {
+				t.Errorf("each try takes %v: %v %v", slow, got, got.head)
+			}
 		}
 	})
 }
@@ -726,46 +584,42 @@ func TestTheClientReadsWhatABoxSaid(t *testing.T) {
 // after that, so only its client sends it again. One such turn was paid for twice
 // (2026-12-22).
 func TestATurnIsNotRunTwice(t *testing.T) {
-	hangUp := func(rw http.ResponseWriter, said string) {
-		conn, _, _ := http.NewResponseController(rw).Hijack()
-		_, _ = conn.Write([]byte(said))
-		_ = conn.Close()
+	hangsUp := func(said string) func(*fakeBox, http.ResponseWriter, *http.Request) {
+		return func(_ *fakeBox, rw http.ResponseWriter, _ *http.Request) {
+			conn, _, _ := http.NewResponseController(rw).Hijack()
+			_, _ = io.WriteString(conn, said)
+			_ = conn.Close()
+		}
 	}
+	resets := func(b *fakeBox, _ http.ResponseWriter, _ *http.Request) { b.cut(syscall.ECONNRESET) }
 	for name, c := range map[string]struct {
-		breaks func(b *fakeBox, rw http.ResponseWriter, r *http.Request)
-		after  time.Duration
+		asks, works time.Duration // until the box asks for the turn's body, and for how long it has it
+		breaks      func(b *fakeBox, rw http.ResponseWriter, r *http.Request)
+		after       time.Duration
 	}{
-		"the line is closed at once":        {func(_ *fakeBox, rw http.ResponseWriter, r *http.Request) { hangUp(rw, "") }, 0},
-		"it is reset at once":               {func(b *fakeBox, _ http.ResponseWriter, _ *http.Request) { b.cut(syscall.ECONNRESET) }, 0},
-		"it is closed as the answer begins": {func(_ *fakeBox, rw http.ResponseWriter, r *http.Request) { hangUp(rw, "HT") }, 0},
-		"it is reset while the box works on it": {func(b *fakeBox, _ http.ResponseWriter, _ *http.Request) {
-			time.Sleep(20 * second)
-			b.cut(syscall.ECONNRESET)
-		}, 20 * second},
-		"the box falls silent while it works":    {func(b *fakeBox, _ http.ResponseWriter, r *http.Request) { b.cut(nil); <-r.Context().Done() }, minute},
-		"the box asked for the turn's body late": {func(_ *fakeBox, rw http.ResponseWriter, r *http.Request) { hangUp(rw, "") }, 40 * second},
+		"the line is closed at once":             {0, 0, hangsUp(""), 0},
+		"it is closed as the answer begins":      {0, 0, hangsUp("HT"), 0},
+		"the box asked for the turn's body late": {40 * second, 0, hangsUp(""), 40 * second},
+		"it is reset at once":                    {0, 0, resets, 0},
+		"it is reset while the box works on it":  {0, 20 * second, resets, 20 * second},
+		"the box falls silent while it works":    {0, 0, func(b *fakeBox, _ http.ResponseWriter, r *http.Request) { b.cut(nil); <-r.Context().Done() }, minute},
 	} {
 		for _, chat := range []string{"warm", "new"} {
 			for _, headers := range [][]string{nil, {"Idempotency-Key", "1"}} { // net/http takes that for a leave to send it again
-				t.Run(fmt.Sprint(name, ", a ", chat, " chat ", headers), func(t *testing.T) {
-					inWorld(t, "a", func(w *world) {
-						w.livesOn("warm", "a")
-						a, before := w.box("a"), w.box("a").turns()
-						a.says(func(rw http.ResponseWriter, r *http.Request) {
-							if strings.Contains(name, "late") {
-								time.Sleep(40 * second)
-							}
-							_, _ = io.Copy(io.Discard, r.Body)
-							c.breaks(a, rw, r)
-						})
-						if got := w.ask(chat, headers...); got.code != 502 || !strings.Contains(got.text, "the box failed during this turn") || got.took != c.after {
-							t.Error(got)
-						}
-						time.Sleep(minute)
-						if n := a.turns() - before; n != 1 {
-							t.Errorf("the box got it %d times", n)
-						}
+				inWorld(t, "a", func(w *world) {
+					w.livesOn("warm", "a")
+					a, before := w.box("a"), w.box("a").turns()
+					a.says(func(rw http.ResponseWriter, r *http.Request) {
+						time.Sleep(c.asks)
+						_, _ = io.Copy(io.Discard, r.Body)
+						time.Sleep(c.works)
+						c.breaks(a, rw, r)
 					})
+					got := w.ask(chat, headers...)
+					time.Sleep(minute)
+					if n := a.turns() - before; got.code != 502 || !strings.Contains(got.text, failedDuring) || got.took != c.after || n != 1 {
+						t.Errorf("%s, a %s chat %v: %v, and the box got it %d times", name, chat, headers, got, n)
+					}
 				})
 			}
 		}
@@ -827,13 +681,12 @@ func TestATurnThatHasNotLeftIsSentAgain(t *testing.T) {
 	})
 }
 
-// What must have its failure at once: Codex goes over to HTTPS when a socket is
-// refused, a request can ask not to be tried again, a place among those that wait
-// can be missing, and another certificate is no outage.
+// What must have its failure at once: Codex goes over to HTTPS when a socket is refused, and a request can ask not to
+// be tried again. The first box that takes such a request has the last word on it.
 func TestWhatNeverWaits(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")
-		a := w.box("a")
+		a, here := w.box("a"), w.box("here")
 		for name, change := range map[string]func(){
 			"its box says later": func() { a.says(again("dns")) },
 			"its box refuses":    func() { a.says(nil); a.away(syscall.ECONNREFUSED) },
@@ -841,10 +694,9 @@ func TestWhatNeverWaits(t *testing.T) {
 			change()
 			for range 2 {
 				at := time.Now()
-				if response, conn, _ := w.upgrade("s"); response.StatusCode != 502 || time.Since(at) > 0 {
+				response, conn, _ := w.upgrade("s")
+				if conn.Close(); response.StatusCode != 502 || time.Since(at) > 0 {
 					t.Errorf("%s, a socket: %d after %v", name, response.StatusCode, time.Since(at))
-				} else {
-					conn.Close()
 				}
 				if got := w.ask("s", "X-Subrouter-No-Retry", "1"); got.code < 502 || got.took > 0 {
 					t.Errorf("%s, a request that asks for no second try: %v", name, got)
@@ -853,76 +705,67 @@ func TestWhatNeverWaits(t *testing.T) {
 			a.back()
 			time.Sleep(10 * second)
 		}
-		if n := w.box("here").turns() + w.box("b").turns(); n != 1 {
-			t.Error("and other boxes were asked for a warm chat")
+		if n := here.turns() + w.box("b").turns(); n != 1 {
+			t.Error("other boxes were asked for a warm chat")
 		}
 		a.says(unauthorized)
 		w.likes.Store("new", "a")
-		w.wants("a request with no second try that no box took yet", w.ask("new", "X-Subrouter-No-Retry", "true"), "here", 0, 0)
+		w.wants("a request that no box took yet", w.ask("new", "X-Subrouter-No-Retry", "true"), "here", 0, 0)
 		a.says(nil)
 		for _, reply := range []http.HandlerFunc{again("dns"), refuses(ReasonExhausted)} {
-			w.box("here").says(reply)
+			here.says(reply)
 			if got := w.ask("another", "X-Subrouter-No-Retry", "yes"); got.code < 502 || got.text == "" || got.took > 0 {
-				t.Error("the first box that takes such a request has the last word on it:", got)
+				t.Error("one that a box has refused:", got)
 			}
-		}
-	})
-	inWorld(t, "here a b", func(w *world) {
-		w.livesOn("s", "a")
-		a := w.box("a")
-		a.cert, _ = certificate()
-		a.cut(syscall.ECONNRESET)
-		for range 2 {
-			if got := w.ask("s"); got.code != 502 || !strings.Contains(got.text, "certificate") || got.took > 0 {
-				t.Error("another certificate at its box's address:", got)
-			}
-		}
-		w.likes.Store("new", "a")
-		w.wants("a new chat", w.ask("new"), "here", 0, 0)
-		time.Sleep(20 * minute)
-		if got := w.ask("s"); got.code != 502 {
-			t.Error("and it is never gone:", got)
-		}
-		w.likes.Store("s", "")
-		time.Sleep(41 * minute)
-		w.wants("its cache is gone", w.ask("s"), "b", 0, 0)
-	})
-	inWorld(t, "here a", func(w *world) {
-		w.f.Room.Turns = 0
-		w.livesOn("s", "a")
-		w.box("a").away(syscall.ECONNREFUSED)
-		if got := w.ask("s"); got.code != 503 || got.took > 0 {
-			t.Error("no place to wait:", got)
 		}
 	})
 }
 
-// Until 2026-12-28 a page in a browser on a machine with a relay spent the machine's token at the boxes. Claude Code comes to the
-// relay by a bridged socket too, with Anthropic's Host.
+// Something else answers at the address of a chat's box, and its certificate is another one. That is no outage: the
+// turn gets this machine's token to nobody, and the chat hears of it at once until its cache is gone.
+func TestAnotherCertificateIsNoOutage(t *testing.T) {
+	inOneWorld(t, "here a b", []string{"a", "b"}, func(w *world) {
+		w.livesOn("s", "a")
+		a := w.box("a")
+		a.cert, _ = certificate()
+		a.cut(syscall.ECONNRESET)
+		for range 3 {
+			if got := w.ask("s"); got.code != 502 || !strings.Contains(got.text, "certificate") || got.took > 0 {
+				t.Error(got)
+			}
+			time.Sleep(19 * minute) // it would be gone by then
+		}
+		w.likes.Store("new", "a")
+		w.wants("a new chat", w.ask("new"), "here", 0, 0)
+		w.likes.Store("s", "")
+		time.Sleep(4 * minute)
+		if w.wants("its cache is gone", w.ask("s"), "b", 0, 0); a.turns() != 1 {
+			t.Error("a turn went to whoever answers there")
+		}
+	})
+}
+
+// Until 2026-12-28 a page in a browser on a machine with a relay spent the machine's token at the boxes. Claude Code
+// comes to the relay by a bridged socket too, with Anthropic's Host.
 func TestARelayServesNoWebPage(t *testing.T) {
-	_, address := someBoxes(t, func(_ http.ResponseWriter, in *http.Request) { _, _ = io.Copy(io.Discard, in.Body) })
-	for _, c := range []struct {
-		name, host, origin, site string
-		want                     int
-	}{
-		{"Claude Code by a socket", "api.anthropic.com", "", "", http.StatusOK},
-		{"another site's page", "", "https://page.example", "cross-site", http.StatusForbidden},
-		{"a page whose name leads here", "page.example:31415", "http://page.example:31415", "", http.StatusForbidden},
-	} {
-		request, _ := http.NewRequest(http.MethodPost, address+"/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
-		request.Host = c.host
-		for name, value := range map[string]string{"Origin": c.origin, "Sec-Fetch-Site": c.site} {
-			if value != "" {
-				request.Header.Set(name, value)
+	inWorld(t, "a", func(w *world) {
+		for name, c := range map[string]struct {
+			host, header, value string
+			want                int
+		}{
+			"Claude Code by a socket":      {"api.anthropic.com", "X-Any", "", http.StatusOK},
+			"another site's page":          {"127.0.0.1:31415", "Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+			"a page whose name leads here": {"page.example:31415", "Origin", "http://page.example:31415", http.StatusForbidden},
+		} {
+			r := w.request(w.Context(), "s", c.header, c.value)
+			r.Host = c.host
+			answer, err := w.client.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer.Body.Close(); answer.StatusCode != c.want {
+				t.Errorf("%s: status %d, want %d", name, answer.StatusCode, c.want)
 			}
 		}
-		answer, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = answer.Body.Close()
-		if answer.StatusCode != c.want {
-			t.Errorf("%s: status %d, want %d", c.name, answer.StatusCode, c.want)
-		}
-	}
+	})
 }

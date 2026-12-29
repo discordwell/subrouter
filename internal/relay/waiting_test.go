@@ -138,74 +138,46 @@ func TestATurnWaitsOnlyUntilItsAnswerBegins(t *testing.T) {
 	}
 }
 
-// A box that knows when its account is free again says so, and the turn is sent then
-// and not before. A megabyte went out six times for a rest of half a minute
-// (2026-12-26). One that does not say is asked again as ever.
+// A box that knows when its account is free again says so, and the turn is sent then and not before. A megabyte went
+// out six times for a rest of half a minute (2026-12-26). A chat that may go anywhere goes to the first box that has
+// rested, and one that can't say for how long it is away is asked again soon.
 func TestAWaitLastsForAsLongAsTheBoxSays(t *testing.T) {
-	for _, boxes := range []string{"here a", "a"} {
-		inWorld(t, boxes, func(w *world) {
-			w.livesOn("s", "a")
-			a, ends, tries := w.box("a"), time.Now().Add(40*second), 0
-			a.says(func(rw http.ResponseWriter, r *http.Request) {
-				if tries++; time.Now().Before(ends) {
-					rw.Header().Set(AgainInHeader, time.Until(ends).String())
-					again(ReasonPaused)(rw, r)
-					return
+	for _, c := range []struct {
+		boxes, chat string
+		a, b        time.Duration // how long each rests
+		silently    bool          // b names no time
+		want        string
+		low, high   time.Duration
+	}{
+		{"here a", "warm", 40 * second, 0, false, "a", 40 * second, 41 * second},
+		{"a", "warm", 40 * second, 0, false, "a", 40 * second, 41 * second},
+		{"a b", "new", 50 * second, 20 * second, false, "b", 20 * second, 21 * second},
+		{"a b", "new", 50 * second, 2 * second, true, "b", 2 * second, 6 * second},
+	} {
+		inWorld(t, c.boxes, func(w *world) {
+			w.livesOn("warm", "a")
+			tries := map[string]int{}
+			for name, rest := range map[string]time.Duration{"a": c.a, "b": c.b} {
+				ends := time.Now().Add(rest)
+				if rest == 0 {
+					continue
 				}
-				_, _ = io.WriteString(rw, "a")
-			})
-			if w.wants("a turn", w.ask("s"), "a", 40*second, 41*second); tries != 2 {
+				w.box(name).says(func(rw http.ResponseWriter, r *http.Request) {
+					if tries[name]++; !time.Now().Before(ends) {
+						_, _ = io.WriteString(rw, name)
+						return
+					}
+					if name == "a" || !c.silently {
+						rw.Header().Set(AgainInHeader, time.Until(ends).String())
+					}
+					again(ReasonPaused)(rw, r)
+				})
+			}
+			if w.wants("a "+c.chat+" chat", w.ask(c.chat), c.want, c.low, c.high); !c.silently && tries[c.want] != 2 {
 				t.Error("it was sent", tries, "times")
 			}
 		})
 	}
-}
-
-// Two boxes rest, each for its own time. A chat that may go anywhere is sent as soon as
-// the first of them has rested.
-func TestAWaitEndsWithTheFirstBoxThatHasRested(t *testing.T) {
-	inWorld(t, "a b", func(w *world) {
-		for name, rests := range map[string]time.Duration{"a": 50 * second, "b": 20 * second} {
-			box, ends := w.box(name), time.Now().Add(rests)
-			box.says(func(rw http.ResponseWriter, r *http.Request) {
-				if time.Now().Before(ends) {
-					rw.Header().Set(AgainInHeader, time.Until(ends).String())
-					again(ReasonPaused)(rw, r)
-					return
-				}
-				_, _ = io.WriteString(rw, name)
-			})
-		}
-		w.wants("a new chat", w.ask("s"), "b", 20*second, 21*second)
-	})
-}
-
-// One box rests for a while, and the other restarts and can't say for how long. That is
-// over in a moment, so nobody waits for the first one's time.
-func TestABoxThatNamesNoTimeIsAskedSoon(t *testing.T) {
-	inWorld(t, "a b", func(w *world) {
-		w.box("a").says(func(rw http.ResponseWriter, r *http.Request) {
-			rw.Header().Set(AgainInHeader, "50s")
-			again(ReasonPaused)(rw, r)
-		})
-		w.box("b").says(again("leaving"))
-		time.AfterFunc(2*second, func() { w.box("b").says(nil) })
-		w.wants("a new chat", w.ask("s"), "b", 2*second, 6*second)
-	})
-}
-
-// The box of a chat has said nothing for so long that it counts as gone. A turn of the chat
-// still waits, and in the end its agent reads since when.
-func TestARefusalSaysSinceWhenTheBoxIsGone(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
-		w.box("a").away(errSilent)
-		w.sends("s")
-		time.Sleep(20 * minute)
-		if got := w.ask("s"); got.code != 503 || !strings.Contains(got.text, "the box that has this session cannot be reached: no answer since") || got.took < w.f.Wait {
-			t.Error(got)
-		}
-	})
 }
 
 // A box moves to another address while a turn waits for it.

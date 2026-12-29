@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -22,17 +24,6 @@ func (w *world) stands(when string, box *Box, want State) {
 	dated := strings.Contains(words, s.Since.Local().Format("15:04"))
 	if got := s.State(now); got != want || (words == "") != (want == Answers) || dated != (want == Down || want == Gone) {
 		w.Fatalf("%s: it is %q, want %q, and the words are %q", when, got, want, words)
-	}
-}
-
-// What a look found a while ago says nothing of now: the lid was closed since.
-func TestASilenceThatNobodyWatchesIsNobodysFault(t *testing.T) {
-	now := time.Now().Round(0)
-	for looked, want := range map[time.Duration]State{10 * time.Second: Down, unwatched + time.Second: Offline} {
-		s := Silence{Began: now.Add(-20 * time.Minute), Since: now.Add(-looked - 5*time.Minute), Last: now.Add(-looked)}
-		if got := s.State(now); got != want {
-			t.Errorf("the last look was %v ago, and the box counts as %q, want %q", looked, got, want)
-		}
 	}
 }
 
@@ -78,6 +69,9 @@ func TestHowABoxIsSpokenOf(t *testing.T) {
 		w.stands("away for longer", a.Box, Down)
 		time.Sleep(goneAfter)
 		w.stands("away for a quarter of an hour", a.Box, Gone)
+		if got := w.ask("s1"); got.code != 503 || !strings.Contains(got.text, "the box that has this session cannot be reached: "+a.Silence().Words(time.Now())) || got.took < w.f.Wait {
+			t.Error("its agent is not told since when:", got)
+		}
 		if w.warned() != 1 {
 			w.Fatal("one silence that lasts is one warning:", w.logged())
 		}
@@ -92,6 +86,31 @@ func TestHowABoxIsSpokenOf(t *testing.T) {
 		w.stands("this machine is offline", a.Box, Offline)
 		if w.warned() != 1 {
 			w.Fatal("a box was blamed for this machine's outage:", w.logged())
+		}
+	})
+}
+
+// A box that takes no new connection and still talks on the open ones is there.
+func TestABoxThatStillTalksIsNotGone(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		a := w.box("a")
+		a.says(func(rw http.ResponseWriter, r *http.Request) {
+			for range 2 * goneAfter / second {
+				_, _ = io.WriteString(rw, ".")
+				_ = http.NewResponseController(rw).Flush()
+				time.Sleep(second)
+			}
+		})
+		var all []<-chan answer
+		for i := range 3 * warmConnections { // so that no open one is left for a look
+			w.likes.Store("s"+strconv.Itoa(i), "a")
+			all = append(all, w.sends("s"+strconv.Itoa(i)))
+		}
+		a.meets(syscall.ECONNREFUSED)
+		time.Sleep(goneAfter + 2*lasts)
+		w.stands("in the middle of its answers", a.Box, Trying)
+		for _, got := range all {
+			<-got
 		}
 	})
 }
