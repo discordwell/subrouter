@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   # Each commit on main gets an answer. Elsewhere only the newest counts.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -28,7 +28,7 @@ env:
 jobs:
   go:
     name: ${{ matrix.part.name }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 15
     strategy:
@@ -60,7 +60,7 @@ jobs:
 
   tools:
     name: Formatting, vet, tools, public check
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
@@ -105,7 +105,7 @@ jobs:
   test:
     name: Build, vet, test
     needs: [go, tools]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Require every job to pass

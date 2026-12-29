@@ -116,13 +116,13 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	skipped := flag.Lookup("test.skip").Value.String()
-	whole := !testing.Short() && *inside == "" && *kind == "" && *seed == 0 && flag.Lookup("test.run").Value.String() == "" && (skipped == "" || skipped == "TestWorlds")
+	whole := *inside == "" && *kind == "" && *seed == 0 && flag.Lookup("test.run").Value.String() == "" && (skipped == "" || skipped == "TestWorlds")
 	if code == 0 && whole {
 		for _, k := range knownBreaks {
 			if slices.ContainsFunc(kinds, func(kind Kind) bool { return kind.name == k.where }) {
 				continue // a few worlds need not meet it
 			}
-			if s := slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == k.where }); s >= 0 && (scenarios[s].playedAs() == onAMac || scenarios[s].playedAs() == updates) {
+			if s := slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == k.where }); s >= 0 && (scenarios[s].playedAs() == onAMac || scenarios[s].playedAs() == updates || scenarios[s].runs == long && testing.Short()) {
 				continue
 			}
 			if k.seen == 0 {

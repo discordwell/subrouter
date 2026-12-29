@@ -17,7 +17,7 @@ env:
   SUBROUTER_TEST_REQUIRE_NODE: "1"
 
 concurrency:
-  group: big-${{ github.workflow }}-${{ github.ref }}
+  group: big-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -69,7 +69,7 @@ jobs:
           # old is the build that the machines run now: the stories of updates go from it to this one, and back. This is the
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "40426984cf71187e1a7b00f335b004a010ecb486" }
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "fce0d6e40468fffca5e1c88939cd69e85ab5971c" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
@@ -158,7 +158,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RED: ${{ contains(needs.*.result, 'failure') }}
+          RED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }} # a job out of time is cancelled
           RUN: "[This run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) of ${{ github.sha }}"
         run: |
           [ "$(gh api "repos/${GH_REPO}" --jq .has_issues)" = true ] || { echo "::warning::Issues are off here, so only this run says how the night was."; exit 0; }
