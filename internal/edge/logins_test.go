@@ -211,9 +211,10 @@ func (m *Machine) browser(c *exec.Cmd) (int, error) {
 				return value
 			}
 		}
-		return ""
+		return m.env[key]
 	}
-	home := cmp.Or(env("CLAUDE_SECURESTORAGE_CONFIG_DIR"), env("CLAUDE_CONFIG_DIR")) // where Claude Code 2.1.329 looks for its login
+	// Where Claude Code 2.1.329 looks for its login. Without a word it is the home of whoever started it.
+	home := cmp.Or(env("CLAUDE_SECURESTORAGE_CONFIG_DIR"), env("CLAUDE_CONFIG_DIR"), filepath.Join(m.home, ".claude"))
 	switch args := strings.Join(c.Args[1:], " "); {
 	case args == "auth login --help":
 		return 0, nil
@@ -239,7 +240,7 @@ func (m *Machine) browser(c *exec.Cmd) (int, error) {
 	a.signIn(time.Now())
 	switch {
 	case a.Codex:
-		return 0, os.WriteFile(filepath.Join(env("CODEX_HOME"), "auth.json"), must1(json.Marshal(a.codexAuth())), 0o600)
+		return 0, os.WriteFile(filepath.Join(cmp.Or(env("CODEX_HOME"), filepath.Join(m.home, ".codex")), "auth.json"), must1(json.Marshal(a.codexAuth())), 0o600)
 	case m.inKeychain:
 		m.keychain[inItsKeychain(home)] = string(a.file("max"))
 		return 0, nil

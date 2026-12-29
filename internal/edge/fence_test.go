@@ -38,8 +38,9 @@ func fenced(work, here string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Without the key exchange against quantum computers a world takes a tenth less, and goes the same way.
 	c.Env = []string{"HOME=" + filepath.Join(work, "home"), "TMPDIR=" + filepath.Join(work, "tmp"), "PATH=/usr/bin:/bin", "TZ=UTC", "LANG=C", "GOMAXPROCS=" + os.Getenv("GOMAXPROCS"),
-		"GODEBUG=x509usefallbackroots=1", "EDGE_WORK=" + work, fmt.Sprintf("EDGE_PORTS=%d", first)}
+		"GODEBUG=x509usefallbackroots=1,tlsmlkem=0", "EDGE_WORK=" + work, fmt.Sprintf("EDGE_PORTS=%d", first)}
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Env = append(c.Env, "EDGE_PROFILE=1")
 	}

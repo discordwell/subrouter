@@ -221,16 +221,24 @@ func TestMain(*testing.M) {
 	os.Exit(code) // without m.Run there is no log of what the test read, so go test never answers from its cache
 }
 
+// roomForSockets is how long the path of the folder for temporary files may be; in place of a longer one the run takes /tmp. A daemon
+// serves no socket whose path is over 98 bytes on a Mac, so with a long path the same story had another tape (2026-12-29). The rest is
+// for e-<number>/late-answers25/m12/.subrouter/drain.sock.
+const roomForSockets = 44
+
 func build() (int, error) {
 	turn, err := staySmall()
 	if err != nil {
 		return 0, err
 	}
 	work, err := filepath.EvalSymlinks(os.TempDir())
+	if err == nil && len(work) > roomForSockets {
+		work, err = filepath.EvalSymlinks("/tmp")
+	}
 	if err == nil {
 		folder := work
 		for work = "429"; err == nil && strings.Contains(filepath.Base(work), "429"); { // sr calls each error "throttled" in which that stands
-			work, err = os.MkdirTemp(folder, "e-") // short, since the path of a Unix socket must fit in 104 bytes
+			work, err = os.MkdirTemp(folder, "e-")
 		}
 	}
 	if err != nil {

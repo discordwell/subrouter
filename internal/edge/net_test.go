@@ -68,10 +68,11 @@ func (n *memNet) address(machine int32) string {
 	return "127.0.0.1"
 }
 
-// sockets counts the Unix sockets that this process has bound, and socketsIn is where. A made-up machine has another environment.
+// sockets counts the Unix sockets that this process has bound, and workFolder is where it works. It is read here, since a goroutine of a
+// made-up machine that asks gets that machine's settings, which name none.
 var (
-	sockets   atomic.Int64
-	socketsIn = os.Getenv("EDGE_WORK")
+	sockets    atomic.Int64
+	workFolder = os.Getenv("EDGE_WORK")
 )
 
 // socketAt is who listens at a Unix socket: its file. Whoever renames the file takes the listener along, and a file whose
@@ -86,7 +87,7 @@ func socketAt(path string) (string, error) {
 // short path, for a socket's may have 104 bytes.
 func (n *memNet) listenUnix(path string) (net.Listener, error) {
 	l := &memListener{n: n, conns: make(chan net.Conn), done: make(chan struct{}), at: path, unix: true}
-	short := filepath.Join(socketsIn, fmt.Sprintf("s%d.%d", os.Getpid(), sockets.Add(1)))
+	short := filepath.Join(workFolder, fmt.Sprintf("s%d.%d", os.Getpid(), sockets.Add(1)))
 	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err == nil {
 		err = syscall.Bind(fd, &syscall.SockaddrUnix{Name: short})

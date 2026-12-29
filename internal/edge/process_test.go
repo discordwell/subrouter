@@ -85,7 +85,7 @@ func (p *Proc) call(method, path string, body any) (int, []byte) {
 }
 
 func (p *Proc) up() {
-	p.cmd = exec.Command(filepath.Join(os.Getenv("EDGE_WORK"), "subrouter"), p.args...)
+	p.cmd = exec.Command(filepath.Join(workFolder, "subrouter"), p.args...)
 	p.cmd.Env, p.cmd.Stdout, p.cmd.Stderr = p.env, p.log, p.log
 	must(p.cmd.Start())
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -141,7 +141,7 @@ func (p *Proc) chat(name, model string, headers ...string) *Chat {
 
 // sr runs a command as a person does and writes what it printed on the tape.
 func (p *Proc) sr(args ...string) {
-	c := exec.Command(filepath.Join(os.Getenv("EDGE_WORK"), "subrouter"), args...)
+	c := exec.Command(filepath.Join(workFolder, "subrouter"), args...)
 	c.Env, c.Dir = p.env, p.home
 	out, err := c.CombinedOutput()
 	code := 0
