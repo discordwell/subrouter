@@ -1,185 +1,123 @@
 package proxy
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-var creditTestNow = time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
-
-func creditState(start time.Time, spent float64) claudeCreditKeyState {
-	return claudeCreditKeyState{AmountUSD: 200, AmountSet: true, ExpirySet: true,
-		PeriodStart: start, ExpiresAt: start.AddDate(0, 1, 0), SpentUSD: spent}
-}
-
-func TestClaudeCreditPeriodRollResetsSpendAndHold(t *testing.T) {
-	store := newClaudeCostStore(filepath.Join(t.TempDir(), "state.json"))
-	clock := creditTestNow
-	store.now = func() time.Time { return clock }
-	expires := clock.Add(10 * 24 * time.Hour)
-	spent := 150.0
-	if err := store.set("claude:k", 200, expires, &spent); err != nil {
-		t.Fatal(err)
-	}
-	probe := store.markExhausted("claude:k")
-	if !probe.Equal(clock.Add(claudeCreditReprobeInterval)) {
-		t.Fatalf("probe = %v, want one day later", probe)
-	}
-	clock = clock.Add(time.Hour)
-	view := store.views(clock)["claude:k"]
-	if view.State != claudeCreditSpent || view.HeldUntil.IsZero() {
-		t.Fatalf("view after spent 400 = %+v, want held", view)
-	}
-	clock = expires.Add(time.Minute)
-	store.loadedAt = time.Time{}
-	view = store.views(clock)["claude:k"]
-	if view.SpentUSD != 0 || !view.HeldUntil.IsZero() || !view.ExpiresAt.Equal(expires.AddDate(0, 1, 0)) {
-		t.Fatalf("after period end = %+v, want spend reset, hold cleared, expiry rolled a month", view)
-	}
-
-	// The state survives a restart: a new store reads the same file.
-	reopened := newClaudeCostStore(store.path)
-	reopened.now = func() time.Time { return clock }
-	if got := reopened.views(clock)["claude:k"]; got.AmountUSD != 200 || !got.ExpiresAt.Equal(view.ExpiresAt) {
-		t.Fatalf("reopened view = %+v, want persisted grant and rolled expiry", got)
-	}
-}
-
-const claudeTestModelBody = `{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[]}`
-
-func claudeCreditServer(t *testing.T, plan []selectacct.Score, keys map[string]claudeCreditKeyState) (Server, *session.Store) {
+// keyServer is a daemon with a subscription of which so much is left and an API key,
+// whose credit it writes down in file.
+func keyServer(t *testing.T, file string, left float64) Server {
 	t.Helper()
-	sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	return Server{
+		Accounts: []accounts.Account{{ID: "plan", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-plan"},
+			{ID: "claude:k", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "key"}},
+		Sessions: newTestSessionStore(t),
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
+			{AccountID: "plan", Provider: accounts.ProviderClaude, Fresh: true, Headroom: left, ShortHeadroom: left, WeeklyHeadroom: left},
+			{AccountID: "claude:k", Provider: accounts.ProviderClaude, Headroom: 0.01, ShortHeadroom: 0.01, MissingModelSupport: selectacct.ModelSupportUnknown}})),
+		MaxBodyBytes: 1 << 16,
+		claudeCosts:  newClaudeCostStore(file),
+	}
+}
+
+// keyCredit is `sr key-credit`, or `sr key-credit set` with what body says.
+func keyCredit(server Server, body string) (int, ClaudeCreditStatus) {
+	method := http.MethodGet
+	if body != "" {
+		method = http.MethodPost
+	}
+	answer := httptest.NewRecorder()
+	server.handleClaudeKeyCredit(answer, loopbackAdminRequest(method, "/_subrouter/claude-key-credit", strings.NewReader(body)))
+	var all map[string]ClaudeCreditStatus
+	_ = json.Unmarshal(answer.Body.Bytes(), &all)
+	return answer.Code, all["claude:k"]
+}
+
+func newClaudeChat(t *testing.T, server Server, name string) string {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[]}`))
+	req.Header.Set("X-Subrouter-Agent", "claude")
+	req.Header.Set("X-Subrouter-Session", name)
+	account, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", name, req)
 	if err != nil {
-		t.Fatal(err)
+		return ""
 	}
-	costs := newClaudeCostStore(filepath.Join(t.TempDir(), "costs.json"))
-	var all []accounts.Account
-	scores := append([]selectacct.Score(nil), plan...)
-	for i := range scores {
-		scores[i].Provider = accounts.ProviderClaude
-		scores[i].Fresh = true
-		all = append(all, accounts.Account{ID: scores[i].AccountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + scores[i].AccountID})
-	}
-	_ = costs.mutate(func(file *claudeCostStateFile, _ time.Time) {
-		for id, state := range keys {
-			copied := state
-			file.Keys[id] = &copied
+	return account.ID
+}
+
+// A subscription goes before an API key, whose credit counts by what somebody set. When
+// Anthropic says that it is spent, no worker uses the key until its next month begins, but
+// for one try a day, and then all of it is there again. Paid extra usage of the plan is
+// never the way out (PATCHES §23).
+func TestAKeyWhoseCreditIsSpentWaitsForItsNextMonth(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "costs.json")
+		ends := time.Now().UTC().Add(40 * time.Hour)
+		if code, _ := keyCredit(keyServer(t, file, 0), `{"account_id":"claude:k","amount_usd":300,"spent_usd":150,"expires_at":"`+ends.Format(time.RFC3339)+`"}`); code != http.StatusOK {
+			t.Fatalf("setting the credit answered %d", code)
+		}
+		if got := newClaudeChat(t, keyServer(t, file, 0.9), "with a plan"); got != "plan" {
+			t.Errorf("with room on the plan a chat goes to %q", got)
+		}
+		for _, step := range []struct {
+			after time.Duration
+			spent bool // Anthropic says so now
+			want  string
+		}{{0, false, "claude:k"}, {0, true, ""}, {23 * time.Hour, false, ""}, {2 * time.Hour, false, "claude:k"}, {0, true, ""}, {14 * time.Hour, false, ""}, {2 * time.Hour, false, "claude:k"}} {
+			time.Sleep(step.after)
+			if step.spent {
+				keyServer(t, file, 0).markClaudeCreditExhausted("claude:k")
+			}
+			if got := newClaudeChat(t, keyServer(t, file, 0), "chat"); got != step.want { // each time by another worker
+				t.Errorf("%s before the month ends a chat goes to %q, want %q", time.Until(ends).Round(time.Hour), got, step.want)
+			}
+		}
+		if _, credit := keyCredit(keyServer(t, file, 0), ""); credit.GrantUSD != 300 || credit.SpentUSD != 0 || !credit.ExpiresAt.After(ends) {
+			t.Errorf("in the next month the credit reads %+v", credit)
 		}
 	})
-	for id := range keys {
-		all = append(all, accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "key-" + id})
-		scores = append(scores, selectacct.Score{AccountID: id, Provider: accounts.ProviderClaude, Headroom: 0.01, ShortHeadroom: 0.01,
-			MissingModelSupport: selectacct.ModelSupportUnknown})
-	}
-	return Server{
-		Accounts:     all,
-		Sessions:     sessions,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
-		MaxBodyBytes: 1 << 16,
-		claudeCosts:  costs,
-	}, sessions
 }
 
-func pickClaudeForSession(t *testing.T, server Server, sessionID string) (accounts.Account, error) {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(claudeTestModelBody))
-	if err != nil {
+// A file that nobody can read is not written over: it holds what somebody set.
+func TestABrokenCreditFileIsLeftAsItIs(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "costs.json")
+	if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Session", sessionID)
-	account, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", sessionID, req)
-	return account, err
-}
-
-// A subscription goes before an API key, also when the key's free credit is about
-// to end unused.
-func TestASubscriptionGoesBeforeAnAPIKey(t *testing.T) {
-	server, _ := claudeCreditServer(t,
-		[]selectacct.Score{{AccountID: "plan", Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9}},
-		map[string]claudeCreditKeyState{"claude:unused": creditState(time.Now().UTC().AddDate(0, 0, -20), 5)})
-	if got, err := pickClaudeForSession(t, server, "s1"); err != nil || got.ID != "plan" {
-		t.Fatalf("picked %q, %v; want the subscription", got.ID, err)
+	code, _ := keyCredit(keyServer(t, file, 0), `{"account_id":"claude:k","amount_usd":200}`)
+	if text, err := os.ReadFile(file); err != nil || code != http.StatusInternalServerError || string(text) != "{not json" {
+		t.Fatalf("setting a credit answered %d, and the file reads %q, %v", code, text, err)
 	}
 }
 
-// Upstream reaches a subscription's paid extra usage between the spent key
-// and the 503 (#569); this fork never spends extra usage (PATCHES §23), so a
-// spent key with every plan cooked goes straight to the pool-exhausted error.
-func TestClaudeSpentKeyHeldUntilPeriodEndThen503(t *testing.T) {
-	now := time.Now().UTC()
-	cooked := selectacct.Score{AccountID: "plan", Headroom: 0, ShortHeadroom: 0, WeeklyHeadroom: 0}
-	server, _ := claudeCreditServer(t, []selectacct.Score{cooked},
-		map[string]claudeCreditKeyState{"claude:only": creditState(now.AddDate(0, 0, -5), 0)})
-	got, err := pickClaudeForSession(t, server, "s-1")
-	if err != nil || got.ID != "claude:only" {
-		t.Fatalf("picked %q, %v; want the free-credit key while plans are cooked", got.ID, err)
-	}
-
-	server.markClaudeCreditExhausted("claude:only")
-	server.claudeCosts.loadedAt = time.Time{}
-	view := server.claudeCosts.views(now)["claude:only"]
-	if view.HeldUntil.Before(now.Add(23 * time.Hour)) {
-		t.Fatalf("hold until %v, want the day-long re-probe hold, not one hour", view.HeldUntil)
-	}
-	cooked.Provider = accounts.ProviderClaude
-	server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{cooked,
-		{AccountID: "claude:only", Provider: accounts.ProviderClaude, Headroom: 0.01, ShortHeadroom: 0.01, MissingModelSupport: selectacct.ModelSupportUnknown}}))
-	if _, err := pickClaudeForSession(t, server, "s-3"); err == nil || !strings.Contains(err.Error(), "no non-exhausted claude accounts") {
-		t.Fatalf("error = %v, want the pool-exhausted error the handler turns into a 503", err)
-	}
-}
-
-// A corrupt state file must never be overwritten with defaults: that would
-// silently drop operator-set grants and expiries.
-func TestClaudeCostStoreRefusesToOverwriteCorruptFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store := newClaudeCostStore(path)
-	if err := store.set("claude:k", 200, creditTestNow.AddDate(0, 0, 10), nil); err == nil {
-		t.Fatal("set succeeded over a corrupt state file")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || string(data) != "{not json" {
-		t.Fatalf("state file = %q, %v; want it left untouched", data, err)
-	}
-}
-
-// The failover layer tags a response with only the account ID and credential
-// version; metering must still recognize the API key and charge its grant. What
-// it wrote to the cache for an hour costs more than what it wrote for five
-// minutes, and counted the same until 2026-12-29.
-func TestClaudeCreditMetersTaggedResponseAccount(t *testing.T) {
-	server, _ := claudeCreditServer(t, nil,
-		map[string]claudeCreditKeyState{"claude:k": creditState(time.Now().UTC().AddDate(0, 0, -1), 0)})
-	body := `{"id":"msg","type":"message","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,
-		"cache_creation_input_tokens":300000,"cache_creation":{"ephemeral_5m_input_tokens":100000,"ephemeral_1h_input_tokens":200000}}}`
-	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
-		Body: io.NopCloser(strings.NewReader(body))}
-	req, err := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+// The failover hands on an answer with only the account's name, and the credit of a key is
+// charged all the same (#572). What it wrote to the cache for an hour costs more than what it
+// wrote for five minutes, and counted the same until 2026-12-29.
+func TestAnAnswerIsChargedToTheCreditOfItsKey(t *testing.T) {
+	server := keyServer(t, filepath.Join(t.TempDir(), "costs.json"), 0)
+	keyCredit(server, `{"account_id":"claude:k","amount_usd":200}`)
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"id":"msg","type":"message","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,
+		"cache_creation_input_tokens":300000,"cache_creation":{"ephemeral_5m_input_tokens":100000,"ephemeral_1h_input_tokens":200000}}}`))}
+	req, _ := http.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
 	server.wrapTokenUsageBody(response, req, tokenUsageRequest{requestModel: "claude-sonnet-4-6"},
 		accounts.Account{ID: "claude:k", Provider: accounts.ProviderClaude, CredentialVersion: "v"})
-	if _, err := io.ReadAll(response.Body); err != nil {
-		t.Fatal(err)
-	}
+	_, _ = io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	server.claudeCosts.loadedAt = time.Time{}
-	if spent := server.claudeCosts.views(time.Now())["claude:k"].SpentUSD; spent < 6.07 || spent > 6.08 {
-		t.Fatalf("spent = %v, want $6.075 metered from the tagged response: 3 new, 0.375 and 1.20 written, 1.50 answered", spent)
+	if _, credit := keyCredit(server, ""); credit.SpentUSD < 6.07 || credit.SpentUSD > 6.08 {
+		t.Fatalf("spent $%v, want $6.075: 3 new, 0.375 and 1.20 written, 1.50 answered", credit.SpentUSD)
 	}
 }
