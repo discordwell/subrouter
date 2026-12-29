@@ -10,8 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -312,8 +312,9 @@ const (
 )
 
 // plant plays the faults of this part until the time is over or the number is reached. Two rows of them take turns. The
-// even one has a fault of each function before it has a second one of any, and gets a quarter of the time. The keen one begins with those that decide the most for the least time: few tests meet them, and no story.
-func (l *lab) plant(part string, k, of int, until time.Time, most int, netSeconds float64) error {
+// even one has a fault of each function before it has a second one of any, and gets a quarter of the time. The keen one
+// begins with those that are likeliest to decide about a test for the least time (keen).
+func (l *lab) plant(part string, k, of int, until time.Time, number int, netSeconds float64) error {
 	j, err := open(l.in("rounds-" + part + ".jsonl"))
 	if err != nil {
 		return err
@@ -322,31 +323,17 @@ func (l *lab) plant(part string, k, of int, until time.Time, most int, netSecond
 	if err != nil {
 		return err
 	}
-	done := map[string]bool{}
 	s := &seers{l: l, saw: map[string]map[string]int{}}
+	done, row := map[string]bool{}, newKeen(l, netSeconds)
 	for _, r := range had {
 		done[r.Fault] = true
 		s.learn(r)
+		row.learn(r)
 	}
 	var even, shifts []*fault
-	keen := map[*fault]float64{}
-	of64 := float64(of)
 	for _, f := range l.faults {
-		if f.doesNotBuild || !slices.Contains(l.play, f.belongsTo) || done[f.name] || int(chance("part "+f.name)*of64) != k-1 {
-			continue
-		}
-		small, stories, price := 0, 0, 0.3
-		for _, t := range l.tests {
-			switch {
-			case !t.trusted() || !t.meets(f):
-			case t.ofTheNet():
-				stories++
-			default:
-				small++
-				price += t.seconds
-			}
-		}
-		if small+stories == 0 {
+		meets := row.by[f.name]
+		if meets == nil || !slices.Contains(l.play, f.belongsTo) || done[f.name] || int(chance("part "+f.name)*float64(of)) != k-1 {
 			continue
 		}
 		if f.kind == shift {
@@ -354,69 +341,190 @@ func (l *lab) plant(part string, k, of int, until time.Time, most int, netSecond
 			continue
 		}
 		even = append(even, f)
-		if small > 0 {
-			keen[f] = 1 / float64(small)
-			if stories > 0 {
-				keen[f] /= 4
-				price += netSeconds / 4
-			}
-			keen[f] *= math.Pow(0.8, math.Floor(f.order*4)) / price
+		if len(meets.tests) > 0 {
+			row.open = append(row.open, meets)
 		}
 	}
 	slices.SortFunc(even, func(a, b *fault) int { return cmp.Or(cmp.Compare(a.order, b.order), cmp.Compare(a.name, b.name)) })
 	slices.SortFunc(shifts, func(a, b *fault) int { return cmp.Compare(chance(a.name), chance(b.name)) })
-	keenest := slices.SortedFunc(maps.Keys(keen), func(a, b *fault) int { return cmp.Or(cmp.Compare(keen[b], keen[a]), cmp.Compare(a.name, b.name)) })
-	say("%d faults to play here that somebody meets", len(even))
+	say("%d faults to play here that somebody meets. %s", len(even), row.sort())
 	var mu sync.Mutex
-	spent, given := [2]float64{}, 0
-	next := func() (f *fault, row int) {
+	spent, given, last := [2]float64{}, 0, time.Now()
+	next := func() (f *fault, keen bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		if most > 0 && given >= most {
-			return nil, 0
+		if number > 0 && given >= number {
+			return nil, false
 		}
 		given++
 		if given%100 == 0 && len(shifts) > 0 { // a control that goes along: whoever sees it sees what is not there
 			f, shifts = shifts[0], shifts[1:]
-			return f, 0
+			return f, false
 		}
-		if spent[1] < 3*spent[0] {
-			row = 1
+		if time.Since(last) > time.Minute {
+			last = time.Now()
+			say("%d played. %s", given, row.sort())
 		}
-		rows := [2]*[]*fault{&even, &keenest}
-		for _, row := range []int{row, 1 - row} {
-			for len(*rows[row]) > 0 {
-				f, *rows[row] = (*rows[row])[0], (*rows[row])[1:]
+		for _, keen := range []bool{spent[1] < 3*spent[0], spent[1] >= 3*spent[0]} {
+			for {
+				if keen {
+					f = row.next()
+				} else if f = nil; len(even) > 0 {
+					f, even = even[0], even[1:]
+				}
+				if f == nil {
+					break
+				}
 				if !done[f.name] {
 					done[f.name] = true
-					return f, row
+					return f, keen
 				}
 			}
 		}
-		return nil, 0
+		return nil, false
 	}
-	played, last := 0, time.Now()
 	return each(l.workers, until, make([]bool, len(even)+len(shifts)), func(bool) error {
-		f, row := next()
+		f, keen := next()
 		if f == nil {
 			return nil
 		}
-		r, err := l.round(f, s, netSeconds, row == 1)
+		r, err := l.round(f, s, netSeconds, keen)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
-		r.Keen = row == 1
+		r.Keen = keen
 		s.learn(r)
 		mu.Lock()
-		played++
-		spent[row] += r.Seconds
-		if time.Since(last) > time.Minute {
-			last = time.Now()
-			say("%d played, %d evenly spread and %d keen ones to go", played, len(even), len(keenest))
+		row.learn(r)
+		if keen {
+			spent[1] += r.Seconds
+		} else {
+			spent[0] += r.Seconds
 		}
 		mu.Unlock()
 		return j.write(r)
 	})
+}
+
+// keen is the row of faults that are likeliest to decide about a test. A test is decided once it has seen a fault alone,
+// or once hardly any fault is left that it could see alone.
+type keen struct {
+	l     *lab
+	by    map[string]*meeting
+	open  []*meeting // not played yet, the keenest first
+	alone map[string]bool
+	known chances
+}
+
+// A meeting is a fault with those that meet it.
+type meeting struct {
+	f       *fault
+	tests   []*test // of packages
+	stories int
+	price   float64 // seconds that it will take, roughly
+	worth   float64
+}
+
+func newKeen(l *lab, netSeconds float64) *keen {
+	k := &keen{l: l, by: map[string]*meeting{}, alone: map[string]bool{}}
+	for _, f := range l.faults {
+		m := &meeting{f: f, price: 0.3}
+		near, far := 0.0, 0.0
+		for _, t := range l.tests {
+			switch {
+			case f.doesNotBuild || !t.trusted() || !t.meets(f):
+			case t.ofTheNet():
+				m.stories++
+			default:
+				if m.tests = append(m.tests, t); t.folder == f.belongsTo {
+					near += t.seconds
+				} else {
+					far += t.seconds
+				}
+			}
+		}
+		if m.price += near + min(far, dear); m.stories > 0 {
+			m.price += netSeconds / 4
+		}
+		if len(m.tests)+m.stories > 0 {
+			k.by[f.name] = m
+		}
+	}
+	return k
+}
+
+func (k *keen) learn(r round) {
+	m := k.by[r.Fault]
+	if m == nil || m.f.kind == shift {
+		return
+	}
+	saw, net := "", false
+	n := 0
+	for _, red := range r.Red {
+		if t := k.l.named[red.Test]; t != nil && t.ofTheNet() {
+			net = true
+		} else if t != nil {
+			saw = red.Test
+			n++
+		}
+	}
+	at := k.known.at(len(m.tests), m.stories)
+	if at.played++; n == 1 && !net {
+		at.alone++
+		k.alone[saw] = true
+	}
+}
+
+// sort puts the row in order by what is known now, and says how far the tests of the played packages are decided.
+func (k *keen) sort() string {
+	may := map[*test]float64{}
+	for _, m := range k.open {
+		undecided, each := 0, k.known.each(len(m.tests), m.stories)
+		for _, t := range m.tests {
+			if !k.alone[t.name] {
+				undecided++
+				may[t] += each
+			}
+		}
+		m.worth = each * float64(undecided) / m.price
+	}
+	slices.SortFunc(k.open, func(a, b *meeting) int { return cmp.Or(cmp.Compare(b.worth, a.worth), cmp.Compare(a.f.name, b.f.name)) })
+	needed, safe, open := 0, 0, 0
+	for _, t := range k.l.tests {
+		switch {
+		case !slices.Contains(k.l.play, t.folder):
+		case k.alone[t.name]:
+			needed++
+		case 1-math.Exp(-may[t]) < 0.1:
+			safe++
+		default:
+			open++
+		}
+	}
+	return fmt.Sprintf("Of the tests %d alone see a fault, %d hardly will, and %d are open", needed, safe, open)
+}
+
+func (k *keen) next() *fault {
+	if len(k.open) == 0 {
+		return nil
+	}
+	m := k.open[0]
+	k.open = k.open[1:]
+	return m.f
+}
+
+// chances is how often a fault is seen by one test alone, for faults that about as many tests meet, with a story among
+// those that meet it or without. It is learnt from the faults that were played, and says what the others may bring.
+type chances [2][20]struct{ played, alone float64 }
+
+func (c *chances) at(tests, stories int) *struct{ played, alone float64 } {
+	return &c[min(1, stories)][min(19, bits.Len(uint(tests)))]
+}
+
+// each is the chance that one certain test, of those that meet such a fault, is the only one to see it.
+func (c *chances) each(tests, stories int) float64 {
+	at := c.at(tests, stories)
+	return (at.alone + 0.5) / (at.played + 1) / float64(tests)
 }
 
 // seers remembers which story saw faults in which function and file, since it will see their neighbours too.

@@ -34,9 +34,9 @@ type verdict struct {
 	lines     int
 	mark      string
 	met, sees int
-	left      int // faults that it meets and was not asked about
-	open      int // faults that nobody has played yet, and that hardly anybody else meets
-	all       int // faults that it meets, played or not
+	left      int     // faults that it meets and was not asked about
+	risk      float64 // the chance that a fault that was not played yet would make it needed
+	all       int     // faults that it meets, played or not
 	alone     int
 	word      string
 	coveredBy string
@@ -47,16 +47,27 @@ type verdict struct {
 func (v *verdict) price() float64 { return float64(v.lines) + costOfOne*v.seconds }
 
 type seenBy struct {
-	f     *fault
-	net   []string
-	tests []string
-	r     round
-	met   []string // the tests of packages that met it when it was played
-	left  []string // and those that it would have met, but nobody asked them
+	f       *fault
+	net     []string
+	tests   []string
+	r       round
+	met     []string // the tests of packages that met it when it was played
+	left    []string // and those that it would have met, but nobody asked them
+	many    int      // how many tests of packages meet it
+	stories int      // and how many stories and worlds
+}
+
+func (c *chances) learn(all []seenBy) {
+	for _, s := range all {
+		at := c.at(s.many, s.stories)
+		if at.played++; len(s.net) == 0 && len(s.tests) == 1 {
+			at.alone++
+		}
+	}
 }
 
 // weigh is the smallest set of tests that together with the net sees whatever anybody saw, and what is left of the others.
-func weigh(tests map[string]*verdict, all []seenBy, least int) {
+func weigh(tests map[string]*verdict, all []seenBy, most float64) {
 	for _, v := range tests {
 		v.met, v.left, v.sees, v.alone, v.word, v.coveredBy, v.seen, v.aloneOf = 0, 0, 0, 0, "", "", map[string]bool{}, nil
 	}
@@ -141,7 +152,7 @@ func weigh(tests map[string]*verdict, all []seenBy, least int) {
 			v.word = notAsked
 		case v.all < 5:
 			v.word = blind
-		case v.open > 0 || v.met < least && v.met < v.all:
+		case v.risk > most:
 			v.word = undecided
 		default:
 			v.word = needless
@@ -264,7 +275,7 @@ func curve(tests map[string]*verdict, all []seenBy, folder string) (rows [][]any
 }
 
 // answer reads what all parts wrote, and writes the tables.
-func (l *lab) answer(least int, without string) error {
+func (l *lab) answer(most float64, without string) error {
 	said, err := rows[control](l.in("controls-*.jsonl"))
 	if err != nil {
 		return err
@@ -357,17 +368,6 @@ func (l *lab) answer(least int, without string) error {
 		}
 	}
 	say("of %d faults a story meets %d, only tests meet %d (%d of them three tests or fewer), and nobody meets %d", places, byAStory, byTests, byFew, byNobody)
-	// What could still make a test needed: a fault that nobody has played, no story meets, and hardly another test.
-	for _, f := range l.faults {
-		if f.kind == shift || f.doesNotBuild || rounds[f.name].Fault != "" || stories[f.n] > 0 || met[f.n] == 0 || met[f.n] > 3 {
-			continue
-		}
-		for _, v := range tests {
-			if v.meets(f) {
-				v.open++
-			}
-		}
-	}
 	// What a package does as it starts is met by each of its tests, and says nothing of any.
 	starts, count := map[string][]int{}, map[string]int{}
 	for _, v := range tests {
@@ -389,8 +389,11 @@ func (l *lab) answer(least int, without string) error {
 			}
 		}
 	}
+	known := &chances{}
 	for i := range all {
 		s := &all[i]
+		s.many = met[s.f.n] - stories[s.f.n]
+		s.stories = stories[s.f.n]
 		for name, v := range tests {
 			switch {
 			case !itself(v, s.f):
@@ -404,7 +407,21 @@ func (l *lab) answer(least int, without string) error {
 	if err := l.trust(tests, all); err != nil {
 		return err
 	}
-	weigh(tests, all, least)
+	known.learn(all)
+	for name, v := range tests {
+		may := 0.0
+		for _, f := range l.faults {
+			many := met[f.n] - stories[f.n]
+			if f.kind == shift || f.doesNotBuild || many == 0 || !v.trusted() || !v.meets(f) {
+				continue
+			}
+			if r := rounds[f.name]; r.Fault == "" || slices.Contains(r.Left, name) {
+				may += known.each(many, stories[f.n])
+			}
+		}
+		v.risk = 1 - math.Exp(-may)
+	}
+	weigh(tests, all, most)
 
 	table := func(name, head string, rows [][]any) error {
 		var out strings.Builder
@@ -512,9 +529,9 @@ func (l *lab) answer(least int, without string) error {
 		}
 		words[v.folder+"\t"+v.word]++
 		lines[v.folder+"\t"+v.word] += v.lines
-		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.all, v.left, v.open, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), v.how})
+		testRows = append(testRows, []any{name, v.file, v.lines, v.seconds, v.sees, v.alone, v.coveredBy, v.mark, v.word, v.met, v.all, v.left, v.risk, strings.Join(v.aloneOf[:min(3, len(v.aloneOf))], " "), v.how})
 	}
-	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, of so many, faults it was not asked about, faults still to play that few meet, what it alone sees, trouble", testRows); err != nil {
+	if err := table("tests.tsv", "test, file, lines, seconds, faults seen, seen alone, covered by, marked, verdict, faults met, of so many, faults it was not asked about, risk, what it alone sees, trouble", testRows); err != nil {
 		return err
 	}
 	for file, n := range spare(func(name string) bool {
@@ -580,45 +597,41 @@ func (l *lab) lost(file string, all []seenBy) error {
 	return nil
 }
 
-// trust says how often a word was taken back: what the first part of the faults called needless, and all of them do not.
+// trust holds the risk against what came of it: from a part of the rounds, taken by chance, it says which tests are
+// needless and how likely one of the other rounds shows that they are not, and then looks at those.
 func (l *lab) trust(tests map[string]*verdict, all []seenBy) error {
-	said := map[string][2]int{}
-	for name, v := range tests { // here a test that met one fault gets a word
-		said[name] = [2]int{v.open, v.all}
-		v.open, v.all = 0, max(v.all, 5)
-	}
-	defer func() {
-		for name, v := range tests {
-			v.open, v.all = said[name][0], said[name][1]
-		}
-	}()
 	var out strings.Builder
-	out.WriteString("faults played\tfaults met by the test\ttests called needless\tof them alone with a fault in the end\tshare\n")
-	weigh(tests, all, 1)
-	alone := map[string]bool{}
-	for name, v := range tests {
-		alone[name] = v.alone > 0
-	}
-	steps := []int{1, 5, 10, 20, 40, 80, 160, math.MaxInt}
+	out.WriteString("rounds known\trisk that was foretold\ttests called needless\tforetold to be needed after all\tneeded after all\n")
+	steps := []float64{0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1.01}
 	for _, part := range []int{8, 4, 2} {
-		first := all[:len(all)/part]
-		weigh(tests, first, 1)
+		first, rest := all[:len(all)/part], all[len(all)/part:]
+		known := &chances{}
+		known.learn(first)
+		weigh(tests, first, 2)
+		may, alone := map[string]float64{}, map[string]bool{}
+		for _, s := range rest {
+			for _, name := range s.met {
+				may[name] += known.each(s.many, s.stories)
+			}
+			if len(s.net) == 0 && len(s.tests) == 1 {
+				alone[s.tests[0]] = true
+			}
+		}
 		for i, from := range steps[:len(steps)-1] {
-			called, wrong := 0, 0
+			called, foretold, came := 0, 0.0, 0
 			for name, v := range tests {
-				if v.word == needless && v.met >= from && v.met < steps[i+1] {
-					called++
-					if alone[name] {
-						wrong++
-					}
+				risk := 1 - math.Exp(-may[name])
+				if !v.trusted() || v.alone > 0 || v.word == oneOf || may[name] == 0 || risk < from || risk >= steps[i+1] {
+					continue
+				}
+				called++
+				foretold += risk
+				if alone[name] {
+					came++
 				}
 			}
 			if called > 0 {
-				to := fmt.Sprint("to ", steps[i+1]-1)
-				if i == len(steps)-2 {
-					to = "and more"
-				}
-				fmt.Fprintf(&out, "%d\t%d %s\t%d\t%d\t%.1f%%\n", len(first), from, to, called, wrong, 100*float64(wrong)/float64(called))
+				fmt.Fprintf(&out, "%d\t%.0f%% to %.0f%%\t%d\t%.1f\t%d\n", len(first), 100*from, 100*min(1, steps[i+1]), called, foretold, came)
 			}
 		}
 	}
