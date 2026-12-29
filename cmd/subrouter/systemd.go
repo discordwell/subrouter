@@ -20,6 +20,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -479,6 +480,12 @@ func (s *systemd) listen(check bool) error {
 	settings, _, _, err := config.Load(s.home)
 	if err != nil || config.Exists(s.home) && (!s.server.addrGiven || settings.Listen == s.server.addr) {
 		return err
+	}
+	if old := s.places(); check && !old.silent() { // an install begins the file with these first
+		settings = config.Default()
+		if b := old.into(&settings); settings.Listen == s.server.addr || slices.ContainsFunc(b.rows, func(row accesstoken.Token) bool { return row.Name == sharedAdmin }) {
+			return nil
+		}
 	}
 	next := settings
 	next.Listen = s.server.addr

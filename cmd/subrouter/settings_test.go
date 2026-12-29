@@ -380,6 +380,7 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 		"a variable of the worker's config": {plist: plist("<string>--worker-config</string><string>WORKER</string>", ""), workerConfig: `{"args":[],"env":{"SUBROUTER_IDENTITY_ACCOUNT":"me"}}`, want: config.Settings{Identity: "me"}},
 		"another daemon's plist":            {plist: plist("", me+"<key>SUBROUTER_STATE_DIR</key><string>/x/elsewhere</string>")},
 		"a variable of a unit":              {defaults: "SUBROUTER_IDENTITY_ACCOUNT=me\n", want: config.Settings{Identity: "me"}},
+		"an address of others in a unit":    {defaults: "SUBROUTER_ADDR=0.0.0.0:31415\nSUBROUTER_ADMIN_TOKEN=\"s3cret\"\n", want: config.Settings{Listen: "0.0.0.0:31415"}},
 		"a flag of a unit":                  {defaults: "SUBROUTER_EXTRA_ARGS=\"--fetch-usage=false --unix-socket /tmp/x.sock\"\n", want: config.Settings{ClaudeSocket: "/tmp/x.sock"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -401,7 +402,7 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return errors.Join(unit.places().beginTelling(io.Discard), unit.listen(false))
+					return errors.Join(unit.listen(true), unit.places().beginTelling(io.Discard), unit.listen(false))
 				}
 			} else if !strings.HasPrefix(name, "another") { // it goes by that daemon's folder
 				commands["install-daemon"] = func(home, _ string) error {
@@ -429,6 +430,28 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A command that cannot read what the service says begins no file: with one there, the daemon would never look at its own settings again.
+func TestNoFileIsBegunBesideAServiceThatCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	daemonSays(t, proxy.SettingsReport{}, true, nil)
+	sandboxHostConfig(t)
+	etc, service := systemdEtcDir, systemdServiceHome
+	t.Cleanup(func() { systemdEtcDir, systemdServiceHome = etc, service })
+	systemdEtcDir, systemdServiceHome = t.TempDir(), t.TempDir()
+	t.Setenv("SUBROUTER_STATE_DIR", systemdServiceHome)
+	defaults := filepath.Join(systemdEtcDir, "default", "subrouter")
+	putFile(t, defaults, "SUBROUTER_ADMIN_TOKEN=\"s3cret\"\n")
+	if err := os.Chmod(defaults, 0); err != nil {
+		t.Fatal(err)
+	}
+	sr := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	if err := sr.run(t.Context(), []string{"config", "set", "log_level", "debug"}); err == nil || !strings.Contains(err.Error(), defaults) || config.Exists(systemdServiceHome) {
+		t.Errorf("sr config set says %v, and there is a config.json: %v", err, config.Exists(systemdServiceHome))
 	}
 }
 

@@ -2971,7 +2971,7 @@ fi
 unmoved() { # path: the fake build answers as the real one does (TestADryRunSaysWhatAnInstallWouldLeave)
   { head -3 "$1"; cat <<'EOF'
 if [ "${1:-}" = install-daemon ] && [ ! -e "$HOME/.subrouter/config.json" ]; then
-  echo 'Not taken over: peers.json: another machine is a box now: sr box add' >&2; exit 0
+  echo 'To do: peers.json: another machine is a box now: sr box add' >&2; exit 0
 fi
 EOF
     tail -n +4 "$1"; } > "$1.asked"
