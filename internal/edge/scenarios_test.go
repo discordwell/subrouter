@@ -457,31 +457,72 @@ var oneMachine = []Scenario{
 		c.pin = "nobody"
 		c.turn()
 	}},
-	// OpenAI sees each question of a daemon. One that starts again goes by what the worker before it read of the Codex accounts within the
-	// last ten minutes: without that it asks for each account at each start.
-	{"five-restarts-ask-openai-nothing", virtual, func(s *Stage) {
+	// The providers see each question of a daemon. One that starts again goes on from what the worker before it asked: without that, each
+	// start asks about each account, and asks Claude itself where an account waits for its limit or its page fails. The two workers of an
+	// update know of each other, too.
+	{"five-restarts-ask-nothing-anew", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
-		all := []*Account{{Name: "x1", Codex: true, Week: 20, WeekRolls: hours(60)}, {Name: "x2", Codex: true, Week: 100, WeekRolls: hours(60)}}
-		mac.hold(all...)
-		time.Sleep(55 * time.Minute)
-		read := func(play func()) (pages int) {
-			from := time.Now()
-			play()
-			s.lab.mu.Lock()
-			defer s.lab.mu.Unlock()
-			for _, a := range all {
-				pages += len(slices.DeleteFunc(slices.Clone(a.reads), func(at time.Time) bool { return at.Before(from) }))
-			}
-			return pages
+		all := []*Account{
+			{Name: "x1", Codex: true, Week: 20, WeekRolls: hours(60)}, {Name: "x2", Codex: true, Week: 100, WeekRolls: hours(60)},
+			{Name: "plain", Week: 20, WeekRolls: hours(60)}, {Name: "spent", Week: 100, WeekRolls: hours(60)}, {Name: "fails", Week: 20, WeekRolls: hours(60), Silent: "an error"},
+			{Name: "token", Week: 20, WeekRolls: hours(60), Setup: "sk-ant-oat01-" + strings.Repeat("meadow", 8)},
 		}
-		s.say("five restarts in two minutes: %d pages of theirs are read", read(func() {
-			for range 5 {
-				mac.restart()
-				time.Sleep(20 * time.Second)
+		s.quietly(func() { mac.hold(all...); time.Sleep(55 * time.Minute) })
+		usual := map[string]int{}
+		asked := func(what string, idle bool, play func()) {
+			from := len(s.unbidden)
+			s.quietly(play)
+			var said []string
+			for _, a := range all {
+				since := func(address string) (n int) {
+					var last time.Time
+					for i, u := range s.unbidden {
+						if u.account != a.Name || !strings.Contains(u.what, address) {
+							continue
+						}
+						if i >= from {
+							if n++; u.at.Sub(last) < 2*time.Minute {
+								s.judge.broke(nothingSpentUnasked, "%s: %s was asked about, and again after %s", what, a.Name, u.at.Sub(last))
+							}
+						}
+						last = u.at
+					}
+					return n
+				}
+				pages, questions := since("/usage"), since("/messages")
+				if most, ok := usual[a.Name]; idle && ok && questions > most {
+					s.judge.broke(nothingSpentUnasked, "%s: %s got %d questions, and %d in an hour in which the daemon goes on", what, a.Name, questions, most)
+				} else if !ok {
+					usual[a.Name] = questions
+				}
+				said = append(said, fmt.Sprintf("%s %d and %d", a.Name, pages, questions))
 			}
-		}))
-		s.say("the ten minutes after them, in which the last one reads as always: %d", read(func() { time.Sleep(10 * time.Minute) }))
+			if idle {
+				s.say("%s, pages and questions: %s", what, strings.Join(said, ", "))
+			}
+		}
+		each := func(again func()) func() {
+			return func() {
+				for range 5 {
+					again()
+					time.Sleep(12 * time.Minute)
+				}
+			}
+		}
+		asked("an hour in which the daemon goes on", true, func() { time.Sleep(time.Hour) })
+		asked("an hour with five restarts", true, each(mac.restart))
+		asked("an hour with five updates", true, each(mac.deploy))
+		asked("an update while a chat works", false, func() {
+			c := mac.chat("s1", opus)
+			for n := range 40 {
+				if n == 9 {
+					mac.deploy()
+				}
+				c.turn()
+				time.Sleep(30 * time.Second)
+			}
+		})
 	}},
 	{"a-restart-keeps-the-chats", both, func(s *Stage) {
 		d := s.daemon("mac")

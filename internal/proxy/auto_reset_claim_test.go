@@ -716,7 +716,7 @@ type codexClaimFake struct {
 func newCodexClaimFake(t *testing.T, held map[string]*codexClaimAccount) *codexClaimFake {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir()}
+	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")} // whose parent is its state, and each machine has one of its own
 	for id := range held {
 		if err := store.SaveStored(proxyStoredOAuthAccount(id, strings.Split(id, "@")[0], time.Now().Add(time.Hour))); err != nil {
 			t.Fatal(err)

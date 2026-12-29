@@ -233,6 +233,15 @@ func (l *Lifecycle) Retired() <-chan struct{} {
 	return l.retired
 }
 
+func (l *Lifecycle) replaced() bool {
+	select {
+	case <-l.Retired():
+		return true
+	default:
+		return false
+	}
+}
+
 // TryBeginWebSocketTurn admits one websocket turn, unless Stop has run.
 func (l *Lifecycle) TryBeginWebSocketTurn() (func(), bool) {
 	if l == nil {

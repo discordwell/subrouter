@@ -43,8 +43,9 @@ tunnel-6: answered within three minutes
 two-cla: answered within three minutes
 two-gpt: answered within three minutes
 no Claude account has room, and only the reset of b2 helps
-the chat that lives there: answered by b2 within twelve minutes, with 2 resets used
+the chat that lives there: answered by b2 at once, with 2 resets used
 a new chat: answered by b2 at once, with 2 resets used
+  provider messages as m1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 almost three hours later: mac-cla on b1, mac-gpt on bx, tunnel-0 on b1, tunnel-1 on bx, tunnel-2 on b1, tunnel-3 on b1, tunnel-4 on b1, tunnel-5 on bx, tunnel-6 on b1, two-cla on b1, two-gpt on bx. 2 resets of b2 used
 b1: its login works: true
 b2: its login works: true

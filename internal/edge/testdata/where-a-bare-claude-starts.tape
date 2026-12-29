@@ -7,7 +7,6 @@ turn m1-c claude-opus-5-6 -> 200 hello from a2-1 (x-subrouter-account a2-1; x-su
   provider messages as a1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as a1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as a1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as a1-1 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
 a bare claude starts on a1-1, and its week is used up. Within 72 minutes: a2-1
   provider messages as a1-2 (model claude-opus-5-6)
   provider messages as a2-2 (model claude-opus-5-6)
@@ -15,7 +14,6 @@ turn m2-c claude-opus-5-6 -> 200 hello from a2-2 (x-subrouter-account a2-2; x-su
   provider messages as a1-2 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as a1-2 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as a1-2 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as a1-2 (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream) (and on)
 a bare claude starts on a1-2, and its five hours are used up. Within 72 minutes: a2-2
   provider refuses the login of a turn
   provider messages as a2-3 (model claude-opus-5-6)

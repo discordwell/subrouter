@@ -43,6 +43,7 @@ type AccountRef struct {
 
 	usageStatusMu        sync.Mutex
 	usageStatusPersistMu sync.Mutex
+	usageStatusWritten   time.Time // when the file was written that this worker last read or wrote (askedByOthers)
 	usageStatusCache     []AccountUsageStatus
 	usageStatusAt        time.Time
 	lastGoodUsage        map[string]usageStatusSnapshot
@@ -66,10 +67,9 @@ type AccountRef struct {
 	creditAnswers        sync.Map // the kinds of answers that noteOnCredits has logged
 	claudeSupplemental   map[string]claudeSupplementalUsage
 	claudeDoubts         map[string]claudeDoubt
-	// claudeQuotaProbeAt rate-limits forced Messages header probes used to
-	// reverify a weekly-cooked account while its usage endpoint is throttled.
-	// Guarded by usageWindowsMu and scoped to the credential identity.
-	claudeQuotaProbeAt map[string]time.Time
+	// questions is when a model was last asked about an account for one token, by
+	// pageKey with loginQuestion or limitsQuestion (claimQuestion).
+	questions map[string]time.Time
 	// claudeUsageScopeDenied holds credentials the Claude usage endpoint has
 	// refused for lacking its scope (setup tokens). Guarded by usageWindowsMu.
 	claudeUsageScopeDenied map[string]struct{}
@@ -80,6 +80,10 @@ type AccountRef struct {
 	usageWindowsForgotten   map[string]uint64    // how often each account's readings were forgotten (forgetUsageWindows)
 	pages                   map[string]*pageRead // the last request for each page about an account (readPage)
 	pagesOutdated           map[string]time.Time // since when what was asked before says nothing of an account (outdatePages)
+	// readAt is when a worker last read the Codex accounts by itself, and readOf
+	// which they were (usageStatusAccountKey). See NoteReading.
+	readAt time.Time
+	readOf string
 
 	// Saved-reset claims (PATCHES §46): one claim at a time per account of either
 	// provider (resetClaimLocks, guarded by claudeResetMu).

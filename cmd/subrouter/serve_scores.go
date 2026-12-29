@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -42,11 +46,9 @@ func (w *worker) prepareScores() {
 }
 
 // startScores reads the accounts once, for a scheduler that until then goes by
-// what the last worker saved, and then again at each interval. Codex's accounts
-// are left out of the first reading where the last worker read them within the
-// interval: five restarts in a row are not five questions to OpenAI about each.
-// Claude's are read at each start, since the saved page does not say which
-// resets they hold.
+// what the last worker saved, and then again at each interval. The first reading
+// leaves out whom the last worker asked within the interval (SparedAtStart): five
+// restarts in a row are not five questions about each account.
 func (w *worker) startScores(ctx context.Context) {
 	if w.credentialBroker != nil {
 		return
@@ -65,6 +67,9 @@ func (w *worker) startScores(ctx context.Context) {
 		// OpenAI's for every account left all of Claude's at no room for ever.
 		FetchScores: func(ctx context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
 			scores, successful := w.server.ScoreOAuthAccounts(ctx, candidates)
+			if codex, _ := schedulerAccountsByProvider(candidates); len(codex) > 0 && successful > 0 {
+				w.accountRef.NoteReading()
+			}
 			// The next worker goes by the saved page until it has read the accounts itself.
 			w.accountRef.RefreshUsageStatusSnapshotFromWindows(scores...)
 			return scores, successful
@@ -79,14 +84,18 @@ func (w *worker) startScores(ctx context.Context) {
 		},
 		PinOnly: w.accountRef.PinOnlyAccount,
 	}
-	first := cfg
-	if w.accountRef.ReadSince(accounts.ProviderCodex, time.Now().Add(-w.srSwitchInterval)) {
-		first.Accounts = func() (claudes []accounts.Account, generation uint64) {
-			all, generation := w.accountRef.Snapshot()
-			_, claudes = schedulerAccountsByProvider(all)
-			return claudes, generation
-		}
+	lately := w.accountRef.ReadWithin(w.srSwitchInterval)
+	if w.srSwitchInterval > 0 && len(w.codexAccounts) > 0 && !lately && !olderBuildReadWithin(w.srSwitchInterval) {
+		// What is known is old. Until somebody uses this worker, the accounts that wait
+		// for a limit have their pages read, and Claude's get no question of one token.
+		w.schedulerRef.Outdate()
 	}
+	first, spared := cfg, w.server.SparedAtStart(w.srSwitchInterval, lately)
+	first.Accounts = func() ([]accounts.Account, uint64) {
+		all, generation := w.accountRef.Snapshot()
+		return slices.DeleteFunc(all, spared), generation
+	}
+	next := time.After(w.srSwitchInterval)
 	go func() {
 		// Whoever starts the worker waits for this one.
 		firstCtx, cancel := context.WithTimeout(ctx, proxy.ScoreSweepTimeout)
@@ -95,6 +104,13 @@ func (w *worker) startScores(ctx context.Context) {
 			slog.Warn("the first reading of the accounts brought nothing; serving on what the last worker knew", "error", err)
 		}
 		w.firstReading.ended.Store(true)
-		runSRAutoSwitch(ctx, cfg, w.srSwitchInterval)
+		runSRAutoSwitch(ctx, cfg, next, w.srSwitchInterval)
 	}()
+}
+
+// olderBuildReadWithin is ReadWithin for the first start after an update from a build
+// until 2026-12-29, which left the time of its last reading as the age of this file.
+func olderBuildReadWithin(d time.Duration) bool {
+	left, err := os.Stat(filepath.Join(storepath.StateDir(), "codex-usage-scores.json"))
+	return err == nil && time.Since(left.ModTime()) < d
 }

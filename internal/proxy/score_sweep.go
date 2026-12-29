@@ -118,6 +118,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 	// (the upstream usage endpoint rate-limits under load), it clobbered
 	// healthy accounts to exhausted and the router then routed traffic to dead
 	// accounts. A score is only overwritten on confident, fresh evidence.
+	s.AccountRef.askedByOthers()
 	current := s.Scheduler
 	if s.SchedulerRef != nil {
 		current = s.SchedulerRef.RefreshSeed()
@@ -160,6 +161,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 	scored := 0
 	var scoreMu sync.Mutex
 	var wg sync.WaitGroup
+	questions := false
 	width := accountFetchConcurrencyFor(len(available))
 	window := newOrderedFetchWindow(width)
 	for _, index := range rotatedIndexes(len(available), s.AccountRef.nextSweepStart(width)) {
@@ -174,23 +176,22 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 			_, blocked := knownAccountWideQuotaReset(currentScore, time.Now())
 			if blocked || s.AccountRef.doubt(account).until.After(time.Now()) {
 				if account.Provider == accounts.ProviderClaude && scoreWeeklyCooked(currentScore, time.Now()) &&
-					s.AccountRef.claimClaudeQuotaProbe(account, time.Now()) {
-					reverifyClaudeQuota = true
-				} else if ownReading := !currentScore.MeasuredAt.IsZero() || account.Provider == accounts.ProviderClaude; ownReading && !s.SchedulerRef.UpdatedAt().IsZero() {
-					// What a start took from the saved page is not a reading of this
-					// worker. It is one for Claude, whose pages refuse whoever asks
-					// for all of them at once (fetchUsageWindowsCachedReason).
+					s.AccountRef.claudeUsageThrottleActive(account, time.Now()) &&
+					s.AccountRef.claimQuestion(account, limitsQuestion, usageWindowsThrottleTTL, time.Now()) {
+					reverifyClaudeQuota, questions = true, true
+				} else if !s.SchedulerRef.UpdatedAt().IsZero() {
 					// The provider has already supplied every binding account-wide
 					// reset time. Preserve the measured state without a new probe.
 					// A re-login invalidates the score timestamp and bypasses this.
 					// A Claude credential can still die while it waits for its
 					// reset, so it gets a sparse liveness probe that never
 					// touches its score.
-					if account.Provider != accounts.ProviderClaude ||
-						!s.AccountRef.logins().mayProbe(account, time.Now()) {
+					// A worker that has been replaced leaves that to the next one.
+					if account.Provider != accounts.ProviderClaude || s.Lifecycle.replaced() ||
+						!s.AccountRef.claimQuestion(account, loginQuestion, claudeLivenessProbeInterval, time.Now()) {
 						continue
 					}
-					livenessOnly = true
+					livenessOnly, questions = true, true
 				}
 			}
 		}
@@ -295,6 +296,9 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				scored++
 			}
 		}(account)
+	}
+	if questions {
+		s.AccountRef.persistUsageStatusSnapshot(nil) // before they are answered: the other worker of an update may be about to ask them too
 	}
 	wg.Wait()
 	return scores, scored
@@ -448,6 +452,7 @@ func (s Server) runClaimedUsageScoreRefresh(ctx context.Context, atMost time.Dur
 	if scored == 0 {
 		s.SchedulerRef.FinishRefreshForAccountGeneration(selectacct.Scheduler{}, false, accountGeneration)
 		finished = true
+		s.AccountRef.persistUsageStatusSnapshot(nil) // it asked all the same
 		// A pool with no OAuth accounts has nothing to score; the background
 		// refresher would otherwise warn about it every TTL.
 		if s.Logger != nil && len(availableAccounts) > 0 {

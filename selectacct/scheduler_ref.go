@@ -1447,6 +1447,13 @@ func (r *SchedulerRef) InflightCounts() map[string]int {
 	return out
 }
 
+// Outdate has the next turn refresh the scores, which count until then. An account reload does so too.
+func (r *SchedulerRef) Outdate() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updatedAt = time.Time{}
+}
+
 func (r *SchedulerRef) Touch() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

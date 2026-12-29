@@ -26,7 +26,6 @@ turn s1 claude-opus-5-6 -> 429 rate_limit_error: This request would exceed your 
   provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as harbor (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as meadow (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider messages as harbor (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
 turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 14h40m (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
 five hours later your own login is as your Claude Code wrote it: true, and it works: true
 read usage: harbor meadow

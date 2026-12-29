@@ -105,22 +105,30 @@ func (r *AccountRef) claudeUsageThrottleActive(account accounts.Account, now tim
 	return throttled && now.Before(failure.retryAt)
 }
 
-// claimClaudeQuotaProbe rate-limits the supplementary Claude probe while the
-// ordinary usage endpoint is under an active account throttle.
-func (r *AccountRef) claimClaudeQuotaProbe(account accounts.Account, now time.Time) bool {
-	if r == nil || !r.claudeUsageThrottleActive(account, now) {
-		return false
-	}
-	key := usageWindowsCredentialKey(account)
+// The questions of one token that go out about an account that waits for its limit.
+const (
+	loginQuestion  = "login"  // whether its login still works
+	limitsQuestion = "limits" // what it has left, while its page puts everybody off
+)
+
+// claimQuestion allows a question about account once in every, counted over the
+// workers: the next one goes on from what this one asked (askedAccount). Its usage page
+// says as well whether a login works.
+func (r *AccountRef) claimQuestion(account accounts.Account, question string, every time.Duration, now time.Time) bool {
 	r.usageWindowsMu.Lock()
 	defer r.usageWindowsMu.Unlock()
-	if last, ok := r.claudeQuotaProbeAt[key]; ok && now.Sub(last) < usageWindowsThrottleTTL {
+	key := pageKey(account, question)
+	last := r.questions[key]
+	if question == loginQuestion {
+		last = lastOf(last, r.usageWindows[account.ID+"\x00"+string(account.Provider)].pageTried)
+	}
+	if now.Sub(last) < every {
 		return false
 	}
-	if r.claudeQuotaProbeAt == nil {
-		r.claudeQuotaProbeAt = make(map[string]time.Time)
+	if r.questions == nil {
+		r.questions = map[string]time.Time{}
 	}
-	r.claudeQuotaProbeAt[key] = now
+	r.questions[key] = now
 	return true
 }
 

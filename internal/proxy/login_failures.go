@@ -126,11 +126,10 @@ func loginRefusalOf(said error) (refusal loginRefusal, verdict bool) {
 // loginBook holds the refusals: those that last until a new sign-in in the list that Claude's credit state has always had on
 // disk, where a build from before finds them, and the others in memory.
 type loginBook struct {
-	kept   *claudeCostStore
-	older  func(accounts.Account) (string, bool) // the marks that a build from before 2026-12-29 left
-	mu     sync.Mutex
-	heard  map[string]loginRefusal
-	probed map[string]time.Time
+	kept  *claudeCostStore
+	older func(accounts.Account) (string, bool) // the marks that a build from before 2026-12-29 left
+	mu    sync.Mutex
+	heard map[string]loginRefusal
 }
 
 func loginAccount(account accounts.Account) string {
@@ -157,6 +156,25 @@ func (b *loginBook) find(kept map[string]loginRefusal, account accounts.Account)
 	defer b.mu.Unlock()
 	refusal, ok := b.heard[name+"\x00"+login]
 	return refusal, ok
+}
+
+// passing is the provider's own refusal of the login that account has, while it is one that is tried again after a while. Those
+// that last are on disk, and what this machine could not read or renew the next worker tries at once.
+func (b *loginBook) passing(account accounts.Account) (loginRefusal, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	refusal, ok := b.heard[loginAccount(account)+"\x00"+loginFingerprint(account.CredentialIdentity())]
+	return refusal, ok && refusal.cause != nil && (refusal.Kind == loginDenied || refusal.Kind == loginOnHold)
+}
+
+// goOnFrom takes over such a refusal from the last worker.
+func (b *loginBook) goOnFrom(account accounts.Account, refusal loginRefusal) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.heard == nil {
+		b.heard = map[string]loginRefusal{}
+	}
+	b.heard[loginAccount(account)+"\x00"+loginFingerprint(account.CredentialIdentity())] = refusal
 }
 
 // of is the refusal that stands against the login that account has.
@@ -247,20 +265,6 @@ func (b *loginBook) out(loaded func() []accounts.Account, now time.Time) map[str
 		}
 	}
 	return out
-}
-
-// mayProbe allows one look a while at an account that nobody uses, whether its login still works.
-func (b *loginBook) mayProbe(account accounts.Account, now time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if last, ok := b.probed[account.ID]; ok && now.Sub(last) < claudeLivenessProbeInterval {
-		return false
-	}
-	if b.probed == nil {
-		b.probed = map[string]time.Time{}
-	}
-	b.probed[account.ID] = now
-	return true
 }
 
 // logins is this machine's book, one for every Server over the same accounts.
