@@ -68,7 +68,13 @@ func TestSignInToHostedStorage(t *testing.T) {
 		defer server.Close()
 		home := sandboxHostConfig(t)
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, client: server.Client(), cloudLoginPollInterval: 10 * time.Millisecond}
-		err := runner.cloudLogin(t.Context(), []string{"--base-url", server.URL, "--hosted-url", server.URL, "--no-browser"})
+		line := "login --no-browser --hosted-url " + server.URL
+		if noKey {
+			line += " --base-url " + server.URL
+		} else if err := broker.SaveConfig(os.Getenv("SUBROUTER_CLOUD_CONFIG"), broker.Config{BaseURL: server.URL}); err != nil { // a login of before went there
+			t.Fatal(err)
+		}
+		err := runner.run(t.Context(), strings.Fields(line))
 		if exchangedFor != "Bearer "+access+" rotated" {
 			t.Errorf("the team's key was asked for with %q", exchangedFor)
 		}
