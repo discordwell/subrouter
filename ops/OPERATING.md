@@ -881,7 +881,7 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 | Route | Answer |
 |---|---|
 | `GET /_subrouter/health` | Liveness, `claude_socket`, `control_plane_identity`, and the build. |
-| `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 for the first seconds, until a new worker has the last one's scores or has asked for its own once. |
+| `GET /_subrouter/ready` | 503 while draining, and for the first seconds of a worker, until it has asked once what its accounts have left, whatever they answer, and never for more than ten. |
 | `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`, and on this daemon's own accounts `burn` (§92.2). `?detail=1` adds `tokenomics` (§119). |
 | `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `GET /_subrouter/chat/line?agent=claude&id=<id>` | What one chat shows under its prompt: its account and box, how that account stands, the one it was on before, and what waits for you. By what the daemon knows already. |

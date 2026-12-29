@@ -74,8 +74,7 @@ func TestServeKeepsTheAccountsItsFileListsForPinnedSessions(t *testing.T) {
 
 	putFile(t, config.PathIn(filepath.Join(home, "state")), `{"accounts":{"`+listed+`":{"pinned_only":true}}}`)
 	env := append(serveChildSandbox(home), serveChildChatGPTEnv+"="+fake.Listener.Addr().String())
-	child := startServeChild(t, env, "--sessions", filepath.Join(home, "sessions", "sessions.json"),
-		"--sr-switch-interval=2s")
+	child := startServeChild(t, env, "--sessions", filepath.Join(home, "sessions", "sessions.json"))
 
 	get := func(path string, into any) {
 		t.Helper()
@@ -122,28 +121,6 @@ func TestServeKeepsTheAccountsItsFileListsForPinnedSessions(t *testing.T) {
 	}
 	if !marked[listed] || marked[spare] {
 		t.Fatalf("pool.json pin_only %v, want the listed account %s alone", marked, listed)
-	}
-
-	// The sr auto-switch sweeps every 2 s and logs its pick.
-	const picked = "sr auto-switch selected account"
-	for deadline := time.Now().Add(60 * time.Second); ; {
-		var line string
-		for _, candidate := range strings.Split(child.output.String(), "\n") {
-			if strings.Contains(candidate, picked) {
-				line = candidate
-				break
-			}
-		}
-		if line != "" {
-			if !strings.Contains(line, spare) || strings.Contains(line, listed) {
-				t.Fatalf("serve's sr auto-switch: %q, want the other account %s, never the listed %s", line, spare, listed)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("serve's sr auto-switch logged no pick within 60s; its output:\n%s", child.output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
 
 	// What it knows of the accounts' spending lies beside --sessions, as on a box, where that is not the folder of the accounts. The

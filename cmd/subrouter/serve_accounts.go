@@ -71,32 +71,15 @@ func (w *worker) openAccounts() (err error) {
 	// keyed and credential-only providers stay out (see fallbackScores).
 	w.schedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(fallbackScores(append(append([]accounts.Account(nil), w.codexAccounts...), w.claudeAccounts...))))
 	w.schedulerRef.AdvanceAccountGenerationWithAccounts(w.accountGeneration, proxy.SchedulerAccounts(w.initialAccounts))
-	// Route Claude on the previous worker's saved windows until the first live
-	// sweep; without them every Claude account reads as fully healthy at
-	// start. This runs before the Codex startup score tasks begin, so it can
-	// neither overwrite their fresh scores nor invalidate their publication.
+	// Without the last worker's page every account would read as full of room
+	// until the first reading.
 	if seeded := (proxy.Server{AccountRef: w.accountRef, SchedulerRef: w.schedulerRef, Logger: slog.Default()}).SeedScoresFromRestoredUsage(time.Now()); seeded > 0 {
-		slog.Info("seeded Claude usage scores from the saved snapshot", "accounts", seeded)
+		slog.Info("seeded usage scores from the saved snapshot", "accounts", seeded)
 	}
 	// Beside the other state, in the folder of --sessions (PATCHES §156.2).
 	w.sessionBurnFile = filepath.Join(filepath.Dir(*w.sessionPath), "session-burn.json")
 	proxy.Server{SchedulerRef: w.schedulerRef, SessionBurnFile: w.sessionBurnFile, Logger: slog.Default()}.RestoreSessionBurn(time.Now())
 	return nil
-}
-
-// publishStartupScores overlays one startup sweep's scores onto the shared
-// scheduler. It merges rather than replaces because the Codex startup
-// coordinator publishes concurrently, and it retries a score-revision conflict
-// at the current revision: a concurrent publication for other accounts does
-// not invalidate these measurements. A changed account generation does, and
-// discards them.
-func publishStartupScores(ref *selectacct.SchedulerRef, scores []selectacct.Score, generation uint64) bool {
-	for attempt := 0; attempt < srAutoSwitchPublishAttempts; attempt++ {
-		if _, published := ref.MergeScoresForAccountGenerationAtScoreRevision(scores, generation, ref.ScoreRevision()); published {
-			return true
-		}
-	}
-	return false
 }
 
 func schedulerAccountsByProvider(all []accounts.Account) (codex, claude []accounts.Account) {
@@ -111,25 +94,11 @@ func schedulerAccountsByProvider(all []accounts.Account) (codex, claude []accoun
 	return codex, claude
 }
 
-// requiresStartupScoreReadiness keeps non-Codex-only servers available. The
-// startup scorer intentionally ignores API-key and non-Codex accounts, so an
-// empty Codex OAuth set has no score sweep that can make the server ready.
-func requiresStartupScoreReadiness(all []accounts.Account) bool {
-	return len(codexOAuthAccounts(all)) > 0
-}
-
 func usageScoreTTLForServe(fetchUsage bool, ttl time.Duration) time.Duration {
 	if !fetchUsage {
 		return 0
 	}
 	return ttl
-}
-
-// shouldStartStandaloneUsageFetch reports whether serve's one-shot startup
-// fetch must cover Codex too. With auto-switch on, the startup coordinator
-// owns the Codex sweep and the one-shot fetch covers only Claude.
-func shouldStartStandaloneUsageFetch(fetchUsage, credentialBrokerConfigured bool, switchInterval time.Duration) bool {
-	return fetchUsage && !credentialBrokerConfigured && switchInterval <= 0
 }
 
 // fallbackScores seeds the two scheduler pools, Codex and Claude, with

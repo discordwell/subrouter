@@ -1186,7 +1186,7 @@ Tenant CRUD lives on the admin-gated `/_subrouter/tenants` endpoints; tenant-sco
 
 ## Selection policy
 
-On startup, Subrouter fetches current Codex usage for OAuth accounts and scores each account by its most constrained usage window. The scheduler keeps existing sessions sticky. For a new session it protects low-headroom accounts, spends healthy quota that resets soonest, then breaks ties by live assigned-session counts.
+On startup, Subrouter fetches the current usage of its Codex and Claude accounts and scores each account by its most constrained usage window. The scheduler keeps existing sessions sticky. For a new session it protects low-headroom accounts, spends healthy quota that resets soonest, then breaks ties by live assigned-session counts.
 
 A Claude session also moves when its main model changes (`ops/PATCHES.md` §114). The provider keeps a prompt cache per model, so the first turn on a new model has none to lose. The daemon records the pool (Fable, Opus or Sonnet) of each session's last main-thread turn as `main_model`. A main-thread turn on another pool is ranked across every account and peer, as a cold session is, and stays only when the ranking picks its account again. Back on a model that it ran within the hour, it goes back to the account that served that model. Subagent turns, side requests and Haiku turns never count.
 If all else ties, subscription OAuth accounts are preferred before API-key accounts.

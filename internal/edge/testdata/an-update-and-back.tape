@@ -161,8 +161,8 @@ two: 1 resets claimed, the ended login serves by no login, a revoked token gets 
   provider renews bx
   provider renews c1
   provider messages as spent-two (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
-  provider renews m1
   provider renews mx
+  provider renews m1
   provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as spent-mac (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as spent-one (model any Fable; changed max_tokens; changed messages; changed model; changed system; without stream)

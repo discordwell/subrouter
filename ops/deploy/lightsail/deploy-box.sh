@@ -100,7 +100,7 @@
 #    binary serves the store exactly as it did, so a broken first
 #    post-isolation build still rolls back on its own.
 #  * /_subrouter/ready answers 503 {"startup_ready": false} until the first
-#    Codex usage sweep has ended (5 s budget). Step 8 accepts exactly that
+#    reading of the accounts has ended (10 s at most). Step 8 accepts exactly that
 #    503 publicly (it still rolls back on draining or not-served); step 9
 #    waits for the private /ready to flip and only WARNS if it does not.
 #
@@ -1221,7 +1221,7 @@ else
   [ "$CODE" = "200" ] || rollback "/_subrouter/health is not served publicly (got $CODE); peers cannot distinguish a down box from a refusing one"
 
   # /ready is liveness too, but a post-isolation build answers 503 with
-  # {"startup_ready": false} until its first Codex usage sweep has ended.
+  # {"startup_ready": false} until it has read its accounts once.
   # That 503 proves the route is mounted and the process is not draining,
   # which is all this step asks; step 9 waits for the flip. Any other 503 (a DRAINING body carries no
   # startup_ready key) and any other code still roll back. The body is

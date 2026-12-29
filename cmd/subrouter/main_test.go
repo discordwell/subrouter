@@ -11,35 +11,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/providers"
 )
-
-func TestStandaloneUsageFetchOnlyRunsWhenAutoSwitchIsDisabled(t *testing.T) {
-	tests := []struct {
-		name             string
-		fetchUsage       bool
-		brokerConfigured bool
-		interval         time.Duration
-		want             bool
-	}{
-		{name: "interval zero", fetchUsage: true, want: true},
-		{name: "negative interval", fetchUsage: true, interval: -time.Second, want: true},
-		{name: "leased auto switch owns startup sweep", fetchUsage: true, interval: time.Minute},
-		{name: "usage disabled", interval: 0},
-		{name: "credential broker", fetchUsage: true, brokerConfigured: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := shouldStartStandaloneUsageFetch(test.fetchUsage, test.brokerConfigured, test.interval); got != test.want {
-				t.Fatalf("shouldStartStandaloneUsageFetch() = %v, want %v", got, test.want)
-			}
-		})
-	}
-}
 
 func TestSchedulerAccountsByProviderExcludesNonCodexPools(t *testing.T) {
 	all := []accounts.Account{

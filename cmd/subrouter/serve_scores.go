@@ -2,126 +2,80 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync/atomic"
+	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/internal/storepath"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
-// serveScores is the first sweep over the accounts' limits, and the one that repeats it.
-type serveScores struct {
-	autoSwitchScoresEnabled bool
-	startupScores           *startupScoreReadiness
-	sharedScoreStore        *srUsageScoreStore
+// firstReadingLimit is how long a new worker can say that it is not ready. The
+// reading has five seconds of its own, and renewing a login can go on after
+// that. An update waits for no provider: until a reading comes, the worker goes
+// by the page that the last one saved.
+const firstReadingLimit = 10 * time.Second
+
+// firstReading keeps /_subrouter/ready at 503 {"startup_ready": false} until the
+// worker has read its accounts once, whatever that brought, so that its first
+// chats go where there is room (upstream 9cec8bc). deploy-box.sh reads that
+// answer as a worker that is up.
+type firstReading struct {
+	ended atomic.Bool
+	until time.Time
 }
 
-// prepareScores decides whether readiness waits for the first sweep.
+func (r *firstReading) check() error {
+	if r.ended.Load() || time.Now().After(r.until) {
+		return nil
+	}
+	return errors.New("the first reading of the accounts has not ended")
+}
+
+// prepareScores decides whether readiness waits for a first reading.
 func (w *worker) prepareScores() {
-	w.autoSwitchScoresEnabled = w.srSwitchInterval > 0 && *w.fetchUsage && w.credentialBroker == nil
-	// /_subrouter/ready answers 503 until the first Codex score sweep has
-	// ended (upstream 9cec8bc), whatever it brought: it has five seconds, and
-	// an update waits for no provider. The box's deploy script probes /ready
-	// about 5 s after a restart; it has to tolerate a 503
-	// {"startup_ready":false} while the sweep runs.
-	w.startupScores = &startupScoreReadiness{
-		required: w.autoSwitchScoresEnabled && requiresStartupScoreReadiness(w.initialAccounts),
-	}
-	if w.autoSwitchScoresEnabled {
-		w.sharedScoreStore = newSRUsageScoreStore(storepath.StateDir())
-	}
+	w.firstReading.until = time.Now().Add(firstReadingLimit)
+	w.firstReading.ended.Store(!*w.fetchUsage || w.credentialBroker != nil)
 }
 
-// startScores starts the first sweep and the repeated one.
-func (w *worker) startScores(activeGenerationCtx context.Context) {
-	// The initial background score fetches start after the proxy server is
-	// constructed, because scoring goes through
-	// Server.ScoreOAuthAccounts — the provider-aware path. The retired
-	// codex-shaped sweep looked every account up in the Codex store and
-	// fetched every account's usage from the Codex endpoint, so each Claude
-	// account 401'd on every sweep, scored headroom=0 forever, and the
-	// scheduler ran blind: it piled sessions onto one account until the
-	// provider 429'd it, then the next, until the whole pool read as exhausted
-	// at once.
-	if *w.fetchUsage && w.credentialBroker == nil {
-		// Every sweep in serve goes through the provider-aware scorer:
-		// per-provider credential refresh and the cached usage-window fetch,
-		// exactly what the serving path uses. The retired codex-shaped sweep
-		// (upstream's fetchCodexScores*) fetched every account's usage from the
-		// Codex endpoint and 401'd every Claude account; it is not restored,
-		// not even for the Codex-only startup coordinator.
-		fetchScores := w.server.ScoreOAuthAccounts
-		// With auto-switch on, the startup coordinator owns the immediate Codex
-		// sweep (shared across overlapping workers through its lock and
-		// snapshot) and the periodic sweep waits one interval. The coordinator
-		// is Codex-only, so Claude gets its own immediate startup fetch here;
-		// with auto-switch off this one fetch covers both providers.
-		startupAccounts := append([]accounts.Account(nil), w.claudeAccounts...)
-		if shouldStartStandaloneUsageFetch(*w.fetchUsage, w.credentialBroker != nil, w.srSwitchInterval) {
-			startupAccounts = append(append([]accounts.Account(nil), w.codexAccounts...), w.claudeAccounts...)
-		}
-		if len(startupAccounts) > 0 {
-			go func() {
-				fetchedScores, successful := fetchScores(activeGenerationCtx, startupAccounts)
-				if successful == 0 {
-					if activeGenerationCtx.Err() == nil {
-						slog.Warn("initial usage score fetch skipped", "reason", "no fresh OAuth usage scores")
-					}
-					return
-				}
-				if !publishStartupScores(w.schedulerRef, fetchedScores, w.accountGeneration) {
-					slog.Debug("initial usage score fetch discarded after account reload")
-				}
-			}()
-		}
-		if w.autoSwitchScoresEnabled {
-			go func() {
-				if err := ensureStartupScores(activeGenerationCtx, startupScoreConfig{
-					Interval:         w.srSwitchInterval,
-					AccountsSnapshot: w.accountRef.Snapshot,
-					RefreshAccounts: func() error {
-						loaded, generation, err := w.accountRef.ReloadSnapshot()
-						if err != nil {
-							return err
-						}
-						w.schedulerRef.AdvanceAccountGenerationWithAccounts(generation, proxy.SchedulerAccounts(loaded))
-						return nil
-					},
-					SchedulerRef: w.schedulerRef,
-					FetchScores: func(ctx context.Context, available []accounts.Account) ([]selectacct.Score, int) {
-						// The worker is ready only after it, and an update waits for that.
-						ctx, cancel := context.WithTimeout(ctx, proxy.ScoreSweepTimeout)
-						defer cancel()
-						return fetchScores(ctx, available)
-					},
-					Store: w.sharedScoreStore,
-				}); err != nil && activeGenerationCtx.Err() == nil {
-					slog.Warn("startup Codex usage scores unavailable; serving on what the last worker knew", "error", err)
-				}
-				if activeGenerationCtx.Err() == nil {
-					w.startupScores.ready.Store(true)
-				}
-			}()
-			go runSRAutoSwitch(activeGenerationCtx, srAutoSwitchConfig{
-				Interval:             w.srSwitchInterval,
-				AccountsSnapshotFunc: w.accountRef.Snapshot,
-				SchedulerRef:         w.schedulerRef,
-				Ranking:              w.server.NewSessionScheduler,
-				Logger:               slog.Default(),
-				FetchScores:          fetchScores,
-				Lease:                newSRAutoSwitchLease(storepath.StateDir()),
-				// SwitchActive stays nil: the daemon never writes
-				// ~/.codex/auth.json. The serving Codex store runs with
-				// DisableActiveAuthSync and RequireIsolatedOAuth, and a pooled
-				// chain exported there is the shared chain that gate refuses.
-				// The Claude half still rotates the active profile.
-				DelayFirstSweep: true,
-				ScoreSnapshots:  w.sharedScoreStore,
-				PinOnly:         w.accountRef.PinOnlyAccount,
-			})
-		}
-	} else if w.srSwitchInterval > 0 && w.credentialBroker == nil {
-		slog.Info("sr auto-switch disabled because usage fetching is disabled", "interval", w.srSwitchInterval.String())
+// startScores reads the accounts once, for a scheduler that until then goes by
+// what the last worker saved, and then again at each interval.
+func (w *worker) startScores(ctx context.Context) {
+	if w.credentialBroker != nil {
+		return
 	}
+	if !*w.fetchUsage {
+		if w.srSwitchInterval > 0 {
+			slog.Info("sr auto-switch disabled because usage fetching is disabled", "interval", w.srSwitchInterval.String())
+		}
+		return
+	}
+	cfg := srAutoSwitchConfig{
+		Accounts:     w.accountRef.Snapshot,
+		SchedulerRef: w.schedulerRef,
+		Ranking:      w.server.NewSessionScheduler,
+		// The one reading that knows each provider's own page. A reading that asked
+		// OpenAI's for every account left all of Claude's at no room for ever.
+		FetchScores: w.server.ScoreOAuthAccounts,
+		SwitchActiveClaude: func(accountID string) error {
+			// Not DefaultStore, which would move an old store's files from inside the daemon.
+			store := claude.DefaultStoreForReadOnlyInspection()
+			if store.ActiveProfile() == accountID || store.ProfileListError() != nil {
+				return nil
+			}
+			return store.SetActiveProfile(accountID)
+		},
+		PinOnly: w.accountRef.PinOnlyAccount,
+	}
+	go func() {
+		// Whoever starts the worker waits for this one.
+		firstCtx, cancel := context.WithTimeout(ctx, proxy.ScoreSweepTimeout)
+		defer cancel()
+		if _, err := readAccounts(firstCtx, cfg); err != nil && ctx.Err() == nil {
+			slog.Warn("the first reading of the accounts brought nothing; serving on what the last worker knew", "error", err)
+		}
+		w.firstReading.ended.Store(true)
+		runSRAutoSwitch(ctx, cfg, w.srSwitchInterval)
+	}()
 }

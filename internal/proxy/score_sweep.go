@@ -176,7 +176,10 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				if account.Provider == accounts.ProviderClaude && scoreWeeklyCooked(currentScore, time.Now()) &&
 					s.AccountRef.claimClaudeQuotaProbe(account, time.Now()) {
 					reverifyClaudeQuota = true
-				} else if !s.SchedulerRef.UpdatedAt().IsZero() {
+				} else if ownReading := !currentScore.MeasuredAt.IsZero() || account.Provider == accounts.ProviderClaude; ownReading && !s.SchedulerRef.UpdatedAt().IsZero() {
+					// What a start took from the saved page is not a reading of this
+					// worker. It is one for Claude, whose pages refuse whoever asks
+					// for all of them at once (fetchUsageWindowsCachedReason).
 					// The provider has already supplied every binding account-wide
 					// reset time. Preserve the measured state without a new probe.
 					// A re-login invalidates the score timestamp and bypasses this.
