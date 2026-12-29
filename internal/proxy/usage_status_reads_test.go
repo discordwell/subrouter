@@ -62,6 +62,7 @@ func TestTheUsagePageIsAskedOnceForAllWhoLook(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		logins := oauthAccounts(loaded) // a list of its own: the daemon writes into the other one
 		ref.accounts = loaded
 		server := Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.Scheduler{}), UsageScoreTTL: 30 * time.Second}
 		var page []AccountUsageStatus
@@ -87,10 +88,7 @@ func TestTheUsagePageIsAskedOnceForAllWhoLook(t *testing.T) {
 				all.Go(func() { server.refreshUsageScoresIfStale(hasLeft) })
 			}
 			time.Sleep(time.Second)
-			for _, account := range loaded {
-				if account.AuthMode != accounts.AuthModeOAuth {
-					continue
-				}
+			for _, account := range logins {
 				score := server.SchedulerRef.Get().ScoreFor(account.Provider, account.ID)
 				if age, late := time.Since(score.MeasuredAt), score.WeeklyResetAt.Sub(roll).Abs(); age > usageWindowsTTL+server.UsageScoreTTL+2*time.Second || late > 2*time.Second {
 					t.Fatalf("after %d s the score of %s is %v old, and its week rolls %v beside the page's", second, account.ID, age, late)
