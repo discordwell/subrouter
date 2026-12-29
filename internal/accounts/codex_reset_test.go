@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
@@ -115,15 +114,11 @@ func TestFirstAvailableRateLimitResetCreditPicksSoonestExpiry(t *testing.T) {
 // Codex's own client reads it.
 func TestAClaimWhoseAnswerNamesNoCreditCounts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/consume") {
-			_, _ = w.Write([]byte(`{"code":"reset","windows_reset":1}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"credits":[{"id":"RateLimitResetCredit_abc","status":"available"}]}`))
+		_, _ = w.Write([]byte(`{"code":"reset","windows_reset":1}`))
 	}))
 	defer srv.Close()
 	useResetTestServer(t, srv)
-	credit, err := RedeemRateLimitReset(context.Background(), srv.Client(), oauthAccountForTest())
+	credit, err := ConsumeRateLimitResetCredit(context.Background(), srv.Client(), oauthAccountForTest(), RateLimitResetCredit{ID: "RateLimitResetCredit_abc", Status: "available"}, NewUUIDv4())
 	if err != nil || credit.ID != "RateLimitResetCredit_abc" || credit.Status != "redeemed" {
 		t.Fatalf("the credit redeemed is %+v, %v", credit, err)
 	}

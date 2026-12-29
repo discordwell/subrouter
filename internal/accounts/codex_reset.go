@@ -211,20 +211,6 @@ func FirstAvailableRateLimitResetCredit(ctx context.Context, client *http.Client
 	return best, found, nil
 }
 
-// RedeemRateLimitReset finds the first available reset credit for the account
-// and consumes it. It returns the redeemed credit. This is the one-call path
-// for "un-cook this account now".
-func RedeemRateLimitReset(ctx context.Context, client *http.Client, account Account) (RateLimitResetCredit, error) {
-	credit, ok, err := FirstAvailableRateLimitResetCredit(ctx, client, account)
-	if err != nil {
-		return RateLimitResetCredit{}, err
-	}
-	if !ok {
-		return RateLimitResetCredit{}, NoRateLimitResetCredit(account)
-	}
-	return ConsumeRateLimitResetCredit(ctx, client, account, credit, NewUUIDv4())
-}
-
 // NoRateLimitResetCredit says that account has no credit to redeem now.
 func NoRateLimitResetCredit(account Account) error {
 	return fmt.Errorf("no available rate-limit reset credits for %s", account.Email)

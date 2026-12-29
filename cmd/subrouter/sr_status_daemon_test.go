@@ -743,13 +743,13 @@ func TestThePageOfOneAccount(t *testing.T) {
 	local := time.Local
 	time.Local = time.UTC
 	t.Cleanup(func() { time.Local = local })
-	page := func(t *testing.T, name string) (string, error) {
+	page := func(t *testing.T, args ...string) (string, error) {
 		runner, out := statusMachine(t)
 		daemon := &daemonPages{own: plotRowsBody(t, someAccounts()...),
 			boxes: plotPeersBody(t, proxy.PeerUsageView{Name: "box", URL: "https://203.0.113.7:31416", Reachable: true,
 				AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body})}
 		daemon.serve(t)
-		err := runner.run(t.Context(), []string{"status", name})
+		err := runner.run(t.Context(), append([]string{"status"}, args...))
 		if got := strings.Join(slices.Sorted(slices.Values(daemon.asked)), ", "); got != "GET /_subrouter/peers/usage-status?detail=1, GET /_subrouter/usage-status?detail=1" {
 			t.Errorf("the daemon was asked %s", got) // without the detail it gives no token figures
 		}
@@ -771,6 +771,15 @@ func TestThePageOfOneAccount(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Errorf("--- want\n%s\n--- got\n%s", want, got)
+	}
+
+	// What the page shows, a program gets as JSON.
+	if got, err = page(t, "Tango", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	var asJSON map[string]any
+	if err := json.Unmarshal([]byte(got), &asJSON); err != nil || asJSON["tokenomics"] == nil || asJSON["resets"] == nil || asJSON["last_claim"] == nil {
+		t.Errorf("sr status Tango --json lacks the tokens, the resets or the last decision: %v\n%s", err, got)
 	}
 
 	if got, err = page(t, "c@example.com"); err != nil || !strings.Contains(got, "c@example.com") || !strings.Contains(got, "Its daemon gives no token counts") {

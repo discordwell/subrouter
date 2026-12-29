@@ -617,11 +617,10 @@ func (r srRunner) postClaudeReset(ctx context.Context, server srServerConfig, re
 		clientTimeout: claudeResetCLITimeout,
 	})
 	if err != nil {
-		redacted := redactServerRequestError(err, server)
 		if claim && !resetRequestNeverSent(err) {
-			return proxy.ClaudeResetResponse{}, &resetAnswerLostError{err: redacted}
+			return proxy.ClaudeResetResponse{}, &resetAnswerLostError{err: err}
 		}
-		return proxy.ClaudeResetResponse{}, redacted
+		return proxy.ClaudeResetResponse{}, err
 	}
 	defer res.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -1035,7 +1034,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	// anytime: the explicit one-account verb redeems whether or not the
 	// account is at its weekly limit (the owner's decision, PATCHES §46.8).
 	// `sr reset`, the smart pick and the auto-reset never send it.
-	payload, err := r.resetRemoteQuery(ctx, holder.server, resetRemoteQuery{email: account, dryRun: opts.dryRun, anytime: true, seen: holder.seen()})
+	payload, err := r.postReset(ctx, holder.server, resetQuery{email: account, dryRun: opts.dryRun, anytime: true, seen: holder.seen()})
 	who := holder.name() + " (" + holder.label + ")"
 	if err != nil {
 		var lost *resetAnswerLostError
@@ -1047,7 +1046,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 		}
 		return fmt.Errorf("%s: not redeemed: %v", who, err)
 	}
-	var result remoteResetResult
+	var result proxy.RateLimitResetResult
 	if len(payload.Results) > 0 {
 		result = payload.Results[0]
 	}
@@ -1098,7 +1097,7 @@ const codexNotCookedRefusal = "account is not cooked; skipping"
 
 // codexOlderDaemonHint explains that refusal, which the one-account verb no
 // longer gets from a current daemon.
-func codexOlderDaemonHint(result remoteResetResult) string {
+func codexOlderDaemonHint(result proxy.RateLimitResetResult) string {
 	if result.Error != codexNotCookedRefusal {
 		return ""
 	}

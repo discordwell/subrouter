@@ -126,6 +126,11 @@ func TestStatsOfOneNewAccountAreShort(t *testing.T) {
 }
 
 func TestStatsSayWhatTheyCannotShow(t *testing.T) {
+	// One name at two providers is one answer, but not with a longer name beside it.
+	twoWorks := ledger.Page{From: 1765900000, To: 1766900000, Began: 1765900000}
+	for _, of := range []ledger.Of{{Provider: "codex", Account: "work"}, {Provider: "claude", Account: "work"}, {Provider: "claude", Account: "work-two"}} {
+		twoWorks.Lines = append(twoWorks.Lines, ledger.Line{Provider: of.Provider, Account: of.Account, Budget: &ledger.Budget{From: 1766000000, To: 1766500000, Given: 1, Used: .5, End: ledger.Rolled}})
+	}
 	for _, test := range []struct {
 		args   []string
 		daemon *daemonPages
@@ -133,6 +138,7 @@ func TestStatsSayWhatTheyCannotShow(t *testing.T) {
 	}{
 		{[]string{"stats", "zulu"}, ledgerPage(t, statsWorld()), "no account zulu. It has"},
 		{[]string{"stats", "a"}, ledgerPage(t, statsWorld()), "accounts match a: "},
+		{[]string{"stats", "wor"}, ledgerPage(t, twoWorks), "3 accounts match wor: "},
 		{[]string{"stats", "--weeks", "0"}, ledgerPage(t, statsWorld()), "usage: sr stats"},
 		{[]string{"stats"}, &daemonPages{}, "older build"},
 	} {

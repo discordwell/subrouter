@@ -105,7 +105,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) e
 	return found[0].rows[0].answer()
 }
 
-// oneAccountJSON is the account's entry of `sr status --json`, with its machine.
+// oneAccountJSON is the account's entry of `sr status --json`, with its machine and all else that its page shows.
 func (r srRunner) oneAccountJSON(selector string, found []accountPlace, count int) error {
 	if count > 1 {
 		var names []string
@@ -118,6 +118,7 @@ func (r srRunner) oneAccountJSON(selector string, found []accountPlace, count in
 	}
 	row := found[0].rows[0]
 	account := srStatusAccountFromRow(row, time.Now())
+	account.Resets, account.LastClaim, account.Tokenomics = row.resets, row.lastClaim, row.tokenomics
 	if account.On = found[0].pool; account.On == localPool {
 		account.On = "this machine"
 	}
