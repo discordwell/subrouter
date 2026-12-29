@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -216,10 +217,21 @@ func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessT
 	return identity, nil
 }
 
-// askModel puts the question to the model in use of a family, and to the one
-// before it when that is gone.
+// notServed are the models that Anthropic did not serve when the daemon last asked them, by their IDs.
+var notServed sync.Map
+
+// askModel puts the question to the model in use of a family, and to the one before it when that is gone. A model that was gone
+// the last time is asked after the others.
 func askModel(ctx context.Context, client *http.Client, accessToken, family string) (res *http.Response, body []byte, err error) {
+	var served, gone []models.Model
 	for _, model := range models.Versions(family) {
+		if _, is := notServed.Load(model.ID); is {
+			gone = append(gone, model)
+		} else {
+			served = append(served, model)
+		}
+	}
+	for _, model := range append(served, gone...) {
 		req, err := newMessagesProbeRequest(ctx, accessToken, model.ID)
 		if err != nil {
 			return nil, nil, err
@@ -230,9 +242,12 @@ func askModel(ctx context.Context, client *http.Client, accessToken, family stri
 		body, _ = io.ReadAll(io.LimitReader(res.Body, 64<<10))
 		res.Body.Close()
 		if !modelGone(res.StatusCode) {
+			notServed.Delete(model.ID)
 			break
 		}
-		slog.Warn("Anthropic does not serve a model that the daemon asks for itself; the one before it is asked", "model", model.ID, "status", res.StatusCode)
+		if _, known := notServed.LoadOrStore(model.ID, true); !known {
+			slog.Warn("Anthropic does not serve a model that the daemon asks for itself; from now on it is asked after the others of its family", "model", model.ID, "status", res.StatusCode)
+		}
 	}
 	return res, body, nil
 }
