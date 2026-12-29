@@ -274,9 +274,6 @@ func printRowNotes(out io.Writer, program string, rows []srUsageRow) {
 	var old, unserved []string
 	own := 0
 	for _, row := range rows {
-		if row.first != nil {
-			fmt.Fprintf(out, "  %s\n\n", firstWords(displayUsageAccountName(row), usageProvider(row), row.first, time.Now()))
-		}
 		if row.stale && len(row.windows) > 0 {
 			old = append(old, displayUsageAccountName(row))
 		}

@@ -258,7 +258,7 @@ func (u update) whatThen(said string) string {
 	if goesOn == "" { // the supervisor would have said that its trial does
 		return seen + nothingShows + ". Its supervisor is of an older build, which judges none, so nobody goes on looking, and a bad build stays until somebody goes back"
 	}
-	status := u.r.programOrSubrouter() + " status"
+	status := u.r.programOrSubrouter() + " doctor"
 	if os.Geteuid() == 0 { // nobody else may ask the supervisor of a service
 		status = "sudo " + status
 	}

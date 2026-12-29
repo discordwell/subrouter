@@ -740,10 +740,12 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		budget.tell(localPool, rows)
 		<-boxes.done
 		var supervisor *oldSupervisor
+		trial := ""
 		if report, available, err := fetchSettings(r, ctx, true); err == nil && available {
-			supervisor = supervisorNow(ctx, report).old(report)
+			now := supervisorNow(ctx, report)
+			supervisor, trial = now.old(report), now.onTrial()
 		}
-		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, boxes.boxes...)
+		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, boxes.boxes...)
 	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
@@ -753,7 +755,6 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	r.printLocalTable(boxes, rows, notice, false)
 	// One total across every pool.
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
-	printKimiCLIOnlyStatusHint(r.out, rows)
 	r.printNeeds(ctx)
 	r.printSettingsNotes(ctx)
 	return nil
@@ -776,32 +777,6 @@ func (r srRunner) printLocalTable(boxes *boxReads, rows []srUsageRow, notice str
 
 func explicitLocalStateAuthority() bool {
 	return strings.TrimSpace(os.Getenv("SUBROUTER_STATE_DIR")) != ""
-}
-
-func printKimiCLIOnlyStatusHint(out io.Writer, rows []srUsageRow) {
-	if out == nil {
-		return
-	}
-	hasKimiPool := false
-	for _, row := range rows {
-		if row.provider != accounts.ProviderKimi {
-			continue
-		}
-		hasKimiPool = true
-		if row.authMode == accounts.AuthModeOAuth {
-			fmt.Fprintln(out, "Plain 'kimi' uses the local direct login; use 'sr kimi' for the managed Subrouter pool.")
-			return
-		}
-	}
-	if hasKimiPool {
-		fmt.Fprintln(out, "Plain 'kimi' uses its local direct configuration; use 'sr kimi' for the routed Subrouter Kimi key pool.")
-		return
-	}
-	_, ok, err := agentkimi.DefaultStore().ReadLocalCredential(time.Now())
-	if err != nil || !ok {
-		return
-	}
-	fmt.Fprintln(out, "The plain 'kimi' login is direct. Run 'sr kimi login <label>' to add a managed account, then use 'sr kimi'.")
 }
 
 func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {

@@ -1313,14 +1313,16 @@ func TestABuildThatNobodyHasJudgedStaysOnTrial(t *testing.T) {
 		t.Skip("not with -short: several real updates")
 	}
 	t.Parallel()
-	const bad, unknown = `it does not serve its clients: it fails 1 of 1 callers who had been served \(it answered 0 turns, refused \d+ itself\)`, "\n" + `(In its first \d+ seconds|Since \d\d:\d\d) it was asked for nothing\. So nothing shows yet that it serves\. Its supervisor goes on looking, and takes it back if it is no good\. Until somebody was served, .(sudo )?sr status. on the same machine says that nothing shows yet`
+	const bad, unknown = `it does not serve its clients: it fails 1 of 1 callers who had been served \(it answered 0 turns, refused \d+ itself\)`, "\n" + `(In its first \d+ seconds|Since \d\d:\d\d) it was asked for nothing\. So nothing shows yet that it serves\. Its supervisor goes on looking, and takes it back if it is no good\. Until somebody was served, .(sudo )?sr doctor. on the same machine says that nothing shows yet`
 	m := updatable(t, machineOf{provider: friendlyProvider(t).URL})
 	m.onTrial(t)
 	m.serves(t, "at first")
 	m.good(t, `v9.9.2 serves now, [^\n]*\nBack to v9.9.1: sr update previous`+unknown, m.build(t, "v9.9.2", "refuses"))
-	m.until(t, "saying that nothing shows yet", func(now supervisorControlStatus) bool {
-		return len(now.Says) == 1 && regexp.MustCompile(`^Nothing shows yet that v9\.9\.2 serves its clients\. Since \d\d:\d\d it was asked for nothing$`).MatchString(now.Says[0])
-	})
+	// sr doctor says that nobody has come yet, and sr status is silent, since nothing is wrong (the owner, 2026-12-29).
+	m.until(t, "silent", func(now supervisorControlStatus) bool { return len(now.Says) == 0 })
+	if said, _ := m.command("doctor").CombinedOutput(); !strings.Contains(string(said), "it was asked for nothing. So nothing shows yet that it serves, and its trial goes on") {
+		t.Errorf("sr doctor does not say that nobody has come yet:\n%s", said)
+	}
 	m.good(t, `v9.9.2 serves already\. Nothing changed`+unknown, m.build(t, "v9.9.2", "refuses"))
 	m.good(t, `v9.9.3 serves now, [^\n]*\nBack to v9.9.1: sr update previous`+unknown, m.build(t, "v9.9.3", "refuses")) // against whom v9.9.1 had served
 	_ = m.cmd.Process.Signal(syscall.SIGTERM)

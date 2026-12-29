@@ -14,6 +14,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -420,9 +421,18 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 		for _, note := range settingsNotes(report, programBase()) {
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
-		if old := supervisorNow(ctx, report).old(report); old != nil {
+		now := supervisorNow(ctx, report)
+		if old := now.old(report); old != nil {
 			checks = append(checks, doctorCheck{map[bool]string{true: "warn", false: "ok"}[old.NeedsRenewal], "supervisor", old.Note})
 		}
+		if words := now.onTrial(); words != "" {
+			checks = append(checks, doctorCheck{"ok", "new build", words})
+		}
+	}
+	if managed, err := agentkimi.DefaultStore().AccountInventoryIDs(ctx); err == nil && len(managed) > 0 {
+		checks = append(checks, doctorCheck{"ok", "kimi", "plain kimi goes by its own login, and sr kimi by the pool"})
+	} else if _, own, err := agentkimi.DefaultStore().ReadLocalCredential(time.Now()); err == nil && own {
+		checks = append(checks, doctorCheck{"ok", "kimi", fmt.Sprintf("plain kimi goes by its own login. For an account of the pool: %s kimi login <label>", programBase())})
 	}
 	if clientToken() == "" && localTenantRegistry().HasTenants() {
 		checks = append(checks, doctorCheck{"warn", "tenants", tenantsAskForToken(programBase())})

@@ -30,7 +30,7 @@ func (t *onTrial) report() *trialReport {
 	now := time.Now()
 	is := &trialReport{Good: t.passed, Over: t.passed || t.over, Says: t.words(now)}
 	if !t.passed {
-		is.Says += ", and its trial goes on (sr status)"
+		is.Says += ", and its trial goes on (sr doctor)"
 	}
 	return is
 }
@@ -38,9 +38,7 @@ func (t *onTrial) report() *trialReport {
 // unsure is what a person should know of a build that serves and may be no good, "" where nothing speaks against it.
 func (t *onTrial) unsure() string {
 	switch {
-	case t.mute || time.Since(t.began) < trialMost:
-	case t.shown.IsZero():
-		return fmt.Sprintf("Nothing shows yet that %s serves its clients. Since %s it %s", cmp.Or(t.version, "the new build"), t.began.Local().Format("15:04"), t.saw.Says)
+	case t.mute || t.shown.IsZero() || time.Since(t.began) < trialMost: // that nobody has come yet is told in sr doctor (trialReport)
 	case t.saw.Fails > 0:
 		return fmt.Sprintf("Since %s %s %s%s. Back to the build before: sr update previous", t.began.Local().Format("15:04"), cmp.Or(t.version, "the new build"), t.saw.Says, t.few())
 	}

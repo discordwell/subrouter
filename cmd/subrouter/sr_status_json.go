@@ -52,6 +52,8 @@ type srStatusJSON struct {
 	Boxes []srStatusBoxJSON `json:"boxes,omitempty"`
 	// Supervisor is the build of this machine's supervisor, where that is an old one which can't change it by itself.
 	Supervisor *oldSupervisor `json:"supervisor,omitempty"`
+	// Trial is what the trial of a new build shows, as long as it goes on.
+	Trial string `json:"trial,omitempty"`
 }
 
 type srStatusBoxJSON struct {
@@ -354,11 +356,11 @@ func buildSRStatusJSON(rows []srUsageRow, now time.Time, boxes []boxRead) srStat
 	return result
 }
 
-func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, supervisor *oldSupervisor, boxes ...boxRead) error {
+func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, supervisor *oldSupervisor, trial string, boxes ...boxRead) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
 	status := buildSRStatusJSON(rows, now, boxes)
-	status.Supervisor = supervisor
+	status.Supervisor, status.Trial = supervisor, trial
 	return encoder.Encode(status)
 }
 
@@ -380,5 +382,5 @@ func (r srRunner) cloudStatusJSON(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return writeSRStatusJSON(r.out, rows, time.Now(), nil)
+	return writeSRStatusJSON(r.out, rows, time.Now(), nil, "")
 }
