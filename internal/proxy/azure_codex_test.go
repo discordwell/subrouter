@@ -1,26 +1,27 @@
 package proxy
 
 import (
-	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -28,144 +29,11 @@ func azureCodexTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Ser
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	parsed, err := url.Parse(server.URL + "/openai/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return server, parsed
-}
-
-func TestAzureCodexBodyRewritesModelAndCacheKey(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.6-codex","stream":true,"input":[]}`)
-	rewritten, err := azureCodexBody(body, "codex-deployment", "codex\x00session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rewritten, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload["model"] != "codex-deployment" {
-		t.Fatalf("model = %v, want the Azure deployment name", payload["model"])
-	}
-	key, _ := payload["prompt_cache_key"].(string)
-	if !strings.HasPrefix(key, "sr-") {
-		t.Fatalf("prompt_cache_key = %q, want a derived key so turns share a cached prefix", key)
-	}
-	if payload["stream"] != true {
-		t.Fatalf("stream flag lost: %s", rewritten)
-	}
-	// The same session must derive the same key, or every turn is a cache miss.
-	again, err := azureCodexBody(body, "codex-deployment", "codex\x00session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var second map[string]any
-	if err := json.Unmarshal(again, &second); err != nil {
-		t.Fatal(err)
-	}
-	if second["prompt_cache_key"] != payload["prompt_cache_key"] {
-		t.Fatalf("cache key changed between turns: %v then %v", payload["prompt_cache_key"], second["prompt_cache_key"])
-	}
-}
-
-func TestAzureCodexBodyKeepsClientCacheKey(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.6-codex","prompt_cache_key":"codex-conversation-42"}`)
-	rewritten, err := azureCodexBody(body, "gpt-5.6-codex", "codex\x00session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rewritten, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload["prompt_cache_key"] != "codex-conversation-42" {
-		t.Fatalf("client cache key overwritten: %v", payload["prompt_cache_key"])
-	}
-}
-
-func TestAzureCodexPathAllowlist(t *testing.T) {
-	for _, path := range []string{"/responses", "/v1/responses", "/backend-api/codex/responses"} {
-		if _, ok := azureCodexPath(path); !ok {
-			t.Errorf("%s should be serveable by Azure", path)
-		}
-	}
-	// Compaction and the catalog have no Azure equivalent; sending them would
-	// turn a pool failure into a 404 from a second provider.
-	for _, path := range []string{"/responses/compact", "/v1/responses/compact", "/alpha/search", "/codex/models"} {
-		if _, ok := azureCodexPath(path); ok {
-			t.Errorf("%s must not be routed to Azure", path)
-		}
-	}
-	if azureCodexRequest(http.MethodGet, "/responses") {
-		t.Error("GET /responses took the Azure path")
-	}
-}
-
-func TestAzureCodexStickyPinExpires(t *testing.T) {
-	now := time.Now()
-	sticky := newAzureCodexSticky()
-	sticky.now = func() time.Time { return now }
-	sticky.pin("codex\x00session-1", 1)
-
-	endpoint, ok := sticky.lookup("codex\x00session-1")
-	if !ok || endpoint != 1 {
-		t.Fatalf("lookup = (%d, %v), want the pinned endpoint", endpoint, ok)
-	}
-	// Every request extends the pin, so an active conversation stays on one cache.
-	now = now.Add(azureCodexStickyTTL - time.Minute)
-	if _, ok := sticky.lookup("codex\x00session-1"); !ok {
-		t.Fatal("pin expired while the session was still active")
-	}
-	now = now.Add(azureCodexStickyTTL + time.Minute)
-	if _, ok := sticky.lookup("codex\x00session-1"); ok {
-		t.Fatal("pin outlived its TTL, keeping an idle session off the pool")
-	}
-	sticky.pin("codex\x00session-2", 0)
-	sticky.unpin("codex\x00session-2")
-	if _, ok := sticky.lookup("codex\x00session-2"); ok {
-		t.Fatal("unpin left the session pinned")
-	}
-	// An empty session key is never pinned: it would collide across sessions.
-	sticky.pin("", 0)
-	if _, ok := sticky.lookup(""); ok {
-		t.Fatal("empty session key was pinned")
-	}
-}
-
-func TestAzureCodexEndpointIndexIsStablePerSession(t *testing.T) {
-	first := azureCodexEndpointIndex("codex\x00session-1", 3)
-	if first != azureCodexEndpointIndex("codex\x00session-1", 3) {
-		t.Fatal("endpoint choice is not stable for one session")
-	}
-	if first < 0 || first >= 3 {
-		t.Fatalf("endpoint index %d out of range", first)
-	}
-	if azureCodexEndpointIndex("codex\x00session-1", 1) != 0 {
-		t.Fatal("single endpoint must always be index 0")
-	}
-}
-
-// The pool's own failure statuses decide whether Azure is worth paying for.
-func TestAzureCodexPoolFailedStatuses(t *testing.T) {
-	for _, status := range []int{401, 403, 408, 429, 500, 502, 503} {
-		if !azureCodexPoolFailed(status) {
-			t.Errorf("status %d should trigger the Azure fallback", status)
-		}
-	}
-	for _, status := range []int{200, 201, 400, 404, 422} {
-		if azureCodexPoolFailed(status) {
-			t.Errorf("status %d must not trigger the Azure fallback", status)
-		}
-	}
+	return server, mustURL(t, server.URL+"/openai/v1")
 }
 
 func azureCodexFallbackServer(t *testing.T, azureURL *url.URL, poolURL *url.URL, accountCount int) Server {
 	t.Helper()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	pool := make([]accounts.Account, 0, accountCount)
 	for index := range accountCount {
 		pool = append(pool, accounts.Account{
@@ -177,7 +45,7 @@ func azureCodexFallbackServer(t *testing.T, azureURL *url.URL, poolURL *url.URL,
 	return Server{
 		CodexUpstream: poolURL,
 		Accounts:      pool,
-		Sessions:      store,
+		Sessions:      newSessionStore(t),
 		Scheduler:     selectacct.NewScheduler(nil),
 		MaxBodyBytes:  1 << 20,
 		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -195,1599 +63,439 @@ func azureCodexFallbackServer(t *testing.T, azureURL *url.URL, poolURL *url.URL,
 	}
 }
 
-// End to end: the Codex pool answers 429 on every account, the retry budget
-// runs out, and Azure serves the same request. The follow-up turn must go
-// straight to Azure so the conversation keeps hitting one prompt cache.
-func TestAzureCodexFallbackServesAndPinsSession(t *testing.T) {
-	var poolCalls atomic.Int32
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"quota"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+// An azureStage is a daemon in front of a made-up ChatGPT and a made-up Azure, and what each of them was asked.
+type azureStage struct {
+	url   string
+	mu    sync.Mutex
+	calls []azureCall
+}
 
-	var azureCalls atomic.Int32
-	var azureBody atomic.Value
-	var azureAPIKey atomic.Value
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		azureCalls.Add(1)
-		if r.URL.Path != "/openai/v1/responses" {
-			t.Errorf("azure path = %q, want /openai/v1/responses", r.URL.Path)
-		}
-		body, _ := io.ReadAll(r.Body)
-		azureBody.Store(string(body))
-		azureAPIKey.Store(r.Header.Get("Api-Key"))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
+type azureCall struct {
+	key, path, body string // key is the token of an account of the pool, or that of an endpoint
+	header          http.Header
+}
 
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 2).Handler())
-	defer proxy.Close()
+// says answers a call. nth counts what the same provider was asked before.
+type says func(w http.ResponseWriter, call azureCall, nth int)
 
-	request := func() *http.Response {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/responses",
-			strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-1","input":[]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response
-	}
-
-	first := request()
-	body, _ := io.ReadAll(first.Body)
-	_ = first.Body.Close()
-	if first.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from the Azure fallback; body: %s", first.StatusCode, body)
-	}
-	if !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("body = %s, want the Azure response", body)
-	}
-	if azureCalls.Load() != 1 {
-		t.Fatalf("azure calls = %d, want 1", azureCalls.Load())
-	}
-	if key, _ := azureAPIKey.Load().(string); key != "azure-key" {
-		t.Fatalf("azure api key header = %q", key)
-	}
-	sent, _ := azureBody.Load().(string)
-	if !strings.Contains(sent, `"model":"codex-deployment"`) {
-		t.Fatalf("azure body = %s, want the deployment name", sent)
-	}
-	if poolCalls.Load() != 2 {
-		t.Fatalf("pool attempts = %d, want both accounts tried before Azure", poolCalls.Load())
-	}
-
-	// Sticky: the next turn must not touch the pool at all.
-	poolCalls.Store(0)
-	second := request()
-	_, _ = io.Copy(io.Discard, second.Body)
-	_ = second.Body.Close()
-	if second.StatusCode != http.StatusOK {
-		t.Fatalf("second status = %d, want 200", second.StatusCode)
-	}
-	if poolCalls.Load() != 0 {
-		t.Fatalf("pool calls after pinning = %d, want 0; the session left its Azure cache", poolCalls.Load())
-	}
-	if azureCalls.Load() != 2 {
-		t.Fatalf("azure calls = %d, want 2", azureCalls.Load())
+func saying(status int, contentType, body string) says {
+	return func(w http.ResponseWriter, _ azureCall, _ int) {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
 	}
 }
 
-func TestAzureCodexFallbackResponseIsNotAttributedToPoolAccount(t *testing.T) {
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	server := azureCodexFallbackServer(t, azureURL, azureURL, 1)
-	server.azureCodexSessions = newAzureCodexSticky()
-	transport := azureCodexFallbackTransport{
-		base: &stubRoundTripper{responses: func(*http.Request) *http.Response {
-			return &http.Response{
-				StatusCode: http.StatusTooManyRequests,
-				Header:     http.Header{},
-				Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"usage_limit_reached"}}`)),
-			}
-		}},
-		server:     &server,
-		sessionKey: "codex\x00session-1",
-		accountID:  "pool@example.com",
-	}
-	req, err := http.NewRequest(http.MethodPost, "https://pool.example/responses", strings.NewReader(`{"model":"gpt-5.6-codex","input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	routed, ok := routedResponseAccount(response)
-	if !ok || routed.ID != "" || routed.Provider != accounts.ProviderCodex {
-		t.Fatalf("Azure fallback attribution = %+v, %t; want unattributed Codex response", routed, ok)
-	}
+// opens is a 200 whose stream begins with these events.
+func opens(events ...string) says {
+	return saying(http.StatusOK, "text/event-stream", "data: "+strings.Join(events, "\n\ndata: ")+"\n\n")
 }
 
-// A 400 is the client's own fault: paying Azure to repeat it would waste money
-// and hide the error.
-func TestAzureCodexFallbackIgnoresClientErrors(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"error":{"message":"bad input"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		azureCalls.Add(1)
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 2).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-2"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want the pool's 400 passed through", response.StatusCode)
-	}
-	if azureCalls.Load() != 0 {
-		t.Fatalf("azure calls = %d, want 0", azureCalls.Load())
-	}
-}
-
-// Azure failing must not swallow the pool's answer: the client sees the real
-// pool error, and the session is not pinned to a broken endpoint.
-func TestAzureCodexFallbackKeepsPoolResponseWhenAzureFails(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"error":{"message":"invalid api key"}}`)
-	})
-
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 2)
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-3"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the pool's 429", response.StatusCode)
-	}
-}
-
-// No usable account is a pool failure before the first upstream call, and it is
-// the case that matters most: an expired credential store would otherwise 503
-// every Codex request.
-func TestAzureCodexFallbackWhenPoolHasNoAccount(t *testing.T) {
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		azureCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	poolURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 2)
-	server.Accounts = nil
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-4"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want Azure to answer; body: %s", response.StatusCode, body)
-	}
-	if azureCalls.Load() != 1 {
-		t.Fatalf("azure calls = %d, want 1", azureCalls.Load())
-	}
-}
-
-// The retry budget is what makes "five retries, then Azure" true: with a large
-// pool the failover loop would otherwise walk every account before the fallback
-// ran, and both retry layers would each get a full budget.
-func TestAzureCodexFallbackCapsPoolRetries(t *testing.T) {
-	var poolCalls atomic.Int32
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolCalls.Add(1)
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 12).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-budget"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("status = %d, body = %s, want the Azure fallback", response.StatusCode, body)
-	}
-	if got := poolCalls.Load(); got != azureCodexPoolRetryBudget+1 {
-		t.Fatalf("pool attempts = %d, want %d (one attempt plus %d retries)",
-			got, azureCodexPoolRetryBudget+1, azureCodexPoolRetryBudget)
-	}
-}
-
-func TestNoRetryRequestDoesNotFallThroughToAzure(t *testing.T) {
-	var poolCalls atomic.Int32
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolCalls.Add(1)
-		if got := r.Header.Get(subrouterNoRetryHeader); got != "" {
-			t.Fatalf("%s leaked to the pool upstream: %q", subrouterNoRetryHeader, got)
-		}
-		http.Error(w, "request timeout", http.StatusRequestTimeout)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-		w.WriteHeader(http.StatusOK)
-	})
-
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 1)
-	now := time.Now()
-	sticky := newAzureCodexSticky()
-	sticky.now = func() time.Time { return now }
-	stickyKey := azureCodexSessionKeyFor("codex", "no-retry-azure")
-	sticky.pin(stickyKey, 0)
-	beforeExpiry := sticky.entries[stickyKey].expiresAt
-	server.azureCodexSessions = sticky
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/responses",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"no-retry-azure"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(subrouterNoRetryHeader, "1")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusRequestTimeout {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("status = %d, body = %s, want the pool's single 408", response.StatusCode, body)
-	}
-	if got := poolCalls.Load(); got != 1 {
-		t.Fatalf("pool calls = %d, want exactly one", got)
-	}
-	if got := azureCalls.Load(); got != 0 {
-		t.Fatalf("azure calls = %d, want none for an explicit no-retry request", got)
-	}
-	if afterExpiry := sticky.entries[stickyKey].expiresAt; !afterExpiry.Equal(beforeExpiry) {
-		t.Fatalf("no-retry request renewed Azure stickiness: before=%v after=%v", beforeExpiry, afterExpiry)
-	}
-}
-
-// Codex compresses large request bodies with zstd. Azure takes plain JSON, so a
-// compressed body must be decoded before it is rewritten; otherwise the whole
-// fallback silently stops working on exactly the long conversations that hit
-// quota first.
-func TestAzureCodexFallbackDecodesZstdBody(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureBody atomic.Value
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		azureBody.Store(string(body))
-		if encoding := r.Header.Get("Content-Encoding"); encoding != "" {
-			t.Errorf("azure request carried Content-Encoding %q", encoding)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 1).Handler())
-	defer proxy.Close()
-
-	encoder, err := zstd.NewWriter(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	compressed := encoder.EncodeAll([]byte(`{"model":"gpt-5.6-codex","session_id":"session-zstd","input":[]}`), nil)
-	_ = encoder.Close()
-
-	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/responses", bytes.NewReader(compressed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Content-Encoding", "zstd")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("status = %d, body = %s, want the Azure fallback", response.StatusCode, body)
-	}
-	sent, _ := azureBody.Load().(string)
-	if !strings.Contains(sent, `"model":"codex-deployment"`) {
-		t.Fatalf("azure body = %q, want decoded JSON with the deployment name", sent)
-	}
-}
-
-// Every Codex turn against the ChatGPT backend carries session_id, which the
-// Responses API rejects outright. Without stripping it the fallback answers a
-// pool outage with a 400 from a second provider.
-func TestAzureCodexBodyDropsChatGPTOnlyFields(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.6-codex","session_id":"abc","conversation_id":"def","input":[],"store":false}`)
-	rewritten, err := azureCodexBody(body, "codex-deployment", "codex\x00session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rewritten, &payload); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"session_id", "conversation_id", "thread_id"} {
-		if _, present := payload[field]; present {
-			t.Fatalf("%s survived: %s", field, rewritten)
-		}
-	}
-	if payload["store"] != false {
-		t.Fatalf("store dropped: %s", rewritten)
-	}
-}
-
-func TestAzureCodexRejectedFieldAndDrop(t *testing.T) {
-	unknown := []byte(`{"error":{"message":"Unknown parameter: 'session_id'.","code":"unknown_parameter","param":"session_id"}}`)
-	if got := azureCodexRejectedField(unknown); got != "session_id" {
-		t.Fatalf("rejected field = %q", got)
-	}
-	nested := []byte(`{"error":{"message":"'all_turns' is not supported","code":"unsupported_value","param":"reasoning.context"}}`)
-	if got := azureCodexRejectedField(nested); got != "reasoning.context" {
-		t.Fatalf("nested rejected field = %q", got)
-	}
-	// Conversation content is never dropped: removing an input element, or the
-	// keys that carry the turn itself, would change what the model was asked.
-	for _, param := range []string{"input[3]", "input[3].content", "input[3].role", "input[3].arguments"} {
-		body := []byte(`{"error":{"code":"unsupported_value","param":"` + param + `"}}`)
-		if got := azureCodexRejectedField(body); got != "" {
-			t.Fatalf("content path %q was accepted for dropping", got)
-		}
-	}
-	other := []byte(`{"error":{"code":"context_length_exceeded","param":"input"}}`)
-	if got := azureCodexRejectedField(other); got != "" {
-		t.Fatalf("unrelated 400 named a field to drop: %q", got)
-	}
-
-	payload := map[string]json.RawMessage{
-		"reasoning": json.RawMessage(`{"effort":"high","context":"all_turns"}`),
-		"model":     json.RawMessage(`"gpt-5.6-codex"`),
-	}
-	if !azureCodexDropField(payload, "reasoning.context") {
-		t.Fatal("nested field was not dropped")
-	}
-	if string(payload["reasoning"]) != `{"effort":"high"}` {
-		t.Fatalf("reasoning = %s, want only effort left", payload["reasoning"])
-	}
-	if azureCodexDropField(payload, "reasoning.missing") || azureCodexDropField(payload, "model.name") {
-		t.Fatal("dropping a missing or non-object path reported success")
-	}
-}
-
-func TestAzureCodexEndpointDefaultDeployment(t *testing.T) {
-	endpoint := AzureCodexEndpoint{Deployments: map[string]string{
-		"gpt-5.6-codex":                "codex-max",
-		AzureCodexDefaultDeploymentKey: "codex-default",
-	}}
-	if got := endpoint.deployment("gpt-5.6-codex"); got != "codex-max" {
-		t.Fatalf("exact mapping = %q", got)
-	}
-	// Azure trails the ChatGPT model list, so an unlisted model must still land
-	// on a real deployment instead of 404ing the request that needed rescue.
-	if got := endpoint.deployment("gpt-6-codex-unreleased"); got != "codex-default" {
-		t.Fatalf("default mapping = %q", got)
-	}
-	bare := AzureCodexEndpoint{}
-	if got := bare.deployment("gpt-5.6-codex"); got != "gpt-5.6-codex" {
-		t.Fatalf("identity mapping = %q", got)
-	}
-}
-
-// The daemon retries once without the field Azure named, which is how a live
-// Codex body survives an Azure model version that is a release behind.
-func TestAzureCodexRetriesWithoutRejectedField(t *testing.T) {
-	var bodies []string
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		bodies = append(bodies, string(body))
-		if strings.Contains(string(body), "all_turns") {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"code":"unsupported_value","param":"reasoning.context","message":"'all_turns' is not supported"}}`)
+func once(one, then says) says {
+	return func(w http.ResponseWriter, call azureCall, nth int) {
+		if nth == 0 {
+			one(w, call, nth)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	poolURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 0)
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"s","reasoning":{"effort":"high","context":"all_turns"},"input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("status = %d, body = %s, want the retry to succeed", response.StatusCode, body)
-	}
-	if len(bodies) != 2 {
-		t.Fatalf("azure attempts = %d, want 2", len(bodies))
-	}
-	if strings.Contains(bodies[1], "all_turns") {
-		t.Fatalf("retry kept the rejected field: %s", bodies[1])
-	}
-	if !strings.Contains(bodies[1], `"effort":"high"`) {
-		t.Fatalf("retry dropped a sibling field: %s", bodies[1])
+		then(w, call, nth)
 	}
 }
 
-// Forcing is how the route is proven without waiting for an outage: the pool is
-// skipped entirely, and a broken Azure surfaces as an error instead of a
-// ChatGPT answer.
-func TestAzureCodexForceHeaderSkipsPool(t *testing.T) {
-	var poolCalls atomic.Int32
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_pool"}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		azureCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
+func breaksOff(http.ResponseWriter, azureCall, int) { panic(http.ErrAbortHandler) }
 
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 2).Handler())
-	defer proxy.Close()
+var (
+	fromAzure = saying(http.StatusOK, "application/json", `{"id":"from Azure"}`)
+	fromPool  = saying(http.StatusOK, "application/json", `{"id":"from the pool"}`)
+	poolSpent = saying(http.StatusTooManyRequests, "application/json", `{"error":{"type":"usage_limit_reached","message":"quota"}}`)
+)
 
-	forced := func(path string) *http.Response {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, proxy.URL+path,
-			strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"forced-session"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Subrouter-Azure", "force")
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response
+func newAzureStage(t *testing.T, poolAccounts int, pool, azure says, change func(*Server)) *azureStage {
+	t.Helper()
+	stage := &azureStage{}
+	plays := func(who says) *httptest.Server {
+		asked := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			call := azureCall{strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.URL.Path, string(body), r.Header}
+			stage.mu.Lock()
+			nth := asked
+			asked++
+			stage.calls = append(stage.calls, call)
+			stage.mu.Unlock()
+			who(w, call, nth)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	server := azureCodexFallbackServer(t, mustURL(t, plays(azure).URL+"/openai/v1"), mustURL(t, plays(pool).URL), poolAccounts)
+	if change != nil {
+		change(&server)
 	}
-
-	response := forced("/responses")
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("body = %s, want the Azure answer", body)
-	}
-	if poolCalls.Load() != 0 {
-		t.Fatalf("pool calls = %d, want 0 on a forced request", poolCalls.Load())
-	}
-	// A forced request must not pin: forcing is per request, and the pin exists
-	// to preserve a cache created by an involuntary fallback.
-	plain, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"forced-session"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plainBody, _ := io.ReadAll(plain.Body)
-	_ = plain.Body.Close()
-	if !strings.Contains(string(plainBody), "resp_pool") {
-		t.Fatalf("unforced turn = %s, want the pool", plainBody)
-	}
-}
-
-// Unsupported paths must never escape an exclusive provider into the pool.
-func TestAzureCodexForceRejectsNonResponsesPaths(t *testing.T) {
-	var poolPaths []string
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolPaths = append(poolPaths, r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":[]}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		t.Error("the model catalog reached Azure")
-	})
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 1).Handler())
-	defer proxy.Close()
-
-	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/v1/models", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Subrouter-Azure", "force")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want unsupported-path error", response.StatusCode)
-	}
-	if len(poolPaths) != 0 {
-		t.Fatal("the forced catalog request reached the pool")
-	}
-}
-
-// A forced request with no Azure configured must fail loudly, naming the fix.
-func TestAzureCodexForceWithoutConfigurationExplainsItself(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"id":"resp_pool"}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {})
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 1)
-	server.AzureCodex = nil
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/responses",
-		strings.NewReader(`{"model":"gpt-5.6-codex"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Azure", "force")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", response.StatusCode)
-	}
-	if !strings.Contains(string(body), "SUBROUTER_AZURE_CODEX_ENDPOINT") {
-		t.Fatalf("error body = %q, want the missing configuration named", body)
-	}
-}
-
-// Rediscovering a rejection every turn means re-uploading the whole
-// conversation to learn what the last request already proved. The second
-// request must go out clean on the first attempt.
-func TestAzureCodexRemembersRejectedFields(t *testing.T) {
-	var bodies []string
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		bodies = append(bodies, string(body))
-		if strings.Contains(string(body), "all_turns") {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"code":"unsupported_value","param":"reasoning.context"}}`)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	poolURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 0).Handler())
-	defer proxy.Close()
-
-	send := func(session string) {
-		t.Helper()
-		response, err := http.Post(proxy.URL+"/responses", "application/json",
-			strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"`+session+`","reasoning":{"effort":"high","context":"all_turns"},"input":[]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-			t.Fatalf("status = %d, body = %s", response.StatusCode, body)
-		}
-	}
-
-	send("memory-1")
-	if len(bodies) != 2 {
-		t.Fatalf("first request attempts = %d, want the discovery retry", len(bodies))
-	}
-	send("memory-2")
-	if len(bodies) != 3 {
-		t.Fatalf("attempts after learning = %d, want one clean attempt", len(bodies))
-	}
-	if strings.Contains(bodies[2], "all_turns") {
-		t.Fatalf("the remembered field came back: %s", bodies[2])
-	}
-	if !strings.Contains(bodies[2], `"effort":"high"`) {
-		t.Fatalf("a sibling field was dropped with it: %s", bodies[2])
-	}
-}
-
-func TestAzureCodexFieldMemoryExpires(t *testing.T) {
-	now := time.Now()
-	memory := newAzureCodexFieldMemory()
-	memory.now = func() time.Time { return now }
-	key := azureCodexFieldMemoryKey("eastus2", "gpt-5.3-codex")
-	memory.remember(key, "reasoning.context")
-
-	if got := memory.known(key); len(got) != 1 || got[0] != "reasoning.context" {
-		t.Fatalf("known = %v", got)
-	}
-	if got := memory.known(azureCodexFieldMemoryKey("eastus2", "other-deployment")); len(got) != 0 {
-		t.Fatalf("a rejection leaked to another deployment: %v", got)
-	}
-	// An Azure model upgrade that accepts the field again must take effect
-	// without a restart.
-	now = now.Add(azureCodexFieldMemoryTTL + time.Minute)
-	if got := memory.known(key); len(got) != 0 {
-		t.Fatalf("known after expiry = %v", got)
-	}
-	var absent *azureCodexFieldMemory
-	absent.remember(key, "x")
-	if got := absent.known(key); got != nil {
-		t.Fatalf("a nil memory returned %v", got)
-	}
-}
-
-// A conversation that starts on the ChatGPT pool and then falls back carries
-// reasoning blobs Azure cannot decrypt. That is the exact case the fallback
-// exists for, and it arrives as a 400 with a null param, so the field-dropping
-// retry cannot rescue it.
-func TestAzureCodexRetriesWithoutForeignEncryptedReasoning(t *testing.T) {
-	var bodies []string
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		bodies = append(bodies, string(body))
-		// Only a sealed item is rejected. Asking for encrypted content back
-		// (the include list) is fine, and the request must keep doing so.
-		if strings.Contains(string(body), `"encrypted_content":"`) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"message":"The encrypted content for item rs_1 could not be verified.","type":"invalid_request_error","param":null,"code":"invalid_encrypted_content"}}`)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	poolURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 0).Handler())
-	defer proxy.Close()
-
-	const conversation = `{"model":"gpt-5.6-codex","session_id":"sealed-1","input":[` +
-		`{"type":"message","role":"user","content":[{"type":"input_text","text":"fix the bug"}]},` +
-		`{"type":"reasoning","id":"rs_1","encrypted_content":"gAAAA-from-chatgpt","summary":[]},` +
-		`{"type":"reasoning","id":"rs_2","encrypted_content":"gAAAA-also","summary":[{"type":"summary_text","text":"looked at the file"}]}` +
-		`],"include":["reasoning.encrypted_content"]}`
-
-	send := func() {
-		t.Helper()
-		response, err := http.Post(proxy.URL+"/responses", "application/json", strings.NewReader(conversation))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-			t.Fatalf("status = %d, body = %s, want the retry to succeed", response.StatusCode, body)
-		}
-	}
-
-	send()
-	if len(bodies) != 2 {
-		t.Fatalf("attempts = %d, want one rejection then one clean retry", len(bodies))
-	}
-	retry := bodies[1]
-	if strings.Contains(retry, `"encrypted_content":"`) {
-		t.Fatalf("the sealed blobs survived the retry: %s", retry)
-	}
-	// The request should still ask for encrypted reasoning back, so the turns
-	// Azure itself produces keep their continuity.
-	if !strings.Contains(retry, `"include":["reasoning.encrypted_content"]`) {
-		t.Fatalf("the include list was stripped with the blobs: %s", retry)
-	}
-	// The user's own turn must never be dropped with the reasoning.
-	if !strings.Contains(retry, "fix the bug") {
-		t.Fatalf("the user message was dropped: %s", retry)
-	}
-	// A reasoning item with a visible summary keeps that summary; one that held
-	// nothing but ciphertext goes away entirely.
-	if !strings.Contains(retry, "looked at the file") {
-		t.Fatalf("a readable reasoning summary was dropped: %s", retry)
-	}
-	if strings.Contains(retry, `"rs_1"`) {
-		t.Fatalf("an empty reasoning shell was kept: %s", retry)
-	}
-
-	// Every later turn of the same conversation carries the same unreadable
-	// blobs, so the next request must go out already stripped.
-	send()
-	if len(bodies) != 3 {
-		t.Fatalf("attempts after learning = %d, want one clean attempt", len(bodies))
-	}
-	if strings.Contains(bodies[2], `"encrypted_content":"`) {
-		t.Fatalf("the second turn re-sent sealed reasoning: %s", bodies[2])
-	}
-}
-
-func TestAzureCodexEncryptedContentDetection(t *testing.T) {
-	if !azureCodexEncryptedContentRejected([]byte(`{"error":{"code":"invalid_encrypted_content","param":null}}`)) {
-		t.Fatal("the documented code was not recognized")
-	}
-	if !azureCodexEncryptedContentRejected([]byte(`{"error":{"message":"Encrypted content could not be decrypted or parsed."}}`)) {
-		t.Fatal("the message form was not recognized")
-	}
-	if azureCodexEncryptedContentRejected([]byte(`{"error":{"code":"unknown_parameter","param":"session_id"}}`)) {
-		t.Fatal("an unrelated rejection was treated as an encryption failure")
-	}
-}
-
-func TestAzureCodexStripEncryptedReasoningLeavesOtherBodiesAlone(t *testing.T) {
-	payload := map[string]json.RawMessage{
-		"input": json.RawMessage(`[{"type":"message","role":"user","content":[]}]`),
-	}
-	if azureCodexStripEncryptedReasoning(payload) {
-		t.Fatal("a body with no sealed reasoning reported a change, which would retry an identical request")
-	}
-	noInput := map[string]json.RawMessage{"model": json.RawMessage(`"gpt-5.6-codex"`)}
-	if azureCodexStripEncryptedReasoning(noInput) {
-		t.Fatal("a body with no input reported a change")
-	}
-}
-
-// Codex sends item-level settings Azure does not know, and it names them by
-// index: "Unknown parameter: 'input[39].namespace'". Dropping that key is safe;
-// dropping the item itself would change what the model was asked.
-func TestAzureCodexDropsAnUnknownKeyInsideAnInputItem(t *testing.T) {
-	if got := azureCodexRejectedField([]byte(`{"error":{"code":"unknown_parameter","param":"input[1].namespace"}}`)); got != "input[1].namespace" {
-		t.Fatalf("rejected field = %q, want the indexed key", got)
-	}
-	if got := azureCodexRejectedField([]byte(`{"error":{"code":"unknown_parameter","param":"input[1]"}}`)); got != "" {
-		t.Fatalf("an entire input item was offered for dropping: %q", got)
-	}
-
-	payload := map[string]json.RawMessage{
-		"input": json.RawMessage(`[{"type":"message","role":"user"},{"type":"custom_tool_call","namespace":"mcp","name":"search"}]`),
-	}
-	if !azureCodexDropField(payload, "input[1].namespace") {
-		t.Fatal("the indexed key was not dropped")
-	}
-	var items []map[string]any
-	if err := json.Unmarshal(payload["input"], &items); err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("items = %d, want the conversation intact", len(items))
-	}
-	if _, present := items[1]["namespace"]; present {
-		t.Fatalf("namespace survived: %v", items[1])
-	}
-	if items[1]["name"] != "search" {
-		t.Fatalf("a sibling key was dropped: %v", items[1])
-	}
-	if items[0]["role"] != "user" {
-		t.Fatalf("another item was disturbed: %v", items[0])
-	}
-
-	// Out of range, non-object elements, and missing keys must all report
-	// failure so the caller stops retrying instead of resending the same body.
-	if azureCodexDropField(payload, "input[9].namespace") ||
-		azureCodexDropField(payload, "input[0].missing") {
-		t.Fatal("a path that changes nothing reported success")
-	}
-	scalars := map[string]json.RawMessage{"input": json.RawMessage(`["plain"]`)}
-	if azureCodexDropField(scalars, "input[0].namespace") {
-		t.Fatal("a non-object element reported success")
-	}
-}
-
-func TestAzureCodexModelAllowed(t *testing.T) {
-	unrestricted := &AzureCodexConfig{}
-	if !unrestricted.Serves("gpt-5.3-codex") {
-		t.Fatal("empty allow list must serve every model")
-	}
-	var nilConfig *AzureCodexConfig
-	if nilConfig.Serves("gpt-5.6-sol") {
-		t.Fatal("nil config must not serve anything")
-	}
-	gated := &AzureCodexConfig{Models: []string{"gpt-5.6*", "gpt-5.3-codex"}}
-	for model, want := range map[string]bool{
-		"gpt-5.6-sol":   true,
-		"gpt-5.6-luna":  true,
-		"GPT-5.6-TERRA": true,
-		"gpt-5.3-codex": true,
-		"gpt-5.2-codex": false,
-		"gpt-5":         false,
-		"":              false,
-	} {
-		if got := gated.Serves(model); got != want {
-			t.Fatalf("Serves(%q) = %v, want %v", model, got, want)
-		}
-	}
-}
-
-// A model outside the allow list stays on the pool: paying a metered provider
-// to answer with a different model than the one requested is worse than
-// surfacing the pool's own failure.
-func TestAzureCodexFallbackSkipsDisallowedModel(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 1)
-	server.AzureCodex.Models = []string{"gpt-5.6*"}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.2-codex","session_id":"session-gate","input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want the pool's own 429 back", response.StatusCode)
-	}
-	if azureCalls.Load() != 0 {
-		t.Fatalf("azure calls = %d, want 0 for a disallowed model", azureCalls.Load())
-	}
-
-	allowed, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-sol","session_id":"session-gate-2","input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer allowed.Body.Close()
-	if allowed.StatusCode != http.StatusOK {
-		t.Fatalf("allowed model status = %d, want 200 from Azure", allowed.StatusCode)
-	}
-	if azureCalls.Load() != 1 {
-		t.Fatalf("azure calls = %d, want 1 for the allowed model", azureCalls.Load())
-	}
-}
-
-// Codex treats an in-stream server_is_overloaded as terminal ("Selected model
-// is at capacity. Please try a different model."), so a 200 SSE stream that
-// opens with one is a pool failure the status code never shows.
-func TestAzureCodexStreamOverloadedDivertsToAzure(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n")
-		_, _ = io.WriteString(w, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"capacity\"}}}\n\n")
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 1).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-overload","stream":true,"input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 from Azure; body: %s", response.StatusCode, body)
-	}
-	if !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("body = %s, want the Azure response, not the overloaded pool stream", body)
-	}
-	if azureCalls.Load() != 1 {
-		t.Fatalf("azure calls = %d, want 1", azureCalls.Load())
-	}
-}
-
-// A healthy stream must reach the client byte-for-byte: the sniff may peek,
-// never consume.
-func TestAzureCodexStreamPassthroughKeepsBytes(t *testing.T) {
-	stream := "event: response.created\ndata: {\"type\":\"response.created\"}\n\n" +
-		"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{}}\n\n" +
-		"event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, stream)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-	})
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 1).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-healthy","stream":true,"input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if string(body) != stream {
-		t.Fatalf("stream mutated by the sniff:\ngot:  %q\nwant: %q", body, stream)
-	}
-	if azureCalls.Load() != 0 {
-		t.Fatalf("azure calls = %d, want 0 for a healthy stream", azureCalls.Load())
-	}
-}
-
-// What a 200 that fails inside its stream counts as, from OpenAI too. What was
-// read to see it still reaches the client.
-func TestAzureCodexStreamFailureDetection(t *testing.T) {
-	const created = "data: {\"type\":\"response.created\"}\n\n"
-	failed := func(code string) string {
-		return `data: {"type":"response.failed","response":{"error":{"code":"` + code + `"}}}` + "\n"
-	}
-	for body, want := range map[string]codexFailureClass{
-		failed("server_is_overloaded"):                                  codexFailureServer, // cut off before its blank line
-		created + failed("slow_down") + "\n":                            codexFailureServer,
-		created + failed("quantum_flux_disruption") + "\n":              codexFailureServer, // a code nobody knows
-		failed("usage_limit_reached") + "\n":                            codexFailureQuota,
-		failed("context_length_exceeded") + "\n":                        codexFailureNone, // the client's own
-		created + "data: {\"type\":\"response.output_item.added\"}\n\n": codexFailureNone,
-	} {
-		class, replaced := azureCodexStreamFailure(&http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-		})
-		if rest, err := io.ReadAll(replaced.Body); class != want || err != nil || string(rest) != body {
-			t.Errorf("%q counts as %v, want %v; the client gets %q (err %v)", body, class, want, rest, err)
-		}
-	}
-}
-
-// Codex compresses large bodies, and a session long enough to exhaust a quota
-// is far past a megabyte. Bounding the decode by the session-id peek limit
-// refused the fallback for exactly those requests.
-func TestAzureCodexFallbackServesABodyLargerThanThePeekLimit(t *testing.T) {
-	t.Parallel()
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached"}}`)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var received atomic.Int64
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		received.Store(int64(len(body)))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 1)
-	// The default peek limit, which this request is far larger than.
-	server.MaxBodyBytes = 1 << 20
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	filler := strings.Repeat("a conversation turn that has to survive the fallback. ", 60000)
-	payload := `{"model":"gpt-5.6-codex","session_id":"large","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + filler + `"}]}]}`
-	if len(payload) <= (1 << 20) {
-		t.Fatalf("payload is %d bytes, want more than the peek limit", len(payload))
-	}
-	encoder, err := zstd.NewWriter(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	compressed := encoder.EncodeAll([]byte(payload), nil)
-	_ = encoder.Close()
-
-	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/responses", bytes.NewReader(compressed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Content-Encoding", "zstd")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("status = %d, body = %s, want the large request served by Azure", response.StatusCode, body)
-	}
-	if received.Load() < int64(len(payload)/2) {
-		t.Fatalf("azure received %d bytes, want the whole conversation", received.Load())
-	}
-}
-
-func TestCodexTurnFailureClass(t *testing.T) {
-	cases := map[string]codexFailureClass{
-		`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}`:                          codexFailureServer,
-		`{"type":"response.failed","response":{"error":{"code":"slow_down"}}}`:                                     codexFailureServer,
-		`{"type":"response.failed","response":{"error":{"code":"a_code_from_the_future"}}}`:                        codexFailureServer,
-		`{"type":"response.failed","response":{"error":{"message":"something odd happened"}}}`:                     codexFailureServer,
-		`{"type":"error","code":"usage_limit_reached"}`:                                                            codexFailureQuota,
-		`{"type":"response.failed","response":{"error":{"code":"insufficient_quota"}}}`:                            codexFailureQuota,
-		`{"type":"response.failed","response":{"error":{"code":"usage_not_included"}}}`:                            codexFailureQuota,
-		`{"error":{"code":"rate_limit_exceeded"}}`:                                                                 codexFailureQuota,
-		`{"type":"response.failed","response":{"error":{"message":"You have hit your usage limit."}}}`:             codexFailureQuota,
-		`{"type":"response.failed","response":{"error":{"code":"context_length_exceeded"}}}`:                       codexFailureClient,
-		`{"type":"response.failed","response":{"error":{"message":"input exceeds the maximum context length"}}}`:   codexFailureClient,
-		`{"type":"response.failed","response":{"error":{"code":"invalid_prompt"}}}`:                                codexFailureClient,
-		`{"type":"response.failed","response":{"error":{"code":"cyber_policy"}}}`:                                  codexFailureClient,
-		`{"type":"response.failed","response":{"error":{"code":"unsupported_value","param":"reasoning.context"}}}`: codexFailureClient,
-		`{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`:                                codexFailureClient,
-		`{"type":"response.failed","response":{"error":{"code":"invalid_value"}}}`:                                 codexFailureClient,
-		`{"error":{"type":"usage_limit_reached","message":"quota"}}`:                                               codexFailureQuota,
-		`{"error":{"message":"Selected model is at capacity."}}`:                                                   codexFailureServer,
-		`{"type":"response.output_text.delta","delta":"usage limit reached"}`:                                      codexFailureNone,
-		`{"type":"response.completed","response":{"id":"resp_1"}}`:                                                 codexFailureNone,
-		`not json`: codexFailureNone,
-	}
-	for body, want := range cases {
-		if got := codexTurnFailureClass([]byte(body)); got != want {
-			t.Fatalf("codexTurnFailureClass(%s) = %v, want %v", body, got, want)
-		}
-	}
-}
-
-// A quota failure inside a 200 stream is the stream form of a 429: the account
-// gets marked so the next pick avoids it, and Azure finishes the turn.
-func TestAzureCodexStreamQuotaMarksAccountAndDiverts(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"usage_limit_reached\"}}}\n\n")
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 1)
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "codex-account-0", Headroom: 0.80, ShortHeadroom: 0.80},
-	}))
-	server.SchedulerRef = schedulerRef
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-stream-quota","stream":true,"input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("response = %d %s, want the Azure answer", response.StatusCode, body)
-	}
-	if azureCalls.Load() != 1 {
-		t.Fatalf("azure calls = %d, want 1", azureCalls.Load())
-	}
-	if _, marked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "codex-account-0", ""); !marked {
-		t.Fatal("a stream quota failure must mark the account like a 429 would")
-	}
-}
-
-func TestAzureCodexStreamQuotaMarksTheAccountThatProducedTheResponse(t *testing.T) {
-	poolURL, err := url.Parse("https://pool.invalid")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 2)
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "initial-account", Provider: accounts.ProviderCodex, Headroom: 0.80, ShortHeadroom: 0.80},
-		{AccountID: "routed-account", Provider: accounts.ProviderCodex, Headroom: 0.70, ShortHeadroom: 0.70},
-	}))
-	server.SchedulerRef = schedulerRef
-	body := []byte(`{"model":"gpt-5.6-codex","session_id":"session-routed-quota","stream":true,"input":[]}`)
-	request := httptest.NewRequest(http.MethodPost, "https://pool.invalid/responses", bytes.NewReader(body))
-	transport := azureCodexFallbackTransport{
-		base: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			response := &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-				Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"usage_limit_reached\"}}}\n\n")),
-				Request:    request,
-			}
-			return tagRoutedResponseAccount(response, accounts.Account{ID: "routed-account", Provider: accounts.ProviderCodex}), nil
-		}),
-		server:     &server,
-		sessionKey: "codex\x00session-routed-quota",
-		accountID:  "initial-account",
-	}
-
-	response, err := transport.RoundTrip(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if _, marked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "routed-account", ""); !marked {
-		t.Fatal("stream quota did not exhaust the account that produced the routed response")
-	}
-	if _, marked := schedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "initial-account", ""); marked {
-		t.Fatal("stream quota incorrectly exhausted the request's initial account")
-	}
-}
-
-// A code the proxy has never seen ends the turn if forwarded, so it diverts.
-func TestAzureCodexStreamUnknownFailureDiverts(t *testing.T) {
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"type\":\"response.created\"}\n\n")
-		_, _ = io.WriteString(w, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"quantum_flux_disruption\"}}}\n\n")
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 1).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-unknown","stream":true,"input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("response = %d %s, want the Azure answer for an unknown failure code", response.StatusCode, body)
-	}
-}
-
-// A context-window failure is the request's own fault: Azure would refuse it
-// the same way for money, so the stream passes through untouched.
-func TestAzureCodexStreamClientFailurePassesThrough(t *testing.T) {
-	stream := "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\"}}}\n\n"
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, stream)
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var azureCalls atomic.Int32
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		azureCalls.Add(1)
-	})
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 1).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"session-ctx","stream":true,"input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if string(body) != stream {
-		t.Fatalf("body = %q, want the pool's own failure untouched", body)
-	}
-	if azureCalls.Load() != 0 {
-		t.Fatalf("azure calls = %d, want 0 for a client-caused failure", azureCalls.Load())
-	}
-}
-
-// Codex replays compaction items as well as reasoning items, and both carry a
-// blob sealed by the provider that made them. Keying the strip on the item type
-// left compaction items behind, so the retry resent an identical body and the
-// turn failed.
-func TestAzureCodexStripsSealedContentFromAnyItemType(t *testing.T) {
-	payload := map[string]json.RawMessage{
-		"input": json.RawMessage(`[` +
-			`{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]},` +
-			`{"type":"compaction","id":"cmp_1","encrypted_content":"sealed"},` +
-			`{"type":"reasoning","id":"rs_1","encrypted_content":"sealed","summary":[{"type":"summary_text","text":"kept"}]}` +
-			`]`),
-	}
-	if !azureCodexStripEncryptedReasoning(payload) {
-		t.Fatal("nothing was stripped")
-	}
-	var items []map[string]any
-	if err := json.Unmarshal(payload["input"], &items); err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("items = %d, want the empty compaction item dropped and the rest kept: %v", len(items), items)
-	}
-	for _, item := range items {
-		if _, sealed := item["encrypted_content"]; sealed {
-			t.Fatalf("a sealed blob survived: %v", item)
-		}
-	}
-	if items[0]["role"] != "user" {
-		t.Fatalf("the user turn was disturbed: %v", items[0])
-	}
-	if items[1]["type"] != "reasoning" {
-		t.Fatalf("the readable reasoning summary was dropped: %v", items[1])
-	}
-}
-
-// A reset connection to Azure used to lose the fallback outright, and by then
-// the pool had already refused the request, so the client saw the failure.
-func TestAzureCodexResendsAfterAConnectionReset(t *testing.T) {
-	t.Parallel()
-	var attempts atomic.Int32
-	var received atomic.Value
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		received.Store(string(body))
-		if attempts.Add(1) == 1 {
-			// Drop the connection the way a reset does, before any response.
-			hijacker, ok := w.(http.Hijacker)
-			if !ok {
-				t.Error("test server does not support hijacking")
-				return
-			}
-			conn, _, err := hijacker.Hijack()
-			if err != nil {
-				t.Errorf("hijack: %v", err)
-				return
-			}
-			if tcp, ok := conn.(*net.TCPConn); ok {
-				_ = tcp.SetLinger(0)
-			}
-			_ = conn.Close()
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_azure"}`)
-	})
-	poolURL, err := url.Parse("https://chatgpt.com/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(azureCodexFallbackServer(t, azureURL, poolURL, 0).Handler())
-	defer proxy.Close()
-
-	response, err := http.Post(proxy.URL+"/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"reset-1","input":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_azure") {
-		t.Fatalf("status = %d, body = %s, want the resend to succeed", response.StatusCode, body)
-	}
-	if attempts.Load() != 2 {
-		t.Fatalf("azure attempts = %d, want the request resent once", attempts.Load())
-	}
-	if sent, _ := received.Load().(string); !strings.Contains(sent, "codex-deployment") {
-		t.Fatalf("resent body = %q, want the rewritten request", sent)
-	}
-}
-
-// Every Codex client polls /models continuously, and all of it lands under one
-// synthetic session id. Recording it produced a single 30 GB transcript on the
-// team server that dwarfed every real conversation, saturated the upload, and
-// filled the disk.
-func TestModelCatalogTrafficIsNotRecorded(t *testing.T) {
-	if transcriptWorthRecording(codexModelCatalogSessionID) {
-		t.Fatal("the synthetic catalog session is still recorded")
-	}
-	for _, session := range []string{"01a01631-d346-72f2-bad8-c41e46d4e136", "", "internal-looking-but-real"} {
-		if !transcriptWorthRecording(session) {
-			t.Fatalf("a real session %q was excluded from transcripts", session)
-		}
-	}
-}
-
-// A restart used to drop every pin, so a thread that Azure had answered went
-// back to OpenAI with reasoning OpenAI cannot read. Deploys are frequent, so
-// this was the common path into that failure.
-func TestAzureCodexPinsSurviveARestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "azure-codex-pins.json")
-	now := time.Now()
-
-	first := newPersistentAzureCodexSticky(path)
-	first.now = func() time.Time { return now }
-	first.pin("codex\x00thread-1", 2)
-	first.pin("codex\x00thread-2", 0)
-	first.unpin("codex\x00thread-2")
-
-	// A new process, as after a deploy.
-	second := newPersistentAzureCodexSticky(path)
-	second.now = func() time.Time { return now }
-	endpoint, found := second.lookup("codex\x00thread-1")
-	if !found || endpoint != 2 {
-		t.Fatalf("lookup after restart = (%d, %v), want the pinned endpoint", endpoint, found)
-	}
-	if _, found := second.lookup("codex\x00thread-2"); found {
-		t.Fatal("an unpinned thread came back after the restart")
-	}
-
-	// An expired pin is not restored: the thread is idle and free to start
-	// wherever the scheduler prefers.
-	third := newPersistentAzureCodexSticky(path)
-	third.now = func() time.Time { return now.Add(azureCodexStickyTTL + time.Minute) }
-	if _, found := third.lookup("codex\x00thread-1"); found {
-		t.Fatal("an expired pin was restored")
-	}
-
-	// No path configured keeps the old in-memory behaviour rather than failing.
-	memory := newPersistentAzureCodexSticky("")
-	memory.pin("codex\x00thread-3", 1)
-	if _, found := memory.lookup("codex\x00thread-3"); !found {
-		t.Fatal("an in-memory pin was lost")
-	}
-}
-
-// TestAzureCodexStreamFailureIgnoresNon2xxStreams: only a 2xx stream is
-// peeked for an early response.failed. A non-2xx SSE body must name capacity
-// to count (codexCapacityBody decides), so an unrecognized failure code on a
-// 400 or 404 is never treated as a pool failure that reroutes to Azure.
-// Upstream #373, verbatim.
-func TestAzureCodexStreamFailureIgnoresNon2xxStreams(t *testing.T) {
-	body := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"some_future_code\",\"message\":\"nope\"}}}\n\n"
-	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
-		response := &http.Response{
-			StatusCode: status,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-		}
-		class, replaced := azureCodexStreamFailure(response)
-		if class != codexFailureNone {
-			t.Fatalf("status %d: class = %v, want none", status, class)
-		}
-		got, _ := io.ReadAll(replaced.Body)
-		if string(got) != body {
-			t.Fatalf("status %d: body not preserved: %q", status, got)
-		}
-	}
-}
-
-// After the sealed items are dropped, a usage-limit failover to another
-// account must carry the repaired body. It used to rebuild from the
-// client's original request, send the sealed blob again, and hand the
-// client a 400 while a healthy account remained.
-func TestFailoverAfterSealedRepairKeepsRepairedBody(t *testing.T) {
-	var mu sync.Mutex
-	type attempt struct{ auth, body string }
-	var attempts []attempt
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		attempts = append(attempts, attempt{auth: r.Header.Get("Authorization"), body: string(body)})
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.Contains(string(body), `"encrypted_content":"`):
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"message":"The encrypted content for item rs_1 could not be verified.","type":"invalid_request_error","param":null,"code":"invalid_encrypted_content"}}`)
-		case strings.Contains(r.Header.Get("Authorization"), "oauth-token-0"):
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)
-		default:
-			_, _ = io.WriteString(w, `{"id":"resp_second_account"}`)
-		}
-	}))
-	defer pool.Close()
-	poolURL, err := url.Parse(pool.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, azureURL := azureCodexTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		t.Error("the request went to Azure instead of another pool account")
-	})
-	server := azureCodexFallbackServer(t, azureURL, poolURL, 2)
-	// Start on account 0 so the repair happens before the failover. Account 1
-	// sits below MinNewSessionHeadroom: at 0.5 both accounts shared the
-	// placement spread band and the first pick was random, so the request
-	// sometimes started on account 1 and never failed over. It is still a
-	// failover candidate.
-	server.Scheduler = selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "codex-account-0", Headroom: 1, ShortHeadroom: 1},
-		{AccountID: "codex-account-1", Headroom: 0.2, ShortHeadroom: 0.2},
-	})
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	conversation := `{"model":"gpt-5.6-codex","session_id":"returned-then-limited","input":[` +
-		`{"type":"message","role":"user","content":[{"type":"input_text","text":"carry on"}]},` +
-		`{"type":"reasoning","id":"rs_1","encrypted_content":"sealed-by-azure","summary":[]}` +
-		`]}`
-	response, err := http.Post(proxy.URL+"/responses", "application/json", strings.NewReader(conversation))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	mu.Lock()
-	seen := append([]attempt(nil), attempts...)
-	mu.Unlock()
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp_second_account") {
-		t.Fatalf("status = %d, body = %s, want the second account to serve the repaired request; attempts = %+v", response.StatusCode, body, seen)
-	}
-	// Sealed on account 0, repaired on account 0, then failed over to account 1.
-	wantAuth := []string{"oauth-token-0", "oauth-token-0", "oauth-token-1"}
-	if len(seen) != len(wantAuth) {
-		t.Fatalf("attempts = %+v, want %d", seen, len(wantAuth))
-	}
-	for i, a := range seen {
-		if !strings.Contains(a.auth, wantAuth[i]) {
-			t.Fatalf("attempt %d auth = %q, want %s", i, a.auth, wantAuth[i])
-		}
-		if i > 0 && strings.Contains(a.body, `"encrypted_content":"`) {
-			t.Fatalf("a retry after the repair resent the sealed item (auth %q)", a.auth)
-		}
-		if !strings.Contains(a.body, "carry on") {
-			t.Fatalf("attempt %d lost what the user said: %s", i, a.body)
-		}
-	}
-}
-
-// OpenAI's 400 is read for the words about sealed reasoning, and the client got the
-// first 512 bytes of it alone (found in the review of 2026-12-28).
-func TestALongRefusalOfCodexArrivesWhole(t *testing.T) {
-	refusal := `{"error":{"type":"invalid_request_error","message":"Invalid schema for function: ` + strings.Repeat("x", 900) + `"}}`
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(refusal)))
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, refusal)
-	}))
-	defer pool.Close()
-	server := azureCodexFallbackServer(t, nil, mustURL(t, pool.URL), 1)
-	server.AzureCodex = nil
 	daemon := httptest.NewServer(server.Handler())
-	defer daemon.Close()
-	response, err := http.Post(daemon.URL+"/responses", "application/json", strings.NewReader(`{"model":"gpt-5.6-codex","input":[]}`))
+	t.Cleanup(daemon.Close)
+	stage.url = daemon.URL
+	return stage
+}
+
+// turn sends a turn, or a GET when it has no body, and gives its answer and whom the daemon asked for it.
+func (s *azureStage) turn(t *testing.T, path, body string, headers ...string) (int, string, http.Header, []azureCall) {
+	t.Helper()
+	s.mu.Lock()
+	before := len(s.calls)
+	s.mu.Unlock()
+	method := http.MethodPost
+	if body == "" {
+		method = http.MethodGet
+	}
+	request, err := http.NewRequest(method, s.url+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	for i := 0; i < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if got, err := io.ReadAll(response.Body); string(got) != refusal || err != nil {
-		t.Errorf("%d with %d of %d bytes, %v", response.StatusCode, len(got), len(refusal), err)
+	got, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Errorf("the answer broke off: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return response.StatusCode, string(got), response.Header, slices.Clone(s.calls[before:])
+}
+
+// keys names whom the calls went to, in order.
+func keys(calls []azureCall) (all []string) {
+	for _, call := range calls {
+		all = append(all, call.key)
+	}
+	return all
+}
+
+const azureTurn = `{"model":"gpt-5.6-codex","session_id":"s","conversation_id":"c","thread_id":"t","store":false,"input":[]}`
+
+// A chat that no account can serve goes on at Azure and stays there, where its cache is now: over a restart too, which
+// once sent it back to OpenAI with reasoning that OpenAI cannot read. It leaves when it has been quiet for half an hour.
+func TestAChatOfASpentPoolGoesOnAtAzure(t *testing.T) {
+	t.Parallel()
+	pins := filepath.Join(t.TempDir(), "pins.json")
+	keepsPins := func(s *Server) {
+		s.AzureCodex.PinStorePath = pins
+		s.AzureCodex.Endpoints[0].Deployments[AzureCodexDefaultDeploymentKey] = "for all others"
+	}
+	stage := newAzureStage(t, 2, poolSpent, fromAzure, keepsPins)
+	status, got, header, calls := stage.turn(t, "/responses", azureTurn)
+	if status != http.StatusOK || !strings.Contains(got, "from Azure") || len(calls) != 3 {
+		t.Fatalf("%d %s after asking %v, want both accounts asked, and then Azure's answer", status, got, keys(calls))
+	}
+	if account := header.Get(subrouterAccountHeader); account != "" {
+		t.Errorf("Azure's answer is put down to the account %s", account)
+	}
+	paid := calls[2]
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(paid.body), &sent); err != nil || paid.key != "azure-key" || paid.header.Get("Api-Key") != "azure-key" || paid.path != "/openai/v1/responses" {
+		t.Fatalf("Azure got %+v (%v)", paid, err)
+	}
+	// Azure refuses the names of ChatGPT's own fields, and caches by the key.
+	if cache, _ := sent["prompt_cache_key"].(string); cache == "" || len(sent) != 4 || sent["model"] != "codex-deployment" || sent["store"] != false || sent["input"] == nil {
+		t.Errorf("Azure got %s", paid.body)
+	}
+	stays := func(when string, stage *azureStage) {
+		t.Helper()
+		if _, _, _, calls := stage.turn(t, "/responses", azureTurn); len(calls) != 1 || calls[0].key != "azure-key" || calls[0].body != paid.body {
+			t.Errorf("%s: asked %v, want Azure alone, and with the same cache key", when, keys(calls))
+		}
+	}
+	stays("the next turn", stage)
+	stays("after a restart", newAzureStage(t, 2, fromPool, fromAzure, keepsPins))
+
+	ends := func(at time.Time) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"codex\x00s": map[string]any{"endpoint": 0, "expires_at": at.UTC().Format(time.RFC3339)}})
+		if err := os.WriteFile(pins, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ends(time.Now().Add(time.Minute))
+	stays("a minute before its time there is over", newAzureStage(t, 2, fromPool, fromAzure, keepsPins))
+	var pin map[string]struct {
+		Ends time.Time `json:"expires_at"`
+	}
+	if body, err := os.ReadFile(pins); err != nil || json.Unmarshal(body, &pin) != nil || time.Until(pin["codex\x00s"].Ends) < 10*time.Minute {
+		t.Errorf("a turn does not keep the chat there for longer: %s", body)
+	}
+	soon := time.Now().Add(2 * time.Second)
+	ends(soon)
+	stage = newAzureStage(t, 2, fromPool, fromAzure, keepsPins)
+	time.Sleep(time.Until(soon))
+	if _, got, _, _ := stage.turn(t, "/responses", azureTurn); !strings.Contains(got, "from the pool") {
+		t.Errorf("a chat that was quiet for long got %s", got)
 	}
 }
 
-// One connection to OpenAI that breaks under a turn is no reason to pay Azure and to
-// leave the chat's cache: the front would only send the turn again after Azure had it.
-func TestABrokenConnectionDoesNotMoveAChatToAzure(t *testing.T) {
-	calls := 0
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		if calls++; calls == 1 {
-			panic(http.ErrAbortHandler)
+// Azure costs money. It is asked where the pool failed and Azure may not. In every other case the client gets the pool's
+// own answer, to the last byte.
+func TestWhoAnswersWhenThePoolFails(t *testing.T) {
+	const created = `{"type":"response.created"}`
+	failed := func(code string) string {
+		return `{"type":"response.failed","response":{"error":{"code":"` + code + `"}}}`
+	}
+	model := func(name string) string { return strings.Replace(azureTurn, "gpt-5.6-codex", name, 1) }
+	some := func(s *Server) { s.AzureCodex.Models = []string{"gpt-5.6*", "gpt-5.3-codex"} }
+	for _, row := range []struct {
+		name     string
+		accounts int
+		pool     says
+		azure    says // answers, unless it is said here
+		path     string
+		body     string
+		headers  []string
+		change   func(*Server)
+		asked    int // times that the pool is asked
+		paid     bool
+	}{
+		// The tries of all layers together are counted, or each layer would walk through the whole pool.
+		{name: "twelve accounts are spent", accounts: 12, pool: poolSpent, asked: azureCodexPoolRetryBudget + 1, paid: true},
+		{name: "it has no account", pool: fromPool, paid: true},
+		{name: "it fails with a 500", accounts: 1, pool: saying(http.StatusInternalServerError, "application/json", `{}`), asked: 1, paid: true},
+		{name: "the model has no room", accounts: 1, pool: opens(created, failed("server_is_overloaded")), asked: 1, paid: true},
+		{name: "a failure that nobody knows", accounts: 1, pool: opens(created, failed("quantum_flux_disruption")), asked: 1, paid: true},
+		{name: "a chat that is too long", accounts: 1, pool: opens(failed("context_length_exceeded")), asked: 1},
+		{name: "the same, in words alone", accounts: 1, pool: opens(`{"type":"response.failed","response":{"error":{"message":"Your input exceeds the context window of this model."}}}`), asked: 1},
+		{name: "an answer", accounts: 1, pool: opens(created, `{"type":"response.output_item.added","item":{}}`, `{"type":"response.completed"}`), asked: 1},
+		// The client got the first 512 bytes of it alone (found in the review of 2026-12-28).
+		{name: "a long 400", accounts: 2, pool: saying(http.StatusBadRequest, "application/json", `{"error":{"message":"`+strings.Repeat("x", 900)+`"}}`), asked: 1},
+		{name: "a model that Azure is to serve", accounts: 1, pool: poolSpent, body: model("GPT-5.3-codex"), change: some, asked: 1, paid: true},
+		{name: "one of a family that it is to serve", accounts: 1, pool: poolSpent, body: model("GPT-5.6-sol"), change: some, asked: 1, paid: true},
+		{name: "a model that it is not to serve", accounts: 1, pool: poolSpent, body: model("gpt-5"), change: some, asked: 1},
+		{name: "a wrong key for Azure", accounts: 2, pool: poolSpent, azure: saying(http.StatusUnauthorized, "application/json", `{}`), asked: 2},
+		{name: "one try alone, as asked for", accounts: 2, pool: saying(http.StatusRequestTimeout, "text/plain", "too slow"), headers: []string{subrouterNoRetryHeader, "1"}, asked: 1},
+		{name: "a compaction, which Azure does not know", accounts: 1, pool: poolSpent, path: "/responses/compact", asked: 1},
+		// One broken connection is no reason to pay and to leave the chat's cache (2026-12-28).
+		{name: "a connection breaks", accounts: 1, pool: once(breaksOff, fromPool), asked: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mayAsk := row.paid || row.azure != nil
+			if row.azure == nil {
+				row.azure = fromAzure
+			}
+			row.path, row.body = cmp.Or(row.path, "/responses"), cmp.Or(row.body, azureTurn)
+			stage := newAzureStage(t, row.accounts, row.pool, row.azure, row.change)
+			status, got, _, calls := stage.turn(t, row.path, row.body, row.headers...)
+			own := httptest.NewRecorder()
+			if row.paid {
+				fromAzure(own, azureCall{}, 0)
+			} else {
+				row.pool(own, azureCall{}, row.asked-1)
+			}
+			if status != own.Code || got != own.Body.String() {
+				t.Errorf("the client got %d %s, want %d %s", status, got, own.Code, own.Body)
+			}
+			pool := slices.DeleteFunc(keys(calls), func(key string) bool { return key == "azure-key" })
+			if len(pool) != row.asked || len(calls) > len(pool) != mayAsk {
+				t.Errorf("asked %v, want the pool %d times, and Azure: %v", keys(calls), row.asked, mayAsk)
+			}
+		})
+	}
+}
+
+// A turn that names its provider goes there or fails (sr az, sr openai): neither the pool nor the other provider answers
+// in its place, and the chat's next turn is the pool's again.
+func TestAForcedTurnGoesToItsProviderOrFails(t *testing.T) {
+	two := func(s *Server) {
+		openai := *s.AzureCodex.Endpoints[0].BaseURL
+		openai.Path = "/v1"
+		s.AzureCodex.Endpoints = append(s.AzureCodex.Endpoints, AzureCodexEndpoint{Name: "openai", BaseURL: &openai, APIKey: "openai-key"})
+	}
+	none := func(s *Server) { s.AzureCodex = nil }
+	fails := saying(http.StatusBadRequest, "application/json", `{}`)
+	for _, row := range []struct {
+		name, azure, openai, path, body string
+		paid                            says
+		change                          func(*Server)
+		status                          int
+		asked                           []string
+		says                            string
+	}{
+		{name: "Azure", azure: "force", paid: fromAzure, change: two, status: http.StatusOK, asked: []string{"azure-key"}},
+		{name: "Azure, which fails", azure: "force", paid: fails, change: two, status: http.StatusBadGateway, asked: []string{"azure-key"}},
+		{name: "OpenAI", openai: "force", paid: fromAzure, change: two, status: http.StatusOK, asked: []string{"openai-key"}},
+		{name: "OpenAI, which fails", openai: "force", paid: fails, change: two, status: http.StatusBadGateway, asked: []string{"openai-key"}},
+		{name: "OpenAI without an endpoint", openai: "force", paid: fromAzure, status: http.StatusBadGateway},
+		{name: "Azure without a setting", azure: "force", paid: fromAzure, change: none, status: http.StatusServiceUnavailable, says: "SUBROUTER_AZURE_CODEX_ENDPOINT"},
+		{name: "both", azure: "force", openai: "force", paid: fromAzure, change: two, status: http.StatusBadRequest},
+		{name: "a compaction", azure: "force", path: "/responses/compact", paid: fromAzure, status: http.StatusBadRequest},
+		{name: "the list of models", azure: "force", path: "/v1/models", body: "-", paid: fromAzure, status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stage := newAzureStage(t, 1, fromPool, row.paid, row.change)
+			body := cmp.Or(row.body, azureTurn)
+			status, got, _, calls := stage.turn(t, cmp.Or(row.path, "/responses"), strings.TrimPrefix(body, "-"), "X-Subrouter-Azure", row.azure, "X-Subrouter-OpenAI", row.openai)
+			if status != row.status || !slices.Equal(keys(calls), row.asked) || !strings.Contains(got, row.says) {
+				t.Errorf("%d %s after asking %v, want %d after %v", status, got, keys(calls), row.status, row.asked)
+			}
+			if _, got, _, _ := stage.turn(t, "/responses", azureTurn); !strings.Contains(got, "from the pool") {
+				t.Errorf("the next turn got %s", got)
+			}
+		})
+	}
+}
+
+// Azure's models are older than ChatGPT's, and it cannot open what OpenAI has sealed. It names what it does not take, and
+// that alone is left out, but never what somebody said. The next turn leaves it out at once: a long chat would go up twice.
+func TestAzureGetsATurnThatItCanRead(t *testing.T) {
+	refuses := func(part, why string) says {
+		return func(w http.ResponseWriter, call azureCall, nth int) {
+			if strings.Contains(call.body, part) {
+				saying(http.StatusBadRequest, "application/json", `{"error":`+why+`}`)(w, call, nth)
+				return
+			}
+			fromAzure(w, call, nth)
 		}
-		codexEgressWriteCompleted(w, "pool")
-	}))
-	defer pool.Close()
-	_, azureURL := azureCodexTestServer(t, func(http.ResponseWriter, *http.Request) { t.Error("Azure was asked") })
-	daemon := httptest.NewServer(azureCodexFallbackServer(t, azureURL, mustURL(t, pool.URL), 1).Handler())
-	defer daemon.Close()
-	for range 2 {
-		response, err := http.Post(daemon.URL+"/responses", "application/json", strings.NewReader(`{"model":"gpt-5.6-codex","session_id":"s","input":[]}`))
-		if err != nil {
+	}
+	const said = `{"type":"message","role":"user","content":[{"type":"input_text","text":"fix the bug"}]}`
+	long := strings.Replace(said, "fix the bug", strings.Repeat("a chat that is longer than the part of it that is looked into. ", 1<<15), 1)
+	for _, row := range []struct {
+		name, fields, input string
+		azure               says
+		left, leftInput     string // what Azure gets in the end. Without a word here it is what was sent
+		tries, next         int
+		packed              bool
+	}{
+		{name: "a value", fields: `"reasoning":{"effort":"high","context":"all_turns"}`, input: said,
+			azure: refuses("all_turns", `{"code":"unsupported_value","param":"reasoning.context"}`),
+			left:  `"reasoning":{"effort":"high"}`, tries: 2, next: 1},
+		{name: "a setting of an item", input: said + `,{"type":"custom_tool_call","namespace":"mcp","name":"search"}`,
+			azure:     refuses("namespace", `{"code":"unknown_parameter","param":"input[1].namespace"}`),
+			leftInput: said + `,{"type":"custom_tool_call","name":"search"}`, tries: 2, next: 1},
+		// A summary that somebody can read stays, and so does the wish for sealed reasoning of Azure's own.
+		{name: "sealed items", fields: `"include":["reasoning.encrypted_content"]`,
+			input:     said + `,{"type":"reasoning","encrypted_content":"x","summary":[]},{"type":"compaction","encrypted_content":"x"},{"type":"reasoning","encrypted_content":"x","summary":[{"text":"read"}]}`,
+			azure:     refuses(`"encrypted_content":"`, `{"code":"invalid_encrypted_content","param":null,"message":"could not be verified"}`),
+			leftInput: said + `,{"type":"reasoning","summary":[{"text":"read"}]}`, tries: 2, next: 1},
+		{name: "what somebody said", input: said, azure: refuses("fix the bug", `{"code":"unsupported_value","param":"input[0].content"}`), tries: 1},
+		{name: "a whole item", input: said, azure: refuses("fix the bug", `{"code":"unsupported_value","param":"input[0]"}`), tries: 1},
+		{name: "a setting that is not there", fields: `"reasoning":{"effort":"high"}`, input: said, azure: refuses("fix the bug", `{"code":"unknown_parameter","param":"reasoning.context"}`), tries: 1},
+		{name: "an item that is not there", input: said, azure: refuses("fix the bug", `{"code":"unknown_parameter","param":"input[9].namespace"}`), tries: 1},
+		{name: "a seal that is not there", input: said, azure: refuses("fix the bug", `{"code":"invalid_encrypted_content"}`), tries: 1},
+		// Codex packs a long chat, and just the long ones were refused for their size.
+		{name: "a long chat, packed", input: long, azure: fromAzure, tries: 1, next: 1, packed: true},
+		{name: "a connection that breaks", input: said, azure: once(breaksOff, fromAzure), tries: 2, next: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			turn := func(fields, input string) string {
+				return `{"model":"gpt-5.6-codex","prompt_cache_key":"the client's own",` + strings.TrimPrefix(fields+",", ",") + `"input":[` + input + `]}`
+			}
+			stage := newAzureStage(t, 1, poolSpent, row.azure, func(s *Server) { // Azure has no such model, but one for all others
+				s.AzureCodex.Endpoints[0].Deployments = map[string]string{AzureCodexDefaultDeploymentKey: "codex-deployment"}
+			})
+			body, headers := turn(row.fields, row.input), []string{"X-Subrouter-Session", "s"}
+			if row.packed {
+				packer, err := zstd.NewWriter(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, headers = string(packer.EncodeAll([]byte(body), nil)), append(headers, "Content-Encoding", "zstd")
+			}
+			status, got, _, calls := stage.turn(t, "/responses", body, headers...)
+			if served := strings.Contains(got, "from Azure"); served != (row.next > 0) || len(calls) != 1+row.tries {
+				t.Fatalf("%d %s after asking %v, want Azure asked %d times", status, got, keys(calls), row.tries)
+			}
+			if row.next == 0 {
+				return
+			}
+			var want, last any
+			_ = json.Unmarshal([]byte(strings.Replace(turn(cmp.Or(row.left, row.fields), cmp.Or(row.leftInput, row.input)), "gpt-5.6-codex", "codex-deployment", 1)), &want)
+			if sent := calls[len(calls)-1].body; json.Unmarshal([]byte(sent), &last) != nil || !reflect.DeepEqual(last, want) {
+				t.Errorf("Azure got %.600s", sent)
+			}
+			if _, _, _, calls := stage.turn(t, "/responses", body, headers...); len(calls) != row.next {
+				t.Errorf("the next turn asked %v, want Azure once", keys(calls))
+			}
+		})
+	}
+}
+
+// A limit that comes inside a 200 rests the account that sent it, which a layer below may have changed.
+func TestALimitInsideAnAnswerRestsTheAccountThatSentIt(t *testing.T) {
+	stage := newAzureStage(t, 3, func(w http.ResponseWriter, call azureCall, nth int) {
+		switch nth {
+		case 0:
+			poolSpent(w, call, nth)
+		case 1:
+			opens(`{"type":"response.failed","response":{"error":{"message":"You hit your spend cap set by the owner of your workspace."}}}`)(w, call, nth)
+		default:
+			fromPool(w, call, nth)
+		}
+	}, fromAzure, startsOnTheFirst)
+	_, got, _, spent := stage.turn(t, "/responses", azureTurn)
+	if len(spent) != 3 || spent[2].key != "azure-key" {
+		t.Fatalf("%s after asking %v, want two accounts and Azure", got, keys(spent))
+	}
+	for n := range 8 {
+		_, _, _, calls := stage.turn(t, "/responses", strings.Replace(azureTurn, `"s"`, fmt.Sprintf(`"%d"`, n), 1))
+		if len(calls) != 1 || slices.Contains(keys(spent), calls[0].key) {
+			t.Errorf("new chat %d asked %v, want the account that is left: %v are spent", n, keys(calls), keys(spent[:2]))
+		}
+	}
+}
+
+func startsOnTheFirst(s *Server) {
+	s.SchedulerRef = selectacct.NewSchedulerRef(s.Scheduler)
+	_, _ = s.Sessions.Put("codex", "s", "codex-account-0", "")
+}
+
+// A turn that lost its sealed items and then meets a limit goes to the next account as it is now. It was made anew from
+// what the client had sent, and the client got a 400 although an account had room.
+func TestARepairedTurnStaysRepairedOnTheNextAccount(t *testing.T) {
+	stage := newAzureStage(t, 2, func(w http.ResponseWriter, call azureCall, nth int) {
+		switch {
+		case strings.Contains(call.body, `"encrypted_content":"`):
+			saying(http.StatusBadRequest, "application/json", `{"error":{"code":"invalid_encrypted_content","param":null}}`)(w, call, nth)
+		case call.key == "oauth-token-0":
+			poolSpent(w, call, nth)
+		default:
+			fromPool(w, call, nth)
+		}
+	}, fromAzure, startsOnTheFirst)
+	_, got, _, calls := stage.turn(t, "/responses", strings.Replace(azureTurn, `"input":[]`, `"input":[{"role":"user","content":"carry on"},{"type":"reasoning","encrypted_content":"x","summary":[]}]`, 1))
+	if !strings.Contains(got, "from the pool") || !slices.Equal(keys(calls), []string{"oauth-token-0", "oauth-token-0", "oauth-token-1"}) || !strings.Contains(calls[2].body, "carry on") {
+		t.Fatalf("%s after asking %+v", got, calls)
+	}
+}
+
+// Each Codex asks for the list of models all the time, and all of it has one session. Written down, it made one
+// transcript of 30 GB and filled the disk of a team's server.
+func TestTheListOfModelsLeavesNoTranscript(t *testing.T) {
+	dir := t.TempDir()
+	transcripts := transcript.NewRecorder(dir)
+	stage := newAzureStage(t, 1, fromPool, fromAzure, func(s *Server) { s.Transcripts = transcripts })
+	written := func(path, body string) (n int) {
+		if status, got, _, _ := stage.turn(t, path, body); status != http.StatusOK {
+			t.Fatalf("%d %s", status, got)
+		}
+		if err := transcripts.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Errorf("the client got %d", response.StatusCode)
-		}
+		_ = filepath.WalkDir(dir, func(_ string, f os.DirEntry, _ error) error {
+			if !f.IsDir() {
+				n++
+			}
+			return nil
+		})
+		return n
+	}
+	if n := written("/v1/models?client_version=1", ""); n != 0 {
+		t.Errorf("it left %d files", n)
+	}
+	if written("/responses", azureTurn) == 0 {
+		t.Error("a turn leaves none either, so this shows nothing")
 	}
 }
