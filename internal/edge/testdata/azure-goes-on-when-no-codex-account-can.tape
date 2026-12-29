@@ -22,6 +22,8 @@ after a restart the first chat is answered by azure, and the second by azure
   provider responses as c1 (model gpt-5.6-codex; has x-api-key)
   provider responses as c1 (model gpt-5.6-codex; has x-api-key)
 the account has room again: the first chat is answered by c1, the second by c1, and a new one by c1
+  provider responses as c1 (model gpt-5.6-codex; has x-api-key)
+nobody gets through to OpenAI for two minutes, which says nothing of its plans, and the turn waits: c1
 Codex begins the first chat anew, on a socket, which cannot read what Azure has sealed:
 socket x1 -> refused: 426
 and an hour later, when nothing of it is at Azure any more:

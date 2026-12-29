@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -557,6 +558,9 @@ var keys = []Scenario{
 		s.set("c1", func(a *Account) { a.Week = 10 })
 		m.settle()
 		s.say("the account has room again: the first chat is answered by %s, the second by %s, and a new one by %s", m.asksByKey(v, "x1"), m.asksByKey(v, "x2"), m.asksByKey(v, "x3"))
+		s.lab.lose(m, "chatgpt.com", false)
+		s.lab.closed(Trouble{From: m.id, To: "chatgpt.com", Err: syscall.ECONNREFUSED}, 2*time.Minute)
+		s.say("nobody gets through to OpenAI for two minutes, which says nothing of its plans, and the turn waits: %s", m.asksByKey(v, "x3"))
 		s.say("Codex begins the first chat anew, on a socket, which cannot read what Azure has sealed:")
 		m.chat("x1", gpt).socketTry("")
 		time.Sleep(time.Hour)

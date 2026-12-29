@@ -186,23 +186,42 @@ func TestAnOfferIsReadByAnotherBuild(t *testing.T) {
 // Nothing else of this package holds that an account counts as good where nobody keeps a record of refusals (loginBook.of).
 func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 	const provider = accounts.ProviderClaude
-	compared, full, other := 0, 0, 0
+	compared, full, other, ways := 0, 0, 0, map[budget.Standing]int{}
 	for seed := range uint64(40) {
 		draw, now := rand.New(rand.NewPCG(seed, 18)), time.Now()
 		var all []accounts.Account
 		var scores []selectacct.Score
+		var seats []string
 		for i := range 4 + draw.IntN(16) {
 			used, short := draw.Float64(), draw.Float64()*0.6
 			if draw.IntN(5) == 0 {
 				used = float64(draw.IntN(2)) // a full week, or a spent one
 			}
+			gone := int(seed % 4) // what nobody has: nothing, a plan, credits either, and a seat either
+			if gone > 0 {
+				used = 1
+			}
 			score := selectacct.Score{AccountID: fmt.Sprintf("a%02d", i), Provider: provider, Fresh: true, Headroom: min(1-used, 1-short), ShortHeadroom: 1 - short,
 				WeeklyHeadroom: 1 - used, WeeklyRemaining: 1 - used, WeeklyResetAt: now.Add(time.Duration(1+draw.IntN(160)) * time.Hour),
 				ShortWindowSeconds: 5 * 3600, ShortResetAfterSeconds: int64(draw.IntN(5 * 3600))}
-			scores = append(scores, score)
-			all = append(all, accounts.Account{ID: score.AccountID, Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "t"})
+			account := accounts.Account{ID: score.AccountID, Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "t"}
+			switch kind := draw.IntN(8); { // beside the plans what comes after them (budget.Standing)
+			case kind == 0 && gone > 1, kind == 2 && gone > 2:
+			case kind == 0:
+				score.Headroom, score.WeeklyHeadroom, score.WeeklyRemaining, score.Credits = 0, 0, 0, true
+			case kind == 1:
+				score = selectacct.Score{AccountID: score.AccountID, Provider: provider, Headroom: 0.01, ShortHeadroom: 0.01, MissingModelSupport: selectacct.ModelSupportUnknown}
+				account.AuthMode = accounts.AuthModeAPIKey
+			case kind == 2:
+				score = selectacct.Score{AccountID: score.AccountID, Provider: provider, Fresh: true, Headroom: 1, ShortHeadroom: 1, WeeklyOnly: true}
+				seats = append(seats, score.AccountID)
+			}
+			scores, all = append(scores, score), append(all, account)
 		}
 		budgets, live, on := budgetsOf(scores, now), map[string]int{}, map[string]string{}
+		for _, seat := range seats {
+			budgets[selectacct.ScoreKey(provider, seat)] = &budget.Account{ID: seat, Billed: true, Meters: []budget.Meter{{Size: 1, Left: 1}}}
+		}
 		knows := func(which func(i int) bool) (selectacct.Scheduler, []accounts.Account) {
 			var its []selectacct.Score
 			var held []accounts.Account
@@ -226,8 +245,9 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !server.offerOf(one, all[slices.IndexFunc(all, func(a accounts.Account) bool { return a.ID == best.ID })], now).takes() {
-				continue // nobody takes a new chat, and each box is then asked to serve it as it can
+			way := server.offerOf(one, all[slices.IndexFunc(all, func(a accounts.Account) bool { return a.ID == best.ID })], now).way()
+			if ways[way]++; way == budget.Spent {
+				continue
 			}
 			here := draw.IntN(3)
 			r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil) // of an agent elsewhere
@@ -262,6 +282,11 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 			key := selectacct.ScoreKey(provider, got.winner())
 			live[key]++
 			on[chat] = key
+		}
+	}
+	for _, way := range []budget.Standing{budget.Crowded, budget.Credits, budget.Billed, budget.Paid} {
+		if ways[way] < 20 {
+			t.Errorf("the choice fell on %s %d times: the test is blind there", way, ways[way])
 		}
 	}
 	if full < 500 || other > compared/50 {
