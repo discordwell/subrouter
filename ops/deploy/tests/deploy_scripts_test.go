@@ -8,7 +8,7 @@
 // Linux (CI, Docker) it also runs on its own; on macOS only sandboxed (see
 // requireFence):
 //
-//	ops/bin/sr-local-ci --docker deploy
+//	deploy/docker/test.sh ops ./deploy/tests
 //	cd ops && DEPLOY_TESTS_SANDBOX=1 go test -count=1 -run 'TestDeployScripts/laptop-ok$' ./deploy/tests
 //
 // ops/ is its own Go module (ops/go.mod), outside the subrouter module on
@@ -523,7 +523,7 @@ func requireFence(t *testing.T) {
 
 // The ways to run the cases that the refusal names, and the docs too.
 var safeDeployTestCommands = []struct{ command, where string }{
-	{"ops/bin/sr-local-ci --docker deploy", "Linux, in Docker"},
+	{"deploy/docker/test.sh ops ./deploy/tests", "Linux, in Docker"},
 	{"ops/bin/sr-local-ci deploy", "this Mac, sandboxed"},
 	{"cd ops && DEPLOY_TESTS_SANDBOX=1 go test -count=1 ./deploy/tests", "this Mac, each script sandboxed"},
 }
@@ -639,7 +639,7 @@ shift 2; exec "$@"`
 				t.Errorf("exit %d, want 2:\n%s", code, text)
 			}
 			for _, want := range []string{"refusing to run the deploy script cases on macOS", c.refusal,
-				"ops/bin/sr-local-ci --docker deploy", "DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh"} {
+				"deploy/docker/test.sh ops ./deploy/tests", "DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the refusal lacks %q:\n%s", want, text)
 				}

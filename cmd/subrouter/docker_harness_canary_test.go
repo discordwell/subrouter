@@ -15,9 +15,6 @@ import (
 // only runs when SUBROUTER_DOCKER_TEST_HARNESS=1, which the Dockerfile test
 // stage bakes in; on a developer host it skips, because exercising real home
 // resolution there is exactly what the harness exists to prevent.
-// deploy/docker/test.sh --self-check runs this test by name with -v and fails
-// when it reports anything other than PASS, so a silent skip inside the harness
-// cannot hide.
 func TestDockerHarnessCanaryResolvesEveryConfigSurfaceUnderTheAgentHome(t *testing.T) {
 	if os.Getenv("SUBROUTER_DOCKER_TEST_HARNESS") != "1" {
 		t.Skip("canary only runs inside the Docker test harness")

@@ -148,7 +148,7 @@ A deploy that stops before its restart, on a sha mismatch or a failed backup, le
 The harness stubs ssh, sudo, systemctl, curl and the binary, and moves every fixed path under its own directory. It never reaches a real box. The same harness drives the laptop scripts, so on a Mac it runs only in a sandbox (`ops/PATCHES.md` §76):
 
 ```bash
-ops/bin/sr-local-ci --docker -run 'TestDeployScripts/(box|boot|push)-' deploy
+deploy/docker/test.sh ops ./deploy/tests -run 'TestDeployScripts/(box|boot|push)-'
 DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh '=box-default-ok'
 ```
 

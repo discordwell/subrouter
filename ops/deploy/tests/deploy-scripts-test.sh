@@ -7,7 +7,7 @@
 # (PATCHES §48). The step-7 cases build throwaway git repos under the test dir
 # with the real git, never reading this machine's git config.
 #
-#   ops/bin/sr-local-ci --docker deploy                                      every case, on Linux in Docker
+#   deploy/docker/test.sh ops ./deploy/tests                                      every case, on Linux in Docker
 #   DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh              all cases, in parallel
 #   DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh <substring>  matching cases, in order
 #   DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh '=<case>'    exactly that case (quote it in zsh)
@@ -79,7 +79,7 @@ sandbox_profile() { # test dir
 refuse_unfenced() { # why
   {
     echo "refusing to run the deploy script cases on macOS outside a sandbox: $1. They drive scripts that call launchctl, and a stopped test run once unloaded the live subrouter service (ops/PATCHES.md §76). Run them with one of:"
-    echo "	ops/bin/sr-local-ci --docker deploy                                   (Linux, in Docker)"
+    echo "	deploy/docker/test.sh ops ./deploy/tests                                   (Linux, in Docker)"
     echo "	ops/bin/sr-local-ci deploy                                            (this Mac, in sr-local-ci's sandbox)"
     echo "	DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh   (this Mac, each script sandboxed; add a case filter)"
   } >&2

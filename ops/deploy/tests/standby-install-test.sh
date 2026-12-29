@@ -19,7 +19,7 @@
 # Runs under macOS /bin/bash 3.2 as well as bash 5 (STANDBY_TEST_BASH picks
 # the bash the installer runs under). On macOS it runs only inside a sandbox
 # that refuses exec of launchctl, as the deploy cases do: use
-# `ops/bin/sr-local-ci --docker deploy`.
+# `deploy/docker/test.sh ops ./deploy/tests`.
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -34,7 +34,7 @@ if [ "$(uname)" = Darwin ] && [ "${SR_LOCAL_CI_SANDBOX:-}" != 1 ] && [ -z "${STA
       '(version 1)(allow default)(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/osascript"))' \
       "$BASH" "$0" "$@"
   fi
-  echo "refusing to run the stand-in installer cases on macOS outside a sandbox (PATCHES §76): run ops/bin/sr-local-ci --docker deploy" >&2
+  echo "refusing to run the stand-in installer cases on macOS outside a sandbox (PATCHES §76): run deploy/docker/test.sh ops ./deploy/tests" >&2
   exit 2
 fi
 
