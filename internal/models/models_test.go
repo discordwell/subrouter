@@ -97,6 +97,20 @@ func TestANewModelIsOneRow(t *testing.T) {
 	}
 }
 
+// Some providers put the day into the name that their API takes, and their clients leave it out or not.
+func TestARowMayHaveADateInItsName(t *testing.T) {
+	price := Price{1, 2, 3, 4, 5}
+	adding(t, []Model{{ID: "claude-sonnet-9-20270115", Price: price}, {ID: "gpt-9.9-sol-2027-01-15", Price: price}})
+	for _, name := range []string{"claude-sonnet-9-20270115", "claude-sonnet-9[1m]", "sonnet", "us.anthropic.claude-sonnet-9-20270115-v1:0", "gpt-9.9-sol-2027-01-15", "gpt-9.9-sol"} {
+		if got, _, priced := PriceOn(name, "2027-01-16"); got != price || !priced {
+			t.Errorf("%s costs %+v (%v), want what its row says", name, got, priced)
+		}
+	}
+	if got := Versions(Sonnet)[0].ID; got != "claude-sonnet-9-20270115" {
+		t.Errorf("Anthropic is asked for %s, want its own name for it", got)
+	}
+}
+
 // A version that stands anywhere else is the one that nobody changes: `sr claude-aws --model opus` started Opus 5.5 after 5.6 had
 // come out, and four lists of prices contradicted each other (2026-12-28).
 func TestNothingElseNamesAModel(t *testing.T) {
