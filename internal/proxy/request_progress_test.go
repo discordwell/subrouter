@@ -215,7 +215,7 @@ func TestASilentWebSocketIsClosed(t *testing.T) {
 	if _, err := io.ReadAll(reader); errors.Is(err, context.DeadlineExceeded) || err != nil && strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("the silent websocket stayed open: %v", err)
 	}
-	if logged := cuts(); len(logged) != 1 || logged[0]["phase"] != string(phaseWebSocketOpen) {
+	if logged := cuts(); len(logged) != 1 || logged[0]["phase"] != phaseWebSocketOpen.String() {
 		t.Fatalf("logged %v, want one websocket line", logged)
 	}
 }

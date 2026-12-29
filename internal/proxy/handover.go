@@ -376,6 +376,7 @@ func (s Server) handTo(p *RemotePool, r *http.Request, agentType, sessionID, pat
 	if r.Context().Err() != nil {
 		return not(handing{left: true})
 	}
+	progressOf(r.Context()).at(phaseRouting, "")
 	if err != nil {
 		if s.Logger != nil {
 			s.Logger.Warn("a box did not answer whether it takes a chat", "remote", p.name(), "agent", agentType, "session", sessionID, "target_account", target, "error", err)

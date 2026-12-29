@@ -76,6 +76,7 @@ type turn struct {
 
 	list   *pieces.List   // of a long body, made when a box first needs it
 	parcel *pieces.Parcel // the one on its way
+	out    time.Time      // when the latest try left for its box
 	whole  bool           // a box could not put its pieces together, so none are named
 	sent   atomic.Int64   // bytes of its body that have left, in all its tries
 
@@ -517,7 +518,8 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 		// Status lines, srq and the deploy scripts read this line by its words and names.
 		t.front.logger.Info("serving from remote pool", "remote", t.box.Name, "agent", t.key.agent, "session", t.key.id(),
 			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "served_account", header.Get("X-Subrouter-Account"),
-			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds(), "bytes", t.body.Size(), "sent", t.sent.Load())
+			"moves", t.moves, "head_ms", time.Since(t.began).Milliseconds(), "out_ms", t.out.Sub(t.began).Milliseconds(),
+			"took", header.Get(TookHeader), "bytes", t.body.Size(), "sent", t.sent.Load())
 	}
 	t.forClient(t.box, header)
 	t.body.Release()
@@ -531,6 +533,7 @@ func (t *turn) forClient(box *Box, header http.Header) {
 	header.Del(AgainInHeader)
 	header.Del(AgainOnlyHereHeader)
 	header.Del(WorkerHeader)
+	header.Del(TookHeader)
 	if reason := header.Get(ReasonHeader); reason == ReasonAccountLimit || reason == ReasonRefused {
 		header.Del(ReasonHeader) // the answer is the provider's own
 	}
@@ -616,6 +619,7 @@ func (t *turn) failed(err error) {
 // request is the turn as its box gets it. The daemon in this process gets the
 // client's own head and body.
 func (t *turn) request(in *http.Request) *http.Request {
+	defer func() { t.out = time.Now() }()
 	var reaches []string
 	for _, box := range t.mayGoTo {
 		reaches = append(reaches, box.Pin)

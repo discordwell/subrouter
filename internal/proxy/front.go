@@ -61,6 +61,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 	f.Moved = func(in *http.Request, bytes int) { progressOf(in.Context()).moved(bytes, nil) }
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
 		noteExchangeServed(in.Context(), exchangeServed{route: "peer", peer: box, peerAcct: header.Get(subrouterAccountHeader)})
+		progressOf(in.Context()).at(phasePeer, box)
 		header.Set(subrouterPoolHeader, "remote")
 		header.Set(subrouterPeerHeader, box)
 		hideServingAccount(in, header)
@@ -280,8 +281,10 @@ func (s Server) answersFronts(next http.Handler) http.Handler {
 		}
 		if s.Lifecycle != nil && !countedByItsFront(r) {
 			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
+			progressOf(r.Context()).reportsHome()
 		}
 		attempt := &holdAttempt{}
+		defer progressOf(r.Context()).at(phaseHeld, "") // if this was no answer, the front waits or goes elsewhere
 		next.ServeHTTP(&againWriter{ResponseWriter: w, attempt: attempt, body: relayTurnOf(r.Context()).body}, r.WithContext(context.WithValue(r.Context(), holdAttemptKey{}, attempt)))
 	})
 }
