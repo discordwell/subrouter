@@ -59,7 +59,7 @@ func TestTwoReadingsRenewALoginOnce(t *testing.T) {
 		page := httptest.NewRecorder()
 		server.handleUsageStatus(page, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
 		var rows []AccountUsageStatus
-		if err := json.Unmarshal(page.Body.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].Error != "" || rows[0].PlanType != "pro" {
+		if err := json.Unmarshal(page.Body.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].Error != "" || !rows[0].Refreshed || rows[0].PlanType != "pro" {
 			t.Errorf("the page says %s", page.Body)
 		}
 		if score, ok := selectacct.NewScheduler(<-scores).LookupScore(accounts.ProviderCodex, email); !ok || !score.Fresh || score.Headroom < 0.79 || score.Headroom > 0.81 {
