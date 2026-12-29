@@ -297,7 +297,7 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 		names string // what the log says of it
 		lacks string // and what not
 	}{
-		"the last release":             {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`, rows: "shared-proxy:membership"},
+		"the last release":             {args: "--addr 127.0.0.1:31415", put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret","credentialSource":"local"}`), file: `{"token":"s3cret"}`, rows: "shared-proxy:membership", names: `its\ tokens\ end`},
 		"a token that nobody asks for": {put: inFile("cloud.json", `{"version":1,"localProxyToken":"s3cret"}`)},
 		"another port":                 {args: "--addr 127.0.0.1:4444", file: `{"listen":"127.0.0.1:4444"}`},
 		"others, and an administrator": {args: "--addr 0.0.0.0:4444", env: "SUBROUTER_ADMIN_TOKEN=s3cret", file: `{"listen":"0.0.0.0:4444"}`, rows: "shared-admin:admin", names: `mint\ <name>\ --role\ membership`},
@@ -367,6 +367,23 @@ func TestAMachineFromBeforeGoesOnWithWhatItHad(t *testing.T) {
 				t.Errorf("the next start says it again:\n%s", log)
 			}
 		})
+	}
+}
+
+// A token that ends locks out whoever shows it, a box or somebody's laptop, and until 2026-12-29 the log alone said so before.
+func TestATokenThatEndsSoonIsNamed(t *testing.T) {
+	stateDir := settingsHome(t)
+	tokens := accesstoken.Store{Path: accesstoken.PathIn(stateDir)}
+	soon := time.Now().Add(10 * 24 * time.Hour)
+	for name, ends := range map[string]time.Time{"soon": soon, "later": soon.Add(10 * 24 * time.Hour)} {
+		if _, _, err := tokens.Mint(name, accesstoken.RoleMembership, ends); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := ranWith(t, "--sessions", filepath.Join(stateDir, "sessions.json"))
+	w.server.AccessTokens = accesstoken.NewChecker(tokens.Path, nil)
+	if notes := strings.Join(settingsNotes(w.settingsReport(), "sr"), "\n"); !strings.Contains(notes, "Access tokens that end soon: soon on "+soon.Format("Jan 2")+". ") || strings.Contains(notes, "later") {
+		t.Errorf("sr status says %q", notes)
 	}
 }
 

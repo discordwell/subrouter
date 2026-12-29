@@ -179,7 +179,7 @@ type Counts struct {
 	Active, Revoked, Expired int
 	// Unusable rows are ones this build cannot honour (Token.Problem).
 	Unusable int
-	// ExpiringSoon names the active tokens within ExpiryWarning of expiry.
+	// ExpiringSoon is each active token within ExpiryWarning of its end, as "web on Jan 12".
 	ExpiringSoon []string
 }
 
@@ -205,7 +205,7 @@ func (c *Checker) Summary() (Counts, error) {
 		case StateActive:
 			counts.Active++
 			if token.ExpiresAt.Sub(now) <= ExpiryWarning {
-				counts.ExpiringSoon = append(counts.ExpiringSoon, token.Name)
+				counts.ExpiringSoon = append(counts.ExpiringSoon, token.Name+" on "+token.ExpiresAt.Local().Format("Jan 2"))
 			}
 		case StateRevoked:
 			counts.Revoked++

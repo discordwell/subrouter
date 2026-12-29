@@ -269,6 +269,9 @@ func settingsNotes(report proxy.SettingsReport, program string) (lines []string)
 	if len(report.Waiting) > 0 {
 		lines = append(lines, fmt.Sprintf("Changed since the daemon started: %s. %s", strings.Join(report.Waiting, ", "), nextWorker(report, program)))
 	}
+	if len(report.TokensEnd) > 0 {
+		lines = append(lines, "Access tokens that end soon: "+strings.Join(report.TokensEnd, ", ")+". Whoever shows one is refused from then on. For each a new one: subrouter token mint <name> --role <role>")
+	}
 	if report.Begun != nil {
 		for _, left := range report.Begun.Left {
 			lines = append(lines, "From before config.json, "+left)
@@ -284,6 +287,9 @@ func begunNote(report proxy.SettingsReport) string {
 		return ""
 	}
 	note := "config.json was begun on " + report.Begun.At.Local().Format("Jan 2") + " with the settings from before: " + cmp.Or(strings.Join(report.Begun.Taken, ", "), "none") + "."
+	if report.Begun.Until != "" {
+		note += " The tokens among them open what they did, until " + report.Begun.Until + "."
+	}
 	if len(report.Begun.Gone) > 0 {
 		note += " These set nothing any more: " + strings.Join(report.Begun.Gone, ", ") + "."
 	}
