@@ -422,6 +422,9 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
 	}
+	if clientToken() == "" && localTenantRegistry().HasTenants() {
+		checks = append(checks, doctorCheck{"warn", "tenants", tenantsAskForToken(programBase())})
+	}
 	// Upstream's doctorVersionChecks (sr_doctor_version.go) are not wired
 	// (PATCHES §23): an unstamped fork build would always read as a
 	// provenance warning.

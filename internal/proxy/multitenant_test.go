@@ -380,7 +380,7 @@ func TestMultiTenantIsolatesAccountPools(t *testing.T) {
 
 	// Without a tenant's key nobody has the operator's pool.
 	resp = doProxyRequest(t, handler, "/v1/responses", "sess-operator")
-	if resp.Code != http.StatusUnauthorized {
+	if resp.Code != http.StatusForbidden {
 		t.Fatalf("a turn with no key = %d %q", resp.Code, resp.Body.String())
 	}
 }

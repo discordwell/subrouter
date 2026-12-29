@@ -291,12 +291,13 @@ func hostOfNoPage(r *http.Request) bool {
 	return name == self || label == own && (domain == "" || domain == "local" || strings.HasSuffix(domain, ".ts.net"))
 }
 
-// refuseTurn answers a caller that has to show a token. A web page gets a 403 that says so, since Claude Code takes a 401 for the
-// end of its own login. The public address tells nobody more than 401.
+// refuseTurn answers a caller that has to show a token. A web page and, among tenants, a program on this machine get a 403 that says
+// so, since Claude Code takes a 401 for the end of its own login. The public address tells nobody more than 401, and whoever shows
+// a token that is no good hears that too: another machine's front goes on to the next box for that alone (relay.Refusal).
 func (s Server) refuseTurn(w http.ResponseWriter, r *http.Request) {
 	method := r.Header.Get("Access-Control-Request-Method")
 	switch {
-	case s.publicSurface:
+	case s.publicSurface, strings.HasPrefix(bearerToken(r.Header.Get("Authorization")), accesstoken.Prefix):
 	case r.Method == http.MethodOptions && method != "":
 		// A browser asks this before a page's request, and shows the page's token only with that.
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -307,6 +308,10 @@ func (s Server) refuseTurn(w http.ResponseWriter, r *http.Request) {
 	case s.mayBeAWebPage(r):
 		http.Error(w, "subrouter serves a web page, or a request for a host name that is not this machine's, only with a token: "+
 			"make one with \"subrouter token mint <name> --role membership\" and send it as \"Authorization: Bearer <token>\"", http.StatusForbidden)
+		return
+	case servesTenants(r) && fromThisMachine(r) && !forAnotherMachine(r.Header):
+		http.Error(w, "this subrouter serves tenants, so without a tenant's key it asks programs on its own machine for a token too: "+
+			"give them one with \"sr config set token --from <file>\", and start them again", http.StatusForbidden)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)

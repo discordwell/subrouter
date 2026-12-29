@@ -104,6 +104,13 @@ func TestNobodyIsHereBehindARelay(t *testing.T) {
 		if code, body := ask(t, http.MethodPost, direct+"/v1/responses", `{}`, machineToken); body != "Bearer operators-login" {
 			t.Errorf("a program here that shows the machine's token gets %d %q", code, body)
 		}
+		// Claude Code takes a 401 for the end of its own login, and another machine's front goes on to the next box for nothing else.
+		if code, body := ask(t, http.MethodPost, direct+"/v1/responses", `{}`, "a login of its own"); code != http.StatusForbidden || !strings.Contains(body, "sr config set token") {
+			t.Errorf("a program here without it is not told how to get it: %d %q", code, body)
+		}
+		if code, body := ask(t, http.MethodPost, relay(t, direct, true)+"/v1/responses", `{}`, "srk_ended"); code != http.StatusUnauthorized {
+			t.Errorf("a box's token that has ended gets %d %q through a relay", code, body)
+		}
 		overSocket := httptest.NewRequest(http.MethodPost, "http://api.anthropic.com/v1/responses", strings.NewReader(`{}`))
 		overSocket.RemoteAddr = "127.0.0.1:0"
 		overSocket = overSocket.WithContext(ClaudeSocketConnContext(overSocket.Context()))
