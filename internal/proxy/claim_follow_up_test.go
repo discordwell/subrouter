@@ -148,13 +148,16 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 							look("?refresh=1")
 						}
 					}
-					if len(page.asked) == 0 || len(page.asked) > c.most || page.good < c.first || page.good > c.last || page.asked[len(page.asked)-1] > 2*time.Hour {
-						t.Fatalf("the page was asked at %v, and told at %v, want it between %v and %v after %d questions at most", page.asked, page.good, c.first, c.last, c.most)
+					page.mu.Lock()
+					asked, good := page.asked, page.good
+					page.mu.Unlock()
+					if len(asked) == 0 || len(asked) > c.most || good < c.first || good > c.last || asked[len(asked)-1] > 2*time.Hour {
+						t.Fatalf("the page was asked at %v, and told at %v, want it between %v and %v after %d questions at most", asked, good, c.first, c.last, c.most)
 					}
-					if said := len(jsonLogLines(logs, noReadingAfterClaimMessage)); (said == 1) != (page.good == notYet) || said > 1 {
+					if said := len(jsonLogLines(logs, noReadingAfterClaimMessage)); (said == 1) != (good == notYet) || said > 1 {
 						t.Errorf("the log says %d times that nobody could read the account", said)
 					}
-					if row := claimRows(t, server)[id]; page.good < notYet && (row.ResetsFromClaim || len(row.NotReadSinceClaim) != 0 || len(row.Resets) != 1 || row.Resets[0].ExpiresAt == "") {
+					if row := claimRows(t, server)[id]; good < notYet && (row.ResetsFromClaim || len(row.NotReadSinceClaim) != 0 || len(row.Resets) != 1 || row.Resets[0].ExpiresAt == "") {
 						t.Errorf("then the row says %+v, want what the page says and when the next reset ends", row)
 					}
 				})
