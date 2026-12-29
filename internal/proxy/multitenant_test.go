@@ -187,6 +187,12 @@ func TestEachTeamHasItsOwnPool(t *testing.T) {
 			t.Fatalf("the provider sees a team's key: %s", all)
 		}
 	}
+	if code, body := h.ask("POST", "/t/"+annsKey+"/_subrouter/accounts", `{"provider":"anthropic-apikey","label":"claude","apiKey":"sk-ant-ann"}`); code != http.StatusOK {
+		t.Fatalf("a key of Anthropic is sent: %d %s", code, body)
+	}
+	if code, body := h.ask("POST", "/t/"+annsKey+"/v1/messages", `{"model":"claude-opus-4-8","messages":[]}`); code != http.StatusOK || h.turns[len(h.turns)-1].Get("X-Api-Key") != "sk-ant-ann" {
+		t.Errorf("ann's turn of Claude = %d %s, by %v", code, body, h.turns[len(h.turns)-1])
+	}
 	if code, body := h.ask("GET", "/t/"+bobsKey+"/_subrouter/accounts", ""); code != http.StatusOK || !strings.Contains(body, "apikey:bob") || strings.Contains(body, "openai-apikey") {
 		t.Errorf("bob's accounts = %d %s", code, body)
 	}

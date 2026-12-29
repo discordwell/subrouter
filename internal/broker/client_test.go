@@ -276,7 +276,11 @@ func (a answers) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestWhatAClientAsksItsServerFor(t *testing.T) {
 	var asked []string
 	server := func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.Method+" "+r.URL.Host+r.URL.RequestURI())
+		var body struct{ TargetAccountID string }
+		raw, _ := io.ReadAll(r.Body)
+		if asked = append(asked, r.Method+" "+r.URL.Host+r.URL.RequestURI()); json.Unmarshal(raw, &body) == nil && strings.Contains(string(raw), `"targetAccountID"`) {
+			asked = append(asked, "for "+body.TargetAccountID)
+		}
 		switch {
 		case r.Method == http.MethodPost:
 			_, _ = io.WriteString(w, `{"account":{"id":"the-account","kind":"claude-oauth"}}`)
@@ -298,15 +302,17 @@ func TestWhatAClientAsksItsServerFor(t *testing.T) {
 	login := AccountUpload{"provider": "claude", "claudeAiOauth": map[string]any{"accessToken": "a", "refreshToken": "r"}}
 	_, sent := cloud.UploadAccount(t.Context(), login)
 	_, repaired := cloud.RepairAccount(t.Context(), "the-account", login)
+	_, atTheTeams := hosted.RepairAccount(t.Context(), "the-account", login)
 	var rows []struct{ ID string }
 	read := hosted.UsageStatus(t.Context(), &rows)
-	if err := errors.Join(sent, repaired, read); err != nil || len(rows) != 1 || rows[0].ID != "ann@example.com" {
+	if err := errors.Join(sent, repaired, atTheTeams, read); err != nil || len(rows) != 1 || rows[0].ID != "ann@example.com" {
 		t.Errorf("%v, and the state of the pool is %+v", err, rows)
 	}
 	if _, err := cloud.ListAccounts(t.Context()); err == nil {
 		t.Error("an answer that leads elsewhere is taken")
 	}
 	if want := []string{"POST cmux.example/api/subrouter/accounts?adopt=1", "POST cmux.example/api/subrouter/accounts/the-account/repair?adopt=1",
+		"POST sr.example.com/t/" + testTenantKey + "/_subrouter/accounts", "for the-account",
 		"GET sr.example.com/t/" + testTenantKey + "/_subrouter/usage-status", "GET cmux.example/api/subrouter/accounts"}; !slices.Equal(asked, want) {
 		t.Errorf("asked for %q, want %q", asked, want)
 	}
