@@ -20,8 +20,9 @@ import (
 
 func init() { scenarios = append(scenarios, fromUpstream...) }
 
-// Somebody who runs the program that this one was forked from puts this one in its place, and later that one again. Each story sets the
-// real program of EDGE_UPSTREAM up as its README and its installers do, with the settings where they stand there.
+// Somebody who runs the program that this one was forked from, or its last release, puts this one in its place, and later that one again.
+// Each story sets the real program of EDGE_UPSTREAM or EDGE_RELEASE up as its README and its installers do, with the settings where they
+// stand there.
 var fromUpstream = []Scenario{
 	{"somebody-comes-from-upstream-by-hand", forked, func(s *Stage) {
 		n := s.forker("mac", "state")
@@ -69,6 +70,23 @@ var fromUpstream = []Scenario{
 		n.here, n.there = sharedProxy, sharedProxy
 		n.comesAndGoes("lib/worker-config.json")
 	}},
+	{"somebody-comes-from-the-last-release-on-a-mac", released, func(s *Stage) {
+		n := s.forker("mac", ".subrouter")
+		n.before = "release"
+		// What ops/GETTING-STARTED.md of 0.2.0 leaves: install-daemon's job, moved under the supervisor by activate-laptop-supervisor.sh, with
+		// what its guide has a person set in worker-config.json. No sr setup, so no token: whoever is on the Mac is served.
+		must(os.MkdirAll(filepath.Join(n.folder, "codex"), 0o700))
+		n.put(".subrouter/codex/remote.key", "sixteen characters of a key\n")
+		n.put(".subrouter/peers.json", `{"peers":[{"name":"box","url":"https://203.0.113.10:31416","token":"srk_`+sharedImport+`","fingerprint":"`+strings.Repeat("0a", 32)+`"}]}`)
+		n.put(".subrouter/admission.json", `{"limit":12,"per_account":{"a1":30}}`)
+		n.put(".subrouter/worker-config.json", string(must1(json.Marshal(map[string]any{"args": []string{}, "env": map[string]string{"SUBROUTER_AUTO_RESET": "0", "SUBROUTER_RESERVED_ACCOUNTS": "a2=0.1",
+			"SUBROUTER_PIN_ONLY_ACCOUNTS": "a9", "SUBROUTER_REMOTE_POOLS_FILE": filepath.Join(n.folder, "peers.json"), "SUBROUTER_PEER_TAILNET": "box=100.64.0.10", "SUBROUTER_HOLD_DEADLINE": "5m"}}))))
+		n.env = append(n.env, "SUBROUTER_CLAUDE_SOCKET="+filepath.Join(n.home, "claude.sock"), "SUBROUTER_IDENTITY_ACCOUNT=a1")
+		n.worker = filepath.Join(n.home, "worker")
+		n.args = []string{"supervise", "--addr", fmt.Sprintf("127.0.0.1:%d", n.port), "--control-socket", filepath.Join(n.home, "supervisor.sock"), "--worker-bin", n.worker, "--worker-stop-grace", "30s", "--ready-timeout", "2m0s",
+			"--drain-timeout", "10m0s", "--worker-config", filepath.Join(n.folder, "worker-config.json"), "--"}
+		n.comesAndGoes(".subrouter/worker-config.json", ".subrouter/peers.json", ".subrouter/admission.json")
+	}},
 }
 
 // lan is an address of the made-up machine that is not its loopback: whoever asks there comes from elsewhere.
@@ -89,6 +107,7 @@ type forker struct {
 	socket      *os.File // that systemd holds
 	chats       []*Chat
 	worker      string // the file that a supervisor starts
+	before      string // the program that it had: upstream or release
 }
 
 func (s *Stage) forker(name, folder string) *forker {
@@ -97,7 +116,7 @@ func (s *Stage) forker(name, folder string) *forker {
 	must(os.RemoveAll(filepath.Join(p.home, ".subrouter")))
 	must(p.log.Truncate(0))
 	p.env = slices.DeleteFunc(p.env, func(kv string) bool { return strings.HasPrefix(kv, "SUBROUTER_AUTO_RESET=") })
-	n := &forker{Proc: p, s: s, folder: filepath.Join(p.home, folder)}
+	n := &forker{Proc: p, s: s, folder: filepath.Join(p.home, folder), before: "upstream"}
 	must(os.MkdirAll(n.folder, 0o700))
 	return n
 }
@@ -171,6 +190,8 @@ func (n *forker) opens() map[string]string {
 // hold the settings of before.
 func (n *forker) comesAndGoes(files ...string) {
 	s := n.s
+	whose := map[string]string{"upstream": "upstream's", "release": "the last release's"}[n.before]
+	name := whose + " program"
 	upstream := func(play func()) { // which hands a header on that it does not know, and that is no fault of this one
 		play()
 		s.judge.broken = slices.DeleteFunc(s.judge.broken, func(b Broken) bool { return strings.Contains(b.What, "X-Subrouter-Made-Up") })
@@ -201,28 +222,28 @@ func (n *forker) comesAndGoes(files ...string) {
 	upstream(func() {
 		env := n.env
 		n.env = append(slices.Clone(env), "SUBROUTER_ACCOUNT_IMPORT_TOKEN="+sharedImport) // that has it is no matter where a story does so too
-		n.starts("upstream")
+		n.starts(n.before)
 		s.quietly(func() {
 			for _, a := range accounts {
 				s.mu.Lock()
 				s.add(a)
 				s.mu.Unlock()
 				if code, out := n.asks("POST", "127.0.0.1", "/_subrouter/account-import", sharedImport, a.imported()); code != 200 {
-					panic(fmt.Sprintf("upstream's program does not take %s: %d %s", a.Name, code, out))
+					panic(fmt.Sprintf("%s does not take %s: %d %s", name, a.Name, code, out))
 				}
 			}
 			time.Sleep(time.Second)
 			must(n.ends())
 		})
 		n.env = env
-		n.starts("upstream")
+		n.starts(n.before)
 		for i, model := range []string{opus, opus, gpt, gpt} {
 			n.chats = append(n.chats, n.client(fmt.Sprintf("s%d", i), model, "127.0.0.1", n.here))
 			if n.there != "" {
 				n.chats = append(n.chats, n.client(fmt.Sprintf("t%d", i), model, lan, n.there))
 			}
 		}
-		turns("upstream's program")
+		turns(name)
 		s.quietly(func() { before = n.opens() })
 		for _, file := range files {
 			was[file] = string(must1(os.ReadFile(filepath.Join(n.home, file))))
@@ -237,18 +258,18 @@ func (n *forker) comesAndGoes(files ...string) {
 	}
 	logins := generations()
 	if n.worker != "" { // a deploy of upstream's puts the new program in the worker's place alone, under a supervisor that goes on
-		upstream(func() { n.starts("upstream") })
+		upstream(func() { n.starts(n.before) })
 		must(os.Remove(n.worker))
 		must(os.Symlink(filepath.Join(workFolder, "subrouter"), n.worker))
 		for _, c := range n.chats {
 			c.client.CloseIdleConnections()
 		}
 		must1(n.supervisor().Post("http://supervisor/_subrouter/upgrade", "", nil)).Body.Close()
-		turns("this program under upstream's supervisor")
+		turns("this program under " + whose + " supervisor")
 		s.say("where each token opens what it did: %v", n.same(before))
 		must(n.ends())
 		for _, made := range []string{"config.json", "config.last-good.json", "config.begun.json", "access-tokens.json"} {
-			must(os.Remove(filepath.Join(n.folder, made)))
+			must(os.RemoveAll(filepath.Join(n.folder, made))) // a machine that nobody else reaches gets no access token
 		}
 	}
 	said := n.starts("subrouter")
@@ -276,13 +297,13 @@ func (n *forker) comesAndGoes(files ...string) {
 	must(n.ends())
 	for _, file := range files {
 		if string(must1(os.ReadFile(filepath.Join(n.home, file)))) != was[file] {
-			s.judge.broke(updateWithoutAGap, "%s is another one than upstream's program left", file)
+			s.judge.broke(updateWithoutAGap, "%s is another one than %s left", file, name)
 		}
 	}
 	s.say("no login was renewed meanwhile: %v", slices.Equal(generations(), logins))
 	upstream(func() {
-		n.starts("upstream")
-		turns("upstream's program again")
+		n.starts(n.before)
+		turns(name + " again")
 		var again map[string]string
 		s.quietly(func() { again = n.opens() })
 		s.say("and each token opens there what it did: %v", maps.Equal(again, before))
@@ -298,7 +319,7 @@ func (n *forker) reads(command string, words ...string) {
 	n.s.say("$ sr %s   [exit %d]", command, c.ProcessState.ExitCode())
 	for line := range strings.Lines(string(out)) {
 		if slices.ContainsFunc(words, func(word string) bool { return strings.Contains(line, word) }) {
-			n.s.say("    %s", strings.TrimSpace(line))
+			n.s.say("    %s", strings.Join(strings.Fields(line), " ")) // a column is as wide as this run's paths
 		}
 	}
 }

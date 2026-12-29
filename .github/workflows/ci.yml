@@ -65,9 +65,11 @@ jobs:
           git diff --name-only FETCH_HEAD HEAD | grep -E '^(cmd/subrouter/(supervisor|settings_moved|update|trial|serve|control_sock|self_start|install_service)|internal/proxy/(handover|front|offer|asking|at_box|pieces|turn_body|trial|settings_report)|internal/relay/|session/)' || exit 0
           old="$(sed -nE 's/.* old: "([0-9a-f,]+)".*/\1/p' .github/workflows/big.yml)"
           upstream="$(sed -nE 's/.* upstream: "([0-9a-f]+)".*/\1/p' .github/workflows/big.yml)"
-          git fetch --quiet --depth=1 origin $(echo "${old}" | tr , ' ') "${upstream}"
+          release="$(sed -nE 's/.* release: "([0-9a-f]+)".*/\1/p' .github/workflows/big.yml)"
+          git fetch --quiet --depth=1 origin $(echo "${old}" | tr , ' ') "${upstream}" "${release}"
           echo "EDGE_OLD=${old}" >> "$GITHUB_ENV"
           echo "EDGE_UPSTREAM=${upstream}" >> "$GITHUB_ENV"
+          echo "EDGE_RELEASE=${release}" >> "$GITHUB_ENV"
           [ "${{ matrix.part.test }}" != ./cmd/subrouter ] || echo "TIER=" >> "$GITHUB_ENV"
       - name: Test
         run: go test ${TIER--short} -vet=off -parallel 8 ${{ matrix.part.test }}
