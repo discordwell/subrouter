@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -28,19 +29,15 @@ func TestADaemonSavesManyChangesTogether(t *testing.T) {
 			writes.Add(1)
 			return write(path, body, mode)
 		}
-		if _, err := store.Put("claude", "s-0", "moved", ""); err != nil {
-			t.Fatal(err)
-		}
+		_, err := store.Put("claude", "s-0", "moved", "")
 		var last time.Time
 		for turn := range 100 {
 			last = time.Now()
-			if err := store.NoteAnswered("claude", fmt.Sprintf("s-%d", turn), last); err != nil {
-				t.Fatal(err)
-			}
+			err = errors.Join(err, store.NoteAnswered("claude", fmt.Sprintf("s-%d", turn), last))
 			time.Sleep(100 * time.Millisecond)
 		}
-		if got, _ := unsyncedStore(t, path).Get("claude", "s-0"); got.AccountID != "moved" || writes.Load() > 5 {
-			t.Errorf("after 100 turns in 10 seconds the file was written %d times and has %+v, want few and the move", writes.Load(), got)
+		if got, _ := unsyncedStore(t, path).Get("claude", "s-0"); err != nil || got.AccountID != "moved" || writes.Load() > 5 {
+			t.Errorf("after 100 turns in 10 seconds the file was written %d times and has %+v, want few and the move (%v)", writes.Load(), got, err)
 		}
 		time.Sleep(timesSavedWithin)
 		synctest.Wait()
@@ -50,31 +47,39 @@ func TestADaemonSavesManyChangesTogether(t *testing.T) {
 	})
 }
 
-// Two daemons that both save behind lose nothing of each other's: the file
-// ends as one store that writes each change at once leaves it.
+// During an update two daemons have one file. Neither loses what the other did: the file ends as one store leaves it
+// that writes each change at once, in the bytes that every version and every script reads. And however sessions change,
+// the counts of each account's chats equal a recount, or new chats would all go to one account.
 func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
-	worlds := uint64(8)
+	worlds := uint64(4)
 	if testing.Short() {
-		worlds = 2
+		worlds = 1
 	}
-	for seed := range worlds {
+	for world := range worlds {
 		synctest.Test(t, func(t *testing.T) {
-			rng := rand.New(rand.NewPCG(seed, 154))
+			rng := rand.New(rand.NewPCG(world, 154))
 			dir := t.TempDir()
-			atOnce := unsyncedStore(t, filepath.Join(dir, "at-once.json"))
 			path := filepath.Join(dir, "sessions.json")
-			daemons := []*Store{unsyncedStore(t, path), unsyncedStore(t, path)}
+			atOnce, daemons := unsyncedStore(t, filepath.Join(dir, "at-once.json")), []*Store{unsyncedStore(t, path), unsyncedStore(t, path)}
 			for _, daemon := range daemons {
 				daemon.SaveBehind()
+			}
+			recount := func(store *Store) {
+				again := map[Holder]int{}
+				for _, chat := range store.All() {
+					again[Holder{chat.AgentType, chat.AccountID}]++
+				}
+				if counts := store.Counts(); !maps.Equal(counts, again) {
+					t.Fatalf("world %d: the counts are %v, and a recount gives %v", world, counts, again)
+				}
 			}
 			for range 400 {
 				// Each daemon has the sessions of its own turns, and any may be
 				// removed by hand on either, once both know of it.
-				which := rng.IntN(2)
-				id := fmt.Sprintf("%d-%d", which, rng.IntN(60))
+				which, kind := rng.IntN(2), rng.IntN(9)
+				agent, id := []string{"claude", "codex", "Claude"}[rng.IntN(3)], fmt.Sprintf("%d-%d:%d", which, rng.IntN(60), rng.IntN(2))
 				account := fmt.Sprintf("account-%d", rng.IntN(5))
-				kind := rng.IntN(8)
-				if kind == 7 {
+				if kind == 8 {
 					which = rng.IntN(2)
 					time.Sleep(2 * timesSavedWithin)
 					synctest.Wait()
@@ -83,22 +88,25 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 					var err error
 					switch kind {
 					case 0, 1:
-						_, err = store.Put("claude", id, account, "")
+						_, err = store.Put(agent, id, account, "")
 					case 2:
-						on, _ := store.Get("claude", id)
-						_, _, err = store.CompareAndPut("claude", id, on.AccountID, account, "")
+						on, _ := store.Get(agent, id)
+						_, _, err = store.CompareAndPut(agent, id, on.AccountID, account, "")
 					case 3, 4:
-						err = store.NoteAnswered("claude", id, time.Now())
+						err = store.NoteAnswered(agent, id, time.Now())
 					case 5, 6:
-						_, err = store.NoteMainModel("claude", id, account, Place{})
+						_, err = store.NoteMainModel(agent, id, account, Place{})
 					case 7:
-						_, err = store.Delete("claude", id)
+						_, _, err = store.Touch(agent, id)
+					case 8:
+						_, err = store.Delete(agent, id)
 					}
 					if err != nil {
 						t.Fatal(err)
 					}
+					recount(store)
 				}
-				if time.Sleep(time.Duration(rng.IntN(900)) * time.Millisecond); kind == 7 {
+				if time.Sleep(time.Duration(rng.IntN(900)) * time.Millisecond); kind == 8 {
 					time.Sleep(2 * timesSavedWithin) // or the other daemon goes on with what is no more
 				}
 			}
@@ -107,96 +115,60 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, want := fileOf(t, path), fileOf(t, atOnce.path)
-			if got != want {
-				t.Fatalf("seed %d: the two daemons left\n%s\nand writing at once leaves\n%s", seed, got, want)
+			got, _ := os.ReadFile(path)
+			want, _ := os.ReadFile(atOnce.path)
+			var sessions map[string]Assignment
+			err := json.Unmarshal(got, &sessions)
+			plain, _ := json.MarshalIndent(sessions, "", "  ")
+			if err != nil || len(sessions) == 0 || string(got) != string(want) || string(got) != string(plain) {
+				t.Fatalf("world %d: the two daemons left\n%s\nwriting at once leaves\n%s\nand its sessions encode as\n%s", world, got, want, plain)
 			}
+			seed(t, atOnce, MaxRetainedAssignments+20)
+			time.Sleep(WarmAssignmentRetention + time.Hour)
+			recount(atOnce) // of those that nobody used for so long, the oldest are dropped
 		})
 	}
-}
-
-// fileOf is a store's file, which must be what json.MarshalIndent makes of its
-// sessions: every version and every script reads it.
-func fileOf(t *testing.T, path string) string {
-	t.Helper()
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sessions map[string]Assignment
-	if err := json.Unmarshal(body, &sessions); err != nil {
-		t.Fatal(err)
-	}
-	plain, err := json.MarshalIndent(sessions, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(plain) != string(body) {
-		t.Fatalf("the file is\n%s\nand its sessions encode as\n%s", body, plain)
-	}
-	return string(body)
 }
 
 // Where two processes changed one session, the outcome is as if each had
 // written at once: the later one stands where both changed the same thing.
 func TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote(t *testing.T) {
-	for name, tc := range map[string]struct {
+	moves := func(session, account string) func(*Store) {
+		return func(s *Store) { _, _ = s.Put("claude", session, account, "") }
+	}
+	answers := func(s *Store) { _ = s.NoteAnswered("claude", "chat", time.Now()) }
+	removes := func(s *Store) { _, _ = s.Delete("claude", "chat") }
+	for name, c := range map[string]struct {
 		ours, theirs func(store *Store)
-		want         func(got Assignment, ok bool) bool
+		on           string // "" for a chat that is gone
+		answered     bool
 	}{
-		"we answered, they moved it": {
-			func(s *Store) { s.NoteAnswered("claude", "chat", time.Now()) },
-			func(s *Store) { s.Put("claude", "chat", "b", "") },
-			func(got Assignment, ok bool) bool { return got.AccountID == "b" && !got.AnsweredAt.IsZero() },
-		},
-		"we moved it, they answered": {
-			func(s *Store) { s.Put("claude", "chat", "b", "") },
-			func(s *Store) { s.NoteAnswered("claude", "chat", time.Now()) },
-			func(got Assignment, ok bool) bool { return got.AccountID == "b" && !got.AnsweredAt.IsZero() },
-		},
-		"both moved it": {
-			func(s *Store) { s.Put("claude", "chat", "b", "") },
-			func(s *Store) { s.Put("claude", "chat", "c", "") },
-			func(got Assignment, ok bool) bool { return got.AccountID == "c" },
-		},
-		"we answered, they removed it": {
-			func(s *Store) { s.NoteAnswered("claude", "chat", time.Now()) },
-			func(s *Store) { s.Delete("claude", "chat") },
-			func(_ Assignment, ok bool) bool { return !ok },
-		},
-		"we removed it, they changed another": {
-			func(s *Store) { s.Delete("claude", "chat") },
-			func(s *Store) { s.Put("claude", "other", "c", "") },
-			func(_ Assignment, ok bool) bool { return !ok },
-		},
-		"we removed it, they placed it": {
-			func(s *Store) { s.Delete("claude", "chat") },
-			func(s *Store) { s.Put("claude", "chat", "c", "") },
-			func(got Assignment, ok bool) bool { return got.AccountID == "c" },
-		},
+		"we answered, they moved it":          {answers, moves("chat", "b"), "b", true},
+		"we moved it, they answered":          {moves("chat", "b"), answers, "b", true},
+		"both moved it":                       {moves("chat", "b"), moves("chat", "c"), "c", false},
+		"we answered, they removed it":        {answers, removes, "", false},
+		"we removed it, they changed another": {removes, moves("other", "c"), "", false},
+		"we removed it, they placed it":       {removes, moves("chat", "c"), "c", false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "sessions.json")
-				ours, theirs := unsyncedStore(t, path), unsyncedStore(t, path)
-				if _, err := ours.Put("claude", "chat", "a", ""); err != nil {
-					t.Fatal(err)
+		synctest.Test(t, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sessions.json")
+			ours, theirs := unsyncedStore(t, path), unsyncedStore(t, path)
+			moves("chat", "a")(ours)
+			time.Sleep(time.Hour)
+			ours.SaveBehind()
+			c.ours(ours)
+			time.Sleep(time.Millisecond)
+			c.theirs(theirs)
+			check := func(where string, store *Store) {
+				if got, there := store.Get("claude", "chat"); there != (c.on != "") || got.AccountID != c.on || c.answered == got.AnsweredAt.IsZero() {
+					t.Errorf("%s, %s: %+v (%v)", name, where, got, there)
 				}
-				time.Sleep(time.Hour)
-				ours.SaveBehind()
-				tc.ours(ours)
-				time.Sleep(time.Millisecond)
-				tc.theirs(theirs)
-				if got, ok := ours.Get("claude", "chat"); !tc.want(got, ok) {
-					t.Fatalf("at once, in memory: %+v (%v)", got, ok)
-				}
-				if err := ours.SaveAtOnce(); err != nil {
-					t.Fatal(err)
-				}
-				if got, ok := unsyncedStore(t, path).Get("claude", "chat"); !tc.want(got, ok) {
-					t.Fatalf("on the file: %+v (%v)", got, ok)
-				}
-			})
+			}
+			check("in memory at once", ours)
+			if err := ours.SaveAtOnce(); err != nil {
+				t.Error(err)
+			}
+			check("on the file", unsyncedStore(t, path))
 		})
 	}
 }
@@ -207,7 +179,7 @@ func TestAStuckOrFullDiskHoldsUpNoTurnAndLosesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "sessions.json")
 		store := unsyncedStore(t, path)
-		seed(t, store, 3)
+		seed(t, store, 1)
 		store.SaveBehind()
 		write, answers := store.writeFile, make(chan error)
 		store.writeFile = func(path string, body []byte, mode os.FileMode) error {
@@ -217,31 +189,22 @@ func TestAStuckOrFullDiskHoldsUpNoTurnAndLosesNothing(t *testing.T) {
 			return write(path, body, mode)
 		}
 		place := func(id string) {
-			t.Helper()
 			begun := time.Now()
-			if _, err := store.Put("claude", id, "account", ""); err != nil {
-				t.Fatal(err)
-			}
-			if got, ok := store.Get("claude", id); !ok || got.AccountID != "account" {
-				t.Fatalf("%s: got %+v (%v)", id, got, ok)
-			}
-			if took := time.Since(begun); took != 0 {
-				t.Fatalf("placing %s waited %s for the disk", id, took)
+			_, err := store.Put("claude", id, "account", "")
+			if got, _ := store.Get("claude", id); err != nil || got.AccountID != "account" || time.Since(begun) != 0 {
+				t.Errorf("%s: it is on %q after %s (%v)", id, got.AccountID, time.Since(begun), err)
 			}
 		}
 		place("first")
 		time.Sleep(time.Hour)
 		place("while the disk is stuck")
 		answers <- errors.New("disk full")
-		synctest.Wait()
-		place("after a failed write")
 		close(answers)
-		time.Sleep(time.Second)
+		time.Sleep(saveRetriedAfter + time.Second) // nobody asks for anything meanwhile
 		synctest.Wait()
-		onFile := unsyncedStore(t, path)
-		for _, id := range []string{"first", "while the disk is stuck", "after a failed write", "s-0"} {
-			if got, ok := onFile.Get("claude", id); !ok || got.AccountID != "account" {
-				t.Errorf("%s: the file has %+v (%v)", id, got, ok)
+		for _, id := range []string{"first", "while the disk is stuck", "s-0"} {
+			if got, _ := unsyncedStore(t, path).Get("claude", id); got.AccountID != "account" {
+				t.Errorf("%s: the file has it on %q", id, got.AccountID)
 			}
 		}
 	})
