@@ -11,40 +11,18 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
-// A client built after this server sends fields the server does not know.
-// The 400 must name that field so either side can see the version drift.
+// A newer sr sends a login with a field that this server does not know. The refusal names the field, so that whoever reads it sees
+// that the two are of different versions, and says nothing of what was in it.
 func TestAccountImportNamesUnknownFieldInRejection(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	ref := NewAccountRef(codexStore, nil, nil)
+	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
 	ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-	handler := Server{AccountRef: ref, AdminToken: "secret"}.Handler()
-	account := proxyStoredOAuthAccount("owner@example.com", "fresh", time.Now().Add(time.Hour))
-	raw, err := json.Marshal(account)
+	login, err := json.Marshal(proxyStoredOAuthAccount("owner@example.com", "fresh", time.Now().Add(time.Hour)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["futureField"] = "from-a-newer-client"
-	payload, err := json.Marshal(map[string]any{"provider": "codex", "codex": fields})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resp := serveProtectedAccountImport(handler, payload)
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", resp.Code, resp.Body.String())
-	}
-	body := resp.Body.String()
-	if !strings.Contains(body, `unknown field "futureField"`) {
-		t.Fatalf("rejection body = %q, want the unknown field named", body)
-	}
-	if strings.Contains(body, "from-a-newer-client") {
-		t.Fatalf("rejection body echoed payload content: %q", body)
-	}
-	if len(ref.All()) != 0 {
-		t.Fatal("rejected import loaded an account")
+	newer := `{"provider":"codex","codex":{"futureField":"from-a-newer-client",` + strings.TrimPrefix(string(login), "{") + `}`
+	w := serveProtectedAccountImport(Server{AccountRef: ref, AdminToken: "secret"}.Handler(), []byte(newer))
+	if said := w.Body.String(); w.Code != http.StatusBadRequest || !strings.Contains(said, `"futureField"`) || strings.Contains(said, "from-a-newer-client") || len(ref.All()) != 0 {
+		t.Errorf("answered %d %s, and %d accounts are here", w.Code, said, len(ref.All()))
 	}
 }

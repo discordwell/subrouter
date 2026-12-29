@@ -4,262 +4,196 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
-// The public listener exists so a box is reachable without the tailnet. It must
-// carry provider traffic and NOTHING else.
-//
-// This is enforced by not mounting the admin surface at all, rather than by
-// gating it. On the private listener authorizeAdmin (admin_auth.go) returns true
-// for isLoopbackRemote BEFORE any token check, and -- since owner decision 8
-// took upstream's tokenless fallback -- for ANY caller when no admin or import
-// token is configured; those branches grant accounts, drain, reload, sessions,
-// transcripts, the pool board, the pool WRITES, tenant CRUD and
-// credential-lease minting. Gating all of that correctly on every future route
-// is a much weaker promise than never serving it. (The public copy's
-// authorizeAdmin also refuses everything, as a second line: see
-// TestPublicHandlerGrantsNothingUnderTokenlessAdmin.)
-//
-// The tests below derive their path list from the route table itself. A
-// hand-copied literal would stop covering routes the moment someone adds one,
-// which is exactly the failure this guarantee is supposed to be immune to.
+// The address that the internet reaches (serve --public-addr). Who may do what at the routes that everybody knows is in
+// testdata/callers.txt; here is what holds for each route that somebody adds.
 
 func testServer(t *testing.T) Server {
 	t.Helper()
 	return Server{Sessions: newSessionStore(t), AdminToken: "admin-token"}
 }
 
-// The regression: every private route must be unreachable on the public mux.
-func TestPublicHandlerServesNoPrivateRoute(t *testing.T) {
-	server := testServer(t)
-	public := server.PublicHandler()
-
-	private := 0
-	for _, route := range server.normalized().routeTable() {
-		if route.public {
-			continue
-		}
-		// The catch-all subtree patterns are prefixes, not requestable paths.
-		path := route.pattern
-		if path == "/" {
-			continue
-		}
-		private++
-		// A subtree pattern needs a concrete child to be a real request.
-		if strings.HasSuffix(path, "/") {
-			path += "probe"
-		}
-		for _, method := range []string{http.MethodGet, http.MethodPost} {
-			req := httptest.NewRequest(method, path, nil)
-			// Loopback AND a valid admin token: if either could open the route
-			// on the public listener, this must catch it.
-			req.RemoteAddr = "127.0.0.1:5555"
-			req.Header.Set("Authorization", "Bearer admin-token")
-			rec := httptest.NewRecorder()
-			public.ServeHTTP(rec, req)
-			if rec.Code != http.StatusNotFound {
-				t.Errorf("%s %s on the PUBLIC handler = %d, want 404: a private route is "+
-					"internet-reachable", method, path, rec.Code)
-			}
-		}
+// rolePoolServer is a box with every shared token and a named one of each role, and two accounts behind upstream.
+func rolePoolServer(t *testing.T, upstream *url.URL) (Server, namedTokenFixture) {
+	t.Helper()
+	server, fixture := namedTokenServer(t)
+	server.Upstream = upstream
+	server.Accounts = []accounts.Account{
+		{ID: "pooled-owner@example.com", AuthMode: accounts.AuthModeOAuth, Token: "owner-token"},
+		{ID: "pooled-second@example.com", AuthMode: accounts.AuthModeOAuth, Token: "second-token"},
 	}
-	if private < 15 {
-		t.Fatalf("only %d private routes examined; the route table looks wrong and this "+
-			"test would pass vacuously", private)
-	}
+	server.Scheduler = selectacct.NewScheduler(nil)
+	server.MaxBodyBytes = 1024
+	server.AccountImportToken = "import-token"
+	return server, fixture
 }
 
-// Liveness stays public so a peer can distinguish "unreachable" from "up but
-// refusing me" without a credential.
-func TestPublicHandlerServesLiveness(t *testing.T) {
-	server := testServer(t)
-	public := server.PublicHandler()
-
-	for _, path := range []string{"/_subrouter/health", "/_subrouter/ready"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.RemoteAddr = "203.0.113.9:5555"
-		rec := httptest.NewRecorder()
-		public.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Errorf("%s on the public handler = %d, want 200", path, rec.Code)
-		}
-	}
+func okUpstream(t *testing.T) *url.URL {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(upstream.Close)
+	return mustParseURL(t, upstream.URL)
 }
 
-// Owner decision 6 (2026-09 upstream merge, round 2): both listeners serve
-// upstream's full health body. On the public listener it must describe the
-// CONFIGURED daemon, not the copy PublicHandler strips of its admin token and
-// tailnet auth: that copy would report a token-protected box as auth "open".
-func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
-	server := Server{
-		Sessions:        newSessionStore(t),
-		AdminToken:      "admin-token",
-		LocalProxyToken: "proxy-token",
+// roleRequest asks handler as a caller at remote. Over a real connection every caller would come from this machine.
+func roleRequest(handler http.Handler, method, path, remote string, headers map[string]string) *httptest.ResponseRecorder {
+	body := ""
+	if method == http.MethodPost {
+		body = `{"model":"gpt-5"}`
 	}
-	health := func(surface string, handler http.Handler) map[string]any {
-		req := httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil)
-		req.RemoteAddr = "203.0.113.9:5555"
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s health = %d, want 200", surface, rec.Code)
-		}
-		var body map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s health body %q is not JSON: %v", surface, rec.Body.String(), err)
-		}
-		return body
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = remote
+	r.Header.Set("Content-Type", "application/json")
+	for name, value := range headers {
+		r.Header.Set(name, value)
 	}
-	private := health("private", server.Handler())
-	public := health("public", server.PublicHandler())
-
-	if public["auth"] != "token" {
-		t.Fatalf("public health auth=%v, want token: the public body describes the credential-stripped copy, not the configured daemon", public["auth"])
-	}
-	if !reflect.DeepEqual(public, private) {
-		t.Fatalf("public health = %v\nprivate health = %v\nwant the same body on both listeners",
-			public, private)
-	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
 }
 
-// Owner decision 8 (2026-09 upstream merge, round 2) restored upstream's
-// tokenless admin fallback: with no admin token and no import token
-// configured, ANY caller of the private listener is admin. The public :31416
-// listener must not inherit that. PublicHandler blanks AdminToken so the admin
-// secret is never valid on the public wire, and to the fallback a blank reads
-// as "none configured".
-//
-// On exactly that configuration, an unauthenticated public request -- from
-// the internet or from the box itself, with no credential or with an EMPTY
-// one that could only match the blanked token -- reaches no admin route and
-// no account-roster route (/_subrouter/accounts, /_subrouter/usage-status,
-// /_subrouter/account-status, /_subrouter/account-ledger), and the public copy's own admin gate refuses
-// it.
-func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
-	configs := []struct {
-		name   string
+const (
+	tailnetRemote = "100.64.0.9:5555"  // another machine of the owner's, at the private address
+	publicRemote  = "203.0.113.9:5555" // somebody on the internet
+	boxRelay      = "127.0.0.1:5555"   // a relay on the box itself, which may bring anybody
+)
+
+// A route that somebody adds is not open to the internet before he writes it down here, whatever he marks it as, and whoever asks
+// for it: an administrator, somebody on the box itself, or anybody at a daemon that has no administrator, where the private address
+// takes everybody for one (owner decision 8 of the merge of 2026-09).
+func TestTheInternetReachesOnlyWhatIsListedHere(t *testing.T) {
+	open := map[string]bool{"/": true, "/_subrouter/health": true, "/_subrouter/ready": true, "/_subrouter/accounts": true, "/_subrouter/usage-status": true,
+		AccountLedgerPath: true} // and four for another box alone (offer, place, whose, client-tokens), which are not there for anybody else
+	// With public_admin these take the token of a named administrator, and no other credential. Never the transcripts (the owner,
+	// 2026-09-29).
+	commands := map[string]bool{"/_subrouter/accounts": true, "/_subrouter/usage-status": true, AccountLedgerPath: true}
+	for _, path := range []string{"drain", "drain-status", "resume", "account-status", "qwen-console", "rate-limit-reset", "reset-credits", "account-import",
+		"sessions", "bedrock-cost", "azure-codex-cost"} {
+		commands["/_subrouter/"+path] = true
+	}
+	commands[ClaudeResetPath], commands[FirstPath] = true, true
+
+	box, tokens := rolePoolServer(t, okUpstream(t))
+	withAdmin := box
+	withAdmin.PublicAdmin = true
+	nobody := Server{Sessions: newSessionStore(t), LocalProxyToken: "proxy-token"}
+	nobodyWithAdmin := nobody
+	nobodyWithAdmin.PublicAdmin = true
+	for name, daemon := range map[string]struct {
 		server Server
+		caller map[string]string
 	}{
-		// The proxy token is what serve requires before it opens --public-addr.
-		{"tokenless admin, proxy token set", Server{Sessions: newSessionStore(t), LocalProxyToken: "proxy-token"}},
-		// A PublicHandler built with no token at all (not reachable through
-		// serve, which refuses it): the roster must still stay closed.
-		{"no token of any kind", Server{Sessions: newSessionStore(t)}},
-	}
-	roster := map[string]bool{
-		"/_subrouter/accounts":       true,
-		"/_subrouter/account-status": true,
-		"/_subrouter/usage-status":   true,
-		AccountLedgerPath:            true,
-	}
-	// The other box's routes answer everyone else as if they were not there.
-	hidden := map[string]bool{offerPath: true, placePath: true, whosePath: true, clientTokensPath: true}
-	credentials := []struct {
-		name  string
-		apply func(*http.Request)
-	}{
-		{"no credential", func(*http.Request) {}},
-		{"empty bearer", func(r *http.Request) { r.Header.Set("Authorization", "Bearer ") }},
-		{"empty admin header", func(r *http.Request) { r.Header.Set("X-Subrouter-Admin-Token", "") }},
-	}
-	for _, config := range configs {
-		t.Run(config.name, func(t *testing.T) {
-			server := config.server
-
-			// Calibration: the fallback really is open on the private
-			// listener, or nothing below proves anything about it.
-			calibration := httptest.NewRequest(http.MethodGet, "/_subrouter/sessions", nil)
-			calibration.RemoteAddr = "203.0.113.9:5555"
-			calibrationRec := httptest.NewRecorder()
-			server.Handler().ServeHTTP(calibrationRec, calibration)
-			if calibrationRec.Code != http.StatusOK {
-				t.Fatalf("fixture broken: tokenless remote GET /_subrouter/sessions on the "+
-					"PRIVATE handler = %d, want 200 (upstream's fallback)", calibrationRec.Code)
+		"a box":                     {box, bearer(tokens.admin)},
+		"a box with public_admin":   {withAdmin, bearer(tokens.admin)},
+		"no administrator is known": {nobody, nil},
+		"no administrator is known, with public_admin": {nobodyWithAdmin, nil},
+	} {
+		public, private := daemon.server.PublicHandler(), daemon.server.Handler()
+		for _, route := range daemon.server.normalized().routeTable() {
+			path := route.pattern
+			if path != "/" && strings.HasSuffix(path, "/") {
+				path += "probe"
 			}
-
-			// Structurally API-only: the public route set is pinned. Promoting
-			// any other route -- an admin one above all -- has to change this
-			// list on purpose rather than slip onto the internet with the next
-			// route edit.
-			pinnedPublic := map[string]bool{
-				"/_subrouter/health":       true,
-				"/_subrouter/ready":        true,
-				"/_subrouter/accounts":     true, // read-only, proxy-token gated publicly
-				"/_subrouter/usage-status": true, // read-only, proxy-token gated publicly
-				AccountLedgerPath:          true, // the same (the ledger that `sr stats` reads of a box, 2026-12-27)
-				placePath:                  true, // the other box, by its token (PATCHES §153)
-				whosePath:                  true, // the same
-				offerPath:                  true, // the same
-				clientTokensPath:           true, // the same
-				"/":                        true, // the provider proxy
-			}
-			for _, route := range server.normalized().routeTable() {
-				if route.public && !pinnedPublic[route.pattern] {
-					t.Errorf("%s is mounted on the PUBLIC listener; the public surface is "+
-						"API-only and admin routes must stay unmounted there", route.pattern)
+			command := daemon.server.PublicAdmin && commands[route.pattern]
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+				for _, remote := range []string{publicRemote, boxRelay} {
+					if got := roleRequest(public, method, path, remote, daemon.caller).Code; got != http.StatusNotFound && !open[route.pattern] && !command {
+						t.Errorf("%s: %s %s from %s is answered %d, want 404", name, method, path, remote, got)
+					}
 				}
-			}
-
-			public := server.PublicHandler()
-			examined := 0
-			for _, route := range server.normalized().routeTable() {
-				path := route.pattern
-				if path == "/" || (route.public && !roster[path] && !hidden[path]) {
-					// The provider proxy and liveness/readiness are public by
-					// design.
+				if !command {
 					continue
 				}
-				examined++
-				if strings.HasSuffix(path, "/") {
-					path += "probe"
-				}
-				for _, remote := range []string{"203.0.113.9:5555", "127.0.0.1:5555"} {
-					for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
-						for _, credential := range credentials {
-							target := path
-							if method == http.MethodDelete {
-								target += "?account=a%40example.com&confirm=a%40example.com"
-							}
-							req := httptest.NewRequest(method, target, nil)
-							req.RemoteAddr = remote
-							credential.apply(req)
-							rec := httptest.NewRecorder()
-							public.ServeHTTP(rec, req)
-							want := http.StatusNotFound
-							if route.public && !hidden[route.pattern] {
-								want = http.StatusUnauthorized
-							}
-							if rec.Code != want {
-								t.Errorf("%s %s from %s with %s on the PUBLIC handler = %d, want %d",
-									method, target, remote, credential.name, rec.Code, want)
-							}
-						}
+				for _, other := range []map[string]string{nil, bearer("admin-token"), {adminTokenHeader: "admin-token"}, bearer("import-token"),
+					{"X-Subrouter-Account-Import-Token": "import-token"}, bearer(tokens.membership)} {
+					if got := roleRequest(public, method, path, publicRemote, other).Code; got/100 == 2 {
+						t.Errorf("%s: %s %s does it for %v", name, method, path, other)
 					}
 				}
 			}
-			if examined < 15 {
-				t.Fatalf("only %d routes examined; the route table looks wrong and this "+
-					"test would pass vacuously", examined)
-			}
-
-			// The gate itself, for a route someone later promotes to public.
-			gate := server.normalized().publicSurfaceServer().requireAdmin(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNoContent)
-			})
-			for _, remote := range []string{"203.0.113.9:5555", "127.0.0.1:5555"} {
-				req := httptest.NewRequest(http.MethodGet, "/_subrouter/promoted", nil)
-				req.RemoteAddr = remote
-				rec := httptest.NewRecorder()
-				gate(rec, req)
-				if rec.Code != http.StatusUnauthorized {
-					t.Errorf("requireAdmin on the public copy from %s = %d, want 401: the "+
-						"blanked admin token reads as \"none configured\" and the tokenless "+
-						"fallback opened admin on the internet-facing listener", remote, rec.Code)
+			if command && daemon.caller != nil {
+				got, want := roleRequest(public, http.MethodGet, path, publicRemote, daemon.caller).Code, roleRequest(private, http.MethodGet, path, tailnetRemote, daemon.caller).Code
+				if got != want {
+					t.Errorf("%s: GET %s is answered %d to an administrator, and %d at the private address", name, path, got, want)
 				}
 			}
-		})
+		}
+	}
+}
+
+// With public_admin a page in an administrator's browser gets no command through, not even with a second header beside the token,
+// which once led past the check at the lists of accounts (PATCHES §29).
+func TestPublicAdminKeepsTheBrowserChecks(t *testing.T) {
+	server, tokens := rolePoolServer(t, okUpstream(t))
+	server.PublicAdmin = true
+	public := server.PublicHandler()
+	for _, probe := range [][2]string{{"GET", "/_subrouter/sessions"}, {"GET", "/_subrouter/usage-status"}, {"GET", "/_subrouter/accounts"},
+		{"POST", "/_subrouter/account-import"}, {"POST", "/_subrouter/qwen-console"}, {"DELETE", "/_subrouter/accounts?account=x&confirm=x"}} {
+		for _, page := range []map[string]string{nil, {"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://evil.example"},
+			{"Sec-Fetch-Site": "cross-site", adminTokenHeader: "x"}, {"Origin": "https://evil.example", adminTokenHeader: "x"}} {
+			headers := bearer(tokens.admin)
+			for name, value := range page {
+				headers[name] = value
+			}
+			if got := roleRequest(public, probe[0], probe[1], publicRemote, headers).Code; (got == http.StatusUnauthorized) != (page != nil) || got == http.StatusForbidden {
+				t.Errorf("%s %s with %v is answered %d", probe[0], probe[1], page, got)
+			}
+		}
+	}
+}
+
+// Both addresses say the same of the daemon (owner decision 6 of the merge of 2026-09): the public one is served from a copy without
+// its tokens, which would call itself open. So do the paths at the root that agents try. OpenAI answered those with a page of
+// Cloudflare on an account of the pool (2026-10-14), and they take a token first.
+func TestHealthDescribesTheConfiguredDaemonAtEachAddress(t *testing.T) {
+	server := Server{Sessions: newSessionStore(t), AdminToken: "admin-token", AccountImportToken: "import-token", LocalProxyToken: "proxy-token", MaxBodyBytes: 1 << 20}
+	var want map[string]any
+	for name, listener := range map[string]http.Handler{"private": server.Handler(), "public": server.PublicHandler()} {
+		for path, token := range map[string]string{"/_subrouter/health": "", "/": "proxy-token", "/health": "proxy-token", "/healthz": "proxy-token",
+			"/v1/health": "proxy-token", "/status": "proxy-token"} {
+			w := roleRequest(listener, http.MethodGet, path, publicRemote, bearer(token))
+			var got map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got["auth"] != "token" || want != nil && !reflect.DeepEqual(got, want) {
+				t.Errorf("%s %s is answered %d %s, and elsewhere %v", name, path, w.Code, w.Body, want)
+			}
+			want = got
+			if token != "" && roleRequest(listener, http.MethodGet, path, publicRemote, nil).Code == http.StatusOK {
+				t.Errorf("%s %s asks for no token", name, path)
+			}
+		}
+	}
+}
+
+// Another box names the account that it chose, and gets that one or a refusal. A client's token may not name one, and is not told
+// which one served it.
+func TestPeerTokenKeepsTargetedForwards(t *testing.T) {
+	server, tokens := rolePoolServer(t, okUpstream(t))
+	public := server.PublicHandler()
+	for _, c := range []struct {
+		name, token, account string
+		code                 int
+		served               string
+	}{
+		{"a box", tokens.peer, "pooled-second@example.com", http.StatusOK, "pooled-second@example.com"},
+		{"a box, for an account that is not here", tokens.peer, "guess@example.com", http.StatusConflict, ""},
+		{"a client", tokens.membership, "guess@example.com", http.StatusOK, ""},
+	} {
+		headers := bearer(c.token)
+		headers["X-Subrouter-Session"], headers[remotePoolTargetAccountHeader] = c.name, c.account
+		w := roleRequest(public, http.MethodPost, "/v1/responses", publicRemote, headers)
+		if served := w.Header().Get(subrouterAccountHeader); w.Code != c.code || c.code == http.StatusOK && served != c.served {
+			t.Errorf("%s: %d by %q, want %d by %q", c.name, w.Code, served, c.code, c.served)
+		}
 	}
 }

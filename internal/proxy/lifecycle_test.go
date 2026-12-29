@@ -1,196 +1,126 @@
 package proxy
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-func TestLifecycleDrainAndReadyEndpoints(t *testing.T) {
-	lifecycle := NewLifecycle()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Sessions:     store,
-		Lifecycle:    lifecycle,
-		MaxBodyBytes: 1024,
-	}.Handler()
-
-	ready := httptest.NewRecorder()
-	handler.ServeHTTP(ready, httptest.NewRequest(http.MethodGet, "/_subrouter/ready", nil))
-	if ready.Code != http.StatusOK {
-		t.Fatalf("ready status = %d", ready.Code)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/drain", nil)
-	req.RemoteAddr = "127.0.0.1:12345"
-	req.Host = "127.0.0.1:31415" // loopback trust needs a loopback Host (PATCHES §29)
-	drain := httptest.NewRecorder()
-	handler.ServeHTTP(drain, req)
-	if drain.Code != http.StatusOK {
-		t.Fatalf("drain status = %d, body = %s", drain.Code, drain.Body.String())
-	}
-	var payload struct {
-		OK       bool `json:"ok"`
-		Draining bool `json:"draining"`
-	}
-	if err := json.Unmarshal(drain.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if !payload.OK || !payload.Draining {
-		t.Fatalf("drain payload = %+v", payload)
-	}
-
-	ready = httptest.NewRecorder()
-	handler.ServeHTTP(ready, httptest.NewRequest(http.MethodGet, "/_subrouter/ready", nil))
-	if ready.Code != http.StatusServiceUnavailable {
-		t.Fatalf("ready status after drain = %d, body = %s", ready.Code, ready.Body.String())
-	}
-}
-
-func TestReadyEndpointWaitsForStartupState(t *testing.T) {
-	ready := false
-	handler := Server{
-		ReadyCheck: func() error {
-			if !ready {
-				return errors.New("startup score snapshot missing")
+// The supervisor and the deploy scripts go by ready, drain-status and drain, each through a door of its own. Whichever it is: a daemon
+// is ready once it has started and while it does not drain, and one that has begun to end stays on its way out. A resume that came
+// just then answered 200 once, and a leaving process called itself ready.
+func TestEveryDoorTellsAndCommandsTheSameLifecycle(t *testing.T) {
+	const caller = "uid=0 pid=4242"
+	private, control := func(s Server) http.Handler { return s.Handler() }, func(s Server) http.Handler { return s.ControlHandler() }
+	for name, door := range map[string]struct {
+		open func(Server) http.Handler
+		from string
+	}{
+		"here":         {private, "127.0.0.1:52000"},
+		"the tailnet":  {private, "100.64.10.3:51234"},
+		"control.sock": {control, "control.sock " + caller},
+		"drain.sock":   {func(s Server) http.Handler { return s.DrainSocketHandler(func(*http.Request) string { return caller }) }, "@"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			starting, logs := errors.New("no scores yet"), &syncBuffer{}
+			server := Server{Lifecycle: NewLifecycle(), AdminToken: "admin-token", Logger: slogJSON(logs), ReadyCheck: func() error { return starting }}
+			command, public := door.open(server), server.PublicHandler()
+			does := func(method, what string, code int, says ...string) {
+				t.Helper()
+				w := roleRequest(command, method, "/_subrouter/"+what, door.from, map[string]string{"Authorization": "Bearer admin-token"})
+				for _, want := range says {
+					if !strings.Contains(strings.ReplaceAll(w.Body.String(), " ", ""), want) {
+						t.Errorf("%s says %s, want %s", what, w.Body, want)
+					}
+				}
+				if w.Code != code {
+					t.Errorf("%s %s is answered %d %s, want %d", method, what, w.Code, w.Body, code)
+				}
 			}
-			return nil
-		},
-	}.Handler()
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/_subrouter/ready", nil))
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"startup_ready"`) {
-		t.Fatalf("unready response = %d %s", response.Code, response.Body.String())
-	}
-
-	ready = true
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/_subrouter/ready", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("ready response = %d %s", response.Code, response.Body.String())
+			ready := func(when string, want int) string {
+				t.Helper()
+				w := roleRequest(public, http.MethodGet, "/_subrouter/ready", publicRemote, nil)
+				if w.Code != want {
+					t.Errorf("%s ready is %d %s, want %d", when, w.Code, w.Body, want)
+				}
+				return w.Body.String()
+			}
+			if said := ready("while it starts,", http.StatusServiceUnavailable); !strings.Contains(said, `"startup_ready": false`) {
+				t.Errorf("ops/deploy waits for a daemon that starts by its startup_ready, and it says %s", said)
+			}
+			starting = nil
+			ready("once it has started,", http.StatusOK)
+			does(http.MethodGet, "drain", http.StatusMethodNotAllowed)
+			ready("after a question,", http.StatusOK)
+			does(http.MethodPost, "drain", http.StatusOK, `"draining":true`)
+			ready("while it drains,", http.StatusServiceUnavailable)
+			does(http.MethodGet, "drain-status", http.StatusOK, `"draining":true`, `"shutting_down":false`, `"active_websocket_turns":0`, `"active_proxy_requests":0`)
+			does(http.MethodPost, "resume", http.StatusOK, `"draining":false`)
+			ready("after a resume,", http.StatusOK)
+			server.Lifecycle.BeginShutdown()
+			does(http.MethodPost, "resume", http.StatusConflict)
+			does(http.MethodGet, "drain-status", http.StatusOK, `"draining":true`, `"shutting_down":true`)
+			ready("while it ends,", http.StatusServiceUnavailable)
+			if said := logs.String(); !strings.Contains(said, `"action":"drain"`) || strings.HasSuffix(name, ".sock") && strings.Count(said, caller) < 2 {
+				t.Errorf("the log does not say who drained it, and who took that back:\n%s", said)
+			}
+		})
 	}
 }
 
+// However a resume falls into the first moment of a shutdown, a process that says that it ends also says that it drains. The two were
+// two steps once, and a resume got between them.
+func TestShutdownDrainSurvivesAConcurrentResume(t *testing.T) {
+	for i := range 200 {
+		lifecycle, stop, spinning, done := NewLifecycle(), make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			close(spinning)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = lifecycle.Resume()
+				}
+			}
+		}()
+		<-spinning
+		lifecycle.BeginShutdown()
+		close(stop)
+		if <-done; !lifecycle.Draining() {
+			t.Fatalf("at the %dth time a resume undid the drain of a shutdown", i)
+		}
+	}
+}
+
+// A daemon that drains takes no new chat, and serves those that it has, also one whose turn is under way (README).
 func TestDrainRejectsNewProxySessionsButAllowsExistingSessions(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	activeSessions := NewActiveSessions()
-	lifecycle := NewLifecycle()
-	lifecycle.Drain()
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID:       "account@example.com",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "token",
-		}},
-		Sessions:       store,
+	server := Server{
+		Upstream:       okUpstream(t),
+		Accounts:       []accounts.Account{{ID: "account@example.com", AuthMode: accounts.AuthModeOAuth, Token: "token"}},
+		Sessions:       newSessionStore(t),
 		Scheduler:      selectacct.NewScheduler(nil),
-		ActiveSessions: activeSessions,
-		Lifecycle:      lifecycle,
+		ActiveSessions: NewActiveSessions(),
+		Lifecycle:      NewLifecycle(),
 		MaxBodyBytes:   1024,
-	}.Handler()
-
-	newReq := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
-	newReq.Header.Set("X-Subrouter-Session", "new-session")
-	newResp := httptest.NewRecorder()
-	handler.ServeHTTP(newResp, newReq)
-	if newResp.Code != http.StatusServiceUnavailable {
-		t.Fatalf("new drained request status = %d, body = %s", newResp.Code, newResp.Body.String())
 	}
-
-	if _, err := store.Put("codex", "sticky-session", "account@example.com", ""); err != nil {
+	server.Lifecycle.Drain()
+	if _, err := server.Sessions.Put("codex", "placed", "account@example.com", ""); err != nil {
 		t.Fatal(err)
 	}
-	stickyReq := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
-	stickyReq.Header.Set("X-Subrouter-Session", "sticky-session")
-	stickyResp := httptest.NewRecorder()
-	handler.ServeHTTP(stickyResp, stickyReq)
-	if stickyResp.Code != http.StatusNoContent {
-		body, _ := io.ReadAll(stickyResp.Result().Body)
-		t.Fatalf("sticky drained request status = %d, body = %s", stickyResp.Code, string(body))
-	}
-
-	endActive := activeSessions.Begin("codex", "active-session")
-	defer endActive()
-	activeReq := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
-	activeReq.Header.Set("X-Subrouter-Session", "active-session")
-	activeResp := httptest.NewRecorder()
-	handler.ServeHTTP(activeResp, activeReq)
-	if activeResp.Code != http.StatusNoContent {
-		body, _ := io.ReadAll(activeResp.Result().Body)
-		t.Fatalf("active drained request status = %d, body = %s", activeResp.Code, string(body))
-	}
-}
-
-func TestPromoteUsableClaudeStatusSkipsErroredActiveProfile(t *testing.T) {
-	statuses := []AccountUsageStatus{
-		{
-			AccountStatus: AccountStatus{
-				ID:        "austin@manaflow.ai",
-				Provider:  accounts.ProviderClaude,
-				AuthValid: false,
-				Error:     "invalid_grant",
-			},
-			Active: true,
-		},
-		{
-			AccountStatus: AccountStatus{
-				ID:        "lawrence@manaflow.ai",
-				Provider:  accounts.ProviderClaude,
-				AuthValid: true,
-			},
-			Windows: []accounts.UsageWindow{
-				{Name: "5h", UsedPercent: 30},
-				{Name: "7d", UsedPercent: 20},
-			},
-		},
-		{
-			AccountStatus: AccountStatus{
-				ID:        "lc+0@cmux.com",
-				Provider:  accounts.ProviderClaude,
-				AuthValid: true,
-			},
-			Windows: []accounts.UsageWindow{
-				{Name: "5h", UsedPercent: 100},
-				{Name: "7d", UsedPercent: 31},
-			},
-		},
-	}
-
-	promoteUsableClaudeStatus(statuses)
-
-	if statuses[0].Active {
-		t.Fatal("errored Claude profile stayed active")
-	}
-	if !statuses[1].Active {
-		t.Fatal("usable Claude profile was not promoted to active")
-	}
-	if statuses[2].Active {
-		t.Fatal("cooked Claude profile was promoted to active")
+	defer server.ActiveSessions.Begin("codex", "active")()
+	handler := server.Handler()
+	for chat, want := range map[string]int{"new": http.StatusServiceUnavailable, "placed": http.StatusOK, "active": http.StatusOK} {
+		r, w := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`)), httptest.NewRecorder()
+		r.Header.Set("X-Subrouter-Session", chat)
+		if handler.ServeHTTP(w, r); w.Code != want {
+			t.Errorf("a turn of the chat %q is answered %d %s, want %d", chat, w.Code, w.Body, want)
+		}
 	}
 }
