@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -191,13 +192,53 @@ func TestNoCommandActsAfterTheLoginHasEnded(t *testing.T) {
 	}
 }
 
-// Each option that a page names is one that the command takes. The options stand in the table and are read by some forty parsers.
-func TestEveryOptionOnAPageIsTaken(t *testing.T) {
+// A page names each option that its command takes, and no other: help and Tab know only what stands in the row, and some forty parsers
+// read the options. Each name in the table, or in the program's source, that may be one is tried at each command.
+func TestAPageNamesTheOptionsOfItsCommand(t *testing.T) {
+	unnamed := []string{
+		"reset --dry-run", "claude reset --dry-run", "codex reset --dry-run", // for testing, and shown nowhere (the owner, 2026-10-01)
+		"claude add --login", "claude reset -y", "codex reset -y", // a second name of one that is shown
+		"switch --restart-gui", "switch --no-restart-gui", "g --restart-gui", "g --no-restart-gui",
+	}
+	for _, option := range []string{"--token", "--setup-token", "--oauth", "--login"} { // read as for claude add, then refused or needless
+		unnamed = append(unnamed, "claude addr "+option, "claude login "+option)
+	}
 	newGrammarMachine(t, "home")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
+	r := srRunner{program: "sr", store: accounts.CodexStore{Dir: t.TempDir()}, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard,
+		client: &http.Client{Transport: srRoundTripFunc(func(r *http.Request) (*http.Response, error) { return nil, errors.New("no network") })}}
+	var names []string
 	for _, c := range rows() {
-		if c.is(launch|ownFlags) || c.words == "agent" || c.words == "update" { // what they take depends on the word before it
+		for _, option := range c.options() {
+			names = append(names, strings.TrimLeft(option.name, "-"))
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	maybeOption := regexp.MustCompile(`"--?([a-z][a-z-]*)=?"|\.(?:Bool|String|Int|Float64|Duration|Var|Func|[A-Z][a-z0-9]+Var|BoolFunc)\((?:&[\w.]+, )?"([a-z][a-z-]*)"`)
+	sources, _ := filepath.Glob("*.go")
+	for _, path := range sources {
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range maybeOption.FindAllSubmatch(source, -1) {
+			if name := string(m[1]) + string(m[2]); !strings.HasSuffix(path, "_test.go") && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	t.Chdir(t.TempDir()) // --state-dir takes the word after it for a folder, and makes it
+	for _, c := range rows() {
+		if c.is(launch|ownFlags) || slices.Contains([]string{"agent", "update", "help"}, c.words) { // what they take depends on the word before it
 			continue
+		}
+		if _, _, err := readLine("sr", append(strings.Fields(c.words), "--no-such-option")); err != nil { // it takes nothing at all
+			continue
+		}
+		takes := func(typed ...string) bool {
+			err := r.run(t.Context(), slices.Concat(strings.Fields(c.words), typed, []string{"--no-such-option"}))
+			return err != nil && strings.Contains(err.Error(), "-no-such-option")
 		}
 		if strings.HasPrefix(c.words, "account ") {
 			path := filepath.Join(t.TempDir(), "cloud.json")
@@ -206,15 +247,22 @@ func TestEveryOptionOnAPageIsTaken(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for _, option := range c.options() {
-			args := append(strings.Fields(c.words), option.name)
-			if value := map[bool]string{true: "a@example.com", false: "1"}[option.name == "--email"]; option.value != "" {
-				args = append(args, value)
+		options := c.options()
+		if !takes() {
+			if len(options) > 0 {
+				t.Errorf("sr %s names options and reads none", c.words)
 			}
-			r := srRunner{program: "sr", store: accounts.CodexStore{Dir: t.TempDir()}, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-				client: &http.Client{Transport: srRoundTripFunc(func(r *http.Request) (*http.Response, error) { return nil, errors.New("no network") })}}
-			if err := r.run(t.Context(), append(args, "--no-such-option")); err == nil || !strings.Contains(err.Error(), "-no-such-option") {
-				t.Errorf("sr %s --no-such-option: %v", strings.Join(args, " "), err)
+			continue
+		}
+		for _, name := range names {
+			typed := "--" + name
+			if len(name) == 1 {
+				typed = "-" + name
+			}
+			taken := takes(typed) || takes(typed, "1") || name == "email" && takes(typed, "a@example.com")
+			named := slices.ContainsFunc(options, func(o option) bool { return o.name == typed })
+			if taken != named && !slices.Contains(unnamed, c.words+" "+typed) {
+				t.Errorf("sr %s %s: it takes it: %t, its page names it: %t", c.words, typed, taken, named)
 			}
 		}
 	}
