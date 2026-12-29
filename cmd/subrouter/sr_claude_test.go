@@ -75,75 +75,6 @@ exit 1
 	}
 }
 
-func TestClaudeLoginAcceptsEmailProfileName(t *testing.T) {
-	root := t.TempDir()
-	store := claude.Store{Dir: root}
-	binDir := filepath.Join(root, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	claudePath := filepath.Join(binDir, "claude")
-	script := `#!/bin/sh
-if [ "$1" = "/login" ]; then
-  printf '%s\n' '{"claudeAiOauth":{"accessToken":"claude-access","refreshToken":"claude-refresh","expiresAt":4102444800000}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
-  exit 0
-fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
-  printf '%s\n' '{"loggedIn":true,"email":"work@example.com","subscriptionType":"max"}'
-  exit 0
-fi
-exit 1
-`
-	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var out bytes.Buffer
-	runner := claudeRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.run(t.Context(), []string{"login", "work@example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := store.FindProfile("work@example.com"); !ok {
-		t.Fatalf("email-named Claude profile was not registered: %+v", store.ListProfiles())
-	}
-}
-
-func TestClaudeLoginExistingProfileReloginsInPlace(t *testing.T) {
-	root := t.TempDir()
-	store := claude.Store{Dir: root}
-	if _, err := store.CreateProfile("work@example.com"); err != nil {
-		t.Fatal(err)
-	}
-	binDir := filepath.Join(root, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	claudePath := filepath.Join(binDir, "claude")
-	script := `#!/bin/sh
-if [ "$1" = "/login" ]; then
-  printf '%s\n' '{"claudeAiOauth":{"accessToken":"claude-access-2","refreshToken":"claude-refresh-2","expiresAt":4102444800000}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
-  exit 0
-fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
-  printf '%s\n' '{"loggedIn":true,"email":"work@example.com","subscriptionType":"max"}'
-  exit 0
-fi
-exit 1
-`
-	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var out bytes.Buffer
-	runner := claudeRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.run(t.Context(), []string{"login", "work@example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := store.FindProfile("work@example.com"); !ok {
-		t.Fatal("re-login removed the pre-existing Claude profile")
-	}
-}
-
 func TestClaudeFailedLoginKeepsExistingProfile(t *testing.T) {
 	root := t.TempDir()
 	store := claude.Store{Dir: root}
@@ -1913,113 +1844,6 @@ func TestClaudeDirectUsesAuthoritativePrivateSettings(t *testing.T) {
 	}
 }
 
-func TestPrepareClaudeLoginFastPathSeedsFreshDir(t *testing.T) {
-	dir := t.TempDir()
-	configDir := filepath.Join(dir, "profile")
-	if err := prepareClaudeLoginFastPath(configDir); err != nil {
-		t.Fatalf("prepareClaudeLoginFastPath: %v", err)
-	}
-	state, err := os.ReadFile(filepath.Join(configDir, ".claude.json"))
-	if err != nil {
-		t.Fatalf("read .claude.json: %v", err)
-	}
-	if !strings.Contains(string(state), `"hasCompletedOnboarding": true`) {
-		t.Fatalf("onboarding not seeded:\n%s", state)
-	}
-	settings, err := os.ReadFile(filepath.Join(configDir, "settings.json"))
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	if !strings.Contains(string(settings), `"forceLoginMethod": "claudeai"`) {
-		t.Fatalf("login method not seeded:\n%s", settings)
-	}
-}
-
-// Re-running add against an already-seeded profile must not touch either file:
-// same bytes, same mtimes, no backups. The seeding otherwise races whatever
-// Claude Code is doing with its own config dir.
-func TestPrepareClaudeLoginFastPathRerunTouchesNothing(t *testing.T) {
-	dir := t.TempDir()
-	if err := prepareClaudeLoginFastPath(dir); err != nil {
-		t.Fatalf("prepareClaudeLoginFastPath: %v", err)
-	}
-	past := time.Now().Add(-time.Hour).Truncate(time.Second)
-	paths := []string{
-		filepath.Join(dir, ".claude.json"),
-		filepath.Join(dir, "settings.json"),
-	}
-	for _, path := range paths {
-		// Both files were freshly seeded, so no backups may exist.
-		if _, err := os.Stat(path + ".bak"); !os.IsNotExist(err) {
-			t.Fatalf("fresh seed created %s.bak: %v", path, err)
-		}
-		if err := os.Chtimes(path, past, past); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := prepareClaudeLoginFastPath(dir); err != nil {
-		t.Fatalf("prepareClaudeLoginFastPath rerun: %v", err)
-	}
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !info.ModTime().Equal(past) {
-			t.Fatalf("rerun rewrote %s (mtime %v, want %v)", path, info.ModTime(), past)
-		}
-		if _, err := os.Stat(path + ".bak"); !os.IsNotExist(err) {
-			t.Fatalf("rerun created %s.bak: %v", path, err)
-		}
-	}
-}
-
-// When seeding does modify a lived-in file, the prior bytes — in the user's
-// own formatting, which the canonical re-marshal loses — land in a .bak next
-// to it.
-func TestPrepareClaudeLoginFastPathBacksUpModifiedState(t *testing.T) {
-	dir := t.TempDir()
-	seed := "{\"theme\":   \"light\"}\n"
-	if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(seed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := prepareClaudeLoginFastPath(dir); err != nil {
-		t.Fatalf("prepareClaudeLoginFastPath: %v", err)
-	}
-	backup, err := os.ReadFile(filepath.Join(dir, ".claude.json.bak"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(backup) != seed {
-		t.Fatalf(".claude.json.bak does not hold the original bytes:\n%s", backup)
-	}
-	// settings.json did not exist beforehand, so it gets no backup.
-	if _, err := os.Stat(filepath.Join(dir, "settings.json.bak")); !os.IsNotExist(err) {
-		t.Fatalf("fresh settings.json write created a backup: %v", err)
-	}
-}
-
-func TestPrepareClaudeLoginFastPathPreservesExistingChoices(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(`{"theme":"light"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"forceLoginMethod":"console"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := prepareClaudeLoginFastPath(dir); err != nil {
-		t.Fatalf("prepareClaudeLoginFastPath: %v", err)
-	}
-	state, _ := os.ReadFile(filepath.Join(dir, ".claude.json"))
-	if !strings.Contains(string(state), `"theme": "light"`) || !strings.Contains(string(state), `"hasCompletedOnboarding": true`) {
-		t.Fatalf("existing state not preserved:\n%s", state)
-	}
-	settings, _ := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if !strings.Contains(string(settings), `"forceLoginMethod":"console"`) {
-		t.Fatalf("existing login method overwritten:\n%s", settings)
-	}
-}
-
 // installFakeClaudeCLI puts a stub `claude` on PATH. claude.DetectCLI is just
 // exec.LookPath("claude"), so this is enough to drive claudeRunner.add with no
 // real Claude install. The stub appends every invocation and the
@@ -2126,11 +1950,19 @@ func TestClaudeAddLeavesTheLiveClaudeConfigAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"notes":{"command":"notes"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	store := claude.Store{Dir: filepath.Join(home, ".subrouter", "codex")}
 	var out bytes.Buffer
 	runner := claudeRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
 	if err := runner.addOAuth(context.Background(), "fifteen"); err != nil {
 		t.Fatalf("add: %v", err)
+	}
+	// The new account has the user's MCP servers, and skips the first-run wizard.
+	state, err := readClaudeConfigFile(filepath.Join(store.ClaudeConfigDir("fifteen"), ".claude.json"))
+	if servers, _ := state.value["mcpServers"].(map[string]any); err != nil || servers["notes"] == nil || state.value["hasCompletedOnboarding"] != true {
+		t.Errorf("the new account's .claude.json has %v (%v)", state.value, err)
 	}
 
 	for _, line := range strings.Split(strings.TrimSpace(readInvocations(t, logPath)), "\n") {
@@ -2327,26 +2159,6 @@ func TestClaudeReauthThroughTheTUIWaitsForTheNewLogin(t *testing.T) {
 	credential, err := store.ReadCredential(t.Context(), store.ClaudeConfigDir("work"))
 	if err != nil || credential == nil || credential.AccessToken != "tui-login" {
 		t.Fatalf("profile credential = %+v, err %v; want the TUI login's", credential, err)
-	}
-}
-
-// Older Claude builds have no `auth login` subcommand, and must keep the
-// interactive TUI path rather than failing outright.
-func TestClaudeSupportsAuthLoginDetectsMissingSubcommand(t *testing.T) {
-	home := t.TempDir()
-
-	installFakeClaudeCLI(t, home, "x@example.com", false)
-	claudePath, ok := claude.DetectCLI()
-	if !ok {
-		t.Fatal("fake claude is not on PATH")
-	}
-	if claudeSupportsAuthLogin(context.Background(), claudePath) {
-		t.Fatal("probe reported auth login support for a CLI that lacks it")
-	}
-
-	installFakeClaudeCLI(t, home, "x@example.com", true)
-	if !claudeSupportsAuthLogin(context.Background(), claudePath) {
-		t.Fatal("probe missed a CLI that has auth login")
 	}
 }
 

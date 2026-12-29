@@ -192,15 +192,10 @@ func fallbackHTTPClient() *http.Client {
 	}
 }
 
-// claudeLaunchesAgent reports whether `sr claude <args>` will start Claude Code.
-// No arguments means the interactive launcher, which does.
-//
-// Every launching form -- bare, `--flag`, `run`, `<name>` and upstream's
-// profileless `proxy` -- answers true, because srRunner.claude gates the
-// PATCHES 15 local-first spill (and so the PATCHES 16 peer fall-through, which
-// needs the client pointed at 127.0.0.1) on this predicate. Upstream narrowed
-// it to bare and `proxy` only (f39439a); taken as-is that sent `sr claude
-// --flag` and `sr claude <name>` straight to a local profile, past the daemon.
+// claudeLaunchesAgent reports whether `sr claude <args>` starts Claude Code: bare,
+// with a flag, `run`, `proxy` or the name of a profile. Each of them goes to the
+// daemon. Upstream knows only the bare form and `proxy` here (f39439a), and sends
+// the others past it.
 func claudeLaunchesAgent(args []string) bool {
 	c, _ := find("sr", append([]string{"claude"}, args...))
 	return c.is(launch)
