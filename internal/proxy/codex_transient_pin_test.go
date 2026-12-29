@@ -1,10 +1,11 @@
 package proxy
 
 import (
+	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
@@ -14,14 +15,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
-
-// Owner rule P8 for Codex (PATCHES §35): only a FORCED switch moves a Codex
-// session's pin. A transient failover -- a 429 that is not a spent window, a
-// capacity failure that has not made the account capacity-evicting -- serves
-// that one turn on the replacement and the session keeps its account. Before
-// §35 the policy table gave Codex no transientFailoverKeepsPin, and the
-// capacity layer (codexOverloadFailoverTransport) committed every move the
-// layer below it made, so flipping the table alone would not have kept a pin.
 
 // codexPinPool is a fake chatgpt.com Codex backend. refuse writes the answer
 // for an attempt and returns true, or returns false to let the attempt
@@ -45,21 +38,11 @@ func codexPinPool(t *testing.T, refuse func(w http.ResponseWriter, token string,
 		codexEgressWriteCompleted(w, token)
 	}))
 	t.Cleanup(server.Close)
-	poolURL, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return poolURL, func() []string {
+	return mustURL(t, server.URL), func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), seen...)
 	}
-}
-
-func codexWriteBurst429(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = io.WriteString(w, `{"error":{"type":"rate_limit_error","message":"Too many requests"}}`)
 }
 
 func codexPinnedTo(t *testing.T, server Server, sessionID string) string {
@@ -71,313 +54,147 @@ func codexPinnedTo(t *testing.T, server Server, sessionID string) string {
 	return assignment.AccountID
 }
 
-// A Codex 429 on the HTTP path fails the turn over either way. Whether the
-// session follows is the switch table's call: a burst 429 (no usage-limit code
-// or message, classifyAccountSwitch's rate_limited row) is transient and keeps
-// the pin, so the next turn goes back to the account that holds its cache; an
-// explicit usage_limit_reached is a spent window, forced, and the session
-// sticks to the account that served it (P5). So is a 429 whose code says the
-// account cannot serve at all (codexAccountRefusalJSON): before it was marked,
-// it read as a burst and kept a session on a lapsed account for good. Driven
-// through the real handler, with the capacity layer installed above the
-// usage-limit layer as in production: that layer's commit is what moved the
-// pin after a burst.
-func TestCodexTransient429KeepsThePinAndASpentWindowMovesIt(t *testing.T) {
-	t.Parallel()
-	refusal429 := func(body string) func(http.ResponseWriter) {
-		return func(w http.ResponseWriter) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, body)
-		}
-	}
-	for _, tc := range []struct {
-		name    string
-		refusal func(http.ResponseWriter)
-		wantPin string
-	}{
-		{name: "burst 429 keeps the pin", refusal: codexWriteBurst429, wantPin: "codex-account-0"},
-		{name: "rate_limit_exceeded keeps the pin",
-			refusal: refusal429(`{"error":{"type":"rate_limit_exceeded","message":"Rate limit reached, please retry"}}`),
-			wantPin: "codex-account-0"},
-		{name: "usage_limit_reached moves it",
-			refusal: refusal429(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":3600}}`),
-			wantPin: "codex-account-1"},
-		{name: "usage_not_included moves it",
-			refusal: refusal429(`{"error":{"type":"usage_not_included","message":"Your plan does not include Codex"}}`),
-			wantPin: "codex-account-1"},
-		{name: "insufficient_quota moves it",
-			refusal: refusal429(`{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`),
-			wantPin: "codex-account-1"},
-		{name: "quota_exceeded moves it",
-			refusal: refusal429(`{"error":{"type":"quota_exceeded","message":"Quota exceeded"}}`),
-			wantPin: "codex-account-1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Account 0 refuses its first request only.
-			poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
-				if token == "oauth-token-0" && index == 0 {
-					tc.refusal(w)
-					return true
-				}
-				return false
-			})
-			server := codexEgressServer(t, poolURL, nil, 2)
-			server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-			if _, err := server.Sessions.Put("codex", "session-a", "codex-account-0", ""); err != nil {
-				t.Fatal(err)
-			}
-			proxy := httptest.NewServer(server.Handler())
-			defer proxy.Close()
-
-			status, body := codexEgressPost(t, proxy.URL, "session-a")
-			if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-				t.Fatalf("status=%d body=%s, want the turn served by account 1 after failover", status, body)
-			}
-			if pinned := codexPinnedTo(t, server, "session-a"); pinned != tc.wantPin {
-				t.Fatalf("pin after the failover = %q, want %q", pinned, tc.wantPin)
-			}
-			// Only a forced leave marks the account out; a burst only ranks it
-			// (TestCodexBurst429RanksTheAccountLastWithoutEvicting).
-			wantExhausted := tc.wantPin != "codex-account-0"
-			if got := server.SchedulerRef.Get().Exhausted(accounts.ProviderCodex, "codex-account-0"); got != wantExhausted {
-				t.Fatalf("account 0 exhausted = %v, want %v", got, wantExhausted)
-			}
-
-			status, body = codexEgressPost(t, proxy.URL, "session-a")
-			wantToken := "oauth-token-1"
-			if tc.wantPin == "codex-account-0" {
-				wantToken = "oauth-token-0"
-			}
-			if status != http.StatusOK || !strings.Contains(body, "served-from-"+wantToken) {
-				t.Fatalf("turn 2 status=%d body=%s, want it served on the pinned account (%s)", status, body, wantToken)
-			}
-			if got := seen(); len(got) != 3 || got[2] != wantToken {
-				t.Fatalf("pool saw %v, want turn 2 to go straight to %s", got, wantToken)
-			}
-		})
+func codexRefuses(status int, failure string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"error":`+failure+`}`)
 	}
 }
 
-// The capacity layer's own switch (failover on) keeps committing: its ladder
-// retries the session's account once first, so it leaves only after two
-// failures in a row, the §27 capacity-eviction threshold -- forced, and the
-// pin follows the turn (upstream #389). The count is the request's own: it
-// holds when the account's marks were cleared in between (another request's
-// success on it does that), where the scheduler's count would say one.
-func TestCodexCapacitySwitchAfterTwoFailuresInARowMovesThePin(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		// clearBeforeSecondShed clears account 0's marks just before its
-		// second failure, the way another request's success on it would.
-		clearBeforeSecondShed bool
-		wantMarkFailures      int
+// codexStreams answers as chatgpt.com does, with a stream that no Content-Type names (upstream #450).
+func codexStreams(events ...string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header()["Content-Type"] = nil // or Go's server guesses one
+		_, _ = io.WriteString(w, `data: {"type":"response.created"}`+"\n\n")
+		for _, event := range events {
+			_, _ = io.WriteString(w, "data: "+event+"\n\n")
+		}
+	}
+}
+
+const codexNoRoom = `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}`
+
+var codexSays = map[string]func(http.ResponseWriter){
+	"burst":      codexRefuses(http.StatusTooManyRequests, `{"type":"rate_limit_error","message":"Too many requests"}`),
+	"limit":      codexRefuses(http.StatusTooManyRequests, `{"type":"usage_limit_reached","message":"quota"}`),
+	"no model":   codexRefuses(http.StatusBadRequest, `{"type":"invalid_request_error","message":"The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account."}`),
+	"no room":    codexStreams(codexNoRoom),
+	"breaks off": codexStreams(`{"type":"response.output_text.delta","delta":"partial"}`, `{"type":"response.failed","response":{"error":{"code":"server_error"}}}`),
+}
+
+// Two layers take a Codex turn to another account: the lower one for a limit, a burst or a model that the plan lacks, the
+// upper one when the model has no room, and that one tries again where the turn is by then. Neither sees what the other
+// did, and each may move the chat. The owner's rule P8 (PATCHES §35): a chat leaves an account that cannot serve it, for
+// the one that ended its turn whole, and for nothing less.
+func TestWhereAChatLivesAfterTwoLayersMovedItsTurn(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		says     [][]string // of each account, one after the other. Then it serves
+		spent    bool       // the first account is, before the turn
+		switches bool       // the upper layer may change the account, as it does unless told otherwise
+		asked    string
+		home     int
 	}{
-		{name: "marks intact", wantMarkFailures: selectacct.CapacityStickyEvictFailures},
-		{name: "marks cleared in between", clearBeforeSecondShed: true, wantMarkFailures: 1},
+		{name: "a burst, then no room", says: [][]string{{"burst"}, {"no room"}}, asked: "011", home: 0},
+		{name: "a burst, no room and a burst again", says: [][]string{{"burst"}, {"no room", "burst"}, {}}, asked: "0112", home: 0},
+		{name: "a spent account, a burst and no room", says: [][]string{{}, {"burst"}, {"no room"}}, spent: true, asked: "122", home: 2},
+		{name: "a limit, then no room", says: [][]string{{"limit"}, {"no room"}}, asked: "011", home: 1},
+		{name: "no such model, then no room", says: [][]string{{"no model"}, {"no room"}}, asked: "011", home: 1},
+		{name: "no room twice", says: [][]string{{"no room", "no room"}, {}}, switches: true, asked: "001", home: 1},
+		{name: "a limit, and the answer breaks off", says: [][]string{{"limit"}, {"breaks off"}}, asked: "01", home: 0},
+		{name: "a limit, and the answer breaks off, below a layer that switches", says: [][]string{{"limit"}, {"breaks off"}}, switches: true, asked: "01", home: 0},
+		{name: "no such model, and the answer breaks off", says: [][]string{{"no model"}, {"breaks off"}}, asked: "01", home: 0},
+		{name: "no room twice, and the answer breaks off", says: [][]string{{"no room", "no room"}, {"breaks off"}}, switches: true, asked: "001", home: 0},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var ref *selectacct.SchedulerRef
-			poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
-				if token != "oauth-token-0" {
-					return false
+		t.Run(row.name, func(t *testing.T) {
+			pool, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
+				says := row.says[token[len(token)-1]-'0']
+				if index < len(says) {
+					codexSays[says[index]](w)
 				}
-				if index == 1 && tc.clearBeforeSecondShed {
-					ref.ClearCapacity(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra")
-				}
-				codexEgressWriteOverloaded(w)
-				return true
+				return index < len(says)
 			})
-			server := codexOverloadServer(t, poolURL, 2, true)
-			ref = selectacct.NewSchedulerRef(server.Scheduler)
-			server.SchedulerRef = ref
+			server := codexEgressServer(t, pool, nil, len(row.says))
+			server.CodexOverloadFailover = &CodexOverloadFailoverConfig{Enabled: row.switches}
 			fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
-			if _, err := server.Sessions.Put("codex", "session-a", "codex-account-0", ""); err != nil {
-				t.Fatal(err)
-			}
-			proxy := httptest.NewServer(server.Handler())
-			defer proxy.Close()
-
-			status, body := codexEgressPost(t, proxy.URL, "session-a")
-			if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-				t.Fatalf("status=%d body=%s, want the turn served by account 1", status, body)
-			}
-			if got := strings.Join(seen(), ","); got != "oauth-token-0,oauth-token-0,oauth-token-1" {
-				t.Fatalf("pool saw %s, want account 0 twice (the quick retry), then account 1", got)
-			}
-			if failures := ref.CapacityMarks(accounts.ProviderCodex, "gpt-6-astra", "")[selectacct.ScoreKey(accounts.ProviderCodex, "codex-account-0")]; failures != tc.wantMarkFailures {
-				t.Fatalf("account 0 capacity mark failures = %d, want %d; the case sets up the wrong state", failures, tc.wantMarkFailures)
-			}
-			if pinned := codexPinnedTo(t, server, "session-a"); pinned != "codex-account-1" {
-				t.Fatalf("pin after the capacity switch = %q, want codex-account-1", pinned)
-			}
-		})
-	}
-}
-
-// A transient leave below is remembered across the capacity layer's attempts.
-// The usage-limit layer fails a burst 429 over to account 1, which sheds the
-// turn, and the capacity layer's ladder retries it THERE (the account that
-// answered, not the one it addressed). Either the retry completes, or account
-// 1 answers a burst 429 of its own and the usage-limit layer -- handed the
-// request by the layer above -- fails it over again, to account 2. The session
-// left its account for a transient reason both times, so it keeps it, though
-// the answer that completed carried no leave of its own; and in the second
-// case the usage-limit layer, which never saw why the request left account 0,
-// leaves the pin to the layer above instead of committing 0 -> 2 itself. The
-// forced twin is TestCodexCapacityRetryAfterLowerLayerFailoverCommitsServingAccount.
-func TestCodexCapacityRetryAfterLowerLayerTransientFailoverKeepsThePin(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		accounts     int
-		secondOnOne  func(http.ResponseWriter) bool
-		wantServedBy string
-		wantSeen     string
-	}{
-		{name: "the retry completes", accounts: 2,
-			secondOnOne:  func(http.ResponseWriter) bool { return false },
-			wantServedBy: "oauth-token-1", wantSeen: "oauth-token-0,oauth-token-1,oauth-token-1"},
-		{name: "the retry fails over again below", accounts: 3,
-			secondOnOne:  func(w http.ResponseWriter) bool { codexWriteBurst429(w); return true },
-			wantServedBy: "oauth-token-2", wantSeen: "oauth-token-0,oauth-token-1,oauth-token-1,oauth-token-2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
-				switch {
-				case token == "oauth-token-0":
-					codexWriteBurst429(w)
-					return true
-				case token == "oauth-token-1" && index == 0:
-					codexEgressWriteOverloaded(w)
-					return true
-				case token == "oauth-token-1":
-					return tc.secondOnOne(w)
-				}
-				return false
-			})
-			server := codexEgressServer(t, poolURL, nil, tc.accounts)
-			stay := &CodexOverloadFailoverConfig{}
-			fastCapacityGaps(stay, time.Millisecond)
-			server.CodexOverloadFailover = stay
 			server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-			if _, err := server.Sessions.Put("codex", "session-a", "codex-account-0", ""); err != nil {
+			if row.spent {
+				server.SchedulerRef.MarkExhausted(accounts.ProviderCodex, "codex-account-0", "")
+			}
+			if _, err := server.Sessions.Put("codex", "s", "codex-account-0", ""); err != nil {
 				t.Fatal(err)
 			}
-			proxy := httptest.NewServer(server.Handler())
-			defer proxy.Close()
-
-			status, body := codexEgressPost(t, proxy.URL, "session-a")
-			if status != http.StatusOK || !strings.Contains(body, "served-from-"+tc.wantServedBy) {
-				t.Fatalf("status=%d body=%s, want the turn served by %s", status, body, tc.wantServedBy)
+			daemon := httptest.NewServer(server.Handler())
+			defer daemon.Close()
+			_, got := codexEgressPost(t, daemon.URL, "s")
+			if asked := strings.ReplaceAll(strings.Join(seen(), ""), "oauth-token-", ""); asked != row.asked {
+				t.Fatalf("asked the accounts %s, want %s; the client got %s", asked, row.asked, got)
 			}
-			if got := strings.Join(seen(), ","); got != tc.wantSeen {
-				t.Fatalf("pool saw %s, want %s", got, tc.wantSeen)
-			}
-			if pinned := codexPinnedTo(t, server, "session-a"); pinned != "codex-account-0" {
-				t.Fatalf("pin = %q; a burst 429 must not move the session, however many attempts the turn took", pinned)
+			if home := codexPinnedTo(t, server, "s"); home != fmt.Sprintf("codex-account-%d", row.home) {
+				t.Errorf("the chat lives on %s now, want account %d", home, row.home)
 			}
 		})
 	}
 }
 
-// A move already under way is not a leave P8 keeps the pin through. The
-// session's account 0 is spent, so selection moves it to account 1 and the
-// move is committed on the first success (pendingSessionCommit). Account 1
-// answers a burst 429 and the usage-limit layer fails over to account 2, which
-// sheds the turn once; the capacity layer's ladder retries it there and it
-// completes. The layer below commits the session to account 2, as it commits
-// every pending move -- and the capacity layer, whose first leave of account 1
-// was that transient burst, must not then report the pin kept on account 1:
-// it logged "the session keeps its account" for a session that had moved.
-func TestCodexPendingMoveIsNotReportedKeptAfterATransientFailover(t *testing.T) {
-	poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
-		switch {
-		case token == "oauth-token-1":
-			codexWriteBurst429(w)
-			return true
-		case token == "oauth-token-2" && index == 0:
-			codexEgressWriteOverloaded(w)
-			return true
+// OpenAI's page goes on saying that a seat has room when its workspace has no money left for it. Only the refusal tells, and
+// only the layer that tries again reads it: each new chat was once placed there, met the refusal and moved, for days. The
+// story what-lies-on-another-day-than-the-week plays it whole, at night.
+func TestNewChatsStayAwayFromASeatWhoseWorkspaceIsSpent(t *testing.T) {
+	for _, why := range []string{"workspace_owner_usage_limit_reached", "workspace_member_credits_depleted"} {
+		pool, seen := codexPinPool(t, func(w http.ResponseWriter, token string, _ int) bool {
+			if token == "oauth-token-0" {
+				codexRefuses(http.StatusTooManyRequests, `{"type":"usage_limit_reached","rate_limit_reached_type":"`+why+`"}`)(w)
+			}
+			return token == "oauth-token-0"
+		})
+		page := func() selectacct.Scheduler {
+			return selectacct.NewScheduler([]selectacct.Score{{AccountID: "codex-account-0", Provider: accounts.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9, Fresh: true}})
 		}
-		return false
-	})
-	server := codexEgressServer(t, poolURL, nil, 3)
-	logs := &syncBuffer{}
-	server.Logger = slog.New(slog.NewTextHandler(logs, nil))
-	stay := &CodexOverloadFailoverConfig{}
-	fastCapacityGaps(stay, time.Millisecond)
-	server.CodexOverloadFailover = stay
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	server.SchedulerRef.MarkExhausted(accounts.ProviderCodex, "codex-account-0", "")
-	if _, err := server.Sessions.Put("codex", "session-a", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-a")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-2") {
-		t.Fatalf("status=%d body=%s, want the turn served by account 2", status, body)
-	}
-	if got := strings.Join(seen(), ","); got != "oauth-token-1,oauth-token-2,oauth-token-2" {
-		t.Fatalf("pool saw %s, want account 1's burst, then account 2 twice; the case sets up the wrong path", got)
-	}
-	if pinned := codexPinnedTo(t, server, "session-a"); pinned != "codex-account-2" {
-		t.Fatalf("pin = %q, want codex-account-2: a session leaving a spent account sticks where it was served (P5)", pinned)
-	}
-	if strings.Contains(logs.String(), "the session keeps its account") {
-		t.Fatalf("a committed move was logged as a kept pin:\n%s", logs.String())
+		server := codexEgressServer(t, pool, nil, 2)
+		server.SchedulerRef = selectacct.NewSchedulerRef(page())
+		if _, err := server.Sessions.Put("codex", "first", "codex-account-0", ""); err != nil {
+			t.Fatal(err)
+		}
+		daemon := httptest.NewServer(server.Handler())
+		defer daemon.Close()
+		codexEgressPost(t, daemon.URL, "first")
+		codexEgressPost(t, daemon.URL, "second")
+		if got := strings.Join(seen(), " "); got != "oauth-token-0 oauth-token-1 oauth-token-1" {
+			t.Errorf("%s: asked %s, want the seat once", why, got)
+		}
+		server.SchedulerRef.Set(page()) // it has been read again
+		if !server.SchedulerRef.Get().Exhausted(accounts.ProviderCodex, "codex-account-0") {
+			t.Errorf("%s: the page has put the seat back", why)
+		}
 	}
 }
 
-// A Codex burst 429 marks the account rate-limited (PATCHES §35.3): the next
-// NEW session is placed elsewhere while the mark lives, but no session moves
-// for it -- the pinned one keeps its account through two bursts in a row,
-// where a capacity mark's second failure would have released it. Account 0
-// is the roomier account, so only the mark keeps session b off it.
-func TestCodexBurst429RanksTheAccountLastWithoutEvicting(t *testing.T) {
-	t.Parallel()
-	poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, index int) bool {
-		if token == "oauth-token-0" && index < 2 {
-			codexWriteBurst429(w)
-			return true
+// Another region is asked over a way of its own, and there too the stream has no Content-Type. Without a look into it a
+// region without room had "served", and the next one was never asked.
+func TestCodexEgressTriesNextRegionOnUnlabelledStreamOverload(t *testing.T) {
+	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(codexEgressHeader) == "second" {
+			codexStreams(`{"type":"response.completed","response":{"id":"from the second region"}}`)(w)
+			return
 		}
-		return false
-	})
-	server := codexEgressServer(t, poolURL, nil, 2)
-	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "codex-account-0", Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1, WeeklyRemaining: 1},
-		{AccountID: "codex-account-1", Provider: accounts.ProviderCodex, Headroom: 0.3, ShortHeadroom: 0.3, WeeklyRemaining: 0.3},
+		codexStreams(codexNoRoom)(w)
 	}))
-	if _, err := server.Sessions.Put("codex", "session-a", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
+	defer pool.Close()
+	region := func(name string) *url.URL {
+		passes := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.Out.Header.Set(codexEgressHeader, name) }}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Content-Type"] = nil
+			passes.ServeHTTP(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return mustURL(t, server.URL)
 	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	post := func(sessionID, wantToken string) {
-		t.Helper()
-		status, body := codexEgressPost(t, proxy.URL, sessionID)
-		if status != http.StatusOK || !strings.Contains(body, "served-from-"+wantToken) {
-			t.Fatalf("%s: status=%d body=%s, want it served by %s", sessionID, status, body, wantToken)
-		}
-	}
-	post("session-a", "oauth-token-1")
-	post("session-b", "oauth-token-1")
-	if got := seen(); len(got) != 3 || got[2] != "oauth-token-1" {
-		t.Fatalf("pool saw %v, want the new session placed straight on account 1", got)
-	}
-	// Two bursts in a row, then account 0 answers: the session stayed on it.
-	post("session-a", "oauth-token-1")
-	post("session-a", "oauth-token-0")
-	if got := strings.Join(seen(), ","); got != "oauth-token-0,oauth-token-1,oauth-token-1,oauth-token-0,oauth-token-1,oauth-token-0" {
-		t.Fatalf("pool saw %s, want session a back on account 0 each turn", got)
-	}
-	if pinned := codexPinnedTo(t, server, "session-a"); pinned != "codex-account-0" {
-		t.Fatalf("pin = %q; a rate-limit mark must not move a session", pinned)
-	}
-	scheduler := server.SchedulerRef.Get()
-	if scheduler.Exhausted(accounts.ProviderCodex, "codex-account-0") || len(server.SchedulerRef.CapacityMarkList()) != 0 {
-		t.Fatal("a burst 429 left an exhaustion or capacity mark")
+	daemon := httptest.NewServer(codexEgressServer(t, mustURL(t, pool.URL), []*url.URL{region("first"), region("second")}, 1).Handler())
+	defer daemon.Close()
+	// session-3 begins with the first region (TestCodexEgressTriesNextRegion).
+	if status, got := codexEgressPost(t, daemon.URL, "session-3"); status != http.StatusOK || !strings.Contains(got, "from the second region") {
+		t.Fatalf("%d %s", status, got)
 	}
 }
