@@ -271,13 +271,13 @@ func TestAClaimGoesOutOnlyWhenItIsMeant(t *testing.T) {
 		claims      int
 	}{
 		{"it is meant", oneCallClaim, t.Context(), http.StatusOK, 1},
-		{"he asks what it would do", `{"account":"held","dry_run":true}`, t.Context(), http.StatusOK, 0},
+		{"it asks what would happen", `{"account":"held","dry_run":true}`, t.Context(), http.StatusOK, 0},
 		{"it does not say", `{"account":"held"}`, t.Context(), http.StatusOK, 0},
 		{"the account is not named twice", `{"account":"held","dry_run":false}`, t.Context(), http.StatusBadRequest, 0},
 		{"another is named the second time", `{"account":"held","dry_run":false,"confirm_account":"other"}`, t.Context(), http.StatusBadRequest, 0},
 		{"nobody has that name", `{"account":"nobody","dry_run":false,"confirm_account":"nobody"}`, t.Context(), http.StatusNotFound, 0},
-		{"he has pressed Ctrl-C", oneCallClaim, gone, http.StatusOK, 0},
-		{"he cannot wait for the answer", oneCallClaim, hurried, http.StatusOK, 0},
+		{"Ctrl-C came first", oneCallClaim, gone, http.StatusOK, 0},
+		{"there is no time for the answer", oneCallClaim, hurried, http.StatusOK, 0},
 		{"the login is another organization's by now", strings.Replace(claimJSON(""), testResetOrg, "another", 1), t.Context(), http.StatusOK, 0},
 	} {
 		fake := &anthropicFake{t: t, block: usable(), claimBody: `{"result":"reset","resets_left":0}`}

@@ -58,8 +58,8 @@ func (f *claudeClaimFake) unheard(d *claudeClaimDaemon, all func()) {
 }
 
 // Somebody uses a reset, and nobody hears the end of it. Whoever asks next is told what became of it,
-// also after a restart, and uses nothing: only when he asks once more does he get the account's next
-// reset (2026-12-23). While no page can be read, nothing goes out and nobody says that he knows.
+// also after a restart, and uses nothing: only another request after that gets the account's next reset
+// (2026-12-23). While no page can be read, nothing goes out and nobody claims to know.
 func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 	inBackground := func(d *claudeClaimDaemon, f *claudeClaimFake, caller context.Context) (ends func()) {
 		claim, done, hold := false, make(chan struct{}), make(chan struct{})
@@ -76,23 +76,23 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 			f.unheard(d, func() {
 				claims(d)
 				if again := d.byHand(); again.Claimed || !again.Unconfirmed || again.Lost == nil || !again.Lost.Before {
-					t.Errorf("with no page to read he is told %+v, want that nobody knows", again)
+					t.Errorf("with no page to read the answer is %+v, want that nobody knows", again)
 				}
 			})
 			return d
 		}
 	}
 	for who, first := range map[string]func(*testing.T, *claudeClaimFake, *claudeClaimDaemon) *claudeClaimDaemon{
-		"he, and the answer got lost":         lost(func(d *claudeClaimDaemon) { d.byHand() }),
+		"by hand, and the answer got lost":    lost(func(d *claudeClaimDaemon) { d.byHand() }),
 		"the daemon, and the answer got lost": lost(func(d *claudeClaimDaemon) { d.passAt(0) }),
-		"he, and pressed Ctrl-C": func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) *claudeClaimDaemon {
+		"by hand, and then Ctrl-C": func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) *claudeClaimDaemon {
 			caller, leaves := context.WithCancel(t.Context())
 			ends := inBackground(d, f, caller)
 			leaves()
 			ends()
 			return d
 		},
-		"he, and the daemon died before the answer": func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) *claudeClaimDaemon {
+		"by hand, and the daemon died before the answer": func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) *claudeClaimDaemon {
 			ends, disk := inBackground(d, f, t.Context()), t.TempDir()
 			if err := os.CopyFS(disk, os.DirFS(d.server.AutoResetStateDir)); err != nil {
 				t.Fatal(err)
@@ -107,9 +107,9 @@ func TestTheNextWhoAsksHearsWhatBecameOfAClaim(t *testing.T) {
 			if told := d.byHand(); told.Claimed || !told.FoundUsed || !told.Lost.Before || told.Lost.Automatic != strings.HasPrefix(who, "the daemon") {
 				t.Errorf("the next who asks is told %+v, want that the reset is used, and by whom", told)
 			}
-			f.wantClaims("before he asks for the next one", 1)
+			f.wantClaims("before somebody asks for the next one", 1)
 			if next := d.byHand(); !next.Claimed || next.Lost != nil || f.profiles["held"].used != 2 {
-				t.Errorf("he asks once more, and %d resets are used: %+v", f.profiles["held"].used, next)
+				t.Errorf("asked once more, and %d resets are used: %+v", f.profiles["held"].used, next)
 			}
 		})
 	}
@@ -144,7 +144,7 @@ func TestAResetThatNoPageListsIsNotAlwaysUsed(t *testing.T) {
 			f.set("held", c.page)
 			setAutoResetClock(d.server, later(c.later))
 			if told := d.byHand(); told.FoundUsed != c.used || told.Claimed {
-				t.Errorf("he is told %+v, and the claim had used the reset: %v", told, c.used)
+				t.Errorf("the answer is %+v, and the claim had used the reset: %v", told, c.used)
 			}
 		})
 	}
@@ -166,7 +166,7 @@ func TestTheDaemonGoesOnAfterAClaimByHand(t *testing.T) {
 	f.answer = nil
 	d.hourOn(time.Minute)
 	if told := d.byHand(); told.Claimed || !told.FoundUsed || !told.Lost.Automatic {
-		t.Errorf("he is told %+v, want that the daemon sent his claim again", told)
+		t.Errorf("the next answer is %+v, want that the daemon sent the claim again", told)
 	}
 	f.wantUses("after that", "held", 1)
 }
@@ -243,13 +243,13 @@ func TestThePickAfterARedeemThatNobodyHeardOfRedeemsAnother(t *testing.T) {
 	f.measure()
 	said, err := f.server.rateLimitResetBest(t.Context(), false, 0)
 	if consumes, _ := f.counts(); err != nil || len(said) != 1 || !said[0].Reset || consumes != 2 {
-		t.Errorf("he is told %+v, %v, and %d credits are redeemed, want a second one", said, err, consumes)
+		t.Errorf("the answer is %+v, %v, and %d credits are redeemed, want a second one", said, err, consumes)
 	}
 }
 
-// A claim by hand means the week and the resets that somebody saw. He asked just when the daemon's own
-// claim had ended and was not on record yet, and was told that his answer had got lost (2026-12-29).
-// He is told that the account is another one now, and uses nothing. Asked again, he gets the next one.
+// A claim by hand means the week and the resets that somebody saw. One that came just when the
+// daemon's own had ended and was not on record yet was told that its answer had got lost (2026-12-29).
+// It is told that the account is another one now, and uses nothing. The same again uses the next one.
 func TestSomebodyAsksWhileTheDaemonsClaimEnds(t *testing.T) {
 	saw := func(provider accounts.Provider, used float64, left int) *SeenReset {
 		name := map[bool]string{false: "7d", true: "primary"}[provider == accounts.ProviderCodex]
@@ -260,10 +260,10 @@ func TestSomebodyAsksWhileTheDaemonsClaimEnds(t *testing.T) {
 	first := d.byHand(saw(accounts.ProviderClaude, 100, 2))
 	onRecord()
 	if first.Claimed || first.Refusal == "" || first.Lost != nil || first.Unconfirmed {
-		t.Errorf("Claude: he is told %+v", first)
+		t.Errorf("Claude: the answer is %+v", first)
 	}
 	if again := d.byHand(saw(accounts.ProviderClaude, 0, 1)); again.Result != "reset" || f.profiles["held"].used != 2 {
-		t.Errorf("Claude: he asks again, and %d resets are used: %+v", f.profiles["held"].used, again)
+		t.Errorf("Claude: asked again, and %d resets are used: %+v", f.profiles["held"].used, again)
 	}
 
 	c := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
@@ -272,10 +272,10 @@ func TestSomebodyAsksWhileTheDaemonsClaimEnds(t *testing.T) {
 	said := c.byHand(saw(accounts.ProviderCodex, 100, 2))
 	onRecord()
 	if said.Reset || said.Error == "" || said.Lost != nil || said.Unconfirmed {
-		t.Errorf("Codex: he is told %+v", said)
+		t.Errorf("Codex: the answer is %+v", said)
 	}
 	if again := c.byHand(saw(accounts.ProviderCodex, 0, 1)); !again.Reset {
-		t.Errorf("Codex: he asks again: %+v", again)
+		t.Errorf("Codex: asked again: %+v", again)
 	}
 }
 
