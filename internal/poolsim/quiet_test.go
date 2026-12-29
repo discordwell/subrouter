@@ -36,13 +36,25 @@ var rules = []struct {
 	{"double, twice", Rule{Double: true, Load: Load{Gate: 33, Times: 2}}},
 	{"double, lull", Rule{Double: true, Load: Load{Gate: 64, Lull: 0.95}}},
 	{"double, group", Rule{Double: true, Load: Load{Gate: 64, Group: true}}},
-	{"double, group even", Rule{Double: true, Load: Load{Gate: 64, Group: true, Even: true}}},
-	{"double, even", Rule{Double: true, Load: Load{Gate: 33, Even: true}}},
-	{"none, group even", Rule{Load: Load{Gate: 64, Group: true, Even: true}}},
+	{"double, group even", Rule{Double: true, Load: Load{Gate: 64, Group: true, Even: always}}},
+	{"double, even", Rule{Double: true, Load: Load{Gate: 33, Even: always}}},
+	{"double, four times", Rule{Double: true, Load: Load{Gate: 33, Times: 4}}},
+	{"double, near 3", Rule{Double: true, Load: Load{Gate: 33, Even: 3}}},
+	{"double, near 6", Rule{Double: true, Load: Load{Gate: 33, Even: 6}}},
+	{"double, near 12", Rule{Double: true, Load: Load{Gate: 33, Even: 12}}},
+	{"double, even weeks", Rule{Double: true, Load: Load{Gate: 33, Even: always, Weeks: true}}},
+	{"double, near 6 weeks", Rule{Double: true, Load: Load{Gate: 33, Even: 6, Weeks: true}}},
+	{"double, near 6 plain", Rule{Double: true, Load: Load{Gate: 33, Even: 6, Plain: true}}},
+	{"double, near 6 twice", Rule{Double: true, Load: Load{Gate: 33, Even: 6, Times: 2}}},
+	{"none, no expiry, near 6 twice", Rule{NoExpiry: true, Load: Load{Gate: 33, Even: 6, Times: 2}}},
+	{"none, group even", Rule{Load: Load{Gate: 64, Group: true, Even: always}}},
 }
 
 // today is the router with 32 turns at once, as both boxes have them since 2026-12-28.
 var today = Load{Gate: 33}
+
+// always is so many hours that all accounts end within the same.
+const always = 1 << 20
 
 // The router itself and the rule that is said to be the router's play the same run.
 func TestTheDoubleRuleIsTheRouters(t *testing.T) {
@@ -139,7 +151,7 @@ func madeUp(seed uint64) func(int) float64 {
 
 // TestQuietTable plays what QUIET names, POOL|LOAD|CASE|STARTS|SEEDS|RULES with a semicolon
 // between several, RULES being "order" for the rules of the first question alone, "load"
-// for those of the second, and nothing for all, and writes a line for each run and provider to QUIET_OUT.
+// for those of the second, and nothing for all, SEEDS how many or how many@from, and writes a line for each run and provider to QUIET_OUT.
 func TestQuietTable(t *testing.T) {
 	plan := os.Getenv("QUIET")
 	if plan == "" {
@@ -159,8 +171,11 @@ func TestQuietTable(t *testing.T) {
 		f := strings.Split(block, "|")
 		pool, what := f[0], f[2]
 		load, _ := strconv.ParseFloat(f[1], 64)
-		seeds, _ := strconv.Atoi(f[4])
-		for seed := range uint64(seeds) {
+		many, from, _ := strings.Cut(f[4], "@")
+		seeds, _ := strconv.Atoi(many)
+		first, _ := strconv.Atoi(from)
+		for n := range seeds {
+			seed := uint64(first + n)
 			off := map[string]int{"nights 8": 8, "nights 16": 16}[what]
 			base := pools(t, pool, load, madeUp(seed), off)
 			base.Seed = seed + 1
@@ -171,7 +186,7 @@ func TestQuietTable(t *testing.T) {
 					sc.Watch = Spell{112, 120} // the three accounts of "night" end
 				}
 				for _, r := range rules {
-					if first := r.rule.Load == today; f[5] == "order" && !first || f[5] == "load" && first && r.name != "double" && r.name != "none" {
+					if usual := r.rule.Load == today; f[5] == "order" && !usual || f[5] == "load" && usual && r.name != "double" && r.name != "none" {
 						continue
 					}
 					if only != "" && !strings.Contains("|"+only+"|", "|"+r.name+"|") {

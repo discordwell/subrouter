@@ -51,9 +51,14 @@ type Load struct {
 	// Group has the accounts that end within a day take what spends the budget of them all,
 	// counted as with Lull, on whichever of them it runs, and nothing past that.
 	Group bool
-	// Even has a session go to the one of them that has the fewest for what it has left and
-	// for how long, in place of the one that ends first.
-	Even bool
+	// Even has a session go to the one that has the fewest for what it has left and for how
+	// long, in place of the one that ends first, among those that end within the same so many
+	// hours of the clock.
+	Even float64
+	// Weeks leaves out of the accounts that end those that a saved reset ends.
+	Weeks bool
+	// Plain has Even count to the loss itself, and not to when the work may fail.
+	Plain bool
 }
 
 // loads is a Load at work.
@@ -69,6 +74,7 @@ type loads struct {
 type ending struct {
 	// needs is how many sessions spend what it has left before the work may fail.
 	needs float64
+	at    time.Time
 }
 
 // observe finds the accounts that end within a day, and how many sessions spend what
@@ -80,6 +86,7 @@ func (l *loads) observe(b *Budget, p *Pool) {
 	type member struct {
 		id                string
 		until, left, burn float64
+		at                time.Time
 	}
 	var ends []member
 	for _, a := range p.Accounts {
@@ -89,8 +96,8 @@ func (l *loads) observe(b *Budget, p *Pool) {
 		holds := b.account(p, a)
 		w, lost := holds.Meters[0], holds.Loss("", p.Now)
 		until, left := lost.At.Sub(p.Now).Hours(), lost.Share*w.Size-holds.Kept
-		if !lost.At.IsZero() && until > 0 && until <= wholeDay && left > 0.01 && holds.Burn > 0 {
-			ends = append(ends, member{a.ID, until, left, holds.Burn})
+		if !lost.At.IsZero() && until > 0 && until <= wholeDay && left > 0.01 && holds.Burn > 0 && !(l.Weeks && lost.Expiry) {
+			ends = append(ends, member{a.ID, until, left, holds.Burn, lost.At})
 		}
 	}
 	slices.SortStableFunc(ends, func(x, y member) int { return cmp.Compare(x.until, y.until) })
@@ -98,7 +105,11 @@ func (l *loads) observe(b *Budget, p *Pool) {
 	left := 0.0
 	for _, m := range ends {
 		in := max(1, m.until-l.lacks(p, m.until))
-		l.group[m.id] = ending{m.left / (m.burn * in)}
+		needs := m.left / (m.burn * in)
+		if l.Plain {
+			needs = m.left / (m.burn * m.until)
+		}
+		l.group[m.id] = ending{needs, m.at}
 		left += m.left / m.burn
 		l.most = max(l.most, left/in)
 	}
@@ -134,12 +145,13 @@ func (l *loads) put(a *budget.Account, p *Pool) {
 
 // compare orders two offers as the router does, but for an even load on what ends.
 func (l *loads) compare(x, y budget.Offer, now time.Time) int {
-	if l != nil && l.Even && x.Standing == budget.Open && y.Standing == budget.Open {
+	if l != nil && l.Even > 0 && x.Standing == budget.Open && y.Standing == budget.Open {
 		a, inA := l.group[x.ID]
 		b, inB := l.group[y.ID]
 		switch {
 		case inA && inB:
-			return cmp.Compare(float64(x.Sessions+1)/a.needs, float64(y.Sessions+1)/b.needs)
+			near := time.Duration(l.Even * float64(time.Hour))
+			return cmp.Or(a.at.Truncate(near).Compare(b.at.Truncate(near)), cmp.Compare(float64(x.Sessions+1)/a.needs, float64(y.Sessions+1)/b.needs))
 		case inA:
 			return -1
 		case inB:
