@@ -352,23 +352,3 @@ func TestASpillNeverLandsOnAPinOnlyAccount(t *testing.T) {
 		}
 	}
 }
-
-// 3. The cooked Codex pool's failover redeem (§29.5) spends no credit on a
-// listed account and moves no session there.
-func TestTheCookedCodexRedeemSkipsAPinOnlyAccount(t *testing.T) {
-	for _, listed := range []bool{true, false} {
-		var consume int
-		server, _ := cookedPoolServer(t, true, &consume)
-		server.SchedulerRef.MarkExhausted(accounts.ProviderCodex, "cooked@example.com", "")
-		if listed {
-			listPinOnly(server, "cooked@example.com")
-		}
-		_, ok := server.redeemForFailover(context.Background(), accounts.ProviderCodex, "codex", "s1", "", nil)
-		if ok != !listed || consume != map[bool]int{true: 0, false: 1}[listed] {
-			t.Fatalf("listed %v: revived %v with %d consume calls", listed, ok, consume)
-		}
-		if _, placed := server.Sessions.Get("codex", "s1"); placed == listed {
-			t.Fatalf("listed %v: the session placed %v", listed, placed)
-		}
-	}
-}

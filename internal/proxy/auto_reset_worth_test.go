@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"maps"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -494,44 +493,6 @@ func TestAClaimRecordThatContradictsTheTableWarns(t *testing.T) {
 		lines := jsonLogLines(logs, claimContradictsTableMessage)
 		if len(lines) != c.warns || c.warns == 1 && (lines[0]["level"] != "WARN" || lines[0]["kind"] != c.kind) {
 			t.Errorf("%s: the log says %v, want %d Warn that names the kind", c.name, lines, c.warns)
-		}
-	}
-}
-
-// 11. In real mode the two older automatic Codex paths spend nothing: the
-// failover redeem of SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET redeems no credit,
-// and the background spender in its spending mode only advises, as in warn
-// mode. In shadow mode both behave as before.
-func TestRealModeTurnsTheOlderCodexSpendersOff(t *testing.T) {
-	for _, mode := range []AutoResetMode{AutoResetShadow, AutoResetReal} {
-		setAutoResetForTest(t, mode, true)
-		spends := mode != AutoResetReal
-
-		var consume int
-		server, _ := cookedPoolServer(t, true, &consume)
-		if _, ok := server.redeemForFailover(context.Background(), accounts.ProviderCodex, "codex", "s1", "", nil); ok != spends || (consume == 1) != spends {
-			t.Fatalf("mode %s: the failover redeem revived %v with %d consumes, want a redeem %v", mode, ok, consume, spends)
-		}
-
-		spender, consumed := fakeResetUpstream(t, w7Fixtures())
-		results := spender.spendResetCredits(t.Context(), time.Now(), ResetCreditAutospendSpend, nil)
-		want := map[string]int{}
-		if spends {
-			want = map[string]int{"lapsing@example.com": 1, "early-cook@example.com": 1}
-		}
-		if got := consumed(); !maps.Equal(got, want) {
-			t.Fatalf("mode %s: the spender in spend mode consumed %v, want %v", mode, got, want)
-		}
-		for _, res := range results {
-			if res.Reset == !spends || res.DryRun == spends {
-				t.Fatalf("mode %s: result %+v", mode, res)
-			}
-		}
-		advice := spender.AccountRef.withResetAdvice([]AccountUsageStatus{
-			{AccountStatus: AccountStatus{ID: "early-cook@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}},
-		})
-		if (advice[0].ResetAdvice != nil) == spends {
-			t.Fatalf("mode %s: advice %+v", mode, advice[0].ResetAdvice)
 		}
 	}
 }

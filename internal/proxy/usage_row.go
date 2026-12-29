@@ -64,10 +64,6 @@ type AccountUsageStatus struct {
 	// LoginEndsAt is the latest a Claude login ends (PATCHES §159), absent
 	// when nobody said.
 	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
-	// ResetAdvice is set when the reset-credit spender, running in warn
-	// mode, would redeem a credit on this account now (see
-	// --reset-credit-autospend).
-	ResetAdvice *ResetCreditAdvice `json:"reset_advice,omitempty"`
 	// AutoReset is this daemon's automatic resets for one of its own
 	// accounts (PATCHES §93.3): the mode, the owner's condition, a claim in
 	// flight and the last decision.

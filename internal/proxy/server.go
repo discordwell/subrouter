@@ -108,10 +108,6 @@ type Server struct {
 	FrontPin          string
 	sessionLeases     *sessionLeaseStore
 	cutoverChallenges *cutoverChallengeRegistry
-	// quotaResetGate serializes automatic rate-limit-reset redemptions across
-	// every handler in this daemon. Server is copied per request, so the gate
-	// has to be a pointer; normalized() fills it.
-	quotaResetGate *quotaResetGate
 	// StreamDrops counts dropped response streams by which side ended them,
 	// so the expected client-hangup case is countable without a log line each.
 	StreamDrops *StreamDropStats
@@ -143,13 +139,6 @@ type Server struct {
 	// keeps one machine on an account at a time. Nil or off means no policy,
 	// which is the fail-open direction.
 	MachinePolicy *MachinePolicy
-	// AutoRedeemRateLimitReset lets Codex quota failover spend a complimentary
-	// rate-limit-reset credit when EVERY account in the pool is cooked, rather
-	// than passing the upstream quota error back and interrupting the turn.
-	// Off by default: the credits are finite and do not regenerate, so the
-	// daemon only spends one where a human opted in. See
-	// codex_quota_reset_failover.go for the bounds that apply once it is on.
-	AutoRedeemRateLimitReset bool
 	// AccountReserves holds back a fraction of an account's WEEKLY budget from
 	// the pool, keyed by bare account ID. Meant for the one account a person
 	// can log into directly: when the pool drains everything, that sliver is
@@ -362,9 +351,6 @@ func (s Server) normalized() Server {
 	}
 	if s.CacheFlight == nil {
 		s.CacheFlight = newSingleFlight()
-	}
-	if s.quotaResetGate == nil {
-		s.quotaResetGate = &quotaResetGate{}
 	}
 	if s.azureCodexSessions == nil {
 		path := ""

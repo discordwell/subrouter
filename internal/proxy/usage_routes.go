@@ -168,7 +168,7 @@ func (s Server) readBehind(older time.Duration) (ago time.Duration, read <-chan 
 
 // usageRows are this machine's accounts as its page shows them, and as the needs read them.
 func (s Server) usageRows(rows []AccountUsageStatus) []AccountUsageStatus {
-	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(rows)))))))))))
+	return s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(rows))))))))))
 }
 
 func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageStatus {

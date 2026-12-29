@@ -151,9 +151,7 @@ order, and each runs only when the one before it found nothing:
    forwarding it, prepares the alternate account, and sends a retryable 1013
    close; Codex reconnects and resumes through its native recovery path.
    Subrouter does not replay model requests or tool calls itself.
-2. **A rate-limit-reset credit** (opt-in, off by default; see below). Runs only
-   when a quota failure finds no alternate account.
-3. **The peer pool** (opt-in, the `boxes` of `config.json`). The chat goes on
+2. **The peer pool** (opt-in, the `boxes` of `config.json`). The chat goes on
    at the box with the best account for it.
 
    When this machine and a box are on one Tailscale tailnet, `near` in the
@@ -178,17 +176,12 @@ order, and each runs only when the one before it found nothing:
    `fd7a:115c:a1e0::/48`, or gives an IP that another entry gives to a peer
    on the same port. Peers on different ports can share one IP. Unset the
    variable to turn this off.
-4. **The Azure fallback** (opt-in; see [Azure fallback](#azure-fallback)).
+3. **The Azure fallback** (opt-in; see [Azure fallback](#azure-fallback)).
    Azure has no WebSocket Responses surface, so a WebSocket session reaches it
    only after Codex moves to HTTPS.
 
 If no stage is armed or every armed stage declines, the original quota error
 remains visible.
-
-The credit stage needs a quota error to act on. When the request spent its
-retry budget, or when no account could be selected before anything was sent,
-there is nothing to redeem against: stage 2 is skipped and the peer pool or the
-Azure fallback, when configured, answers instead.
 
 #### When the whole pool is cooked
 
@@ -221,10 +214,8 @@ owner.
 
 Regression coverage includes the workspace spend-cap message, HTTP account
 rotation, WebSocket reconnect and account rotation, unrelated error/output
-passthrough, and the auto-redeem stage (off by default, revives a cooked
-account, honours the interval floor, skips the already-tried account, skips a
-healthy account, and never fires for Claude). The optional native-client test verifies automatic recovery using a
-fake upstream, dummy credentials, and an isolated Codex home:
+passthrough. The optional native-client test verifies automatic recovery using
+a fake upstream, dummy credentials, and an isolated Codex home:
 
 ```sh
 SUBROUTER_TEST_CODEX_BINARY="$(command -v codex)" go test ./internal/proxy -run '^TestCodexClientRecoversRetryableQuotaClose$' -count=1 -v
@@ -362,7 +353,7 @@ If you really want to move one conversation, the recommended way is to start or 
 
 ## Azure fallback
 
-`SUBROUTER_AZURE_CODEX_ENDPOINT` plus `SUBROUTER_AZURE_CODEX_API_KEY` (or `SUBROUTER_AZURE_CODEX_CONFIG_FILE` for several Azure resources) lets Subrouter finish a Codex `/responses` request on Azure OpenAI after the pool has spent five retries or has no usable account. It is the last stage of [quota failover](#automatic-quota-failover): it sees a request only after pool rotation, the optional rate-limit-reset credit and the optional peer pool have all failed to serve it. It also absorbs the ChatGPT backend's in-stream `server_is_overloaded` failure ("Selected model is at capacity") on both the SSE and WebSocket transports, and `SUBROUTER_AZURE_CODEX_MODELS` limits which requested models it serves. The session then stays on that Azure endpoint for 30 minutes of activity so its prompt cache keeps hitting.
+`SUBROUTER_AZURE_CODEX_ENDPOINT` plus `SUBROUTER_AZURE_CODEX_API_KEY` (or `SUBROUTER_AZURE_CODEX_CONFIG_FILE` for several Azure resources) lets Subrouter finish a Codex `/responses` request on Azure OpenAI after the pool has spent five retries or has no usable account. It is the last stage of [quota failover](#automatic-quota-failover): it sees a request only after pool rotation and the optional peer pool have both failed to serve it. It also absorbs the ChatGPT backend's in-stream `server_is_overloaded` failure ("Selected model is at capacity") on both the SSE and WebSocket transports, and `SUBROUTER_AZURE_CODEX_MODELS` limits which requested models it serves. The session then stays on that Azure endpoint for 30 minutes of activity so its prompt cache keeps hitting.
 
 Force the route to test it:
 

@@ -598,12 +598,6 @@ func (s Server) proxyHandler() http.Handler {
 			return
 		}
 		if err != nil {
-			if s.SchedulerRef != nil && s.CredentialBroker == nil {
-				// Turned away is still demand: the reset-credit spender
-				// reads it to tell a blocked pool nobody is using from one
-				// that is stopping work (see codexPoolLooksBlocked).
-				s.SchedulerRef.NoteUnserved(schedulerAccountProvider(requestProvider))
-			}
 			if fableFallbackConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "fable-fallback", s.serveClaudeFableFallback) {
 				return
 			}

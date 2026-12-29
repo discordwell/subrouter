@@ -17,9 +17,6 @@ type rateLimitResetCandidate struct {
 	before        []accounts.UsageWindow
 	wait          int64
 	creditExpires time.Time
-	// credit is the exact credit about to be consumed, set only for a
-	// resetApproval (§93.2 reads its reset_type).
-	credit accounts.RateLimitResetCredit
 }
 
 // weeklyResetWait is how long a cooked account waits for its weekly window
@@ -29,14 +26,9 @@ func weeklyResetWait(windows []accounts.UsageWindow) int64 {
 	return window.ResetAfterSeconds
 }
 
-// resetApproval re-decides a redeem on the live picture, under the redeem
-// lock: live carries the account's current weekly wait and the expiry of
-// the exact credit about to be consumed. A non-nil error declines.
-type resetApproval func(live rateLimitResetCandidate, now time.Time) error
-
 // redeemAsk is what a caller of redeemAccount wants. Its zero value is the rule of
-// the sweep, the smart pick, the failover and the background spender: only an
-// account that is cooked on its week, and no waiting.
+// the sweep and the smart pick: only an account that is cooked on its week, and no
+// waiting.
 type redeemAsk struct {
 	// dryRun says whether a credit would be redeemed, and redeems none.
 	dryRun bool
@@ -45,8 +37,9 @@ type redeemAsk struct {
 	anytime bool
 	// patient waits out a 429 to the consume (§170.2).
 	patient bool
-	// approve, when set, decides again just before the consume.
-	approve resetApproval
+	// approve, when set, decides again just before the consume, under the claim lock,
+	// on the live windows and the very credit that goes. An error declines.
+	approve func(live []accounts.UsageWindow, credit accounts.RateLimitResetCredit, now time.Time) error
 	// auto is the automatic claim that asks, and byHand somebody who named the
 	// account.
 	auto   *autoResetClaim
@@ -171,9 +164,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		}
 	}
 	if err == nil && ask.approve != nil {
-		live := rateLimitResetCandidate{account: account, before: before.Windows, wait: weeklyResetWait(before.Windows), credit: credit}
-		live.creditExpires, _ = time.Parse(time.RFC3339, credit.ExpiresAt)
-		err = ask.approve(live, time.Now())
+		err = ask.approve(before.Windows, credit, time.Now())
 	}
 	if err == nil && ctx.Err() != nil {
 		err = errors.New("the caller went away before the redeem was sent; nothing was sent")

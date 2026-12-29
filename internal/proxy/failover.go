@@ -985,14 +985,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			nextAccount, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil,
 				classifyAccountSwitch(leaveEvidence).Kind != switchForced)
 		}
-		if pickErr != nil && !claudeThirdPartyKeyOnly {
-			// Same last resort as the websocket path: a pool where every
-			// account is cooked may still hold a rate-limit-reset credit that
-			// buys one back. Gated, off by default.
-			if revived, ok := t.server.redeemForFailover(req.Context(), t.provider, t.agent, t.session, t.userEmail, tried); ok {
-				nextAccount, pickErr = revived, nil
-			}
-		}
 		// Every forced switch -- a model the account cannot serve included
 		// (compatibilityNext is its local replacement) -- is ranked across
 		// every pool (P8, D7); only a transient one stays local. A key-only

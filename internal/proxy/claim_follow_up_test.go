@@ -716,31 +716,6 @@ func TestACodexRedeemsOwnReadAfterIsTheReading(t *testing.T) {
 	}
 }
 
-// Part I, the failover. Its redeem leaves the usage-status snapshot read
-// before the redeem in place, with two credits; its own read after the
-// consume is answered, and at once held's row is that reading's.
-func TestAFailoverRedeemsReadingIsOnTheRowAtOnce(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
-	credits := heldCodexCredits("credit-soon", "credit-late")
-	late := credits[1].ExpiresAt
-	f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-		heldCodex:  {used: 100, credits: credits},
-		spareCodex: {used: 30},
-	})
-	memory := f.server.AccountRef.sharedHeldResets()
-	f.server.readCodexResetExpiries(context.Background(), memory, time.Now())
-	memory.reads.Wait()
-	if before := claimRows(t, f.server)[heldCodex]; len(before.Resets) != 2 {
-		t.Fatalf("calibration: before the redeem held lists %+v, want both credits", before.Resets)
-	}
-	f.server.AutoRedeemRateLimitReset = true
-	redeemed, ok := f.server.redeemForFailover(context.Background(), accounts.ProviderCodex, "codex", "s1", "", nil)
-	if consumes, _ := f.counts(); !ok || redeemed.ID != heldCodex || consumes != 1 {
-		t.Fatalf("calibration: the failover redeemed %q (%v) with %d consumes, want held once", redeemed.ID, ok, consumes)
-	}
-	wantCodexReading(t, "at once after the failover's redeem", claimRows(t, f.server)[heldCodex], late)
-}
-
 // Part I: the redeem's reading stands only on a row read before the redeem.
 // A credit is granted after it, and the next sweep's own reading, two
 // credits, is the row's.

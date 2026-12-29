@@ -752,7 +752,7 @@ Each entry of a kind the daemon knows, with a date still ahead, also carries `ex
 
 pool.json carries each row's list in `resets` (`kind`, `count`, `expires_at`, `expiry`), with `resets_partial: true` for a daemon from before §91, and `resets_from_claim: true` while the list is known from a claim and not from a reading (§102). A daemon from before §102 sends no `resets_from_claim`, and every view reads its rows as before.
 
-Each daemon records every claim it makes, by hand or by the Codex failover and background spender, in `usage-history.jsonl` beside its `sessions.json`, with each meter's used fraction and roll time from the last reading before the claim and the first reading after it (§92.1). A usage read the endpoint refuses with 429 but that carries Anthropic's own figures for a meter counts as that reading (§99). It logs the same as `reset claim recorded` at Info: `before` and `after` hold one group per meter. A claim that did not reset the account is marked `failed` and has no `after`. The same file holds the daemon's own meter readings for 35 days, at most 32 MiB.
+Each daemon records every claim it makes, by hand or by itself, in `usage-history.jsonl` beside its `sessions.json`, with each meter's used fraction and roll time from the last reading before the claim and the first reading after it (§92.1). A usage read the endpoint refuses with 429 but that carries Anthropic's own figures for a meter counts as that reading (§99). It logs the same as `reset claim recorded` at Info: `before` and `after` hold one group per meter. A claim that did not reset the account is marked `failed` and has no `after`. The same file holds the daemon's own meter readings for 35 days, at most 32 MiB.
 
 ### Automatic resets
 

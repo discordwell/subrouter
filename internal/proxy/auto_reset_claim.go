@@ -675,13 +675,13 @@ func (s Server) autoResetClaimCodex(account accounts.Account, running *autoReset
 	defer cancel()
 	sent := false
 	memory := s.AccountRef.sharedAutoResets()
-	approve := func(live rateLimitResetCandidate, now time.Time) error {
-		if resetType := strings.TrimSpace(live.credit.ResetType); resetType != "" && resetType != codexRateLimitsResetType {
+	approve := func(live []accounts.UsageWindow, credit accounts.RateLimitResetCredit, now time.Time) error {
+		if resetType := strings.TrimSpace(credit.ResetType); resetType != "" && resetType != codexRateLimitsResetType {
 			return fmt.Errorf("the credit it would spend is of a kind this daemon does not know (reset_type %s)", resetType)
 		}
-		readings := autoResetReadingsIn(accounts.ProviderCodex, live.before, now)
+		readings := autoResetReadingsIn(accounts.ProviderCodex, live, now)
 		if f.moment == autoResetBeforeExpiry {
-			err := f.checkBeforeExpiry(readings, live.credit.ExpiresAt, memory.clock(), false)
+			err := f.checkBeforeExpiry(readings, credit.ExpiresAt, memory.clock(), false)
 			if sent = err == nil; sent {
 				memory.noteClaimGoesBy(running, readings[f.next.kind.meter()], memory.clock())
 			}
@@ -707,8 +707,8 @@ func (s Server) autoResetClaimCodex(account accounts.Account, running *autoReset
 		if result.Credit != nil {
 			credit = result.Credit.ID
 		}
-		// As the failover redeem does: routing still holds the marks and the
-		// score that made the account unroutable. Cleared whatever the read
+		// Routing still holds the marks and the score that made the account
+		// unroutable. Cleared whatever the read
 		// after the consume got, so a turn sent again in place is not refused
 		// by the daemon itself (§99); redeemAccount ended the
 		// admission pause.
