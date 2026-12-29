@@ -1,773 +1,297 @@
-package oauthdevice
+package oauthdevice_test
 
 import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/agents/grok"
+	"github.com/discordwell/subrouter/internal/agents/kimi"
+	"github.com/discordwell/subrouter/internal/oauthdevice"
 )
 
-type oauthRoundTripFunc func(*http.Request) (*http.Response, error)
+// provider answers in the place of auth.kimi.com and auth.x.ai: a status and a body, or no answer.
+type provider func(r *http.Request, form url.Values) (status int, header http.Header, body string, err error)
 
-func (f oauthRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
-
-var reference = time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
-
-func testConfig(server *httptest.Server) Config {
-	return Config{
-		ClientID:      "client",
-		DeviceAuthURL: server.URL + "/device",
-		TokenURL:      server.URL + "/token",
-		Scope:         "openid offline_access",
-	}
-}
-
-func TestRequestCodeParsesTheDeviceAuthorization(t *testing.T) {
-	var gotForm string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		gotForm = r.Form.Encode()
-		_, _ = w.Write([]byte(`{"device_code":"dc","user_code":"WXYZ-1234","verification_uri":"https://example.test/device","verification_uri_complete":"https://example.test/device?user_code=WXYZ-1234","interval":7,"expires_in":600}`))
-	}))
-	defer server.Close()
-
-	code, err := RequestCode(context.Background(), server.Client(), testConfig(server), reference)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	if code.DeviceCode != "dc" || code.UserCode != "WXYZ-1234" {
-		t.Fatalf("codes did not round-trip: %+v", code)
-	}
-	if code.VerificationURI != "https://example.test/device" {
-		t.Fatalf("VerificationURI = %q", code.VerificationURI)
-	}
-	if code.Interval != 7*time.Second {
-		t.Fatalf("Interval = %s, want the provider's 7s", code.Interval)
-	}
-	if want := reference.Add(10 * time.Minute); !code.ExpiresAt.Equal(want) {
-		t.Fatalf("ExpiresAt = %s, want %s", code.ExpiresAt, want)
-	}
-	for _, want := range []string{"client_id=client", "scope=openid"} {
-		if !strings.Contains(gotForm, want) {
-			t.Fatal("device request form is missing an expected field")
-		}
-	}
-}
-
-func TestARenewalDoesNotFollowARedirect(t *testing.T) {
-	var sinkCalls int
-	var parseErr error
-	var gotRefreshToken string
-	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		sinkCalls++
-	}))
-	defer sink.Close()
-	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if err := request.ParseForm(); err != nil {
-			parseErr = err
-			http.Error(w, "invalid form", http.StatusBadRequest)
-			return
-		}
-		gotRefreshToken = request.Form.Get("refresh_token")
-		http.Redirect(w, request, sink.URL, http.StatusTemporaryRedirect)
-	}))
-	defer redirector.Close()
-
-	_, err := Refresh(t.Context(), redirector.Client(), Config{TokenURL: redirector.URL}, "refresh-secret", time.Now())
-	if parseErr != nil {
-		t.Fatalf("source request form could not be parsed: %v", parseErr)
-	}
-	if gotRefreshToken != "refresh-secret" {
-		t.Fatal("source request omitted the refresh token")
-	}
-	if err == nil || !strings.Contains(err.Error(), "307") {
-		t.Fatalf("error = %v, want rejected redirect", err)
-	}
-	if sinkCalls != 0 {
-		t.Fatalf("redirect sink received %d credential-bearing requests", sinkCalls)
-	}
-}
-
-// Some providers spell it verification_url. Falling back matters because an
-// empty URI means the person has nowhere to go.
-func TestRequestCodeAcceptsTheAlternateVerificationField(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"device_code":"dc","user_code":"U","verification_url":"https://alt.test/device"}`))
-	}))
-	defer server.Close()
-
-	code, err := RequestCode(context.Background(), server.Client(), testConfig(server), reference)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	if code.VerificationURI != "https://alt.test/device" {
-		t.Fatalf("VerificationURI = %q, want the verification_url fallback", code.VerificationURI)
-	}
-	// Defaults apply when the provider omits them.
-	if code.Interval != defaultInterval {
-		t.Fatalf("Interval = %s, want the RFC default", code.Interval)
-	}
-	if want := reference.Add(defaultExpiry); !code.ExpiresAt.Equal(want) {
-		t.Fatalf("ExpiresAt = %s, want the default expiry", code.ExpiresAt)
-	}
-}
-
-func TestRequestCodeRejectsIncompleteResponses(t *testing.T) {
-	for _, body := range []string{
-		`{"user_code":"U","verification_uri":"https://example.test"}`,
-		`{"device_code":"D","verification_uri":"https://example.test"}`,
-		`{"device_code":"D","user_code":"U"}`,
-	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
-		_, err := RequestCode(context.Background(), server.Client(), testConfig(server), reference)
-		server.Close()
-		if err == nil {
-			t.Fatalf("incomplete response %s should fail", body)
-		}
-	}
-}
-
-// authorization_pending is the ordinary case: keep polling until approval.
-func TestPollWaitsThroughAuthorizationPending(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls < 3 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"access_token":"at","refresh_token":"rt","expires_in":3600,"token_type":"Bearer"}`))
-	}))
-	defer server.Close()
-
-	token, err := Poll(context.Background(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-		noSleep, func() time.Time { return reference })
-	if err != nil {
-		t.Fatalf("poll failed: %v", err)
-	}
-	if token.AccessToken != "at" || token.RefreshToken != "rt" {
-		t.Fatalf("token did not round-trip: %+v", token)
-	}
-	if want := reference.Add(time.Hour); !token.ExpiresAt.Equal(want) {
-		t.Fatalf("ExpiresAt = %s, want %s", token.ExpiresAt, want)
-	}
-	if calls != 3 {
-		t.Fatalf("polled %d times, want 3", calls)
-	}
-}
-
-// RFC 8628 §3.5 requires the interval to grow on slow_down. Ignoring it gets
-// the client rate-limited out of its own sign-in.
-func TestPollBacksOffOnSlowDown(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls == 1 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"slow_down"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"access_token":"at","expires_in":60}`))
-	}))
-	defer server.Close()
-
-	var waited []time.Duration
-	record := func(_ context.Context, d time.Duration) error {
-		waited = append(waited, d)
-		return nil
-	}
-	if _, err := Poll(context.Background(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: 5 * time.Second, ExpiresAt: reference.Add(time.Hour)},
-		record, func() time.Time { return reference }); err != nil {
-		t.Fatalf("poll failed: %v", err)
-	}
-	if len(waited) != 2 {
-		t.Fatalf("waited %v, want two intervals", waited)
-	}
-	if waited[0] != 5*time.Second {
-		t.Fatalf("first interval = %s, want the provider's 5s", waited[0])
-	}
-	if waited[1] != 10*time.Second {
-		t.Fatalf("second interval = %s, want 5s + the RFC's 5s increment", waited[1])
-	}
-}
-
-func TestPollHonoursRetryAfterAndSlowDownIncrementTogether(t *testing.T) {
-	reference := time.Unix(100, 0)
-	code := Code{DeviceCode: "device", Interval: 2 * time.Second, ExpiresAt: reference.Add(time.Minute)}
-	for _, test := range []struct {
-		name       string
-		retryAfter string
-		wantDelay  time.Duration
-	}{
-		{name: "server delay is longer", retryAfter: "30", wantDelay: 30 * time.Second},
-		{name: "RFC increment is longer", retryAfter: "3", wantDelay: 7 * time.Second},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var calls int
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls++
-				if calls == 1 {
-					w.Header().Set("Retry-After", test.retryAfter)
-					w.WriteHeader(http.StatusTooManyRequests)
-					_, _ = w.Write([]byte(`{"error":"slow_down"}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"access_token":"approved"}`))
-			}))
-			defer server.Close()
-			var delays []time.Duration
-			_, err := Poll(t.Context(), server.Client(), Config{ClientID: "client", TokenURL: server.URL}, code,
-				func(_ context.Context, delay time.Duration) error {
-					delays = append(delays, delay)
-					return nil
-				}, func() time.Time { return reference })
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(delays) != 2 || delays[0] != 2*time.Second || delays[1] != test.wantDelay {
-				t.Fatalf("poll delays = %v, want [2s %s]", delays, test.wantDelay)
-			}
-		})
-	}
-}
-
-func TestPollRetriesTransientEndpointFailures(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		switch calls {
-		case 1:
-			http.Error(w, "upstream temporarily unavailable", http.StatusServiceUnavailable)
-		case 2:
-			_, _ = w.Write([]byte("temporary gateway response"))
-		default:
-			_, _ = w.Write([]byte(`{"access_token":"at"}`))
-		}
-	}))
-	defer server.Close()
-
-	token, err := Poll(context.Background(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-		noSleep, func() time.Time { return reference })
-	if err != nil {
-		t.Fatalf("poll failed after transient endpoint responses: %v", err)
-	}
-	if token.AccessToken != "at" || calls != 3 {
-		t.Fatalf("token = %+v, calls = %d; want success on the third poll", token, calls)
-	}
-}
-
-func TestPollHonoursRetryAfterOnTooManyRequests(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls == 1 {
-			w.Header().Set("Retry-After", "30")
-			http.Error(w, "rate limited", http.StatusTooManyRequests)
-			return
-		}
-		_, _ = w.Write([]byte(`{"access_token":"at"}`))
-	}))
-	defer server.Close()
-
-	var waited []time.Duration
-	token, err := Poll(t.Context(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Second, ExpiresAt: reference.Add(time.Hour)},
-		func(_ context.Context, delay time.Duration) error {
-			waited = append(waited, delay)
-			return nil
-		}, func() time.Time { return reference })
-	if err != nil {
-		t.Fatalf("poll failed after Retry-After: %v", err)
-	}
-	if token.AccessToken != "at" || calls != 2 {
-		t.Fatalf("token = %+v, calls = %d; want success on the second poll", token, calls)
-	}
-	if len(waited) != 2 || waited[0] != time.Second || waited[1] != 30*time.Second {
-		t.Fatalf("waits = %v, want [1s 30s]", waited)
-	}
-}
-
-func TestPollingRetryAfterParsesSecondsAndHTTPDates(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-		want  time.Duration
-		ok    bool
-	}{
-		{name: "seconds", value: "45", want: 45 * time.Second, ok: true},
-		{name: "http date", value: reference.Add(90 * time.Second).Format(http.TimeFormat), want: 90 * time.Second, ok: true},
-		{name: "past date", value: reference.Add(-time.Minute).Format(http.TimeFormat), want: 0, ok: true},
-		{name: "negative seconds", value: "-1"},
-		{name: "invalid", value: "later"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := pollingRetryAfter(&endpointStatusError{
-				statusCode: http.StatusTooManyRequests,
-				retryAfter: tc.value,
-			}, reference)
-			if got != tc.want || ok != tc.ok {
-				t.Fatalf("pollingRetryAfter(%q) = (%s, %t), want (%s, %t)", tc.value, got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-}
-
-func TestPollBoundsRetryAfterByDeviceCodeExpiry(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.Header().Set("Retry-After", "300")
-		http.Error(w, "rate limited", http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-
-	now := reference
-	var waited []time.Duration
-	_, err := Poll(t.Context(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Second, ExpiresAt: reference.Add(10 * time.Second)},
-		func(_ context.Context, delay time.Duration) error {
-			waited = append(waited, delay)
-			now = now.Add(delay)
-			return nil
-		}, func() time.Time { return now })
-	if !errors.Is(err, ErrAuthorizationExpired) {
-		t.Fatalf("err = %v, want ErrAuthorizationExpired", err)
-	}
-	if calls != 1 || len(waited) != 2 || waited[0] != time.Second || waited[1] != 9*time.Second {
-		t.Fatalf("calls = %d, waits = %v; want one request and waits [1s 9s]", calls, waited)
-	}
-}
-
-func TestPollStopsAfterBoundedMalformedSuccessfulResponses(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"access_token":`))
-	}))
-	defer server.Close()
-
-	_, err := Poll(t.Context(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Second, ExpiresAt: reference.Add(time.Hour)},
-		noSleep, func() time.Time { return reference })
-	if err == nil || !strings.Contains(err.Error(), "undecodable body") || !strings.Contains(err.Error(), "unexpected end of JSON input") {
-		t.Fatalf("err = %v, want actionable token-response decode error", err)
-	}
-	if calls != 1+malformedTokenResponseRetries {
-		t.Fatalf("poll attempts = %d, want %d", calls, 1+malformedTokenResponseRetries)
-	}
-}
-
-func TestPollRetriesTransientTransportFailure(t *testing.T) {
-	var calls int
-	client := &http.Client{Transport: oauthRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls++
-		switch calls {
-		case 1:
-			return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
-		case 2:
-			// A per-request client timeout is transient while the device-flow
-			// parent context and device code remain live.
-			return nil, context.DeadlineExceeded
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Status:     "200 OK",
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(`{"access_token":"at"}`)),
-		}, nil
-	})}
-
-	token, err := Poll(context.Background(), client, Config{TokenURL: "https://oauth.example/token"},
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-		noSleep, func() time.Time { return reference })
-	if err != nil {
-		t.Fatalf("poll failed after transient transport error: %v", err)
-	}
-	if token.AccessToken != "at" || calls != 3 {
-		t.Fatalf("token = %+v, calls = %d; want success on the third poll", token, calls)
-	}
-}
-
-func TestPollReturnsPermanentTransportFailuresPromptly(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want func(error) bool
-	}{
-		{
-			name: "unknown certificate authority",
-			err:  x509.UnknownAuthorityError{Cert: &x509.Certificate{}},
-			want: func(err error) bool {
-				var target x509.UnknownAuthorityError
-				return errors.As(err, &target)
-			},
-		},
-		{
-			name: "invalid proxy configuration",
-			err: &url.Error{
-				Op:  "proxyconnect",
-				URL: "https://oauth.example/token",
-				Err: url.InvalidHostError("invalid proxy host"),
-			},
-			want: func(err error) bool {
-				var target url.InvalidHostError
-				return errors.As(err, &target)
-			},
-		},
-		{
-			name: "non-temporary DNS failure",
-			err:  &net.DNSError{Err: "no such host", Name: "oauth.invalid", IsNotFound: true},
-			want: func(err error) bool {
-				var target *net.DNSError
-				return errors.As(err, &target) && target.IsNotFound
-			},
-		},
-		{
-			name: "unclassified transport failure",
-			err:  errors.New("transport configuration rejected"),
-			want: func(err error) bool {
-				return strings.Contains(err.Error(), "transport configuration rejected")
-			},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls int
-			var waits int
-			stopRetry := errors.New("test stopped an unexpected retry")
-			client := &http.Client{Transport: oauthRoundTripFunc(func(*http.Request) (*http.Response, error) {
-				calls++
-				return nil, tc.err
-			})}
-			sleep := func(context.Context, time.Duration) error {
-				waits++
-				if waits > 1 {
-					return stopRetry
-				}
-				return nil
-			}
-
-			_, err := Poll(t.Context(), client, Config{TokenURL: "https://oauth.example/token"},
-				Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-				sleep, func() time.Time { return reference })
-			if err == nil || !tc.want(err) {
-				t.Fatalf("err = %v, want original actionable transport failure", err)
-			}
-			if calls != 1 {
-				t.Fatalf("poll attempts = %d, want one for a permanent transport failure", calls)
-			}
-		})
-	}
-}
-
-func TestPollDoesNotRetryRejectedRedirect(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		http.Redirect(w, r, "/different-token-endpoint", http.StatusTemporaryRedirect)
-	}))
-	defer server.Close()
-
-	_, err := Poll(t.Context(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-		noSleep, func() time.Time { return reference })
-	if err == nil || !strings.Contains(err.Error(), "307 Temporary Redirect") {
-		t.Fatalf("err = %v, want the rejected redirect status", err)
-	}
-	if calls != 1 {
-		t.Fatalf("poll attempts = %d, want one for a rejected redirect", calls)
-	}
-}
-
-func TestPollStopsWhenTransportFailureCancelsTheFlow(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var calls int
-	client := &http.Client{Transport: oauthRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls++
-		cancel()
-		return nil, context.Canceled
-	})}
-
-	_, err := Poll(ctx, client, Config{TokenURL: "https://oauth.example/token"},
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-		noSleep, func() time.Time { return reference })
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if calls != 1 {
-		t.Fatalf("poll attempts = %d, want one after parent cancellation", calls)
-	}
-}
-
-func TestPollTransientFailuresRemainBoundedByDeviceCodeExpiry(t *testing.T) {
-	var calls int
-	client := &http.Client{Transport: oauthRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls++
-		return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
-	})}
-	now := reference
-	advance := func(context.Context, time.Duration) error {
-		now = now.Add(time.Second)
-		return nil
-	}
-
-	_, err := Poll(context.Background(), client, Config{TokenURL: "https://oauth.example/token"},
-		Code{DeviceCode: "dc", Interval: time.Second, ExpiresAt: reference.Add(2 * time.Second)},
-		advance, func() time.Time { return now })
-	if !errors.Is(err, ErrAuthorizationExpired) {
-		t.Fatalf("err = %v, want ErrAuthorizationExpired", err)
-	}
-	if calls != 1 {
-		t.Fatalf("poll attempts = %d, want one attempt before local expiry", calls)
-	}
-}
-
-func TestPollDoesNotRetryNonTransientEndpointFailure(t *testing.T) {
-	for _, status := range []int{http.StatusBadRequest, http.StatusNotImplemented} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			var calls int
-			var waits int
-			stopRetry := errors.New("test stopped an unexpected retry")
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls++
-				http.Error(w, "non-retryable device request", status)
-			}))
-			defer server.Close()
-			sleep := func(context.Context, time.Duration) error {
-				waits++
-				if waits > 1 {
-					return stopRetry
-				}
-				return nil
-			}
-
-			_, err := Poll(t.Context(), server.Client(), testConfig(server),
-				Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-				sleep, func() time.Time { return reference })
-			if err == nil || !strings.Contains(err.Error(), http.StatusText(status)) {
-				t.Fatalf("err = %v, want terminal %d endpoint failure", err, status)
-			}
-			if calls != 1 {
-				t.Fatalf("poll attempts = %d, want one for a non-transient failure", calls)
-			}
-		})
-	}
-}
-
-func TestPollStopsOnDeclinedAndExpired(t *testing.T) {
-	cases := []struct {
-		name string
-		body string
-		want error
-	}{
-		{name: "declined", body: `{"error":"access_denied"}`, want: ErrAuthorizationDeclined},
-		{name: "expired", body: `{"error":"expired_token"}`, want: ErrAuthorizationExpired},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls int
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls++
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer server.Close()
-
-			_, err := Poll(context.Background(), server.Client(), testConfig(server),
-				Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-				noSleep, func() time.Time { return reference })
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v, want %v", err, tc.want)
-			}
-			if calls != 1 {
-				t.Fatalf("polled %d times, want to stop after the first refusal", calls)
-			}
-		})
-	}
-}
-
-// A device code that has run out must stop the loop locally rather than poll a
-// dead code forever.
-func TestPollGivesUpOnceTheDeviceCodeExpires(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
-	}))
-	defer server.Close()
-
-	_, err := Poll(context.Background(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(-time.Second)},
-		noSleep, func() time.Time { return reference })
-	if !errors.Is(err, ErrAuthorizationExpired) {
-		t.Fatalf("err = %v, want ErrAuthorizationExpired", err)
-	}
-	if calls != 0 {
-		t.Fatalf("polled %d times, want none once the code has expired", calls)
-	}
-}
-
-func TestPollRechecksExpiryAfterWaiting(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
-	defer server.Close()
-	now := reference
-	advance := func(context.Context, time.Duration) error {
-		now = reference.Add(time.Second)
-		return nil
-	}
-	_, err := Poll(context.Background(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Second, ExpiresAt: reference.Add(time.Second)},
-		advance, func() time.Time { return now })
-	if !errors.Is(err, ErrAuthorizationExpired) || calls != 0 {
-		t.Fatalf("err = %v, calls = %d; want local expiry before polling", err, calls)
-	}
-}
-
-func TestPollDoesNotCapSlowDownBackoff(t *testing.T) {
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls <= 2 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"slow_down"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"access_token":"at"}`))
-	}))
-	defer server.Close()
-	var waited []time.Duration
-	_, err := Poll(context.Background(), server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: 58 * time.Second, ExpiresAt: reference.Add(time.Hour)},
-		func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil },
-		func() time.Time { return reference })
-	if err != nil || len(waited) != 3 || waited[2] != 68*time.Second {
-		t.Fatalf("err = %v, waits = %v; want uncapped 58s, 63s, 68s", err, waited)
-	}
-}
-
-func TestPollHonoursContextCancellation(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
-	}))
-	defer server.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := Poll(ctx, server.Client(), testConfig(server),
-		Code{DeviceCode: "dc", Interval: time.Millisecond, ExpiresAt: reference.Add(time.Hour)},
-		sleepContext, func() time.Time { return reference })
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-}
-
-func TestRefreshPreservesANonRotatedRefreshToken(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"access_token":"fresh","expires_in":3600}`))
-	}))
-	defer server.Close()
-
-	token, err := Refresh(context.Background(), server.Client(), testConfig(server), "original", reference)
-	if err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	if token.RefreshToken != "original" {
-		t.Fatalf("RefreshToken = %q, want the caller's token preserved", token.RefreshToken)
-	}
-	if token.AccessToken != "fresh" {
-		t.Fatalf("AccessToken = %q", token.AccessToken)
-	}
-}
-
-func TestRefreshAdoptsARotatedRefreshToken(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`))
-	}))
-	defer server.Close()
-
-	token, err := Refresh(context.Background(), server.Client(), testConfig(server), "original", reference)
-	if err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	if token.RefreshToken != "rotated" {
-		t.Fatalf("RefreshToken = %q, want the rotated token", token.RefreshToken)
-	}
-}
-
-func TestProviderHeadersAreSentOnAuthorizationPollingAndRefresh(t *testing.T) {
-	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if r.Header.Get("X-Provider-Platform") != "supported-client" || r.Header.Get("X-Device-ID") != "device-123" {
-			http.Error(w, "missing provider identity", http.StatusUnauthorized)
-			return
-		}
-		switch r.URL.Path {
-		case "/device":
-			_, _ = w.Write([]byte(`{"device_code":"dc","user_code":"CODE","verification_uri":"https://example.test","interval":1,"expires_in":60}`))
-		case "/token":
-			_, _ = w.Write([]byte(`{"access_token":"fresh","refresh_token":"refresh","expires_in":3600}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	cfg := testConfig(server)
-	cfg.Headers = map[string]string{"X-Provider-Platform": "supported-client", "X-Device-ID": "device-123"}
-	code, err := RequestCode(context.Background(), server.Client(), cfg, reference)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Poll(context.Background(), server.Client(), cfg, code, noSleep, func() time.Time { return reference }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Refresh(context.Background(), server.Client(), cfg, "refresh", reference); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 3 {
-		t.Fatalf("provider identity was exercised on %d requests, want all three flow stages", requests)
-	}
-}
-
-func TestRefreshSurfacesInvalidGrant(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"expired or revoked"}`))
-	}))
-	defer server.Close()
-
-	_, err := Refresh(context.Background(), server.Client(), testConfig(server), "dead", reference)
+func (p provider) RoundTrip(r *http.Request) (*http.Response, error) {
+	if trace := httptrace.ContextClientTrace(r.Context()); trace != nil && trace.WroteHeaders != nil {
+		trace.WroteHeaders()
+	}
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(r.Body)
+	}
+	form, _ := url.ParseQuery(string(body))
+	status, header, said, err := p(r, form)
 	if err == nil {
-		t.Fatal("a revoked refresh token must be an error")
+		err = r.Context().Err()
 	}
-	if !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("error %q must carry invalid_grant so the proxy marks the account for re-auth", err)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: status, Status: fmt.Sprint(status, " ", http.StatusText(status)), Header: header, Body: io.NopCloser(strings.NewReader(said)), Request: r}, nil
+}
+
+// While somebody types the code in his browser, sr asks as often as the provider wants it (RFC 8628) and
+// goes on over whatever passes. What does not pass, he reads at once and not after a quarter of an hour.
+func TestASignInWaitsAsTheProviderSays(t *testing.T) {
+	const pending, slower, in = `400 {"error":"authorization_pending"}`, `{"error":"slow_down"}`, `200 {"access_token":"at"}`
+	reset, dead := &net.OpError{Op: "read", Err: syscall.ECONNRESET}, errors.New("proxy settings rejected")
+	for _, c := range []struct {
+		name    string
+		answers []any // a status, with /seconds to wait, and a body, or an error; the last one stays
+		waits   []int // in seconds before each question
+		want    any   // the token, the error, or a word of it
+	}{
+		{"he takes his time", []any{pending, pending, in}, []int{5, 5, 5}, "at"},
+		{"slower, and it stays slower", []any{"400 " + slower, pending, in}, []int{5, 10, 10}, "at"},
+		{"slower, by the clock", []any{"429/30 " + slower, in}, []int{5, 30}, "at"},
+		{"slower, and the clock says less", []any{"429/3 " + slower, in}, []int{5, 10}, "at"},
+		{"too many requests", []any{"429/30 busy", in}, []int{5, 30}, "at"},
+		{"what passes", []any{"503 busy", "200 <html>", reset, context.DeadlineExceeded, in}, []int{5, 5, 5, 5, 5}, "at"},
+		{"he never comes", []any{"429/300 busy"}, []int{5}, oauthdevice.ErrAuthorizationExpired},
+		{"he says no", []any{pending, `400 {"error":"access_denied"}`}, []int{5, 5}, oauthdevice.ErrAuthorizationDeclined},
+		{"the code has ended there", []any{`400 {"error":"expired_token"}`}, []int{5}, oauthdevice.ErrAuthorizationExpired},
+		{"a request that is wrong", []any{`400 {"error":"invalid_client"}`}, []int{5}, "invalid_client"},
+		{"another page answers for good", []any{"200 <html>"}, []int{5, 5, 5}, "undecodable"},
+		{"a certificate that nobody knows", []any{x509.UnknownAuthorityError{}}, []int{5}, "certificate"},
+		{"no such host", []any{&net.DNSError{Err: "no such host", IsNotFound: true}}, []int{5}, "no such host"},
+		{"a setting of his", []any{dead}, []int{5}, dead},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began, last := time.Now(), time.Now()
+				var waits []int
+				client := &http.Client{Transport: provider(func(*http.Request, url.Values) (int, http.Header, string, error) {
+					waits, last = append(waits, int(time.Since(last).Seconds())), time.Now()
+					answer := c.answers[min(len(waits), len(c.answers))-1]
+					if err, failed := answer.(error); failed {
+						return 0, nil, "", err
+					}
+					how, body, _ := strings.Cut(answer.(string), " ")
+					status, wait, _ := strings.Cut(how, "/")
+					code, _ := strconv.Atoi(status)
+					return code, http.Header{"Retry-After": {wait}}, body, nil
+				})}
+				token, err := oauthdevice.Poll(t.Context(), client, oauthdevice.Config{TokenURL: "https://provider.example/token"},
+					oauthdevice.Code{DeviceCode: "dc", Interval: 5 * time.Second, ExpiresAt: began.Add(2 * time.Minute)}, nil, nil)
+				if !slices.Equal(waits, c.waits) {
+					t.Errorf("asked after %v seconds each, want %v", waits, c.waits)
+				}
+				switch want := c.want.(type) {
+				case error:
+					if !errors.Is(err, want) {
+						t.Errorf("he reads %v, want %v", err, want)
+					}
+				case string:
+					if want == "at" && (err != nil || token.AccessToken != want) || want != "at" && (err == nil || !strings.Contains(err.Error(), want)) {
+						t.Errorf("he has %q and reads %v, want %q", token.AccessToken, err, want)
+					}
+				}
+				if since := time.Since(began); since > 2*time.Minute {
+					t.Errorf("it ended after %s, and the code after two minutes", since)
+				}
+			})
+		})
 	}
 }
 
-func TestRefreshRejectsAnEmptyToken(t *testing.T) {
-	if _, err := Refresh(context.Background(), nil, Config{}, "  ", reference); err == nil {
-		t.Fatal("an empty refresh token must be rejected before any request")
+// What a provider leaves out has the RFC's value, and without a place to go or a code there is no sign-in.
+func TestACodeIsShownWhole(t *testing.T) {
+	now := time.Now()
+	for said, want := range map[string]oauthdevice.Code{
+		`{"device_code":"d","user_code":"u","verification_uri":"v","verification_uri_complete":"c","interval":7,"expires_in":600}`: {DeviceCode: "d", UserCode: "u", VerificationURI: "v", VerificationURIComplete: "c", Interval: 7 * time.Second, ExpiresAt: now.Add(10 * time.Minute)},
+		`{"device_code":"d","user_code":"u","verification_url":"v"}`:                                                               {DeviceCode: "d", UserCode: "u", VerificationURI: "v", Interval: 5 * time.Second, ExpiresAt: now.Add(15 * time.Minute)},
+		`{"user_code":"u","verification_uri":"v"}`:                                                                                 {},
+		`{"device_code":"d","verification_uri":"v"}`:                                                                               {},
+		`{"device_code":"d","user_code":"u"}`:                                                                                      {},
+	} {
+		client := &http.Client{Transport: provider(func(*http.Request, url.Values) (int, http.Header, string, error) { return 200, nil, said, nil })}
+		got, err := oauthdevice.RequestCode(t.Context(), client, oauthdevice.Config{DeviceAuthURL: "https://provider.example/device"}, now)
+		if got != want || (err == nil) != (want != oauthdevice.Code{}) {
+			t.Errorf("%s gives %+v, %v", said, got, err)
+		}
 	}
 }
 
-func noSleep(context.Context, time.Duration) error { return nil }
+// subscription is a provider whose login sr gets by a code and keeps in a file of its own.
+type subscription struct {
+	name  string
+	store interface {
+		ListAccounts(context.Context) ([]account.Account, error)
+		RefreshAccount(context.Context, *http.Client, account.Account) (account.Account, error)
+	}
+	signIn func(ctx context.Context, client *http.Client, out io.Writer) error
+	remove func() (bool, error)
+}
+
+// The life of a login at Kimi and at Grok, from the sign-in to the removal, as the story
+// kimi-and-grok-stay-signed-in has it, and here what a provider rarely does.
+func TestALoginLivesThroughEachRenewal(t *testing.T) {
+	const life = 15 * time.Minute
+	held := false // the lock that a removal takes too, or a renewal under way would bring a removed login back
+	lock := func(_ context.Context, change func() error) error {
+		held = true
+		defer func() { held = false }()
+		return change()
+	}
+	ours, xai := kimi.ServingStore(), grok.DefaultStore()
+	ours.RefreshTransaction, xai.RefreshTransaction = lock, lock
+	for _, s := range []subscription{
+		{"kimi", ours, func(ctx context.Context, client *http.Client, out io.Writer) error {
+			_, err := ours.SignInManaged(ctx, client, "work", out)
+			return err
+		}, func() (bool, error) { _, ok, err := ours.RemoveManagedAccount("work"); return ok, err }},
+		{"grok", xai, func(ctx context.Context, client *http.Client, out io.Writer) error {
+			login, err := xai.Authorize(ctx, client, out)
+			if err == nil {
+				_, err = xai.SaveCredential(login)
+			}
+			return err
+		}, func() (bool, error) { _, ok, err := xai.RemoveCredential(); return ok, err }},
+	} {
+		t.Run(s.name, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("SUBROUTER_STATE_DIR", state)
+			synctest.Test(t, func(t *testing.T) {
+				var token, sent string // what the provider gives next, and the refresh token that it was sent last
+				var renewals int
+				var devices []string
+				answering := func(context.Context) {}
+				client := &http.Client{Timeout: 30 * time.Second, Transport: provider(func(r *http.Request, form url.Values) (int, http.Header, string, error) {
+					if r.Method == http.MethodGet {
+						return 200, nil, `{"device_authorization_endpoint":"https://auth.x.ai/device","token_endpoint":"https://auth.x.ai/token"}`, nil
+					}
+					devices = append(devices, r.Header.Get("X-Msh-Device-Id"))
+					switch form.Get("grant_type") {
+					case "":
+						return 200, nil, `{"device_code":"d","user_code":"ABCD-1234","verification_uri":"https://go.example","interval":5,"expires_in":600}`, nil
+					case "refresh_token":
+						if renewals++; !held {
+							t.Error("a login is renewed without the lock")
+						}
+						sent = form.Get("refresh_token")
+						answering(r.Context())
+					}
+					return 200, nil, token, nil
+				})}
+				lists := func() string {
+					all, err := s.store.ListAccounts(t.Context())
+					if err != nil {
+						return err.Error()
+					}
+					var tokens []string
+					for _, one := range all {
+						tokens = append(tokens, one.Token)
+					}
+					return strings.Join(tokens, " ")
+				}
+
+				// A login that nobody could renew is none.
+				token = `{"access_token":"a0","expires_in":900}`
+				if err := s.signIn(t.Context(), client, io.Discard); err == nil || lists() != "" {
+					t.Errorf("a login without a refresh token: %v, and there is %q", err, lists())
+				}
+				token = `{"access_token":"a1","refresh_token":"r1","expires_in":900}`
+				var shown strings.Builder
+				if err := s.signIn(t.Context(), client, &shown); err != nil || lists() != "a1" {
+					t.Fatalf("a sign-in: %v, and there is %q", err, lists())
+				}
+				if said := shown.String(); !strings.Contains(said, "https://go.example") || !strings.Contains(said, "ABCD-1234") {
+					t.Errorf("he reads %q, and not where to go and with which code", said)
+				}
+				// kept is the login's file, which nobody else may read.
+				kept := func() (file string) {
+					t.Helper()
+					_ = filepath.WalkDir(state, func(path string, d os.DirEntry, _ error) error {
+						if filepath.Ext(path) == ".json" {
+							file = path
+						}
+						return nil
+					})
+					if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+						t.Errorf("others can read the login: %v (%v)", info.Mode(), err)
+					}
+					return file
+				}
+				kept()
+				all, _ := s.store.ListAccounts(t.Context())
+				// serves has a turn ask for the login: it is renewed only when it is near its end.
+				serves := func(when, want string, renewed int) {
+					t.Helper()
+					before := renewals
+					got, err := s.store.RefreshAccount(t.Context(), client, all[0])
+					if err != nil || got.Token != want || lists() != want || renewals-before != renewed {
+						t.Errorf("%s: a turn has %q (%v), the file has %q, renewed %d times, want %q and %d", when, got.Token, err, lists(), renewals-before, want, renewed)
+					}
+				}
+				serves("fresh", "a1", 0)
+
+				// The box that a login was sent to has a device of its own, and Kimi knows the login by the first.
+				_ = os.WriteFile(filepath.Join(state, "kimi", "device-id"), []byte("another"), 0o600)
+				time.Sleep(life - 4*time.Minute)
+				token = `{"access_token":"a2"}` // no word of what has not changed, nor of when it ends
+				answering = func(context.Context) { time.Sleep(40 * time.Second) }
+				serves("a slow and short answer", "a2", 1)
+				serves("right after it", "a2", 0)
+				time.Sleep(2 * time.Hour)
+				token = `{"access_token":"a3","refresh_token":"r3","expires_in":900}`
+				serves("two hours later", "a3", 1)
+				if sent != "r1" {
+					t.Errorf("it was renewed with %q, want r1: no other has come since", sent)
+				}
+				time.Sleep(life)
+				token = `{"access_token":"a4","refresh_token":"r4","expires_in":900}`
+				leaving, leave := context.WithCancel(t.Context())
+				answering = func(context.Context) { leave(); time.Sleep(time.Second) }
+				if _, _ = s.store.RefreshAccount(leaving, client, all[0]); lists() != "a4" || sent != "r3" {
+					t.Errorf("whoever asked has left: the file has %q, renewed with %q, want a4 and r3", lists(), sent)
+				}
+				if told := slices.Compact(devices); s.name == "kimi" && (len(told) != 1 || told[0] == "") {
+					t.Errorf("Kimi was told of the devices %q, want one", told)
+				}
+
+				file := kept()
+				// The proxy goes by these words, and a torn login has to be said and not be nobody's.
+				for _, torn := range []string{`{"access_token":"secret-a","refresh_token":"secret-r"}bplist00`, `{"access_token":"secret-a","expires_at":"secret-date"}`, `{}`} {
+					_ = os.WriteFile(file, []byte(torn), 0o600)
+					if said := lists(); !strings.Contains(said, "unreadable credential") || strings.Contains(said, "secret") {
+						t.Errorf("the file has %s: %s", torn, said)
+					}
+				}
+				if ok, err := s.remove(); !ok || err != nil || lists() != "" {
+					t.Errorf("removed: %t (%v), and there is %q", ok, err, lists())
+				}
+			})
+		})
+	}
+}
+
+// A refresh token goes to the address that it was meant for, and to none that this one names.
+func TestARenewalFollowsNoRedirect(t *testing.T) {
+	var asked []string
+	client := &http.Client{Transport: provider(func(r *http.Request, form url.Values) (int, http.Header, string, error) {
+		asked = append(asked, r.URL.Host+" "+form.Get("refresh_token"))
+		return http.StatusTemporaryRedirect, http.Header{"Location": {"https://elsewhere.example/token"}}, "", nil
+	})}
+	_, err := oauthdevice.Refresh(t.Context(), client, oauthdevice.Config{TokenURL: "https://provider.example/token"}, "secret", time.Now())
+	if err == nil || !slices.Equal(asked, []string{"provider.example secret"}) {
+		t.Errorf("asked %q, %v", asked, err)
+	}
+}
