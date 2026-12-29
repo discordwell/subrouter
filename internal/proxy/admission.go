@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -191,30 +190,12 @@ type admissionSessionKey struct {
 	session string
 }
 
-// admissionSession is one session's share of the admission gates.
+// admissionSession is what one session has running at the gates now, and the
+// account that took its last turn.
 type admissionSession struct {
 	active  int
-	queued  int
-	peak    int
-	served  uint64
-	blocked uint64
-	spilled uint64
-	// minutePeak is peak since the last minute line.
-	minutePeak int
-	account    string
-	lastSeen   time.Time
+	account string
 }
-
-const (
-	// admissionSessionIdle is how long an idle session's counters are kept,
-	// so a fan-out that just finished is still visible in the snapshot.
-	admissionSessionIdle = 15 * time.Minute
-	// admissionSessionMax bounds the per-session table. Past it, idle
-	// entries are dropped first.
-	admissionSessionMax = 1024
-	// admissionSessionTop is how many sessions the snapshot lists.
-	admissionSessionTop = 20
-)
 
 type admissionBucket struct {
 	// limit is how many requests the bucket admits at once outside a pause:
@@ -230,12 +211,8 @@ type admissionBucket struct {
 	// at pausedTil, so another throttle restarts it without shortening a pause.
 	recoverSlowly bool
 	served        uint64
-	queued        uint64
 	blocked       uint64
 	throttled     uint64
-	// minute is the bucket's activity since its last minute line
-	// (admission_minute.go).
-	minute admissionMinute
 	// Tuning state (admission_tune.go). bound: a request queued at the full
 	// limit since the last step. throttledAt and backedOffAt: the last
 	// transient 429, and the last one that lowered the limit.
@@ -252,10 +229,11 @@ type admissionControl struct {
 	mu sync.Mutex
 	// limits sizes every bucket (admission_limits.go). A bucket copies its
 	// limit when it is created and whenever limits change.
-	limits   admissionLimits
-	buckets  map[admissionKey]*admissionBucket
+	limits  admissionLimits
+	buckets map[admissionKey]*admissionBucket
+	// sessions holds only those with a request running.
 	sessions map[admissionSessionKey]*admissionSession
-	// logger takes limit changes; unset is slog.Default().
+	// logger takes limit changes and pauses; unset is slog.Default().
 	logger atomic.Pointer[slog.Logger]
 	// caps is how many sessions each account was found to take
 	// (session_cap.go).
@@ -308,45 +286,27 @@ func (a *admissionControl) admissionLimitLocked(bucket *admissionBucket, now tim
 	return limit, now.Add(admissionRecoveryStep - elapsed)
 }
 
-// admissionSessionSnapshot is one session's fan-out: how many physical
-// attempts it holds and queues across every account right now, its peak, and
-// the account it last used. The traffic endpoint is unauthenticated, so it
-// carries only a session id prefix: enough to find the session (and the
-// client address) in the server log, not enough to send requests as it.
-type admissionSessionSnapshot struct {
-	Agent         string `json:"agent"`
-	SessionPrefix string `json:"session_prefix"`
-	Active        int    `json:"active"`
-	Queued        int    `json:"queued"`
-	Peak          int    `json:"peak"`
-	Served        uint64 `json:"served"`
-	Blocked       uint64 `json:"blocked"`
-	Spilled       uint64 `json:"spilled"`
-	AccountHash   string `json:"account_hash,omitempty"`
-	LastSeen      string `json:"last_seen"`
-}
-
 type admissionSnapshot struct {
 	Limit       int `json:"limit"`
 	Queue       int `json:"queue"`
 	SpillQueue  int `json:"spill_queue"`
 	ClosedQueue int `json:"closed_queue"`
 	// PerAccount is keyed by account hash, like Accounts.
-	PerAccount map[string]int             `json:"per_account,omitempty"`
-	Accounts   []admissionKeySnapshot     `json:"accounts,omitempty"`
-	Sessions   []admissionSessionSnapshot `json:"sessions,omitempty"`
-	Tune       admissionTune              `json:"tune"`
+	PerAccount map[string]int         `json:"per_account,omitempty"`
+	Accounts   []admissionKeySnapshot `json:"accounts,omitempty"`
+	Tune       admissionTune          `json:"tune"`
 }
 
 func newAdmissionControl() *admissionControl {
 	limits := defaultAdmissionLimits()
-	// Only runAdmission's clock raises a tuned limit, so a gate without it
+	// Only runTuning's clock raises a tuned limit, so a gate without it
 	// (a tenant pool's) would only ever back off. StartAdmission turns
 	// tuning on with the clock.
 	limits.Tune.On = false
 	return &admissionControl{
-		limits:  limits,
-		buckets: make(map[admissionKey]*admissionBucket),
+		limits:   limits,
+		buckets:  make(map[admissionKey]*admissionBucket),
+		sessions: make(map[admissionSessionKey]*admissionSession),
 	}
 }
 
@@ -373,127 +333,23 @@ func (a *admissionControl) bucketLocked(key admissionKey) *admissionBucket {
 	return bucket
 }
 
-// sessionLocked returns who's counters, creating them, or nil for a request
-// without a session.
-func (a *admissionControl) sessionLocked(who admissionSessionKey, now time.Time) *admissionSession {
+// grantLocked starts one attempt of who on key.
+func (a *admissionControl) grantLocked(key admissionKey, bucket *admissionBucket, who admissionSessionKey) {
+	bucket.active++
+	bucket.served++
 	if who.session == "" {
-		return nil
-	}
-	if a.sessions == nil {
-		a.sessions = make(map[admissionSessionKey]*admissionSession)
+		return
 	}
 	entry := a.sessions[who]
 	if entry == nil {
-		if len(a.sessions) >= admissionSessionMax {
-			a.pruneSessionsLocked(now)
-		}
 		entry = &admissionSession{}
 		a.sessions[who] = entry
 	}
-	entry.lastSeen = now
-	return entry
-}
-
-// pruneSessionsLocked drops sessions idle past admissionSessionIdle, and if
-// the table is still full, the longest-idle sessions holding nothing.
-func (a *admissionControl) pruneSessionsLocked(now time.Time) {
-	var oldest admissionSessionKey
-	var oldestSeen time.Time
-	for who, entry := range a.sessions {
-		if entry.active > 0 || entry.queued > 0 {
-			continue
-		}
-		if now.Sub(entry.lastSeen) > admissionSessionIdle {
-			delete(a.sessions, who)
-			continue
-		}
-		if oldestSeen.IsZero() || entry.lastSeen.Before(oldestSeen) {
-			oldest, oldestSeen = who, entry.lastSeen
-		}
-	}
-	if len(a.sessions) >= admissionSessionMax && !oldestSeen.IsZero() {
-		delete(a.sessions, oldest)
-	}
-}
-
-// grantLocked starts one attempt on key for who: the waiter it already
-// dequeued, or a new arrival when waiter is nil.
-func (a *admissionControl) grantLocked(key admissionKey, bucket *admissionBucket, who admissionSessionKey, waiter *admissionWaiter, now time.Time) {
-	bucket.active++
-	bucket.served++
-	bucket.minute.served++
-	if waiter != nil {
-		wait := now.Sub(waiter.queuedAt)
-		bucket.minute.waited++
-		bucket.minute.waitTotal += wait
-		bucket.minute.waitMax = max(bucket.minute.waitMax, wait)
-	}
-	bucket.noteLoad()
-	a.grantSessionLocked(who, key.account, waiter != nil, now)
-}
-
-// noteLoad raises the minute's peaks to what the bucket holds now.
-func (b *admissionBucket) noteLoad() {
-	b.minute.peakActive = max(b.minute.peakActive, b.active)
-	b.minute.peakQueued = max(b.minute.peakQueued, len(b.waiters))
-	b.minute.peakDemand = max(b.minute.peakDemand, b.active+len(b.waiters))
-}
-
-// noteLoad raises the session's peaks to what it holds now.
-func (s *admissionSession) noteLoad() {
-	load := s.active + s.queued
-	s.peak = max(s.peak, load)
-	s.minutePeak = max(s.minutePeak, load)
-}
-
-// grantSessionLocked moves one of who's attempts onto account.
-func (a *admissionControl) grantSessionLocked(who admissionSessionKey, account string, fromQueue bool, now time.Time) {
-	entry := a.sessionLocked(who, now)
-	if entry == nil {
-		return
-	}
-	if fromQueue && entry.queued > 0 {
-		entry.queued--
-	}
 	entry.active++
-	entry.served++
-	entry.account = account
-	entry.noteLoad()
+	entry.account = key.account
 }
 
-// noteQueueFullOverflow records one request of who that a full queue sent to
-// another account.
-func (a *admissionControl) noteQueueFullOverflow(who admissionSessionKey) {
-	if a == nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if entry := a.sessionLocked(who, time.Now()); entry != nil {
-		entry.spilled++
-	}
-}
-
-// noteSpill records one request who moved from a full bucket to another
-// account's.
-func (a *admissionControl) noteSpill(from, to admissionKey, who admissionSessionKey) {
-	if a == nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if entry := a.sessionLocked(who, time.Now()); entry != nil {
-		entry.spilled++
-	}
-	if bucket := a.buckets[from]; bucket != nil {
-		bucket.minute.spillsOut++
-	}
-	if bucket := a.buckets[to]; bucket != nil {
-		bucket.minute.spillsIn++
-	}
-}
-
-// acquireFor is acquire with the attempt attributed to who.
+// acquireFor waits for a place on key for one attempt of who.
 func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who admissionSessionKey) (*admissionLease, error) {
 	if a == nil || key.account == "" {
 		return nil, nil
@@ -508,7 +364,7 @@ func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who
 		bucket := a.bucketLocked(key)
 		limit, nextWake := a.admissionLimitLocked(bucket, now)
 		if waiter == nil && len(bucket.waiters) == 0 && bucket.active < limit {
-			a.grantLocked(key, bucket, who, nil, now)
+			a.grantLocked(key, bucket, who)
 			a.mu.Unlock()
 			return &admissionLease{control: a, key: key, who: who}, nil
 		}
@@ -516,7 +372,7 @@ func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who
 			bucket.active < limit {
 			copy(bucket.waiters, bucket.waiters[1:])
 			bucket.waiters = bucket.waiters[:len(bucket.waiters)-1]
-			a.grantLocked(key, bucket, who, waiter, now)
+			a.grantLocked(key, bucket, who)
 			a.wakeLocked(key, bucket, now)
 			a.mu.Unlock()
 			return &admissionLease{control: a, key: key, who: who}, nil
@@ -529,24 +385,14 @@ func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who
 			}
 			if len(bucket.waiters) >= a.limits.Queue {
 				bucket.blocked++
-				bucket.minute.queueFull++
 				bucket.bound = bucket.bound || limit >= bucket.limit
-				if entry := a.sessionLocked(who, now); entry != nil {
-					entry.blocked++
-				}
 				retryAfter := a.retryAfterLocked(bucket)
 				a.mu.Unlock()
 				return nil, admissionQueueFullError{retryAfterSeconds: retryAfter}
 			}
 			waiter = &admissionWaiter{ready: make(chan struct{}), queuedAt: now, who: who}
 			bucket.waiters = append(bucket.waiters, waiter)
-			bucket.queued++
-			bucket.noteLoad()
 			bucket.bound = bucket.bound || limit >= bucket.limit
-			if entry := a.sessionLocked(who, now); entry != nil {
-				entry.queued++
-				entry.noteLoad()
-			}
 		}
 		changed := bucket.changed
 		a.mu.Unlock()
@@ -653,7 +499,7 @@ func (a *admissionControl) tryAcquire(key admissionKey, who admissionSessionKey)
 	if len(bucket.waiters) > 0 || bucket.active >= limit {
 		return nil, false
 	}
-	a.grantLocked(key, bucket, who, nil, now)
+	a.grantLocked(key, bucket, who)
 	return &admissionLease{control: a, key: key, who: who}, true
 }
 
@@ -685,10 +531,6 @@ func (a *admissionControl) cancelWaiter(key admissionKey, waiter *admissionWaite
 		if candidate == waiter {
 			copy(bucket.waiters[i:], bucket.waiters[i+1:])
 			bucket.waiters = bucket.waiters[:len(bucket.waiters)-1]
-			bucket.minute.abandoned++
-			if entry := a.sessions[waiter.who]; entry != nil && entry.queued > 0 {
-				entry.queued--
-			}
 			a.wakeLocked(key, bucket, time.Now())
 			return true
 		}
@@ -699,9 +541,10 @@ func (a *admissionControl) cancelWaiter(key admissionKey, waiter *admissionWaite
 func (a *admissionControl) release(key admissionKey, who admissionSessionKey) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if entry := a.sessions[who]; entry != nil && entry.active > 0 {
-		entry.active--
-		entry.lastSeen = time.Now()
+	if entry := a.sessions[who]; entry != nil {
+		if entry.active--; entry.active <= 0 {
+			delete(a.sessions, who)
+		}
 	}
 	bucket := a.buckets[key]
 	if bucket == nil {
@@ -719,7 +562,7 @@ func (a *admissionControl) wakeLocked(key admissionKey, bucket *admissionBucket,
 		waiter := bucket.waiters[0]
 		copy(bucket.waiters, bucket.waiters[1:])
 		bucket.waiters = bucket.waiters[:len(bucket.waiters)-1]
-		a.grantLocked(key, bucket, waiter.who, waiter, now)
+		a.grantLocked(key, bucket, waiter.who)
 		close(waiter.ready)
 	}
 }
@@ -731,9 +574,8 @@ func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, 
 	a.mu.Lock()
 	bucket := a.bucketLocked(key)
 	bucket.throttled++
-	if now := time.Now(); !bucket.pausedTil.After(now) && until.After(now) {
-		bucket.minute.pauses++
-	}
+	now := time.Now()
+	begins := !bucket.pausedTil.After(now) && until.After(now)
 	if until.After(bucket.pausedTil) {
 		bucket.pausedTil = until.Round(0) // wall time, since the other clock stands still while a Mac sleeps
 		bucket.recoverSlowly = recoverSlowly
@@ -745,15 +587,9 @@ func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, 
 	}
 	// Requests already queued would otherwise sit out the whole pause. Turn
 	// them away like new attempts so their callers can fail over.
-	if bucket.pausedTil.Sub(time.Now()) > admissionPauseWaitMax {
+	if bucket.pausedTil.Sub(now) > admissionPauseWaitMax {
 		for _, waiter := range bucket.waiters {
 			waiter.rejected = true
-			if entry := a.sessions[waiter.who]; entry != nil {
-				if entry.queued > 0 {
-					entry.queued--
-				}
-				entry.blocked++
-			}
 			close(waiter.ready)
 		}
 		bucket.blocked += uint64(len(bucket.waiters))
@@ -761,7 +597,12 @@ func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, 
 	}
 	close(bucket.changed)
 	bucket.changed = make(chan struct{})
+	running := bucket.active
 	a.mu.Unlock()
+	if begins {
+		a.log().Info("an account rests after a 429", "provider", key.provider, "account", key.account, "model", key.model,
+			"seconds", ceilSeconds(until.Sub(now)), "comes_back_slowly", recoverSlowly, "running", running)
+	}
 }
 
 // observe reads an upstream answer, and reports whether it is a throttle: a
@@ -907,50 +748,7 @@ func (a *admissionControl) snapshot() admissionSnapshot {
 		}
 		out.Accounts = append(out.Accounts, entry)
 	}
-	a.pruneSessionsLocked(now)
-	for who, entry := range a.sessions {
-		session := admissionSessionSnapshot{
-			Agent:         who.agent,
-			SessionPrefix: admissionSessionPrefix(who.session),
-			Active:        entry.active,
-			Queued:        entry.queued,
-			Peak:          entry.peak,
-			Served:        entry.served,
-			Blocked:       entry.blocked,
-			Spilled:       entry.spilled,
-			LastSeen:      entry.lastSeen.UTC().Format(time.RFC3339),
-		}
-		if entry.account != "" {
-			session.AccountHash = admissionAccountHash(entry.account)
-		}
-		out.Sessions = append(out.Sessions, session)
-	}
-	// Busiest first: what a session holds now, then the most it ever held.
-	sort.Slice(out.Sessions, func(i, j int) bool {
-		left, right := out.Sessions[i], out.Sessions[j]
-		if l, r := left.Active+left.Queued, right.Active+right.Queued; l != r {
-			return l > r
-		}
-		if left.Peak != right.Peak {
-			return left.Peak > right.Peak
-		}
-		return left.SessionPrefix < right.SessionPrefix
-	})
-	if len(out.Sessions) > admissionSessionTop {
-		out.Sessions = out.Sessions[:admissionSessionTop]
-	}
 	return out
-}
-
-// admissionSessionPrefixLen is the length of the session id shown in the
-// traffic snapshot.
-const admissionSessionPrefixLen = 8
-
-func admissionSessionPrefix(session string) string {
-	if len(session) > admissionSessionPrefixLen {
-		return session[:admissionSessionPrefixLen]
-	}
-	return session
 }
 
 func admissionAccountHash(account string) string {
@@ -976,9 +774,7 @@ func (a *admissionControl) admittedSessionCounts() map[string]int {
 	defer a.mu.Unlock()
 	counts := map[string]int{}
 	for who, entry := range a.sessions {
-		if entry.active > 0 && entry.account != "" {
-			counts[selectacct.ScoreKey(providerForStoredSession(who.agent), entry.account)]++
-		}
+		counts[selectacct.ScoreKey(providerForStoredSession(who.agent), entry.account)]++
 	}
 	return counts
 }

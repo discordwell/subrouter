@@ -144,7 +144,7 @@ func (f *turnsFile) watch(ctx context.Context) {
 }
 
 // StartAdmission puts the turns of config.json in force, then, while ctx lives, re-reads them, so a change takes effect with no
-// restart, tunes the Claude buckets and logs the gate's minute lines.
+// restart, and tunes the Claude buckets.
 func (r *AccountRef) StartAdmission(ctx context.Context, stateDir string, logger *slog.Logger) {
 	if r == nil {
 		return
@@ -158,5 +158,5 @@ func (r *AccountRef) StartAdmission(ctx context.Context, stateDir string, logger
 	turns := &turnsFile{stateDir: stateDir, control: control, logger: logger}
 	turns.poll()
 	go turns.watch(ctx)
-	go runAdmission(ctx, control, logger)
+	go control.runTuning(ctx)
 }
