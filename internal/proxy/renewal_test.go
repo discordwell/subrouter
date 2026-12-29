@@ -2,13 +2,11 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,54 +14,54 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-// slowTokens is a provider that spends a refresh token at once and answers with
-// its successor after 20 seconds.
-type slowTokens struct {
-	mu        sync.Mutex
-	presented []string
-	answer    map[string]any
+// claudeLogins is a store on disk with these logins, each a name, a pass, a refresh token and when it ends, and the daemon's list of
+// them. tokens answers a renewal.
+func claudeLogins(t *testing.T, tokens roundTripFunc, logins ...[3]string) (agentclaude.Store, *AccountRef) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	store := agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
+	for _, login := range logins {
+		keepsLogin(t, store, login, time.Now().Add(time.Hour))
+	}
+	pool, err := store.ListAccounts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, &http.Client{Transport: tokens})
+	ref.claudeStore = store
+	return store, ref
 }
 
-func (p *slowTokens) RoundTrip(r *http.Request) (*http.Response, error) {
-	var asked map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
-		return nil, err
+func keepsLogin(t *testing.T, store agentclaude.Store, login [3]string, ends time.Time) {
+	t.Helper()
+	if err := store.ImportProfileCredential(login[0], agentclaude.CredentialInfo{AccessToken: login[1], RefreshToken: login[2], ExpiresAt: ends.UnixMilli()}); err != nil {
+		t.Error(err)
 	}
-	p.mu.Lock()
-	p.presented = append(p.presented, asked["refresh_token"])
-	p.mu.Unlock()
-	select {
-	case <-time.After(20 * time.Second):
-	case <-r.Context().Done():
-		return nil, r.Context().Err()
-	}
-	body, err := json.Marshal(p.answer)
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(body)))}, err
+}
+
+func newPass(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"access_token":"new","refresh_token":"next","expires_in":3600}`))}, nil
 }
 
 // A daemon that stops waits for a renewal under way, though the turn that asked
 // for it has left. The story a-login-is-kept-though-its-asker-left has the rest.
 func TestARenewalOutlivesTheTurnThatAskedForIt(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	store, ref := claudeLogins(t, func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-time.After(20 * time.Second):
+			return newPass(r)
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}, [3]string{"a", "old", "spent"})
 	synctest.Test(t, func(t *testing.T) {
-		tokens := &slowTokens{answer: map[string]any{"access_token": "new", "refresh_token": "next", "expires_in": 3600}}
-		store := agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
-		if err := store.ImportProfileCredential("a", agentclaude.CredentialInfo{AccessToken: "old", RefreshToken: "spent", ExpiresAt: 1}); err != nil {
-			t.Fatal(err)
-		}
-		pool, err := store.ListAccounts(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, &http.Client{Transport: tokens})
-		ref.claudeStore = store
+		keepsLogin(t, store, [3]string{"a", "old", "spent"}, time.UnixMilli(1))
 		ctx, leave := context.WithTimeout(t.Context(), time.Second)
 		defer leave()
 		daemon := NewLifecycle()
-		_, _ = ref.refreshIn(ctx, daemon, pool[0])
+		_, _ = ref.refreshIn(ctx, daemon, ref.credentialSnapshot(accounts.ProviderClaude, "a"))
 		daemon.BeginShutdown()
 		stopped := daemon.WaitBackground(t.Context())
 		if saved, err := store.ListAccounts(t.Context()); !stopped || err != nil || len(saved) != 1 || saved[0].Token != "new" {
@@ -78,85 +76,49 @@ func TestARenewalOutlivesTheTurnThatAskedForIt(t *testing.T) {
 func TestATurnWhoseLoginIsRenewedOnTheWayStaysOnItsAccount(t *testing.T) {
 	for name, underWay := range map[string]bool{"renewed": false, "being renewed": true} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			store := agentclaude.Store{Dir: filepath.Join(t.TempDir(), "claude")}
-			login := func(id, access, refresh string, ends time.Time) {
-				t.Helper()
-				if err := store.ImportProfileCredential(id, agentclaude.CredentialInfo{AccessToken: access, RefreshToken: refresh, ExpiresAt: ends.UnixMilli()}); err != nil {
-					t.Error(err)
-				}
-			}
-			later := time.Now().Add(time.Hour)
-			login("one", "old", "first", later)
-			login("two", "other", "second", later)
-			pool, err := store.ListAccounts(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				time.Sleep(200 * time.Millisecond)
-				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"access_token":"new","refresh_token":"next","expires_in":3600}`))}, nil
-			})})
-			ref.claudeStore = store
-			var mu sync.Mutex
+			store, ref := claudeLogins(t, func(r *http.Request) (*http.Response, error) { time.Sleep(200 * time.Millisecond); return newPass(r) },
+				[3]string{"one", "old", "first"}, [3]string{"two", "other", "second"})
 			var asked []string
-			renewing := make(chan struct{})
+			renewed := make(chan struct{})
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
-				pass := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-				mu.Lock()
-				asked = append(asked, pass)
-				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
-				if pass != "old" {
-					_, _ = io.WriteString(w, `{"id":"msg","type":"message"}`)
+				if asked = append(asked, bearerToken(r.Header.Get("Authorization"))); asked[len(asked)-1] != "old" {
 					return
 				}
 				if underWay {
-					login("one", "old", "first", time.UnixMilli(1))
+					keepsLogin(t, store, [3]string{"one", "old", "first"}, time.UnixMilli(1))
 					go func() {
-						defer close(renewing)
+						defer close(renewed)
 						_, _ = ref.Refresh(context.Background(), ref.credentialSnapshot(accounts.ProviderClaude, "one"))
 					}()
 					time.Sleep(50 * time.Millisecond)
 				} else {
-					login("one", "new", "next", later)
-					close(renewing)
+					keepsLogin(t, store, [3]string{"one", "new", "next"}, time.Now().Add(time.Hour))
+					close(renewed)
 				}
+				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, anthropicRevokedBodyWithID)
 			}))
 			defer provider.Close()
-			sessions, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := sessions.Put("claude", "chat", "one", ""); err != nil {
-				t.Fatal(err)
-			}
-			server := Server{ClaudeUpstream: mustURL(t, provider.URL), Sessions: sessions, MaxBodyBytes: 1 << 20, AccountRef: ref,
+			server := Server{ClaudeUpstream: mustURL(t, provider.URL), Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20, AccountRef: ref,
 				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
 					{AccountID: "one", Provider: accounts.ProviderClaude, Headroom: 0.5, ShortHeadroom: 1},
 					{AccountID: "two", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
 				}))}
-			daemon := httptest.NewServer(server.Handler())
-			defer daemon.Close()
-			for turn := 1; turn <= 2; turn++ {
-				request, _ := http.NewRequest(http.MethodPost, daemon.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5","messages":[]}`))
-				request.Header.Set("X-Subrouter-Agent", "claude")
-				request.Header.Set("X-Subrouter-Session", "chat")
-				response, err := http.DefaultClient.Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				response.Body.Close()
-				if response.StatusCode != http.StatusOK {
-					t.Errorf("turn %d got %d", turn, response.StatusCode)
+			if _, err := server.Sessions.Put("claude", "chat", "one", ""); err != nil {
+				t.Fatal(err)
+			}
+			daemon := server.Handler()
+			for turn := range 2 {
+				r := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-5","messages":[]}`))
+				r.Header = http.Header{"X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {"chat"}}
+				w := httptest.NewRecorder()
+				if daemon.ServeHTTP(w, r); w.Code != http.StatusOK {
+					t.Errorf("turn %d got %d", turn, w.Code)
 				}
 			}
-			<-renewing
-			mu.Lock()
-			defer mu.Unlock()
+			<-renewed
 			if got := strings.Join(asked, " "); got != "old new new" {
 				t.Errorf("the provider was asked with %q, want the old pass once and then the new one", got)
 			}
