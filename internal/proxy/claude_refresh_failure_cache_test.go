@@ -1,57 +1,33 @@
 package proxy
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// A dead verdict is keyed by the credential identity held in memory, which
-// changes only on a reload, a usage-status sweep or a restart. The profile's
-// store changes whenever another process rotates or re-logs it (PATCHES
-// §34.5), and before upstream #537 the next refresh read it and recovered.
-// The refresh now reads the store before trusting the verdict: a live
-// replacement there serves at once, and a store holding the dead grant keeps
-// the verdict without presenting the grant again.
+// Claude Code, or `sr claude`, signs somebody in beside the daemon, which goes on holding the login that Anthropic has refused.
+// Before it says so once more it looks into the store: with a new login there the account serves at once, and Anthropic is not
+// asked. With the refused one there it is not asked either, since a refresh token is good once (PATCHES §34.5).
 func TestClaudeRefreshReadsTheStoreBeforeTrustingADeadVerdict(t *testing.T) {
-	stale := accounts.Account{
-		ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-		Token: "old-access", CredentialVersion: accountpkg.OAuthCredentialVersion("old-access", "old-refresh"),
-	}
-	// cacheTestAccountRef's store holds a live credential, "tok"/"ref",
-	// valid for an hour: another process replaced the dead one.
-	transport := &usageRoundTripper{}
-	ref := cacheTestAccountRef(t, transport)
-	ref.accounts = []accounts.Account{stale}
-	ref.noteCredResult(stale, errors.New("Claude OAuth refresh failed: 400 Bad Request: invalid_grant"))
-
-	refreshed, err := ref.Refresh(context.Background(), stale)
-	if err != nil || refreshed.Token != "tok" {
-		t.Fatalf("Refresh = %+v, %v; want the store's live replacement", refreshed, err)
-	}
-	if transport.calls != 0 {
-		t.Fatalf("provider calls = %d; a live, unexpired replacement needs none", transport.calls)
-	}
-	if got := ref.credentialSnapshot(accounts.ProviderClaude, stale.ID); got.Token != "tok" {
-		t.Fatalf("memory = %+v; the replacement should be published", got)
-	}
-
-	// The store's grant is dead too: the verdict stands, nothing is sent.
-	ref = cacheTestAccountRef(t, transport)
-	ref.accounts = []accounts.Account{stale}
-	stored := stale
-	stored.Token = "tok"
-	stored.CredentialVersion = accountpkg.OAuthCredentialVersion("tok", "ref")
-	ref.noteCredResult(stale, errors.New("invalid_grant"))
-	ref.noteCredResult(stored, errors.New("invalid_grant"))
-	if _, err := ref.Refresh(context.Background(), stale); err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("Refresh err = %v; want the cached verdict for a store holding a dead grant", err)
-	}
-	if transport.calls != 0 {
-		t.Fatalf("provider calls = %d; a dead grant must not be presented again", transport.calls)
+	refused := errors.New("Claude OAuth refresh failed: 400 Bad Request: invalid_grant")
+	for _, alsoTheNew := range []bool{false, true} {
+		anthropic := &usageRoundTripper{}
+		ref := cacheTestAccountRef(t, anthropic) // whose store holds a login of an hour, "tok" and "ref"
+		held := accounts.Account{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
+			Token: "old-access", CredentialVersion: accountpkg.OAuthCredentialVersion("old-access", "old-refresh")}
+		ref.accounts = []accounts.Account{held}
+		ref.noteCredResult(held, refused)
+		if alsoTheNew {
+			stored := held
+			stored.Token, stored.CredentialVersion = "tok", accountpkg.OAuthCredentialVersion("tok", "ref")
+			ref.noteCredResult(stored, refused)
+		}
+		got, err := ref.Refresh(t.Context(), held)
+		if serves := err == nil && got.Token == "tok" && ref.credentialSnapshot(accounts.ProviderClaude, held.ID).Token == "tok"; serves == alsoTheNew || anthropic.calls != 0 {
+			t.Errorf("the login in the store is refused too: %v. It is %q, %v, and Anthropic was asked %d times", alsoTheNew, got.Token, err, anthropic.calls)
+		}
 	}
 }
