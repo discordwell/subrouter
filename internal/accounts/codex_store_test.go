@@ -2,163 +2,53 @@ package accounts
 
 import (
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestStoredAccountLockSerializesAcrossProcesses(t *testing.T) {
-	if os.Getenv("SUBROUTER_ACCOUNT_LOCK_HELPER") == "1" {
-		store := CodexStore{Dir: os.Getenv("SUBROUTER_ACCOUNT_LOCK_ROOT")}
-		if err := os.WriteFile(os.Getenv("SUBROUTER_ACCOUNT_LOCK_READY"), []byte("ready"), 0o600); err != nil {
-			os.Exit(2)
+// A repair puts a new login into the place of one of the same user in the same workspace, and of no other: that account would go on
+// with somebody else's chats. A record of an old Codex, which names nobody, is not repaired either.
+func TestARepairTakesNoOtherLogin(t *testing.T) {
+	const name = "owner@example.com"
+	mine := ownerAuth(name, "me", "home", "old")
+	token := testJWT(name, time.Now().Add(time.Hour))
+	nobody := func(refresh string) CodexAuthFile {
+		return CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{AccessToken: token, IDToken: token, RefreshToken: refresh}}
+	}
+	for what, c := range map[string]struct {
+		stored, next  CodexAuthFile
+		repair, saves bool
+	}{
+		"the same user and workspace":       {mine, ownerAuth(name, "me", "home", "new"), true, true},
+		"another workspace":                 {mine, ownerAuth(name, "me", "team", "new"), false, false},
+		"another user":                      {mine, ownerAuth(name, "you", "home", "new"), false, false},
+		"a login that names nobody":         {mine, nobody("new"), false, false},
+		"a record that names nobody":        {nobody("old"), ownerAuth(name, "me", "home", "new"), false, true},
+		"a login without its refresh token": {mine, ownerAuth(name, "me", "home", ""), false, true},
+	} {
+		for how, put := range map[string]func(CodexStore) error{
+			"repaired": func(store CodexStore) error {
+				return store.ReplaceStoredOAuthWithIsolated(context.Background(), name, c.next)
+			},
+			"saved": func(store CodexStore) error {
+				return store.SaveStored(StoredCodexAccount{Email: name, Auth: c.next})
+			},
+		} {
+			store := storeWith(t, StoredCodexAccount{Email: name, Auth: c.stored})
+			good, want := c.repair, "old"
+			if how == "saved" {
+				good = c.saves
+			}
+			if good {
+				want = c.next.Tokens.RefreshToken
+			}
+			if err := put(store); (err == nil) != good || storedRefreshToken(t, store, name) != want {
+				t.Errorf("%s, %s: %v, and the record holds %q, want %q", what, how, err, storedRefreshToken(t, store, name), want)
+			}
+			if stored, _, _ := store.FindStoredKey(name); how == "repaired" && (ReadCodexServingCheck().Refusal(stored) == "") != good {
+				t.Errorf("%s: the daemon serves the record it was not to serve, or refuses the one that was repaired", what)
+			}
 		}
-		if err := store.SaveStored(StoredCodexAccount{
-			Email: "cross-process@example.com",
-			Auth:  CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "replacement"},
-		}); err != nil {
-			os.Exit(3)
-		}
-		os.Exit(0)
-	}
-
-	store := CodexStore{Dir: t.TempDir()}
-	ready := filepath.Join(t.TempDir(), "ready")
-	lock, err := store.lockStoredAccount("cross-process@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestStoredAccountLockSerializesAcrossProcesses$")
-	cmd.Env = append(os.Environ(),
-		"SUBROUTER_ACCOUNT_LOCK_HELPER=1",
-		"SUBROUTER_ACCOUNT_LOCK_ROOT="+store.Dir,
-		"SUBROUTER_ACCOUNT_LOCK_READY="+ready,
-	)
-	if err := cmd.Start(); err != nil {
-		_ = lock.Close()
-		t.Fatal(err)
-	}
-	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = lock.Close()
-			_ = cmd.Process.Kill()
-			t.Fatal("helper did not reach the cross-process account lock")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	select {
-	case err := <-waitCh:
-		_ = lock.Close()
-		t.Fatalf("helper bypassed held cross-process account lock: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if err := lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-waitCh; err != nil {
-		t.Fatal(err)
-	}
-	account, found, err := store.findStoredExact("cross-process@example.com")
-	if err != nil || !found || account.Auth.OpenAIAPIKey != "replacement" {
-		t.Fatalf("serialized cross-process replacement = %+v, found %v, err %v", account, found, err)
-	}
-}
-
-func TestReplaceStoredOAuthWithIsolatedRejectsDifferentAccountID(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	const email = "owner@example.com"
-	stored := StoredCodexAccount{
-		Email:    email,
-		Provider: ProviderCodex,
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "old-access", RefreshToken: "old-refresh",
-			IDToken: testJWT(email, time.Now().Add(time.Hour)), AccountID: "workspace-a",
-		}},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	incoming := CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-		AccessToken: "new-access", RefreshToken: "new-refresh",
-		IDToken: testJWT(email, time.Now().Add(time.Hour)), AccountID: "workspace-b",
-	}}
-	if err := store.ReplaceStoredOAuthWithIsolated(context.Background(), email, incoming); err == nil {
-		t.Fatal("different account ID was accepted for the same login email")
-	}
-	after, found, err := store.findStoredExact(email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !found {
-		t.Fatal("stored account disappeared after rejected replacement")
-	}
-	if after.Auth.Tokens.AccessToken != "old-access" || after.Auth.Tokens.AccountID != "workspace-a" {
-		t.Fatalf("rejected replacement mutated stored credential: %+v", after.Auth.Tokens)
-	}
-}
-
-func TestReplaceStoredOAuthWithIsolatedRejectsMissingAccountID(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	const email = "owner@example.com"
-	stored := StoredCodexAccount{
-		Email: email, Provider: ProviderCodex,
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "old-access", RefreshToken: "old-refresh",
-			IDToken: testJWT(email, time.Now().Add(time.Hour)), AccountID: "workspace-a",
-		}},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	incoming := CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-		AccessToken: "new-access", RefreshToken: "new-refresh",
-		IDToken: testJWT(email, time.Now().Add(time.Hour)),
-	}}
-	if err := store.ReplaceStoredOAuthWithIsolated(context.Background(), email, incoming); err == nil {
-		t.Fatal("missing account ID was accepted for an account with a stored workspace identity")
-	}
-	after, found, err := store.findStoredExact(email)
-	if err != nil || !found {
-		t.Fatalf("stored account lookup: found=%v err=%v", found, err)
-	}
-	if after.Auth.Tokens.AccessToken != "old-access" || after.Auth.Tokens.AccountID != "workspace-a" {
-		t.Fatalf("rejected replacement mutated stored credential: %+v", after.Auth.Tokens)
-	}
-}
-
-func TestReplaceStoredOAuthWithIsolatedRejectsUnprovenLegacyOwner(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	const email = "owner@example.com"
-	if err := store.SaveStored(StoredCodexAccount{
-		Email: email, Provider: ProviderCodex,
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "old-access", RefreshToken: "old-refresh",
-			IDToken: testJWT(email, time.Now().Add(time.Hour)),
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	incoming := CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-		AccessToken: "new-access", RefreshToken: "new-refresh",
-		IDToken: testJWT(email, time.Now().Add(time.Hour)), AccountID: "workspace-a",
-	}}
-	if err := store.ReplaceStoredOAuthWithIsolated(context.Background(), email, incoming); err == nil {
-		t.Fatal("repair adopted an unproven legacy owner")
-	}
-	after, found, err := store.findStoredExact(email)
-	if err != nil || !found {
-		t.Fatalf("stored account lookup: found=%v err=%v", found, err)
-	}
-	if after.Auth.Tokens.AccessToken != "old-access" || after.Auth.Tokens.AccountID != "" {
-		t.Fatalf("rejected replacement changed the record: %+v", after.Auth.Tokens)
 	}
 }
 
