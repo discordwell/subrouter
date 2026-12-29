@@ -224,7 +224,7 @@ func heldModelChangeLaptop(t *testing.T, peers ...*RemotePool) *crossPoolLaptop 
 	laptop.server.PeerSet = boxes(peers...)
 	laptop.server.AdminToken = "admin"
 	for _, peer := range peers {
-		peer.usageForDecision(time.Now().Add(5 * time.Second))
+		peer.usageForDecision(time.Now().Add(peerViewReadWait))
 	}
 	return laptop
 }

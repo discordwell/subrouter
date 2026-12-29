@@ -8,14 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
@@ -53,18 +51,9 @@ const remotePoolTransientOverload = "overload"
 // is in use on its box, far below the hour for which a front remembers that.
 const remotePoolWebSocketTouchInterval = 30 * time.Second
 
-// remotePoolDelegationTTLFor is how long a session idles on the peer before it
-// re-ranks. For every agent it is the SAME idle bound that holds a session on
-// a local account (warmSessionIdleTTL), so a conversation is exactly as hard
-// to move off the peer as off a local account: stuck while it is warm, free to
-// re-rank once it has gone cold. A longer peer hold kept cold sessions on the
-// peer past the point where moving costs nothing, and a shorter one would move
-// live ones. Codex held for 2h until the warm rule covered it (PATCHES §21).
-func remotePoolDelegationTTLFor(agentType string) time.Duration {
-	return warmSessionIdleTTL
-}
-
-// PeerHoldIdleTTL is how long a peer hold lasts with no turn.
+// PeerHoldIdleTTL is how long a hold on a box lasts with no turn: as long as one on an
+// account here, which is the life of a prompt cache. So a chat is as hard to move off a box as
+// off this machine.
 const PeerHoldIdleTTL = warmSessionIdleTTL
 
 // RemotePool is one box, by its record in config.json.
@@ -74,8 +63,7 @@ type RemotePool struct {
 	link        *relay.Box
 	refusal     relay.Refusal // what it says of this machine's token
 	delegations remotePoolDelegations
-	admin       remotePoolAdminCache
-	decoded     decodedUsage
+	page        usagePage
 }
 
 func poolOf(box config.Box) (p *RemotePool, err error) {
@@ -126,83 +114,133 @@ func pinnedCertificateVerifier(want string) func([][]byte, [][]*x509.Certificate
 	}
 }
 
-// Peer control-plane reads: the peer's raw admin JSON.
 const (
 	// remotePoolAdminTimeout is how long somebody who looks waits for a box.
 	remotePoolAdminTimeout = 3 * time.Second
-	// remotePoolBackgroundReadTimeout is the same bound on the read of a usage
-	// page. Whoever asks for the page waits for less, or not at all. Cut at 3 s a
-	// slow network never delivered the 310 kB body of a box with 19 accounts: on
-	// 2026-12-22 the laptop ranked without them from its restart on (PATCHES §149).
+	// remotePoolBackgroundReadTimeout is how long a read of its usage page may take. Cut at
+	// 3 s a slow network never delivered that of a box with 19 accounts (2026-12-22).
 	remotePoolBackgroundReadTimeout = 15 * time.Second
-	// remotePoolAdminTTL keeps an open board from hammering the peer's
-	// daemon. Shared across page loads, so N tabs cost the same as one.
+	// remotePoolAdminTTL is how long a page counts as current, and a failed read keeps
+	// everybody from the next one. So N readers cost a box as much as one.
 	remotePoolAdminTTL = 10 * time.Second
 	// remotePoolAdminMaxBody is so that a peer cannot make this daemon allocate
 	// without bound. An account takes up to 17 kB of its page, unpacked.
 	remotePoolAdminMaxBody = 16 << 20
 )
 
-// remotePoolAdminCache holds the last GOOD response per path.
-//
-// The retention is the point: on any failure -- dial, status, decode -- the previous payload is
-// returned with its original timestamp and Reachable false. Returning empty
-// would render a reachable-but-blipping peer as a pool with no accounts, which
-// is the one reading that must never be produced: "the box is empty" and "the
-// box did not answer" are opposite operational facts.
-type remotePoolAdminCache struct {
-	mu      sync.Mutex
-	entries map[string]remotePoolAdminEntry
-	// inflight is the single-flight background fetch per path started by
-	// usageForDecision; closed when it has written its result here.
-	inflight map[string]chan struct{}
-}
-
-type remotePoolAdminEntry struct {
-	body []byte
-	at   time.Time
-	err  string
-	// failing is when the first fetch failed after the last good one.
-	failing time.Time
-	// tried is when the last fetch FINISHED, success or not. The decision
-	// path's refresh clock (usageForDecision): a peer whose fetches fail is
-	// retried once per remotePoolAdminTTL, not on every decision.
-	tried time.Time
-}
-
-// AdminSnapshot is a peer admin read: the body, when it was actually measured,
-// and whether THIS read reached the peer. A false Reachable with a non-zero At
-// is stale-but-real data; a false Reachable with a zero At is no data at all.
+// AdminSnapshot is the usage page of a box as this daemon read it last.
 type AdminSnapshot struct {
-	Body      []byte
-	At        time.Time
+	Body []byte
+	// Rows are its accounts, the body decoded.
+	Rows []AccountUsageStatus
+	// At is when it was read, zero for never.
+	At time.Time
+	// Reachable: the last read got it. Else Err is why not, and Failing since when none does.
 	Reachable bool
 	Err       string
-	// Failing is since when no read has reached the peer.
-	Failing time.Time
+	Failing   time.Time
 }
 
-// store records one fetch's result under the last-good rule.
-func (c *remotePoolAdminCache) store(path string, body []byte, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = map[string]remotePoolAdminEntry{}
+// usagePage keeps the page of a box. A read that fails, or that gets something else than a
+// page, leaves the one before with its time: that a box is empty and that it did not answer
+// are opposite facts.
+type usagePage struct {
+	mu      sync.Mutex
+	last    AdminSnapshot
+	tried   time.Time     // when the last read ended
+	reading chan struct{} // closed once the read under way has ended, nil for none
+}
+
+// usageForDecision is the page, read anew if it is no longer current. It waits for that until
+// deadline, and for a zero one not at all.
+func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
+	p.page.mu.Lock()
+	reading := p.page.reading
+	if reading == nil && time.Since(p.page.tried) >= remotePoolAdminTTL {
+		reading = make(chan struct{})
+		p.page.reading = reading
+		go func() { // whoever asked may leave: the next one wants it too
+			defer close(reading)
+			ctx, cancel := context.WithTimeout(context.Background(), remotePoolBackgroundReadTimeout)
+			defer cancel()
+			body, err := p.adminFetch(ctx, remotePoolUsagePath)
+			p.page.take(body, err)
+		}()
 	}
-	if err != nil {
-		// Keep the last good body and its ORIGINAL timestamp, so the board can
-		// say how stale it is rather than implying it is current.
-		cached := c.entries[path]
-		cached.err = err.Error()
-		cached.tried = time.Now()
-		if cached.failing.IsZero() {
-			cached.failing = cached.tried
+	p.page.mu.Unlock()
+	if wait := time.Until(deadline); reading != nil && wait > 0 {
+		select {
+		case <-reading:
+		case <-time.After(wait):
 		}
-		c.entries[path] = cached
+	}
+	return p.cachedUsage()
+}
+
+// cachedUsage is the last page, and asks nobody.
+func (p *RemotePool) cachedUsage() AdminSnapshot {
+	p.page.mu.Lock()
+	defer p.page.mu.Unlock()
+	return p.page.last
+}
+
+// take keeps what a read got.
+func (k *usagePage) take(body []byte, err error) {
+	now := time.Now()
+	var rows []AccountUsageStatus
+	if err == nil {
+		rows, err = pageRows(body)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.tried, k.reading = now, nil
+	if err == nil {
+		k.last = AdminSnapshot{Body: body, Rows: rows, At: now, Reachable: true}
 		return
 	}
-	now := time.Now()
-	c.entries[path] = remotePoolAdminEntry{body: body, at: now, tried: now}
+	k.last.Reachable, k.last.Err = false, err.Error()
+	if k.last.Failing.IsZero() {
+		k.last.Failing = now
+	}
+}
+
+// pageRows is the accounts of a usage page. A field that a box of another build writes in
+// another way counts as absent, and costs no account.
+func pageRows(page []byte) (rows []AccountUsageStatus, err error) {
+	if json.Unmarshal(page, &rows) != nil {
+		var fields []map[string]json.RawMessage
+		if err := json.Unmarshal(page, &fields); err != nil {
+			return nil, errors.New("its usage page did not decode")
+		}
+		rows = make([]AccountUsageStatus, len(fields))
+		for i := range fields {
+			for name, value := range fields[i] {
+				field, _ := json.Marshal(map[string]json.RawMessage{name: value})
+				if json.Unmarshal(field, new(AccountUsageStatus)) == nil {
+					_ = json.Unmarshal(field, &rows[i])
+				}
+			}
+		}
+	}
+	return rows, nil
+}
+
+// budgetRow is a row of a box's page as budgetAccount takes one. A daemon that does not date
+// its rows read them with the page.
+func (s AdminSnapshot) budgetRow(row AccountUsageStatus) AccountUsageStatus {
+	row.Provider = accountProviderFor(row.Provider)
+	if row.UsageFetchedAt.IsZero() {
+		row.UsageFetchedAt = s.At
+	}
+	return row
+}
+
+// newSession is what the account's own machine says of a new chat on it, nil without a reading.
+func (row AccountUsageStatus) newSession() *selectacct.NewSessionVerdict {
+	if row.Normalized == nil {
+		return nil
+	}
+	return row.Normalized.NewSession
 }
 
 // adminFetch reads an admin path from the peer, for as long as ctx.
@@ -222,88 +260,6 @@ func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
 // peer that enforces a token needs a token in its record here.
 const remotePoolUsagePath = "/_subrouter/usage-status"
-
-// remotePoolAccountUsage mirrors the peer's usage-status rows. Only the fields
-// this daemon reads are modelled; the endpoint carries considerably more.
-type remotePoolAccountUsage struct {
-	ID       string `json:"id"`
-	Provider string `json:"provider"`
-	// AuthMode tells an OAuth row from an API-key one. Only OAuth rows carry
-	// a verdict at all: an API-key row is never checked, so its
-	// auth_checked:false is not a cut sweep and must not read as one.
-	AuthMode string `json:"auth_mode"`
-	// NewSession is the box's own verdict on a new session placed on this account now
-	// (PATCHES §31), nil for an account with no reading.
-	Normalized struct {
-		NewSession *selectacct.NewSessionVerdict `json:"new_session"`
-	} `json:"normalized"`
-	// The rest is what the budget model reads of a row (PATCHES §146.1).
-	Label              optional[string]                           `json:"label"`
-	PlanType           optional[string]                           `json:"plan_type"`
-	Windows            optional[[]accounts.UsageWindow]           `json:"windows"`
-	Resets             optional[[]accounts.HeldReset]             `json:"resets"`
-	ComplimentaryReset optional[*accounts.ComplimentaryResetInfo] `json:"complimentary_reset"`
-	UsageFetchedAt     optional[time.Time]                        `json:"usage_fetched_at"`
-	SessionBurn        optional[float64]                          `json:"session_burn"`
-	SessionHours       optional[float64]                          `json:"session_hours"`
-	SessionCap         optional[int]                              `json:"session_cap"`
-	ResetNext          optional[bool]                             `json:"reset_next"`
-	First              optional[*First]                           `json:"first"`
-	Keeps              optional[float64]                          `json:"keeps"`
-	Burn               optional[UsageBurn]                        `json:"burn"`
-	AutoReset          optional[*AutoResetStatus]                 `json:"auto_reset"`
-}
-
-// optional is a field that reads as absent when it does not decode, so that it
-// cannot cost a row, or the whole body, the fields routing needs.
-type optional[T any] struct{ value T }
-
-func (o *optional[T]) UnmarshalJSON(data []byte) error {
-	var value T
-	if json.Unmarshal(data, &value) == nil {
-		o.value = value
-	}
-	return nil
-}
-
-// budgetRow is the row as budgetAccount takes one, with how far each model runs short
-// here. A daemon that does not date its rows read them with the body.
-func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time, scarce map[string]float64) AccountUsageStatus {
-	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
-		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value, SessionHours: u.SessionHours.value,
-		SessionCap: u.SessionCap.value, ResetNext: u.ResetNext.value, First: u.First.value, Keeps: u.Keeps.value, Burn: u.Burn.value, AutoReset: u.AutoReset.value, scarce: scarce}
-	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
-	row.Provider = accountProviderFor(accounts.Provider(u.Provider))
-	if row.UsageFetchedAt.IsZero() {
-		row.UsageFetchedAt = bodyAt
-	}
-	return row
-}
-
-// decodedUsage is the rows of the last page that was read: one of 300 kB takes
-// milliseconds to decode.
-type decodedUsage struct {
-	mu   sync.Mutex
-	body []byte
-	last []remotePoolAccountUsage
-	err  error
-}
-
-// rows is a body, decoded. The caller must not change the rows.
-func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
-	if len(body) == 0 {
-		return nil, io.ErrUnexpectedEOF
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	// The cache hands out one slice for each body it read, and d.body keeps it
-	// from being reused.
-	if len(body) != len(d.body) || &body[0] != &d.body[0] {
-		d.body, d.last = body, nil
-		d.err = json.Unmarshal(body, &d.last)
-	}
-	return d.last, d.err
-}
 
 // remotePoolDelegations remembers which sessions are currently being served by
 // the peer.

@@ -217,7 +217,11 @@ func TestThePoolFiguresLeaveAPinOnlyAccountOut(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		d.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, remotePoolUsagePath, ""))
-		for _, row := range readPeerBurn("box", AdminSnapshot{Body: rec.Body.Bytes(), At: time.Now()}).rows {
+		page, err := pageRows(rec.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range readPeerBurn("box", AdminSnapshot{Rows: page, At: time.Now()}).rows {
 			peers = append(peers, row.id)
 		}
 		slices.Sort(burning)

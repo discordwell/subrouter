@@ -7,7 +7,6 @@ package proxy
 // never make a box sweep its accounts.
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -32,12 +31,8 @@ func (s Server) handlePeerAccountNames(w http.ResponseWriter, r *http.Request) {
 	}
 	names := []PeerAccountName{}
 	for _, p := range s.peers() {
-		var rows []AccountStatus
-		if json.Unmarshal(p.cachedUsage().Body, &rows) != nil {
-			continue
-		}
-		for _, row := range rows {
-			if name := peerAccountName(row); name != "" {
+		for _, row := range p.cachedUsage().Rows {
+			if name := peerAccountName(row.AccountStatus); name != "" {
 				names = append(names, PeerAccountName{Peer: p.name(), Provider: row.Provider, Name: name})
 			}
 		}

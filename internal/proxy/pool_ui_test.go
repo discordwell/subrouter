@@ -434,12 +434,7 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 
 	// Kill the peer and expire the cache so the next board really re-fetches.
 	hangs.Store(true)
-	server.firstPeer().admin.mu.Lock()
-	for path, entry := range server.firstPeer().admin.entries {
-		entry.at = time.Now().Add(-time.Hour)
-		server.firstPeer().admin.entries[path] = entry
-	}
-	server.firstPeer().admin.mu.Unlock()
+	server.firstPeer().pageAges(time.Hour)
 
 	began := time.Now()
 	board = server.poolBoard(t.Context(), "", "")

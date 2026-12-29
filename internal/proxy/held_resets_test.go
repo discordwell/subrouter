@@ -564,7 +564,7 @@ func TestTheCreditListIsNeverReadForAPeersAccount(t *testing.T) {
 	t.Cleanup(peer.Close)
 	d := newCreditDaemon(t, map[string]int{creditAccount: 1}, map[string][]map[string]any{creditAccount: threeCredits(base)[:1]})
 	d.server.PeerSet = boxes(boxOf(config.Box{Address: peer.URL}))
-	if snapshot := d.server.firstPeer().usageForDecision(time.Now().Add(5 * time.Second)); !strings.Contains(string(snapshot.Body), "peer@example.com") {
+	if snapshot := d.server.firstPeer().usageForDecision(time.Now().Add(peerViewReadWait)); !strings.Contains(string(snapshot.Body), "peer@example.com") {
 		t.Fatalf("calibration: the daemon did not read the peer's credits: %+v", snapshot)
 	}
 	d.pass(base)

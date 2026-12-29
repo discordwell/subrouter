@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -91,68 +90,6 @@ func (s Server) clearHoldElsewhere(key string, keep *RemotePool) {
 			p.delegations.clear(key)
 		}
 	}
-}
-
-// --- usage pages of the boxes ---------------------------------------------
-
-// usageForDecision returns the cached usage body, starting ONE background
-// fetch when it is older than remotePoolAdminTTL (or absent) and waiting at
-// most until deadline for it. A zero deadline never waits.
-func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
-	path := remotePoolUsagePath
-	p.admin.mu.Lock()
-	cached, ok := p.admin.entries[path]
-	if ok && cached.err == "" && time.Since(cached.at) < remotePoolAdminTTL {
-		p.admin.mu.Unlock()
-		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: true}
-	}
-	if ok && cached.err != "" && time.Since(cached.tried) < remotePoolAdminTTL {
-		// A fetch failed moments ago: the last good body (or none) stands until
-		// the TTL has passed, so an unreachable peer costs one fetch per TTL,
-		// not the decision budget on every request.
-		p.admin.mu.Unlock()
-		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: false, Err: cached.err, Failing: cached.failing}
-	}
-	if p.admin.inflight == nil {
-		p.admin.inflight = map[string]chan struct{}{}
-	}
-	done, running := p.admin.inflight[path]
-	if !running {
-		done = make(chan struct{})
-		p.admin.inflight[path] = done
-		go func() {
-			// Its own context: the result outlives the request that started it.
-			ctx, cancel := context.WithTimeout(context.Background(), remotePoolBackgroundReadTimeout)
-			defer cancel()
-			body, err := p.adminFetch(ctx, path)
-			p.admin.store(path, body, err)
-			p.admin.mu.Lock()
-			delete(p.admin.inflight, path)
-			p.admin.mu.Unlock()
-			close(done)
-		}()
-	}
-	p.admin.mu.Unlock()
-	if wait := time.Until(deadline); wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-done:
-		case <-timer.C:
-		}
-		timer.Stop()
-	}
-	return p.cachedUsage()
-}
-
-// cachedUsage is the last good usage body with no fetch at all.
-func (p *RemotePool) cachedUsage() AdminSnapshot {
-	p.admin.mu.Lock()
-	defer p.admin.mu.Unlock()
-	cached, ok := p.admin.entries[remotePoolUsagePath]
-	if !ok {
-		return AdminSnapshot{}
-	}
-	return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: cached.err == "", Err: cached.err, Failing: cached.failing}
 }
 
 // BoxesForTurns is the boxes that a turn may go to. One without a token for turns takes commands alone.

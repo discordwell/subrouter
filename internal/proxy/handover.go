@@ -362,7 +362,7 @@ func (s Server) handTo(p *RemotePool, r *http.Request, agentType, sessionID, pat
 	}
 	// The session is held there before the box is asked, so that another turn of it goes to
 	// the same account meanwhile, and is not served here.
-	key, now, ttl := session.ScopedSessionKey(agentType, sessionID), time.Now(), remotePoolDelegationTTLFor(agentType)
+	key, now, ttl := session.ScopedSessionKey(agentType, sessionID), time.Now(), PeerHoldIdleTTL
 	s.clearHoldElsewhere(key, p)
 	claimed := p.delegations.claimTarget(key, now, ttl, p.name(), target)
 	not := func(out handing) handing {
@@ -729,9 +729,9 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 			s.clearHoldElsewhere(key, p)
 			if h.Placed {
 				reason = relay.ReasonPlaced
-				p.delegations.claimTarget(key, now, remotePoolDelegationTTLFor(agent), p.name(), h.Account)
+				p.delegations.claimTarget(key, now, PeerHoldIdleTTL, p.name(), h.Account)
 			} else {
-				p.delegations.set(key, now, remotePoolDelegationTTLFor(agent), h.Account, p.name())
+				p.delegations.set(key, now, PeerHoldIdleTTL, h.Account, p.name())
 			}
 		}
 		if s.Logger != nil {

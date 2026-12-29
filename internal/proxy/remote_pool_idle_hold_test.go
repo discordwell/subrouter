@@ -19,14 +19,14 @@ import (
 // other.
 func TestPeerHoldMatchesTheLocalIdleBound(t *testing.T) {
 	for _, agent := range []string{"claude", "codex"} {
-		if got := remotePoolDelegationTTLFor(agent); got != warmSessionIdleTTL {
+		if got := PeerHoldIdleTTL; got != warmSessionIdleTTL {
 			t.Fatalf("%s peer hold = %s, want the local idle bound %s", agent, got, warmSessionIdleTTL)
 		}
 	}
 
 	var d remotePoolDelegations
 	now := time.Now()
-	d.set("k", now, remotePoolDelegationTTLFor("claude"), "", "")
+	d.set("k", now, PeerHoldIdleTTL, "", "")
 	if !d.active("k", now.Add(warmSessionIdleTTL-time.Minute)) {
 		t.Fatal("a claude session idle inside the cache TTL must stay on the peer")
 	}
@@ -39,7 +39,7 @@ func heldSessionServer(t *testing.T, peerURL string) (Server, string) {
 	t.Helper()
 	server := Server{PeerSet: boxes(boxOf(config.Box{Address: peerURL}))}
 	key := session.ScopedSessionKey("claude", "s1")
-	server.firstPeer().delegations.set(key, time.Now(), remotePoolDelegationTTLFor("claude"), "peer-acct", "box")
+	server.firstPeer().delegations.set(key, time.Now(), PeerHoldIdleTTL, "peer-acct", "box")
 	return server, key
 }
 

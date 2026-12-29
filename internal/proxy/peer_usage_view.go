@@ -7,6 +7,7 @@ package proxy
 // box as this daemon last saw it, without a read of its own.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -92,7 +93,9 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 					ctx, cancel := context.WithTimeout(r.Context(), remotePoolAdminTimeout)
 					defer cancel()
 					if body, err := p.adminFetch(ctx, remotePoolUsagePath+"?snapshot=1&detail=1"); err == nil {
-						usage.Body = body
+						if _, err := pageRows(body); err == nil {
+							usage.Body = body
+						}
 					}
 				}
 				views[i] = s.boxView(p, usage)
@@ -141,7 +144,7 @@ func (s Server) carried(p *RemotePool) *relay.Box {
 func (s Server) stands(p *RemotePool, view PeerUsageView) (relay.State, string) {
 	now, box := time.Now(), s.carried(p)
 	if box == nil || !box.Heard() && box.Silence().Began.IsZero() {
-		return view.Stands()
+		return view.standsByRead()
 	}
 	if silence := box.Silence(); !silence.Began.IsZero() {
 		return silence.State(now), silence.Words(now)
@@ -156,10 +159,9 @@ func (s Server) stands(p *RemotePool, view PeerUsageView) (relay.State, string) 
 	return relay.Answers, "it answers, and has not shown its accounts yet"
 }
 
-// Stands is how the box stands by this read of it alone. `sr` asks it too, for the
-// page of a daemon from before State. No box is gone by it, since nobody knows whether
-// this machine was online.
-func (v PeerUsageView) Stands() (relay.State, string) {
+// standsByRead is how the box stands by this read of it alone. No box is gone by it, since
+// nobody knows whether this machine was online.
+func (v PeerUsageView) standsByRead() (relay.State, string) {
 	if v.Reachable {
 		return relay.Answers, ""
 	}
@@ -175,26 +177,12 @@ func (v PeerUsageView) Stands() (relay.State, string) {
 }
 
 func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {
-	view := PeerUsageView{Name: p.name(), URL: strings.TrimRight(p.Address, "/"), Reachable: usage.Reachable}
-	view.Error, view.FailingSince = usage.Err, usage.Failing.UTC()
-	if len(usage.Body) == 0 {
-		return view
+	view := PeerUsageView{Name: p.name(), URL: strings.TrimRight(p.Address, "/"), Reachable: usage.Reachable, Error: usage.Err,
+		FailingSince: usage.Failing.UTC(), Accounts: usage.Body}
+	if !usage.At.IsZero() {
+		view.AsOf = usage.At.UTC().Format(time.RFC3339)
 	}
-	var rows []json.RawMessage
-	if err := json.Unmarshal(usage.Body, &rows); err != nil {
-		// Garbage is not passed through as accounts: the CLI would render it as
-		// an empty box, and "the box is empty" is the one reading a peer that
-		// answered badly must never produce.
-		view.Reachable = false
-		if view.Error == "" {
-			view.Error = "peer usage body did not decode"
-		}
-		return view
-	}
-	view.AsOf = usage.At.UTC().Format(time.RFC3339)
-	view.Accounts = json.RawMessage(usage.Body)
-	if rows == nil {
-		// A JSON null from the peer is a measured-empty pool, not "no body".
+	if string(bytes.TrimSpace(view.Accounts)) == "null" { // an empty pool, and null is no page at all
 		view.Accounts = json.RawMessage("[]")
 	}
 	return view

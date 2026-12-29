@@ -51,6 +51,18 @@ func named(name string, box *RemotePool) *RemotePool {
 	return box
 }
 
+// shows is what a read of the box's page got that long ago.
+func (p *RemotePool) shows(page string, ago time.Duration) {
+	p.page.take([]byte(page), nil)
+	p.pageAges(ago)
+}
+
+func (p *RemotePool) pageAges(by time.Duration) {
+	p.page.mu.Lock()
+	defer p.page.mu.Unlock()
+	p.page.last.At, p.page.tried = p.page.last.At.Add(-by), p.page.tried.Add(-by)
+}
+
 // boxes is a list of boxes that no file changes.
 func boxes(of ...*RemotePool) *PeerSet {
 	of = slices.DeleteFunc(slices.Clone(of), func(p *RemotePool) bool { return p == nil })

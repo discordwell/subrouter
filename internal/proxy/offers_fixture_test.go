@@ -23,7 +23,7 @@ import (
 
 // publishedRow is what a page says of an account, for one quota pool and for the others.
 type publishedRow struct {
-	remotePoolAccountUsage
+	AccountUsageStatus
 	Normalized publishedNumbers `json:"normalized"`
 }
 
@@ -63,11 +63,11 @@ func answeredOffers(w http.ResponseWriter, r *http.Request, page func() []byte) 
 			normalized = pool
 		}
 		verdict := normalized.NewSession
-		if row.Provider != string(provider) || verdict == nil {
+		if row.Provider != provider || verdict == nil {
 			continue
 		}
 		offer := accountOffer{Offer: budget.Offer{ID: row.ID, Standing: budget.Unread, Sessions: verdict.LiveSessions}}
-		if held := budgetAccount(row.budgetRow(now, nil), key, now); held != nil {
+		if held := budgetAccount(AdminSnapshot{At: now}.budgetRow(row.AccountUsageStatus), key, now); held != nil {
 			held.Sessions = verdict.LiveSessions
 			offer.Offer = held.Unclaimed(key, now)
 		}

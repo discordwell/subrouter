@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -315,26 +314,23 @@ func takesLast(entry BudgetedEntry) int {
 	return 1
 }
 
-// peerBudgets is a peer's pooled accounts from its usage body, or why they
-// cannot be read.
+// peerBudgets is a peer's pooled accounts from its page, or why there is none.
 func peerBudgets(name string, usage AdminSnapshot, scarce map[string]float64, now time.Time) (entries []BudgetedEntry, unread string) {
-	if len(usage.Body) == 0 {
+	if usage.At.IsZero() {
 		return nil, cmp.Or(usage.Err, "no usage reading from it yet")
 	}
-	var rows []remotePoolAccountUsage
-	if err := json.Unmarshal(usage.Body, &rows); err != nil {
-		return nil, "its usage body did not decode"
-	}
-	for _, row := range rows {
-		sessions := 0
-		if verdict := row.Normalized.NewSession; verdict != nil {
+	for _, row := range usage.Rows {
+		sessions, verdict := 0, row.newSession()
+		if verdict != nil {
 			sessions = verdict.LiveSessions
 			if verdict.Reason == selectacct.VerdictPinOnly {
 				continue
 			}
 		}
-		if row.AuthMode == string(accounts.AuthModeOAuth) {
-			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At, scarce), row.Normalized.NewSession, sessions, row.Keeps.value, now))
+		if row.AuthMode == accounts.AuthModeOAuth {
+			row = usage.budgetRow(row)
+			row.scarce = scarce
+			entries = append(entries, budgetedEntry(name, row, verdict, sessions, row.Keeps, now))
 		}
 	}
 	return entries, ""

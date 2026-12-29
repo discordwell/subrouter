@@ -10,9 +10,8 @@ package proxy
 // would be answered 405 by every admin handler's method check. So a board
 // served FROM the box is unreachable by browser, and a board that fetches the
 // box FROM the browser is blocked twice over. Exactly one topology works:
-// served from the local daemon, with the peer fetched server-side through the
-// already-configured RemotePool. That also means the peer token never reaches
-// the page: RemotePool.usageForDecision gives the bytes of the peer's page alone.
+// served from the local daemon, with the box's page as that has read it. So the
+// box's token never reaches the browser.
 //
 // WHAT THIS FILE REFUSES TO DO
 //
@@ -31,7 +30,6 @@ package proxy
 // trap is unreachable from the front end by construction.
 
 import (
-	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -673,12 +671,8 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 				usage = box.usageForDecision(now.Add(peerViewReadWait))
 			}
 			at, _ := url.Parse(box.Address)
-			panel := poolPanel{Name: box.name(), Label: at.Host, Reachable: usage.Reachable, AsOf: usage.At, Error: usage.Err}
-			if len(usage.Body) > 0 && json.Unmarshal(usage.Body, &boxStatuses[i]) != nil {
-				panel.Reachable, panel.Error = false, cmp.Or(panel.Error, "its accounts did not decode")
-				boxStatuses[i] = nil
-			}
-			board.Boxes[i] = panel
+			board.Boxes[i] = poolPanel{Name: box.name(), Label: at.Host, Reachable: usage.Reachable, AsOf: usage.At, Error: usage.Err}
+			boxStatuses[i] = usage.Rows
 		})
 	}
 	reads.Wait()

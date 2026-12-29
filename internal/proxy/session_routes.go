@@ -115,7 +115,7 @@ func (s Server) sessionViews() []SessionView {
 			view.ServedPeer = delegation.Peer
 			if assignment.AccountID == "" {
 				// The hold is the session's only placement, as below.
-				view.UpdatedAt = delegation.Until.Add(-remotePoolDelegationTTLFor(assignment.AgentType)).UTC()
+				view.UpdatedAt = delegation.Until.Add(-PeerHoldIdleTTL).UTC()
 			}
 		case local[assignment.AccountID]:
 			view.ServedBy = "local"
@@ -157,7 +157,7 @@ func (s Server) sessionViews() []SessionView {
 			Assignment: session.Assignment{
 				AgentType: agentType,
 				SessionID: sessionID,
-				UpdatedAt: hold.Until.Add(-remotePoolDelegationTTLFor(agentType)).UTC(),
+				UpdatedAt: hold.Until.Add(-PeerHoldIdleTTL).UTC(),
 			},
 			Active:        s.activeSession(agentType, sessionID),
 			ServedBy:      "remote",

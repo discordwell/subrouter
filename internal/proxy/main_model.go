@@ -119,7 +119,7 @@ func (s Server) sendBack(agentType, sessionID, model string, chat session.Assign
 			return false
 		}
 		box = peers[i]
-		box.delegations.set(key, time.Now(), remotePoolDelegationTTLFor(agentType), to.Account, to.On)
+		box.delegations.set(key, time.Now(), PeerHoldIdleTTL, to.Account, to.On)
 		box.delegations.answered(key, to.At)
 	} else if _, err := s.Sessions.Put(agentType, sessionID, to.Account, ""); err != nil {
 		return false

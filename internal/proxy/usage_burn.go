@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"encoding/json"
 	"math"
 	"net/http"
 	"sort"
@@ -341,12 +340,12 @@ type usageBurnPeerRead struct {
 	holders []resetHolder
 }
 
-// readPeerBurn takes the figures out of a peer's usage-status body. A peer
+// readPeerBurn takes the figures out of a peer's page. A peer
 // none of whose rows carries burn is not counted, and neither are its
 // accounts: a build from before §92 and one with its history off look alike.
 func readPeerBurn(name string, usage AdminSnapshot) usageBurnPeerRead {
 	read := usageBurnPeerRead{peer: UsageBurnPeer{Name: name}}
-	if len(usage.Body) == 0 {
+	if usage.At.IsZero() {
 		read.peer.Reason = "no usage reading from it yet"
 		if usage.Err != "" {
 			read.peer.Reason += ": " + usage.Err
@@ -357,30 +356,12 @@ func readPeerBurn(name string, usage AdminSnapshot) usageBurnPeerRead {
 		read.peer.Reason = "its last usage reading is " + age.Round(time.Minute).String() + " old"
 		return read
 	}
-	var rows []struct {
-		ID       string                 `json:"id"`
-		Provider string                 `json:"provider"`
-		Label    string                 `json:"label"`
-		Burn     UsageBurn              `json:"burn"`
-		Resets   []accounts.HeldReset   `json:"resets"`
-		Windows  []accounts.UsageWindow `json:"windows"`
-		// The peer's own verdict: pin_only is no part of its pool (§98).
-		Normalized struct {
-			NewSession *struct {
-				Reason string `json:"reason"`
-			} `json:"new_session"`
-		} `json:"normalized"`
-	}
-	if err := json.Unmarshal(usage.Body, &rows); err != nil {
-		read.peer.Reason = "its usage body did not decode"
-		return read
-	}
 	var holders []resetHolder
-	for _, row := range rows {
-		if verdict := row.Normalized.NewSession; verdict != nil && verdict.Reason == selectacct.VerdictPinOnly {
+	for _, row := range usage.Rows {
+		if verdict := row.newSession(); verdict != nil && verdict.Reason == selectacct.VerdictPinOnly {
 			continue
 		}
-		provider := string(accountProviderOrCodex(accounts.Account{Provider: accounts.Provider(row.Provider)}))
+		provider := string(accountProviderOrCodex(accounts.Account{Provider: row.Provider}))
 		if holder, ok := resetHolderOf(provider, row.ID, row.Resets, row.Windows); ok {
 			holders = append(holders, holder)
 		}

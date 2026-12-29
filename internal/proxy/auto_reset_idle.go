@@ -149,15 +149,11 @@ func (s Server) poolSpent(account accounts.Account, f autoResetFacts) bool {
 func (s Server) anyPeerRow(is func(*selectacct.NewSessionVerdict, AccountUsageStatus) bool) bool {
 	for _, p := range s.peers() {
 		usage := p.cachedUsage()
-		if len(usage.Body) == 0 || time.Since(usage.At) > usageBurnPeerMaxAge {
+		if time.Since(usage.At) > usageBurnPeerMaxAge {
 			continue
 		}
-		rows, err := p.decoded.rows(usage.Body)
-		if err != nil {
-			continue
-		}
-		for _, row := range rows {
-			if is(row.Normalized.NewSession, row.budgetRow(usage.At, nil)) {
+		for _, row := range usage.Rows {
+			if is(row.newSession(), usage.budgetRow(row)) {
 				return true
 			}
 		}

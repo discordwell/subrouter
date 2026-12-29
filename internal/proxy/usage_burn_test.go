@@ -425,11 +425,7 @@ func TestTheBurnRouteCountsLocalAndPeerAccounts(t *testing.T) {
 	// The Claude peer goes away. Its last body is kept, and once that is more
 	// than 15 minutes old its figures are no longer counted.
 	claudeServer.Close()
-	claudePeer.admin.mu.Lock()
-	entry := claudePeer.admin.entries[remotePoolUsagePath]
-	entry.at, entry.tried = entry.at.Add(-20*time.Minute), entry.tried.Add(-20*time.Minute)
-	claudePeer.admin.entries[remotePoolUsagePath] = entry
-	claudePeer.admin.mu.Unlock()
+	claudePeer.pageAges(20 * time.Minute)
 	gone := burnReport(t, laptop.server)
 	for _, p := range gone.Peers {
 		if p.Name == "claude-box" && (p.Counted || !strings.Contains(p.Reason, "last usage reading is 20m")) {

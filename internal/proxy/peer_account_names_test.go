@@ -46,10 +46,10 @@ func readPeerAccountNames(t *testing.T, server Server) []PeerAccountName {
 // Tab names a peer's accounts (PATCHES §136) from the body that the peer link
 // last read, and asks no peer, not even one that was never read. A Codex account
 // is named by its login email or label, never by a stored key (§87), and an API
-// key is not named.
+// key is not named. A field that a box of another build writes in another way costs no account.
 func TestPeerAccountNamesStartNoPeerRead(t *testing.T) {
 	const body = `[
-	  {"id":"work","provider":"claude","auth_mode":"oauth","label":"work"},
+	  {"id":"work","provider":"claude","auth_mode":"oauth","label":"work","login_ends_at":17,"session_burn":"fast"},
 	  {"id":"codex-owner-0123456789abcdef","provider":"codex","auth_mode":"oauth","label":"alice@example.com [plus]","email":"codex-owner-0123456789abcdef"},
 	  {"id":"bob@example.com#1111aaaa","provider":"codex","auth_mode":"oauth","label":"bob@example.com [workspace 1111aaaa]","email":"bob@example.com#1111aaaa"},
 	  {"id":"codex-owner-fedcba9876543210","provider":"codex","auth_mode":"oauth","label":"codex-owner-fedcba9876543210","email":"codex-owner-fedcba9876543210"},
@@ -58,7 +58,7 @@ func TestPeerAccountNamesStartNoPeerRead(t *testing.T) {
 	read, readHits := countingPeer(t, body)
 	unread, unreadHits := countingPeer(t, `[]`)
 	box := boxOf(config.Box{Name: "box", Address: read.URL, Token: "peer-token"})
-	box.admin.store(remotePoolUsagePath, []byte(body), nil)
+	box.shows(body, 0)
 	got := readPeerAccountNames(t, peerViewServer(t, box, boxOf(config.Box{Name: "box2", Address: unread.URL, Token: "peer-token"})))
 	want := []PeerAccountName{
 		{Peer: "box", Provider: "claude", Name: "work"},
