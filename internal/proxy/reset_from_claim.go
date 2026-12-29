@@ -305,7 +305,7 @@ func (r *AccountRef) noteResetBlockRead(provider accounts.Provider, id string, r
 		return
 	}
 	if accountProviderFor(provider) == accounts.ProviderCodex {
-		r.sharedHeldResets().count(id, read)
+		r.sharedHeldResets().count(id, read, readAt)
 	}
 	memory := r.sharedClaimedResets()
 	memory.mu.Lock()

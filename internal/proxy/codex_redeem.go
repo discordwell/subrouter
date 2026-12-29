@@ -104,7 +104,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	var credit accounts.RateLimitResetCredit
 	proven := false
 	if asks {
-		credits, listedAt, err := ref.readCodexCredits(ctx, account)
+		credits, listedAt, err := s.listCodexCredits(ctx, account)
 		if err != nil {
 			result.Lost.Why = "the account's credits cannot be read, " + err.Error()
 			result.Error = earlier.notKnown(result.Lost.Why)
@@ -166,9 +166,9 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	}
 	if credit.ID == "" {
 		var credits []accounts.RateLimitResetCredit
-		if credits, _, err = ref.readCodexCredits(ctx, account); err == nil {
+		if credits, _, err = s.listCodexCredits(ctx, account); err == nil {
 			var ok bool
-			if credit, ok = accounts.FirstAvailableRateLimitResetCredit(credits); !ok {
+			if credit, ok = accounts.FirstAvailableRateLimitResetCredit(credits, time.Now()); !ok {
 				err = accounts.NoRateLimitResetCredit(account)
 			}
 		}
@@ -232,7 +232,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 			// One look at the credits now may tell what the answer did not.
 			sent := s.autoResetLatchNow(key, nil)
 			result.Lost = sent.lost(false)
-			if credits, listedAt, listErr := ref.readCodexCredits(work, account); listErr == nil {
+			if credits, listedAt, listErr := s.listCodexCredits(work, account); listErr == nil {
 				if listing, listed := sent.codexListing(credits, nil, ref.sharedAutoResets().askedAt(listedAt)); sent.fate(listing) == claimUsed {
 					after, _, afterErr := ref.fetchCodexPage(work, ref.client, account, time.Time{})
 					s.codexResetFoundUsed(account, listed, after.Windows, listedAt, afterErr, &result)
@@ -258,7 +258,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	result.Reset, result.Unconfirmed, result.Lost = true, false, nil
 	// The consume came back as a redeem: the credit is spent, whatever the
 	// read after it gets (§102.1).
-	ref.sharedHeldResets().forgetCredit(account.ID, credit.ID)
+	s.heldResets().forgetCredit(account.ID, credit.ID)
 	ref.sharedAutoResets().claimLanded(key)
 	s.noteResetClaimed(account, resetClaimed{kind: kind, block: codexBlockAfterRedeem(before.ComplimentaryReset),
 		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows, sentAt)})
@@ -301,7 +301,7 @@ func (s Server) codexResetFoundUsed(account accounts.Account, credit accounts.Ra
 	if result.readAfter = (resetReadAfter{asked: at, measuredAt: at, err: err}); err == nil {
 		result.WindowsAfter = windows
 	}
-	s.AccountRef.sharedHeldResets().forgetCredit(account.ID, credit.ID)
+	s.heldResets().forgetCredit(account.ID, credit.ID)
 	s.releaseAfterReset(account)
 }
 

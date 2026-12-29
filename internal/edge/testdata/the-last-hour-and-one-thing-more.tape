@@ -1,6 +1,6 @@
-Codex, and one question for its credits fails two hours before: credit of a0 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a0 a0 a0, none slower than 1 s
-Codex, and the questions for its credits fail when the last hour begins: credit of a1 after 3h20, 0h40 before it ends. 0 of 180 turns refused, 0 moves, now on a1 a1 a1, none slower than 1 s
-Codex, and nobody works, and one question for its credits fails: credit of a2 after 3h00, 1h00 before it ends
+Codex, and one question for its credits fails two hours before: credit of a0 after 3h10, 0h50 before it ends. 0 of 180 turns refused, 0 moves, now on a0 a0 a0, none slower than 1 s
+Codex, and the questions for its credits fail when the last hour begins: credit of a1 after 3h30, 0h30 before it ends. 0 of 180 turns refused, 0 moves, now on a1 a1 a1, none slower than 1 s
+Codex, and nobody works, and one question for its credits fails: credit of a2 after 3h10, 0h50 before it ends
 Codex, and the first question for its credits fails: credit of a3 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a3 a3 a3, none slower than 1 s
 Codex, and a credit comes after a question for the credits has failed: credit of a4 after 2h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a4 a4 a4, none slower than 1 s
 Codex, and its long limit is one of thirty days, of which more is used than time has gone by: credit of a5 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a5 a5 a5, none slower than 1 s

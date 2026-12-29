@@ -177,37 +177,20 @@ func (e *RateLimitResetConsumeError) UsedNothing() bool {
 	return e.StatusCode >= 400 && e.StatusCode < 500 || e.Code == "nothing_to_reset" || e.Code == "no_credit"
 }
 
-// FirstAvailableRateLimitResetCredit returns the available one of credits that
-// expires soonest (credits without a parseable expiry go last, already-expired
-// ones are skipped), so a redeem never burns a long-lived credit while a
-// short-lived one lapses. Returns ok=false when none is redeemable right now.
-func FirstAvailableRateLimitResetCredit(credits []RateLimitResetCredit) (RateLimitResetCredit, bool) {
-	best, found := RateLimitResetCredit{}, false
-	var bestExpiry time.Time
+// FirstAvailableRateLimitResetCredit is the credit of an account's list to use at now: the
+// one that expires soonest, and one with no date that can be read last, so that no claim
+// uses a long-lived one while a short-lived one lapses. One that has lapsed can still read
+// "available", and is passed over. ok is false when none can be redeemed.
+func FirstAvailableRateLimitResetCredit(credits []RateLimitResetCredit, now time.Time) (best RateLimitResetCredit, ok bool) {
+	var soonest time.Time
 	for _, credit := range credits {
-		if credit.Status != "" && credit.Status != "available" {
+		expires, dated := parseResetExpiry(credit.ExpiresAt)
+		if !CreditHeldAt(credit, now) || ok && (!dated || !soonest.IsZero() && !expires.Before(soonest)) {
 			continue
 		}
-		expiry, err := time.Parse(time.RFC3339, credit.ExpiresAt)
-		if err != nil {
-			expiry = time.Time{}
-		}
-		// A lapsed credit can still read "available"; picking it would fail
-		// the consume on every sweep and hide the live credits behind it.
-		if !expiry.IsZero() && !expiry.After(time.Now()) {
-			continue
-		}
-		switch {
-		case !found:
-		case expiry.IsZero():
-			continue
-		case bestExpiry.IsZero() || expiry.Before(bestExpiry):
-		default:
-			continue
-		}
-		best, bestExpiry, found = credit, expiry, true
+		best, soonest, ok = credit, expires, true
 	}
-	return best, found
+	return best, ok
 }
 
 // NoRateLimitResetCredit says that account has no credit to redeem now.

@@ -433,7 +433,7 @@ An automatic claim needed under 1% left on the meter, so a reset on an account t
 - **A page that shows the old figures for more than ten minutes after a claim is believed** (§170.4). The same request then goes out again, with the same id and for the same reset. That the provider takes it for the claim it had is what both clients count on, and was not seen live. Only a grant with several uses left could lose one more.
 - **A reset the provider will not accept yet cannot be claimed.** A grant that applies only at a limit, a paused one and one in a cooldown are judged again at each pass, and the decision says why. None of the resets held on 2026-12-21 needs a limit.
 - **A Codex credit has not been seen redeemed below the weekly limit** (§46.8), and that it restarts the seven days is assumed. OpenAI can answer `nothing_to_reset` there, which uses no credit. The daemon then tries again every ten minutes of the last hour (§170.1), and what is refused to the end expires as it would have.
-- **A Codex expiry comes from the credit list, read at most once an hour.** While no read has succeeded, the daemon knows no date and claims nothing for it.
+- **A Codex expiry comes from the credit list, which the daemon reads when the usage page's count contradicts the last one, and else once a day.** When somebody uses a credit in Codex itself within minutes of another one coming, the count stays the same, and the page may show the wrong date for up to a day. While no read has succeeded, the daemon knows no date and claims nothing for it.
 - **What the account spends in the last hour is not given back.** That is 0.6% of a week for an account on pace.
 
 ## A client machine's relay (§153)

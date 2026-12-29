@@ -330,6 +330,36 @@ var resets = []Scenario{
 			}(), pace: 0.6, lasts: 5},
 		})
 	}},
+	{"one-credit-ends-as-another-comes", virtual, func(s *Stage) {
+		// OpenAI's usage page counts the same one as before, and only a list of its own says when each ends. The daemon asks for that
+		// when the count contradicts what it knows, and not every hour, since each request goes out in Codex's name.
+		after := func(words string, lasts float64, play func(m *Machine, next func(ends float64))) fate {
+			a := codexOne(100, reset("first", 2))
+			a.Week = 30 // behind its pace, so nobody uses the first one
+			return fate{words: words, uses: "0 1", hold: only(a), model: gpt, pace: 0.6, lasts: lasts, meanwhile: func(m *Machine) {
+				play(m, func(ends float64) {
+					m.lab.set(a.Name, func(a *Account) { a.Week, a.Resets = 70, append(a.Resets, reset("next", ends)) })
+				})
+			}}
+		}
+		ended := func(m *Machine) { time.Sleep(time.Until(m.accounts()[0].Resets[0].Ends)) }
+		s.fates([]fate{
+			after("while chats work", 5, func(m *Machine, next func(float64)) {
+				ended(m)
+				next(2.5)
+			}),
+			after("and the next two questions for the list fail", 7, func(m *Machine, next func(float64)) {
+				ended(m)
+				m.lab.set(m.accounts()[0].Name, func(a *Account) { a.FailedLists = 2 })
+				next(4.5)
+			}),
+			after("while the lid is closed", 7, func(m *Machine, next func(float64)) {
+				time.Sleep(time.Hour)
+				next(5.5)
+				m.lid(4 * time.Hour)
+			}),
+		})
+	}},
 	{"when-a-saved-reset-is-used", virtual, func(s *Stage) {
 		// Three rules that a push has to see. The tables below take too long for one.
 		empty := &Account{Name: "a", Week: 100, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 72)}}

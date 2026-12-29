@@ -74,9 +74,6 @@ const (
 	// autoResetLineEvery is the shortest gap between two would-claim lines for
 	// one account and kind.
 	autoResetLineEvery = 10 * time.Minute
-	// autoResetCreditListEvery is how long a Codex credit list read for a
-	// decision is reused.
-	autoResetCreditListEvery = 10 * time.Minute
 	// autoResetConsiderTimeout bounds one decision at the wall: a Codex
 	// decision may read the credit list once.
 	autoResetConsiderTimeout = accounts.UsagePageTimeout + 5*time.Second
@@ -600,8 +597,6 @@ type autoResets struct {
 	// readings is the newest reading already considered, by ScoreKey, and looked
 	// when that was.
 	readings, looked map[string]time.Time
-	// credits are the Codex credit lists a decision read, by ScoreKey.
-	credits map[string]autoResetCreditList
 	// running is the automatic claim in flight on an account, by ScoreKey,
 	// and latches each account's last one until a reading settles it
 	// (§93.2, auto_reset_claim.go).
@@ -611,16 +606,9 @@ type autoResets struct {
 	waits map[string]*claimWait
 }
 
-type autoResetCreditList struct {
-	credit accounts.RateLimitResetCredit
-	found  bool
-	at     time.Time
-	err    error // of a list that ran out of its time
-}
-
 func newAutoResets() *autoResets {
 	return &autoResets{now: time.Now, last: map[string]AutoResetDecision{}, lines: map[string]time.Time{},
-		readings: map[string]time.Time{}, looked: map[string]time.Time{}, credits: map[string]autoResetCreditList{},
+		readings: map[string]time.Time{}, looked: map[string]time.Time{},
 		running: map[string]*autoResetClaim{}, latches: map[string]autoResetLatch{}, waits: map[string]*claimWait{}}
 }
 
@@ -1047,7 +1035,7 @@ func (s Server) considerAutoReset(ctx context.Context, account accounts.Account,
 	// A claim before the expiry asks neither for the credit, named by the list
 	// as last read, nor for what a claim at the limit is worth (§142).
 	if atLimit && d.Verdict == AutoResetWouldClaim && provider == accounts.ProviderCodex {
-		f.next = s.autoResetCodexCredit(ctx, memory, account, f.now)
+		f.next = s.autoResetCodexCredit(ctx, account, f.now)
 		d = decideAutoReset(f)
 	}
 	// §94.2's facts are gathered only for a claim §93.1's rule would make.
@@ -1272,7 +1260,7 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	if accountProviderOrCodex(account) == accounts.ProviderCodex {
 		if moment == autoResetBeforeExpiry {
-			next := s.AccountRef.sharedHeldResets().nextCredit(account.ID, now)
+			next, _ := s.heldResets().nextCredit(account, now)
 			if again, ok := s.claimAgain(account, now); ok && next.none != "" {
 				return again
 			}
@@ -1320,8 +1308,8 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 
 // claimAgain is the reset of the account's last claim when that is about to expire
 // and used nothing as far as anybody knows. A claim outdates every block read
-// before it, an idle daemon reads none after it, and a restart forgets the list of
-// credits. The claim reads before it sends (§160.2, §170.4).
+// before it, an idle daemon reads none after it, and a list of credits read since may
+// leave it out. The claim reads before it sends (§160.2, §170.4).
 func (s Server) claimAgain(account accounts.Account, now time.Time) (autoResetNext, bool) {
 	last := s.autoResetLatchNow(autoResetKey(account), nil)
 	_, soon := aboutToExpire(last.ExpiresAt, now)
@@ -1346,36 +1334,25 @@ func claudeGrantWaitsOnlyForALimit(status *agentclaude.ResetStatus, next *agentc
 }
 
 // autoResetCodexCredit names the credit a claim on account would spend: the
-// available one that expires soonest, as the claim itself picks it
-// (accounts.FirstAvailableRateLimitResetCredit). The list is read at most
-// once per autoResetCreditListEvery per account, also when it runs out of its time.
-func (s Server) autoResetCodexCredit(ctx context.Context, memory *autoResets, account accounts.Account, now time.Time) autoResetNext {
-	key := selectacct.ScoreKey(schedulerAccountProvider(accounts.ProviderCodex), account.ID)
-	memory.mu.Lock()
-	cached, ok := memory.credits[key]
-	memory.mu.Unlock()
-	if !ok || now.Sub(cached.at) >= autoResetCreditListEvery {
-		mode, _ := AutoReset()
-		over := s.claimWaits(mode != AutoResetReal, account, "")
-		credits, _, err := s.AccountRef.readCodexCredits(ctx, account)
-		if err != nil {
-			over(err.Error())
-		}
-		over("")
-		cached = autoResetCreditList{at: now, err: err}
-		if cached.credit, cached.found = accounts.FirstAvailableRateLimitResetCredit(credits); err == nil || ranOut(err) && ctx.Err() == nil {
-			memory.mu.Lock()
-			memory.credits[key] = cached
-			memory.mu.Unlock()
-		}
+// available one that expires soonest, as the claim itself picks it from a list that
+// it reads (accounts.FirstAvailableRateLimitResetCredit). The decision goes by the
+// list that is known, and asks for one only where that names no credit, though the
+// usage page counts one.
+func (s Server) autoResetCodexCredit(ctx context.Context, account accounts.Account, now time.Time) autoResetNext {
+	memory := s.heldResets()
+	next, asks := memory.nextCredit(account, now)
+	if !asks {
+		return next
 	}
-	if cached.err != nil {
-		return autoResetNext{none: "the account's reset credits could not be listed: " + cached.err.Error()}
+	mode, _ := AutoReset()
+	over := s.claimWaits(mode != AutoResetReal, account, "")
+	if _, _, err := s.listCodexCredits(ctx, account); err != nil {
+		over(err.Error())
+		return autoResetNext{none: "the account's reset credits could not be listed: " + err.Error()}
 	}
-	if !cached.found {
-		return autoResetNext{none: "the account holds no reset credit that can be redeemed now"}
-	}
-	return autoResetNextCredit(cached.credit)
+	over("")
+	next, _ = memory.nextCredit(account, now)
+	return next
 }
 
 // autoResetNextCredit is credit as the next reset a claim would spend.

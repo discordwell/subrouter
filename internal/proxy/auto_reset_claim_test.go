@@ -985,7 +985,7 @@ func TestACodexResetIsKnownBeforeAnybodyLooks(t *testing.T) {
 	ref.usageStatusMu.Lock()
 	ref.lastGoodUsage = nil // the page that the fake asked for
 	ref.usageStatusMu.Unlock()
-	ref.sharedHeldResets().counts = map[string]*accounts.ComplimentaryResetInfo{}
+	ref.sharedHeldResets().counts = map[string]codexCount{}
 	ref.InvalidateUsageWindowsCache()
 	f.server.ScoreOAuthAccounts(t.Context(), ref.All())
 	f.pinSession("conversation", heldCodex)

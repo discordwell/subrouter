@@ -34,10 +34,10 @@ const paceSampleInterval = 30 * time.Second
 // a pass this often sends within seconds of the one that says unstarted.
 const selfStartScanInterval = 10 * time.Second
 
-// codexResetExpiryScanInterval is how often the daemon looks for a Codex
-// account whose reset credit list is due a read (PATCHES §91.1). The pass
-// reads the last sweep's counts, so a changed count is read within seconds.
-const codexResetExpiryScanInterval = 10 * time.Second
+// codexCreditScanInterval is how often the daemon looks for a Codex
+// account whose list of credits is due a read (PATCHES §91.1). The pass
+// goes by the usage pages' counts, so a changed one is heard within seconds.
+const codexCreditScanInterval = 10 * time.Second
 
 // autoResetScanInterval is how often the daemon looks at its newest usage
 // readings for the reading moment of an automatic claim (PATCHES §93.1), and for
