@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"cmp"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -15,7 +17,63 @@ import (
 // failure returned to the client.
 const codexCapacityReasonModelCapacity = "model_capacity"
 
-// codexCapacityMarks is every live Codex capacity mark.
+// codexCapacityCounts is what was done about turns for which OpenAI had no room, since the start.
+type codexCapacityCounts struct {
+	SameAccountRetries uint64 `json:"same_account_retries"`
+	AccountSwitches    uint64 `json:"account_switches"`
+	Exhausted          uint64 `json:"exhausted"`
+	Marks              uint64 `json:"marks"`
+}
+
+// codexCapacityRecord keeps them for every copy of a Server.
+type codexCapacityRecord struct {
+	mu     sync.Mutex
+	counts codexCapacityCounts
+}
+
+func (c *codexCapacityRecord) count(what func(*codexCapacityCounts) *uint64) {
+	if c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		*what(&c.counts)++
+	}
+}
+
+func triedThereAgain(c *codexCapacityCounts) *uint64 { return &c.SameAccountRetries }
+func triedElsewhere(c *codexCapacityCounts) *uint64  { return &c.AccountSwitches }
+func givenUp(c *codexCapacityCounts) *uint64         { return &c.Exhausted }
+func marked(c *codexCapacityCounts) *uint64          { return &c.Marks }
+
+// codexCapacityTraffic is what the traffic page says of it. It hides which account a mark is on.
+type codexCapacityTraffic struct {
+	Marks    []codexCapacityTrafficMark `json:"marks"`
+	Counters codexCapacityCounts        `json:"counters"`
+}
+
+type codexCapacityTrafficMark struct {
+	AccountHash string `json:"account_hash"`
+	AccountCapacityMark
+}
+
+// codexCapacityMarksShown bounds the marks on the page.
+const codexCapacityMarksShown = 64
+
+func (s Server) codexCapacityTraffic() *codexCapacityTraffic {
+	out := &codexCapacityTraffic{Marks: []codexCapacityTrafficMark{}}
+	if s.codexCapacity != nil {
+		s.codexCapacity.mu.Lock()
+		out.Counters = s.codexCapacity.counts
+		s.codexCapacity.mu.Unlock()
+	}
+	for _, mark := range s.codexCapacityMarks() {
+		if len(out.Marks) < codexCapacityMarksShown {
+			out.Marks = append(out.Marks, codexCapacityTrafficMark{admissionAccountHash(mark.AccountID), shownCapacityMark(mark)})
+		}
+	}
+	return out
+}
+
+// codexCapacityMarks is every live Codex capacity mark, by pool and then by which ends first.
 func (s Server) codexCapacityMarks() []selectacct.CapacityMarkInfo {
 	if s.SchedulerRef == nil {
 		return nil
@@ -27,6 +85,9 @@ func (s Server) codexCapacityMarks() []selectacct.CapacityMarkInfo {
 			out = append(out, mark)
 		}
 	}
+	slices.SortFunc(out, func(a, b selectacct.CapacityMarkInfo) int {
+		return cmp.Or(cmp.Compare(selectacct.CapacityPoolKey(a.Model, a.Tier), selectacct.CapacityPoolKey(b.Model, b.Tier)), a.Until.Compare(b.Until), cmp.Compare(a.AccountID, b.AccountID))
+	})
 	return out
 }
 
@@ -39,6 +100,10 @@ type AccountCapacityMark struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+func shownCapacityMark(mark selectacct.CapacityMarkInfo) AccountCapacityMark {
+	return AccountCapacityMark{Pool: selectacct.CapacityPoolKey(mark.Model, mark.Tier), Failures: mark.Failures, ExpiresAt: mark.Until.UTC().Format(time.RFC3339), Reason: mark.Reason}
+}
+
 // withCodexCapacityMarks attaches each Codex account's live capacity marks.
 // The input may be the shared cached snapshot, so it is copied, not mutated.
 func (s Server) withCodexCapacityMarks(statuses []AccountUsageStatus) []AccountUsageStatus {
@@ -46,22 +111,10 @@ func (s Server) withCodexCapacityMarks(statuses []AccountUsageStatus) []AccountU
 	if len(marks) == 0 {
 		return statuses
 	}
-	sort.Slice(marks, func(i, j int) bool {
-		left, right := selectacct.CapacityPoolKey(marks[i].Model, marks[i].Tier), selectacct.CapacityPoolKey(marks[j].Model, marks[j].Tier)
-		if left != right {
-			return left < right
-		}
-		return marks[i].Until.Before(marks[j].Until)
-	})
 	byAccount := make(map[string][]AccountCapacityMark)
 	for _, mark := range marks {
 		key := selectacct.ScoreKey(accounts.ProviderCodex, mark.AccountID)
-		byAccount[key] = append(byAccount[key], AccountCapacityMark{
-			Pool:      selectacct.CapacityPoolKey(mark.Model, mark.Tier),
-			Failures:  mark.Failures,
-			ExpiresAt: mark.Until.UTC().Format(time.RFC3339),
-			Reason:    mark.Reason,
-		})
+		byAccount[key] = append(byAccount[key], shownCapacityMark(mark))
 	}
 	out := append([]AccountUsageStatus(nil), statuses...)
 	for i := range out {
@@ -113,6 +166,7 @@ func (s *Server) labelCodexCapacityExhausted(response *http.Response, model, tie
 	if response.Header == nil {
 		response.Header = make(http.Header)
 	}
+	s.codexCapacity.count(givenUp)
 	response.Header.Set(subrouterReasonHeader, codexCapacityReasonModelCapacity)
 	response.Header.Set("Retry-After", strconv.Itoa(codexCapacityRetryAfterSeconds(s.codexCapacitySoonestExpiry(model, tier), time.Now())))
 }

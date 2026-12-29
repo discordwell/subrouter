@@ -411,6 +411,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 						"to_account", next.ID,
 						"pool_model", t.poolModel)
 				}
+				t.server.admission.noteSpill(admissionSessionKey{t.agent, t.session})
 				a.reserve(lease)
 				// A request that already failed over off a paused or
 				// exhausted sticky account must still move the session, and
@@ -489,6 +490,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					// the pin stays (PATCHES §20, P8). A busy account is never
 					// an eviction.
 					if queueFull {
+						t.server.admission.noteSpill(admissionSessionKey{t.agent, t.session})
 						// A move selection already started (commitFirstSuccess)
 						// still commits to the account that serves (§25).
 						if spilledFrom == "" && !quotaFailedOver && !t.commitFirstSuccess {

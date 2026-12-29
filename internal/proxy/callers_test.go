@@ -160,21 +160,27 @@ func TestWhoMayDoWhat(t *testing.T) {
 			if stand.public {
 				handler = public
 			}
+			answer := func(method, path, present string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, "http://"+stand.host+path, nil)
+				r.RemoteAddr, r.Host = stand.from, stand.host
+				local, err := net.ResolveTCPAddr("tcp", stand.to)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
+				if secrets[present] != "" {
+					r.Header.Set("Authorization", "Bearer "+secrets[present])
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				return w
+			}
+			// Upstream's sr reads there whether it can bring in a login. It once said no where sr add worked.
+			says, takes := strings.Contains(answer("GET", "/_subrouter/health", "nothing").Body.String(), `"account_import": "enabled"`), false
 			for _, present := range presents {
 				granted := ""
 				for _, ask := range callerAsks {
-					r := httptest.NewRequest(ask.method, "http://"+stand.host+ask.path, nil)
-					r.RemoteAddr, r.Host = stand.from, stand.host
-					local, err := net.ResolveTCPAddr("tcp", stand.to)
-					if err != nil {
-						t.Fatal(err)
-					}
-					r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
-					if secrets[present] != "" {
-						r.Header.Set("Authorization", "Bearer "+secrets[present])
-					}
-					w := httptest.NewRecorder()
-					handler.ServeHTTP(w, r)
+					w := answer(ask.method, ask.path, present)
 					switch {
 					case w.Code == http.StatusNotFound && stand.public, w.Code == http.StatusUnauthorized, w.Code == http.StatusForbidden:
 					case func() bool {
@@ -190,10 +196,14 @@ func TestWhoMayDoWhat(t *testing.T) {
 						t.Errorf("%s, %s, %s: %s %s answers %d %q", name, stand.name, present, ask.method, ask.path, w.Code, w.Body)
 					}
 				}
+				takes = takes || strings.Contains(granted, "I")
 				if granted == "" {
 					granted = "-"
 				}
 				fmt.Fprintf(&got, " %s=%s", strings.ReplaceAll(present, " ", "_"), granted)
+			}
+			if says != takes {
+				t.Errorf("%s, %s: the health page says that a login can be brought in: %v, and somebody can: %v", name, stand.name, says, takes)
 			}
 			got.WriteByte('\n')
 		}
@@ -657,6 +667,9 @@ func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
 				t.Errorf("a turn over control.sock, %s %s, answers %d, want 404", method, path, code)
 			}
 		}
+	}
+	if said := roleRequest(control, http.MethodGet, "/_subrouter/health", socket, nil).Body.String(); !strings.Contains(said, `"account_import": "enabled"`) {
+		t.Errorf("sr add needs no token over control.sock, and the health page says there %s", said)
 	}
 	// A command for a box goes to it over control.sock alone, and from no address.
 	for where, handler := range map[string]http.Handler{"private": private, "public": server.PublicHandler()} {

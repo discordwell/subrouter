@@ -3,6 +3,8 @@
 package edge
 
 import (
+	"cmp"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -386,6 +388,20 @@ var seldom = []Scenario{
 			}
 		}
 	}},
+	{"what-upstreams-programs-read", virtual, func(s *Stage) {
+		// The owner, 2026-12-29: "if enroll-isolated and proxy-scope came with sr then I'm fine keeping them. other people have different
+		// setups". So a script or an sr of upstream's finds here what it found there. testdata/upstream has what its last commit that is
+		// merged here, ec86e8cb, answered on that day. What it says and we do not is named in docs/upgrades.md.
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(liked("m1"), &Account{Name: "x1", Codex: true, Week: 40})
+		mac.chat("s1", opus).turn()
+		mac.chat("s2", gpt).turn()
+		for _, name := range []string{"health", "usage-status", "traffic"} {
+			_, body := mac.call("GET", "/_subrouter/"+name, nil)
+			s.lacks(name, body)
+		}
+	}},
 	{"what-the-daemon-says-of-its-chats", virtual, func(s *Stage) {
 		// The owner's status line shows for each chat the account and the machine that it runs on.
 		m1, m2 := liked("m1"), disliked("m2")
@@ -489,6 +505,21 @@ func must2(said string, err error) string {
 }
 
 // fields is the names of all that a JSON answer carries, without what depends on the hour.
+//
+//go:embed testdata/upstream
+var upstreams embed.FS
+
+// lacks says which fields of upstream's answer ours does not have.
+func (s *Stage) lacks(name string, ours []byte) {
+	has, gone := strings.Fields(fields(ours)), []string{}
+	for _, field := range strings.Fields(fields(must1(upstreams.ReadFile("testdata/upstream/" + name + ".json")))) {
+		if !slices.Contains(has, field) {
+			gone = append(gone, field)
+		}
+	}
+	s.say("%s lacks %s", name, cmp.Or(strings.Join(gone, " "), "nothing"))
+}
+
 func fields(body []byte) string {
 	var v any
 	if json.Unmarshal(body, &v) != nil {

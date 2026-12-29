@@ -2,12 +2,15 @@ package proxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +50,40 @@ type TrafficStats struct {
 	// already gone; they are in no response class.
 	clientAborts atomic.Uint64
 	turns        turnBook
+	versionsMu   sync.Mutex
+	versions     map[string]uint64
+}
+
+// ClientVersionHeader is the build of the sr that sent a request, which a host of several people counts to see who still has an old
+// one. No provider gets it.
+const ClientVersionHeader = "X-Subrouter-Client-Version"
+
+// clientVersionsCounted bounds the versions, since any client can name one. Later ones count as "other".
+const clientVersionsCounted = 64
+
+// NormalizeClientVersion is value if a build version can look like that, else "".
+func NormalizeClientVersion(value string) string {
+	value = strings.TrimSpace(value)
+	strange := func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-+", r))
+	}
+	if len(value) > 48 || strings.ContainsFunc(value, strange) || value == "unknown" || value == "other" {
+		return ""
+	}
+	return value
+}
+
+func (t *TrafficStats) sentBy(version string) {
+	version = cmp.Or(NormalizeClientVersion(version), "unknown")
+	t.versionsMu.Lock()
+	defer t.versionsMu.Unlock()
+	if t.versions == nil {
+		t.versions = map[string]uint64{}
+	}
+	if _, known := t.versions[version]; !known && len(t.versions) >= clientVersionsCounted {
+		version = "other"
+	}
+	t.versions[version]++
 }
 
 // NewTrafficStats returns counters whose rate window starts at now.
@@ -68,9 +105,13 @@ type TrafficSnapshot struct {
 	// ClientAborts is requests the client cancelled before subrouter could
 	// answer; the error the proxy then writes reaches nobody and is not a
 	// proxy failure.
-	ClientAborts uint64            `json:"client_aborts"`
-	Streams      StreamDropSummary `json:"stream_drops"`
-	Admission    admissionSnapshot `json:"admission,omitempty"`
+	ClientAborts uint64 `json:"client_aborts"`
+	// ClientVersions is the requests by ClientVersionHeader. "unknown" is a
+	// client that is no sr, or an old one.
+	ClientVersions map[string]uint64     `json:"client_versions,omitempty"`
+	Streams        StreamDropSummary     `json:"stream_drops"`
+	Admission      admissionSnapshot     `json:"admission,omitempty"`
+	CodexCapacity  *codexCapacityTraffic `json:"codex_capacity,omitempty"`
 }
 
 // TrafficByClass groups completed responses by status class.
@@ -114,6 +155,9 @@ func (t *TrafficStats) Snapshot(drops *StreamDropStats, now time.Time) TrafficSn
 	snapshot.Proxy5xx = t.proxy5xx.Load()
 	snapshot.Upstream5xx = t.upstream5xx.Load()
 	snapshot.ClientAborts = t.clientAborts.Load()
+	t.versionsMu.Lock()
+	defer t.versionsMu.Unlock()
+	snapshot.ClientVersions = maps.Clone(t.versions)
 	return snapshot
 }
 
@@ -210,6 +254,7 @@ func (t *TrafficStats) trafficCounted(next http.Handler) http.Handler {
 		}
 		r, record := newTrafficRecord(t, r)
 		t.requests.Add(1)
+		t.sentBy(r.Header.Get(ClientVersionHeader))
 		t.turns.asked(record)
 		writer := &trafficResponseWriter{ResponseWriter: w}
 		defer func() {
@@ -316,5 +361,6 @@ func (s Server) handleTraffic(w http.ResponseWriter, _ *http.Request) {
 	if s.admission != nil {
 		snapshot.Admission = s.admission.snapshot()
 	}
+	snapshot.CodexCapacity = s.codexCapacityTraffic()
 	writeJSON(w, snapshot)
 }

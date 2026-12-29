@@ -234,6 +234,7 @@ type Server struct {
 	overloadHeld               *atomic.Int64
 	recoveryCounters           *recoveryCounterStore
 	codexOverloadRerouteCounts *codexOverloadReroutes
+	codexCapacity              *codexCapacityRecord
 	// codexWebSocketTurnRetryDelay overrides the websocket region retry's
 	// backoff (upstream #666); a test seam, nil in production.
 	codexWebSocketTurnRetryDelay func(attempt int) time.Duration
@@ -339,6 +340,9 @@ func (s Server) normalized() Server {
 	}
 	if s.codexOverloadRerouteCounts == nil {
 		s.codexOverloadRerouteCounts = newCodexOverloadReroutes()
+	}
+	if s.codexCapacity == nil {
+		s.codexCapacity = &codexCapacityRecord{}
 	}
 	if s.overloadHeld == nil {
 		s.overloadHeld = new(atomic.Int64)

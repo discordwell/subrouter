@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,9 +27,11 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: http.NoBody}, nil
 	})}
 	handler := server.Handler()
+	sentBy := ""
 	asks := func(method, path, token string) *httptest.ResponseRecorder {
 		request := loopbackRequest(method, path, "")
 		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set(ClientVersionHeader, sentBy)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, request)
 		return w
@@ -41,6 +44,7 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 	if got := asks(http.MethodPost, "/bedrock/model/anthropic.claude/invoke", "proxy-token").Code; got != http.StatusServiceUnavailable {
 		t.Fatalf("calibration: %d, want the 503 of Bedrock", got) // its answers go another way than those of the accounts
 	}
+	sentBy = "v0.3.1"
 	upstream.Close()
 	if got := asks(http.MethodGet, "/kimi/models", "proxy-token").Code; got < 500 {
 		t.Fatalf("calibration: with a dead provider %d", got)
@@ -57,6 +61,17 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 	counts := fmt.Sprintf("%d turns %+v, failed by the provider %d and here %d, streams cut here %d", got.Requests, got.Responses, got.Upstream5xx, got.Proxy5xx, got.Streams.Proxy)
 	if want := "6 turns {Class2xx:1 Class4xx:2 Class5xx:3 Other:0 SentOn:0}, failed by the provider 2 and here 1, streams cut here 1"; counts != want {
 		t.Errorf("the page counts %s, want %s", counts, want)
+	}
+	// Whoever runs the daemon for several people sees who still has an old sr. A client can send anything as its version, and 64 are kept.
+	if want := map[string]uint64{"unknown": 4, "v0.3.1": 2}; !maps.Equal(got.ClientVersions, want) {
+		t.Errorf("the turns came from %v, want %v", got.ClientVersions, want)
+	}
+	for i := range 100 {
+		sentBy = fmt.Sprintf("v9.%d", i)
+		asks(http.MethodPost, "/v1/messages", "another")
+	}
+	if page := asks(http.MethodGet, "/_subrouter/traffic", ""); json.Unmarshal(page.Body.Bytes(), &got) != nil || len(got.ClientVersions) > 65 || got.ClientVersions["other"] < 30 {
+		t.Errorf("after 100 versions the page has %d, %d of them as others", len(got.ClientVersions), got.ClientVersions["other"])
 	}
 	if got.UptimeSeconds < 59 || got.StartedAt == "" || got.Version == "" {
 		t.Errorf("the page does not say which build it counts for, and since when: %+v", got)

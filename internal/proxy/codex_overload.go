@@ -480,6 +480,11 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 			tried[accountID] = struct{}{}
 			addressed = moved
 		}
+		if accountID == previous {
+			t.server.codexCapacity.count(triedThereAgain)
+		} else {
+			t.server.codexCapacity.count(triedElsewhere)
+		}
 		if t.server.Logger != nil {
 			t.server.Logger.Warn("retrying codex request after capacity failure",
 				"agent", t.agent, "session", t.session, "reason", reason, "phase", plan.phase,
@@ -627,6 +632,7 @@ func (s *Server) markAccountOverloadedReason(accountID, model, tier, reason stri
 		return 0
 	}
 	failures := s.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, accountID, model, tier, reason, time.Now().Add(ttl))
+	s.codexCapacity.count(marked)
 	if s.Logger != nil {
 		s.Logger.Warn("codex account marked at capacity for this model pool", "account", accountID,
 			"pool", selectacct.CapacityPoolKey(model, tier), "failures", failures, "reason", reason, "ttl", ttl.String())
@@ -693,8 +699,13 @@ func (s Server) codexOverloadWebSocketReroute(agentType, sessionID, accountID, m
 	if !s.codexOverloadRerouteCounts.allow(key, codexOverloadMaxWebSocketReroutes) {
 		return false
 	}
-	s.markAccountOverloadedReason(accountID, model, tier, codexCapacityReason(body, "websocket"),
+	failures := s.markAccountOverloadedReason(accountID, model, tier, codexCapacityReason(body, "websocket"),
 		codexCapacityMarkTTL(codexRetryHintJSON(body)))
+	if failures >= selectacct.CapacityStickyEvictFailures { // else it comes back to the same account
+		s.codexCapacity.count(triedElsewhere)
+	} else {
+		s.codexCapacity.count(triedThereAgain)
+	}
 	s.codexOverloadRerouteCounts.noteCapacityModel(key, model)
 	if s.Logger != nil {
 		s.Logger.Warn("codex websocket turn hit a capacity error; closing 1012 so the session reconnects",

@@ -1064,6 +1064,7 @@ func startProxyRelay(
 		if clientName != "" {
 			request.Header.Set(clientNameHeader, clientName)
 		}
+		request.Header.Set(clientVersionHeader, srClientVersion())
 		for _, header := range []string{
 			"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Goog-Api-Key", "X-Auth-Token",
 			"OpenAI-Organization", "OpenAI-Project",

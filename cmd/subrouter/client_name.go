@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -37,7 +38,13 @@ func shortClientHostName(host string) string {
 	return proxy.NormalizeClientName(host)
 }
 
-// clientNameHeader is the header srClientName travels in.
-const clientNameHeader = proxy.ClientNameHeader
+// clientNameHeader is the header srClientName travels in, and clientVersionHeader the one for srClientVersion.
+const (
+	clientNameHeader    = proxy.ClientNameHeader
+	clientVersionHeader = proxy.ClientVersionHeader
+)
+
+// srClientVersion is this build's version, for a server that counts them. A variable so that tests get a stable value.
+var srClientVersion = func() string { return proxy.NormalizeClientVersion(buildversion.Version()) }
 
 func normalizeClientName(value string) string { return proxy.NormalizeClientName(value) }

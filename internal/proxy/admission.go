@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -190,12 +192,25 @@ type admissionSessionKey struct {
 	session string
 }
 
-// admissionSession is what one session has running at the gates now, and the
-// account that took its last turn.
+// admissionSession is what one session has running at the gates now, the
+// account that took its last turn, and what became of its turns so far.
 type admissionSession struct {
-	active  int
-	account string
+	active, peak int
+	account      string
+	// spilled is how many turns went to another account for want of room.
+	served, blocked, spilled uint64
+	lastSeen                 time.Time
 }
+
+const (
+	// admissionSessionIdle is how long a session that runs nothing is still
+	// shown, so a fan-out that has just ended can be looked at.
+	admissionSessionIdle = 15 * time.Minute
+	// admissionSessionMax bounds how many are kept, of those that run nothing.
+	admissionSessionMax = 1024
+	// admissionSessionTop is how many the traffic page shows.
+	admissionSessionTop = 20
+)
 
 type admissionBucket struct {
 	// limit is how many requests the bucket admits at once outside a pause at
@@ -230,8 +245,9 @@ type admissionControl struct {
 	// limit when it is created and whenever limits change.
 	limits  admissionLimits
 	buckets map[admissionKey]*admissionBucket
-	// sessions holds only those with a request running.
-	sessions map[admissionSessionKey]*admissionSession
+	// sessions holds those with a request running, and others for a while.
+	sessions        map[admissionSessionKey]*admissionSession
+	sessionsCleared time.Time
 	// logger takes limit changes and pauses; unset is slog.Default().
 	logger atomic.Pointer[slog.Logger]
 	// caps is how many sessions each account was found to take
@@ -286,6 +302,22 @@ func (a *admissionControl) admissionLimitLocked(bucket *admissionBucket, now tim
 	return limit, now.Add(admissionRecoveryStep - elapsed)
 }
 
+// admissionSessionSnapshot is a session at the gates. The page shows the
+// beginning of its id alone: enough to find it in the log, and too little to
+// send turns as it.
+type admissionSessionSnapshot struct {
+	Agent         string `json:"agent"`
+	SessionPrefix string `json:"session_prefix"`
+	Active        int    `json:"active"`
+	Queued        int    `json:"queued"`
+	Peak          int    `json:"peak"`
+	Served        uint64 `json:"served"`
+	Blocked       uint64 `json:"blocked"`
+	Spilled       uint64 `json:"spilled"`
+	AccountHash   string `json:"account_hash,omitempty"`
+	LastSeen      string `json:"last_seen"`
+}
+
 type admissionSnapshot struct {
 	Limit       int `json:"limit"`
 	Queue       int `json:"queue"`
@@ -294,6 +326,8 @@ type admissionSnapshot struct {
 	// PerAccount is keyed by account hash, like Accounts.
 	PerAccount map[string]int         `json:"per_account,omitempty"`
 	Accounts   []admissionKeySnapshot `json:"accounts,omitempty"`
+	// Sessions is the busiest ones.
+	Sessions []admissionSessionSnapshot `json:"sessions,omitempty"`
 }
 
 func newAdmissionControl() *admissionControl {
@@ -331,16 +365,70 @@ func (a *admissionControl) bucketLocked(key admissionKey) *admissionBucket {
 func (a *admissionControl) grantLocked(key admissionKey, bucket *admissionBucket, who admissionSessionKey) {
 	bucket.active++
 	bucket.served++
-	if who.session == "" {
-		return
-	}
-	entry := a.sessions[who]
+	entry := a.sessionLocked(who)
+	entry.active++
+	entry.served++
+	entry.account = key.account
+	entry.peak = max(entry.peak, entry.active)
+}
+
+// sessionLocked is what is known of who, begun anew if that is nothing. A
+// request without a session has nothing that stays.
+func (a *admissionControl) sessionLocked(who admissionSessionKey) *admissionSession {
+	entry, now := a.sessions[who], time.Now()
 	if entry == nil {
 		entry = &admissionSession{}
-		a.sessions[who] = entry
+		if who.session != "" {
+			a.clearSessionsLocked(now)
+			a.sessions[who] = entry
+		}
 	}
-	entry.active++
-	entry.account = key.account
+	entry.lastSeen = now
+	return entry
+}
+
+// clearSessionsLocked drops what is no longer shown, and the longest idle
+// session when there are too many.
+func (a *admissionControl) clearSessionsLocked(now time.Time) {
+	if len(a.sessions) < admissionSessionMax && now.Sub(a.sessionsCleared) < time.Minute {
+		return
+	}
+	a.sessionsCleared = now
+	oldest := now
+	var idle admissionSessionKey
+	for who, entry := range a.sessions {
+		switch {
+		case entry.active > 0:
+		case now.Sub(entry.lastSeen) > admissionSessionIdle:
+			delete(a.sessions, who)
+		case entry.lastSeen.Before(oldest):
+			idle, oldest = who, entry.lastSeen
+		}
+	}
+	if len(a.sessions) >= admissionSessionMax {
+		delete(a.sessions, idle)
+	}
+}
+
+// waitingLocked is how many turns of each session wait at a gate.
+func (a *admissionControl) waitingLocked() map[admissionSessionKey]int {
+	waiting := map[admissionSessionKey]int{}
+	for _, bucket := range a.buckets {
+		for _, waiter := range bucket.waiters {
+			waiting[waiter.who]++
+		}
+	}
+	return waiting
+}
+
+// noteSpill counts a turn of who that went to another account for want of room.
+func (a *admissionControl) noteSpill(who admissionSessionKey) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sessionLocked(who).spilled++
 }
 
 // acquireFor waits for a place on key for one attempt of who.
@@ -379,12 +467,15 @@ func (a *admissionControl) acquireFor(ctx context.Context, key admissionKey, who
 			}
 			if len(bucket.waiters) >= a.limits.Queue {
 				bucket.blocked++
+				a.sessionLocked(who).blocked++
 				retryAfter := retryAfterFor(len(bucket.waiters), limit)
 				a.mu.Unlock()
 				return nil, admissionQueueFullError{retryAfterSeconds: retryAfter}
 			}
 			waiter = &admissionWaiter{ready: make(chan struct{}), queuedAt: now, who: who}
 			bucket.waiters = append(bucket.waiters, waiter)
+			entry := a.sessionLocked(who)
+			entry.peak = max(entry.peak, entry.active+a.waitingLocked()[who])
 		}
 		changed := bucket.changed
 		a.mu.Unlock()
@@ -523,10 +614,9 @@ func (a *admissionControl) cancelWaiter(key admissionKey, waiter *admissionWaite
 func (a *admissionControl) release(key admissionKey, who admissionSessionKey) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if entry := a.sessions[who]; entry != nil {
-		if entry.active--; entry.active <= 0 {
-			delete(a.sessions, who)
-		}
+	if entry := a.sessions[who]; entry != nil && entry.active > 0 {
+		entry.active--
+		entry.lastSeen = time.Now()
 	}
 	bucket := a.buckets[key]
 	if bucket == nil {
@@ -720,6 +810,22 @@ func (a *admissionControl) snapshot() admissionSnapshot {
 		}
 		out.Accounts = append(out.Accounts, entry)
 	}
+	waiting := a.waitingLocked()
+	for who, entry := range a.sessions {
+		if entry.active+waiting[who] == 0 && now.Sub(entry.lastSeen) > admissionSessionIdle {
+			continue
+		}
+		shown := admissionSessionSnapshot{Agent: who.agent, SessionPrefix: who.session[:min(len(who.session), 8)], Active: entry.active, Queued: waiting[who],
+			Peak: entry.peak, Served: entry.served, Blocked: entry.blocked, Spilled: entry.spilled, LastSeen: entry.lastSeen.UTC().Format(time.RFC3339)}
+		if entry.account != "" {
+			shown.AccountHash = admissionAccountHash(entry.account)
+		}
+		out.Sessions = append(out.Sessions, shown)
+	}
+	slices.SortFunc(out.Sessions, func(a, b admissionSessionSnapshot) int {
+		return cmp.Or(cmp.Compare(b.Active+b.Queued, a.Active+a.Queued), cmp.Compare(b.Peak, a.Peak), cmp.Compare(a.SessionPrefix, b.SessionPrefix))
+	})
+	out.Sessions = out.Sessions[:min(len(out.Sessions), admissionSessionTop)]
 	return out
 }
 
@@ -746,7 +852,9 @@ func (a *admissionControl) admittedSessionCounts() map[string]int {
 	defer a.mu.Unlock()
 	counts := map[string]int{}
 	for who, entry := range a.sessions {
-		counts[selectacct.ScoreKey(providerForStoredSession(who.agent), entry.account)]++
+		if entry.active > 0 {
+			counts[selectacct.ScoreKey(providerForStoredSession(who.agent), entry.account)]++
+		}
 	}
 	return counts
 }

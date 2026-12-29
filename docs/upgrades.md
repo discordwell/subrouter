@@ -325,3 +325,12 @@ sudo curl -s --unix-socket /var/lib/subrouter/supervisor.sock http://supervisor/
 ```
 
 There is intentionally no drain timeout. A routine upgrade never terminates a worker that still owns a client connection.
+
+## Coming from upstream's program
+
+What you could type, set, call or read in manaflow-ai/subrouter (up to its commit ec86e8cb) works here and says what it said, but for this:
+
+| Gone | What there is now |
+|---|---|
+| `failures` on `/_subrouter/traffic`, the last 32 requests that failed | `sr errors`, and `error-events.jsonl` in the state folder. They have more of each, and outlive a restart |
+| `recovery_counters.*.persistent_retries` and the counters for Claude on `/_subrouter/health` | Nothing. The ways of trying again that they counted are gone, and they stood at 0 |

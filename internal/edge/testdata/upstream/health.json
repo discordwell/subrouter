@@ -1,0 +1,32 @@
+{
+ "account_import": "enabled",
+ "auth": "token",
+ "build": {
+  "version": "devel",
+  "commit": "unknown",
+  "build_date": "unknown",
+  "mainline": "local-build",
+  "go_version": "go1.26.0"
+ },
+ "codex_provider_selection": true,
+ "ok": true,
+ "overload_retry_held": {
+  "claude": 0,
+  "codex": 0
+ },
+ "recovery_counters": {
+  "claude": {
+   "retries_held": 0,
+   "persistent_retries": 0,
+   "retryable_503_handoffs": 0,
+   "exhausted": 0
+  },
+  "codex": {
+   "retries_held": 0,
+   "persistent_retries": 0,
+   "retryable_503_handoffs": 0,
+   "exhausted": 0
+  }
+ },
+ "version": "devel"
+}

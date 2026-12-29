@@ -11,19 +11,20 @@ import (
 func withSRClientName(t *testing.T, name string) {
 	t.Helper()
 	previous := srClientName
-	srClientName = func() string { return name }
-	t.Cleanup(func() { srClientName = previous })
+	srClientName, srClientVersion = func() string { return name }, func() string { return "v0.3.1" }
+	t.Cleanup(func() { srClientName, srClientVersion = previous, func() string { return "" } })
 }
 
-// The daemon counts tokens by the machine that a request names. So every launch
-// names it, and a relay keeps a tool's own name for the machine when it is one.
+// The daemon counts tokens by the machine that a request names, and requests by the
+// build of sr. So every launch names both, and a relay keeps a tool's own name for the
+// machine when it is one.
 func TestEveryLaunchNamesItsMachine(t *testing.T) {
 	withSRClientName(t, "leos-mbp")
 	settings, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "", "")
-	if want := `X-Subrouter-Agent: claude\nX-Subrouter-Client: leos-mbp`; err != nil || !strings.Contains(string(settings), want) {
+	if want := `X-Subrouter-Agent: claude\nX-Subrouter-Client: leos-mbp\nX-Subrouter-Client-Version: v0.3.1`; err != nil || !strings.Contains(string(settings), want) {
 		t.Errorf("Claude Code gets %s (%v)", settings, err)
 	}
-	if got := codexSubrouterHeaders("", "", ""); got != `{"X-Subrouter-Agent"="codex","X-Subrouter-Client"="leos-mbp"}` {
+	if got := codexSubrouterHeaders("", "", ""); got != `{"X-Subrouter-Agent"="codex","X-Subrouter-Client"="leos-mbp","X-Subrouter-Client-Version"="v0.3.1"}` {
 		t.Errorf("Codex gets %s", got)
 	}
 
@@ -46,8 +47,9 @@ func TestEveryLaunchNamesItsMachine(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = response.Body.Close()
-		if got := <-seen; !slices.Equal(got.Values(clientNameHeader), []string{want}) {
-			t.Errorf("a tool that says %q: the daemon hears of %q, want %q", sent, got.Values(clientNameHeader), want)
+		got := <-seen
+		if named := append(got.Values(clientNameHeader), got.Values(clientVersionHeader)...); !slices.Equal(named, []string{want, "v0.3.1"}) {
+			t.Errorf("a tool that says %q: the daemon hears of %q, want %q and v0.3.1", sent, named, want)
 		}
 	}
 }

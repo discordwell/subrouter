@@ -18,23 +18,33 @@ type AccountUsageStatus struct {
 	// just-restarted peer -- and a reader can no longer tell "not looked at"
 	// from "looked at, nothing fresh". Rows with it set are unmeasured, not
 	// dead and not empty.
-	SweepCut          bool     `json:"sweep_cut,omitempty"`
-	Active            bool     `json:"active,omitempty"`
-	KeyFingerprint    string   `json:"key_fingerprint,omitempty"`
-	AssignedSessions  int      `json:"assigned_sessions,omitempty"`
-	SessionsKnown     bool     `json:"sessions_known,omitempty"`
-	PlanType          string   `json:"plan_type,omitempty"`
-	ProviderHealth    string   `json:"provider_health,omitempty"`
-	ProviderModels    *int     `json:"provider_models,omitempty"`
-	ProviderEndpoints []string `json:"provider_endpoints,omitempty"`
-	QuotaStatus       string   `json:"quota_status,omitempty"`
+	SweepCut         bool   `json:"sweep_cut,omitempty"`
+	Active           bool   `json:"active,omitempty"`
+	KeyFingerprint   string `json:"key_fingerprint,omitempty"`
+	AssignedSessions int    `json:"assigned_sessions,omitempty"`
+	// ActiveSessions is those with a turn under way, and RecentSessions those
+	// used within a day.
+	ActiveSessions    int       `json:"active_sessions,omitempty"`
+	RecentSessions    int       `json:"recent_sessions,omitempty"`
+	FirstSessionAt    time.Time `json:"first_session_at,omitzero"`
+	LastSessionAt     time.Time `json:"last_session_at,omitzero"`
+	SessionsKnown     bool      `json:"sessions_known,omitempty"`
+	PlanType          string    `json:"plan_type,omitempty"`
+	ProviderHealth    string    `json:"provider_health,omitempty"`
+	ProviderModels    *int      `json:"provider_models,omitempty"`
+	ProviderEndpoints []string  `json:"provider_endpoints,omitempty"`
+	QuotaStatus       string    `json:"quota_status,omitempty"`
 	// UsageThrottled means the provider's telemetry endpoint declined this
 	// observation with a transient 429. It says nothing about account quota and
 	// must never be used as a quota exhaustion decision.
-	UsageThrottled     bool                             `json:"usage_throttled,omitempty"`
-	AccountIdentity    string                           `json:"account_identity,omitempty"`
-	QuotaUsageKnown    bool                             `json:"quota_usage_known,omitempty"`
-	Windows            []accounts.UsageWindow           `json:"windows,omitempty"`
+	UsageThrottled  bool                   `json:"usage_throttled,omitempty"`
+	AccountIdentity string                 `json:"account_identity,omitempty"`
+	QuotaUsageKnown bool                   `json:"quota_usage_known,omitempty"`
+	Windows         []accounts.UsageWindow `json:"windows,omitempty"`
+	// WeeklyCooked is that the week of the whole account is spent, by the
+	// window of this name.
+	WeeklyCooked       bool                             `json:"weekly_cooked,omitempty"`
+	WeeklyCookedWindow string                           `json:"weekly_cooked_window,omitempty"`
 	Normalized         *NormalizedUsage                 `json:"normalized,omitempty"`
 	Credits            *accounts.CreditsInfo            `json:"credits,omitempty"`
 	ComplimentaryReset *accounts.ComplimentaryResetInfo `json:"complimentary_reset,omitempty"`

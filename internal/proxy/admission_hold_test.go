@@ -105,6 +105,9 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 	if n := served.Load(); n != 0 {
 		t.Fatalf("calibration: %d turns served before the slots freed", n)
 	}
+	if chats := gate.snapshot().Sessions; len(chats) != 1 || chats[0].Active != fewTurns || chats[0].Queued != defaultAdmissionQueue || chats[0].Peak != fewTurns+defaultAdmissionQueue {
+		t.Errorf("the traffic page shows %+v, want one chat with all of the turns", chats)
+	}
 
 	free()
 	for range fewTurns + defaultAdmissionQueue + 1 {
