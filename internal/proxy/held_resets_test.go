@@ -56,9 +56,7 @@ type creditDaemon struct {
 	mu sync.Mutex
 	// counts is each usage reading's credit count; below 0 the reading has
 	// no rate_limit_reset_credits key at all.
-	counts map[string]int
-	// used is a usage reading's weekly percent, 40 when unset.
-	used    map[string]float64
+	counts  map[string]int
 	lists   map[string][]map[string]any
 	answers map[string]creditAnswer
 	byAuth  map[string]string
@@ -76,7 +74,7 @@ func newCreditDaemon(t *testing.T, counts map[string]int, lists map[string][]map
 			t.Fatal(err)
 		}
 	}
-	d := &creditDaemon{counts: counts, used: map[string]float64{}, lists: lists, answers: map[string]creditAnswer{},
+	d := &creditDaemon{counts: counts, lists: lists, answers: map[string]creditAnswer{},
 		byAuth: map[string]string{}, logs: &syncBuffer{}}
 	stored := storedPoolAccounts(t, store)
 	for _, account := range stored {
@@ -117,20 +115,16 @@ func newCreditDaemon(t *testing.T, counts map[string]int, lists map[string][]map
 		case req.URL.Path == "/backend-api/wham/usage":
 			d.mu.Lock()
 			count, ok := d.counts[account]
-			used, set := d.used[account]
 			d.mu.Unlock()
 			if !ok {
 				t.Errorf("usage read for an unknown credential")
-			}
-			if !set {
-				used = 40
 			}
 			reading := map[string]any{
 				"plan_type": "pro",
 				"rate_limit": map[string]any{
 					"limit_reached": false,
 					"secondary_window": map[string]any{
-						"used_percent": used, "limit_window_seconds": 604800, "reset_after_seconds": 300000,
+						"used_percent": 40, "limit_window_seconds": 604800, "reset_after_seconds": 300000,
 					},
 				},
 			}
@@ -188,13 +182,6 @@ func (d *creditDaemon) setCredits(account string, count int, list []map[string]a
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.counts[account], d.lists[account] = count, list
-}
-
-// setUsed changes the weekly percent the backend reads for account.
-func (d *creditDaemon) setUsed(account string, used float64) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.used[account] = used
 }
 
 func (d *creditDaemon) answer(account string, answer creditAnswer) {
