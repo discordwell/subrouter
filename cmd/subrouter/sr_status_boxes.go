@@ -38,9 +38,6 @@ type boxRead struct {
 }
 
 func boxReadOf(peer proxy.PeerUsageView) boxRead {
-	if peer.State == relay.Answers && peer.Words == "" { // it answers, or the daemon is older
-		peer.State, peer.Words = peer.Stands()
-	}
 	// The daemon takes the box's address out of its errors. A tenant's key is
 	// taken out here too, so that no build of the daemon can put one on screen.
 	box := boxRead{name: peer.Name, url: peer.URL, failing: peer.FailingSince, state: peer.State, words: peer.Words,

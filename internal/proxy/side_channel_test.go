@@ -226,7 +226,7 @@ func TestCodexSideRequestFollowsAPeerHoldWithoutWritingIt(t *testing.T) {
 			pool, peer := newSidePeer(t, tc.peerStatus)
 			server, store, rec, logs := coldCodexSideFixture(t, pool)
 			key := session.ScopedSessionKey("codex", sideThread)
-			pool.delegations.set(key, time.Now().Add(-10*time.Minute), remotePoolDelegationTTLFor("codex"), "peer-acct", "box")
+			pool.delegations.set(key, time.Now().Add(-10*time.Minute), PeerHoldIdleTTL, "peer-acct", "box")
 			held, ok := pool.delegations.lookup(key, time.Now())
 			if !ok {
 				t.Fatal("calibration: the hold must be live")

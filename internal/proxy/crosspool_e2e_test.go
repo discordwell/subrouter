@@ -463,7 +463,7 @@ func newE2ELaptop(t *testing.T, usage map[string]string, peer *RemotePool) *e2eL
 // It also primes the peer's scheduler (its sweep feeds it).
 func e2ePrime(t *testing.T, pool *RemotePool) {
 	t.Helper()
-	if snapshot := pool.usageForDecision(time.Now().Add(5 * time.Second)); len(snapshot.Body) == 0 {
+	if snapshot := pool.usageForDecision(time.Now().Add(peerViewReadWait)); len(snapshot.Body) == 0 {
 		t.Fatalf("calibration: the peer's usage body is empty (%s)", snapshot.Err)
 	}
 }
@@ -619,9 +619,7 @@ func e2eHold(pool *RemotePool, sessionID string) (string, bool) {
 // laptop's next decision sees the box as it is now.
 func e2eRefetch(t *testing.T, pool *RemotePool) {
 	t.Helper()
-	pool.admin.mu.Lock()
-	delete(pool.admin.entries, remotePoolUsagePath)
-	pool.admin.mu.Unlock()
+	pool.pageAges(time.Hour)
 	e2ePrime(t, pool)
 }
 
@@ -973,7 +971,7 @@ func TestE2EColdSessionIsRerankedAcrossEveryPoolAndAWarmOneIsNot(t *testing.T) {
 		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 		key := session.ScopedSessionKey("claude", "s1")
 		lapsed := time.Now().Add(-(warmSessionIdleTTL + 10*time.Minute))
-		laptop.server.firstPeer().delegations.set(key, lapsed, remotePoolDelegationTTLFor("claude"), "chip-5", laptop.server.firstPeer().name())
+		laptop.server.firstPeer().delegations.set(key, lapsed, PeerHoldIdleTTL, "chip-5", laptop.server.firstPeer().name())
 		if _, err := box.store.Put("claude", "s1", "chip-5", ""); err != nil {
 			t.Fatal(err)
 		}

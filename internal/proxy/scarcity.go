@@ -77,13 +77,12 @@ func (s Server) noteScarcity(now time.Time) {
 		if time.Since(page.At) > resetPeerRefreshAge {
 			peer.usageForDecision(time.Time{}) // for the next time, and for whoever asks for the names (PeerAccountNamesPath)
 		}
-		rows, err := peer.decoded.rows(page.Body)
-		if err != nil || now.Sub(page.At) > usageBurnPeerMaxAge {
+		if now.Sub(page.At) > usageBurnPeerMaxAge {
 			continue
 		}
-		for _, row := range rows {
-			if verdict := row.Normalized.NewSession; verdict == nil || verdict.Reason != selectacct.VerdictPinOnly {
-				add(row.budgetRow(page.At, nil))
+		for _, row := range page.Rows {
+			if verdict := row.newSession(); verdict == nil || verdict.Reason != selectacct.VerdictPinOnly {
+				add(page.budgetRow(row))
 			}
 		}
 	}

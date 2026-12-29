@@ -395,9 +395,7 @@ func (p *pair) measure(t *testing.T) {
 		e2eMeasure(t, box.server)
 	}
 	for _, box := range []*pairBox{p.a, p.b} {
-		box.peer().admin.mu.Lock()
-		delete(box.peer().admin.entries, remotePoolUsagePath)
-		box.peer().admin.mu.Unlock()
+		box.peer().pageAges(time.Hour)
 		e2ePrime(t, box.peer())
 	}
 }

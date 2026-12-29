@@ -348,7 +348,7 @@ const heldSession = "held-session"
 
 func holdOn(t *testing.T, pool *RemotePool, sessionID, account string) {
 	t.Helper()
-	pool.delegations.set(session.ScopedSessionKey("claude", sessionID), time.Now(), remotePoolDelegationTTLFor("claude"), account, pool.name())
+	pool.delegations.set(session.ScopedSessionKey("claude", sessionID), time.Now(), PeerHoldIdleTTL, account, pool.name())
 }
 
 func holdAccount(pool *RemotePool, sessionID string) (string, bool) {
@@ -655,7 +655,7 @@ func TestHeldWarmTurnBelowFloorStaysOnItsAccount(t *testing.T) {
 	laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
 	holdOn(t, box.pool, heldSession, "acct-a")
 	box.pins[heldSession] = "acct-a"
-	box.pool.usageForDecision(time.Now().Add(5 * time.Second))
+	box.pool.usageForDecision(time.Now().Add(peerViewReadWait))
 	if v := box.scheduler().NewSessionVerdict(accounts.ProviderClaude, "acct-a", time.Now()); v.Eligible || v.Evicted {
 		t.Fatalf("calibration: acct-a must be below the floor without being evicted: %+v", v)
 	}
@@ -846,7 +846,7 @@ func TestDelegatedSessionIdlePastTheTimerIsReranked(t *testing.T) {
 	box := newContractBox(t, boxAccount{Score: spent})
 	laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
 	key := session.ScopedSessionKey("claude", heldSession)
-	box.pool.delegations.set(key, time.Now().Add(-(warmSessionIdleTTL + 10*time.Minute)), remotePoolDelegationTTLFor("claude"), "chip-1", box.pool.name())
+	box.pool.delegations.set(key, time.Now().Add(-(warmSessionIdleTTL + 10*time.Minute)), PeerHoldIdleTTL, "chip-1", box.pool.name())
 	box.pins[heldSession] = "chip-1"
 	if _, err := laptop.store.Put("claude", heldSession, "fifteen", ""); err != nil {
 		t.Fatal(err)

@@ -146,7 +146,7 @@ func TestALookForTokenFiguresIsAPlainOneWithTokenFigures(t *testing.T) {
 			}
 		}))
 		pool := boxOf(config.Box{Name: "box", Address: box.URL, Token: "peer-token"})
-		pool.admin.entries = map[string]remotePoolAdminEntry{remotePoolUsagePath: {body: []byte(`[{"id":"a1","used":5}]`), at: time.Now().Add(-time.Hour)}}
+		pool.shows(`[{"id":"a1","used":5}]`, time.Hour)
 		handler := peerViewServer(t, pool).Handler()
 		look := func(query string) (PeerUsageView, row) {
 			t.Helper()
@@ -338,18 +338,14 @@ func TestPeersUsageStatusReadOutlivesTheCaller(t *testing.T) {
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
 
-	pool.admin.mu.Lock()
-	entry := pool.admin.entries[remotePoolUsagePath]
-	pool.admin.mu.Unlock()
-	if entry.err != "" || len(entry.body) == 0 {
-		t.Fatalf("a caller that hung up left the peer cache holding err=%q body=%q", entry.err, entry.body)
+	if page := pool.cachedUsage(); !page.Reachable || len(page.Rows) != 1 {
+		t.Fatalf("a caller that hung up left a page with %d accounts, and %q", len(page.Rows), page.Err)
 	}
 }
 
 // A failing peer is dialled once per remotePoolAdminTTL, not once per `sr`:
 // in between, the route answers from the cache with the last good body and
-// the failure. A read on every call had each `sr` wait out the timeout of a
-// black-holed peer.
+// the failure. Without that a dead box makes each `sr` wait out the read.
 func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 	const body = `[{"id":"box-codex","provider":"codex"}]`
 	var hits atomic.Int32
@@ -374,19 +370,14 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 		t.Fatalf("first read = %+v, want the live body", first)
 	}
 	// The body ages past the TTL, and the peer goes down.
-	pool.admin.mu.Lock()
-	entry := pool.admin.entries[remotePoolUsagePath]
-	entry.at = entry.at.Add(-2 * remotePoolAdminTTL)
-	entry.tried = entry.at
-	pool.admin.entries[remotePoolUsagePath] = entry
-	pool.admin.mu.Unlock()
+	pool.pageAges(2 * remotePoolAdminTTL)
 	idle := httptest.NewRecorder() // a chat that only stands open asks like this
 	server.Handler().ServeHTTP(idle, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?snapshot=1", ""))
 	if hits.Load() != 1 || !strings.Contains(idle.Body.String(), "box-codex") {
 		t.Fatalf("the peer was read %d times, and what is known of it is %s", hits.Load(), idle.Body)
 	}
 	failing.Store(true)
-	measured := entry.at.UTC().Format(time.RFC3339)
+	measured := pool.cachedUsage().At.UTC().Format(time.RFC3339)
 
 	for i := 0; i < 3; i++ {
 		got := readPeerView(t, server).Peers[0]

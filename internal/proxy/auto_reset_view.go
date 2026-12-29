@@ -9,7 +9,7 @@ import "github.com/discordwell/subrouter/internal/accounts"
 // decides, and the last decision carries what the rule used.
 
 // AutoResetStatus is one account's automatic resets as its usage-status row
-// publishes them. A peer's row carries the peer's own; nothing here ranks on it.
+// publishes them. A peer's row carries the peer's own, and nothing here goes by it.
 type AutoResetStatus struct {
 	// Mode is claim_resets as this daemon runs it: off, shadow or
 	// real.

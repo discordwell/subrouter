@@ -26,6 +26,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -603,17 +604,11 @@ func TestStatusShowsMetersAndNotMarks(t *testing.T) {
 func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 	const at = "https://203.0.113.7:31416"
 	named := livePeer(t, "203.0.113.7:31416", boxAccounts())
-	unread := proxy.PeerUsageView{Name: "box", URL: at, Error: "read tcp: reset on /t/srt_secret/usage"}
-	lastGood := measuredPeer(t, "box", boxAccounts(), false, time.Now().Add(-10*time.Minute-time.Second))
-	lastGood.Error = "peer returned 502 Bad Gateway"
-	missedOne := lastGood
-	missedOne.FailingSince = time.Now().Add(-20 * time.Second)
-	silent := lastGood
-	silent.FailingSince = time.Now().Add(-3 * time.Minute)
-	neverRead := unread
-	neverRead.FailingSince = time.Now().Add(-3 * time.Minute)
-	undated := lastGood
-	undated.AsOf = "not a time"
+	unread := proxy.PeerUsageView{Name: "box", URL: at, Error: "read tcp: reset on /t/srt_secret/usage", State: relay.Down, Words: "no answer since 14:02"}
+	missedOne := measuredPeer(t, "box", boxAccounts(), false, time.Now().Add(-10*time.Minute-time.Second))
+	missedOne.Error, missedOne.State, missedOne.Words = "peer returned 502 Bad Gateway", relay.Trying, "last answer 10m ago"
+	silent := missedOne
+	silent.State, silent.Words = relay.Down, "no answer since 14:02"
 	for _, tc := range []struct {
 		name  string
 		boxes http.HandlerFunc
@@ -625,14 +620,8 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 			"Server: box (" + at + ", as of 5m ago)\n", true},
 		{"a box that missed a question", plotPeersBody(t, missedOne), "Server: box (" + at + ")\n  last answer 10m ago, trying again\n", true},
 		{"a box that stays silent", plotPeersBody(t, silent),
-			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + silent.FailingSince.Format("15:04") + ", trying again: peer returned 502 Bad Gateway\n", true},
-		{"the same under an older daemon", plotPeersBody(t, lastGood),
-			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + time.Now().Add(-10*time.Minute-time.Second).Format("15:04") + ", trying again: peer returned 502 Bad Gateway\n", true},
-		{"one with no date", plotPeersBody(t, undated), "Server: box (" + at + ")\n  no answer yet, trying again\n", true},
-		{"a box never read", plotPeersBody(t, unread),
-			"Server: box (" + at + ")\n  no answer yet, trying again\n", false},
-		{"a box never read for long", plotPeersBody(t, neverRead),
-			"no answer since " + neverRead.FailingSince.Format("15:04") + ", trying again: read tcp: reset on /t/[redacted]/usage\n", false},
+			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since 14:02, trying again: peer returned 502 Bad Gateway\n", true},
+		{"a box never read", plotPeersBody(t, unread), "no answer since 14:02, trying again: read tcp: reset on /t/[redacted]/usage\n", false},
 		{"a box with no accounts", plotPeersBody(t, livePeer(t, "box", []proxy.AccountUsageStatus{})),
 			"Server: box (" + at + ")\n  No accounts configured on server.\n", false},
 		{"a page of the boxes that failed", plotStatus(500), "The boxes are not shown: the daemon of this machine did not say how they stand (it answered 500 Internal Server Error)\n", false},

@@ -232,12 +232,7 @@ func TestAPageThatDoesNotComeCallsNoBoxDown(t *testing.T) {
 	s := Server{PeerSet: boxes(p), Logger: slog.New(slog.DiscardHandler)}
 	s.Front = relay.NewFront(t.Context(), func() []*relay.Box { return []*relay.Box{p.forFront()} }, s.Logger)
 	page := func() PeerUsageView {
-		p.admin.mu.Lock()
-		for path, entry := range p.admin.entries {
-			entry.at, entry.tried = entry.at.Add(-time.Hour), entry.tried.Add(-time.Hour)
-			p.admin.entries[path] = entry
-		}
-		p.admin.mu.Unlock()
+		p.pageAges(time.Hour)
 		view := peerUsageViewOf(p, p.usageForDecision(time.Now().Add(5*time.Second)))
 		view.State, view.Words = s.stands(p, view)
 		return view

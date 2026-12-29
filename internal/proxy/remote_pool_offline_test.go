@@ -42,7 +42,7 @@ func sleptThrough(t *testing.T, at time.Time, d time.Duration) time.Time {
 func TestAHoldLapsesAcrossALongSleep(t *testing.T) {
 	pool := boxOf(config.Box{Address: "http://box.example:31416"})
 	key := session.ScopedSessionKey("claude", "s1")
-	ttl := remotePoolDelegationTTLFor("claude")
+	ttl := PeerHoldIdleTTL
 	set := time.Now()
 	pool.delegations.set(key, set, ttl, "peer-acct", pool.name())
 
