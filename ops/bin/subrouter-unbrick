@@ -83,7 +83,10 @@ export_pattern = re.compile(r"""\s*export\s+ANTHROPIC_(?:BASE_URL=["']?([^"'\s]*
 def is_ours(url: str) -> bool:
     """Whether an address is subrouter's: this machine, a box or a server in subrouter's own settings, or the
     plain-http api.anthropic.com that goes with the daemon's Unix socket."""
-    at = urlsplit(url)
+    try:
+        at = urlsplit(url if "://" in url else "//" + url)  # people write localhost:31415 as well
+    except ValueError:  # no address at all: named and left alone, like any that is not known here
+        return False
     if at.hostname in ("localhost", "127.0.0.1", "::1") or (at.scheme, at.hostname) == ("http", "api.anthropic.com"):
         return True
     state = config_dir("SUBROUTER_STATE_DIR", "~/.subrouter")

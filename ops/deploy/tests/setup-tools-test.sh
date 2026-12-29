@@ -325,6 +325,22 @@ if begin unbrick-leaves-a-gateway-that-is-not-subrouters; then
   finish
 fi
 
+if begin unbrick-reads-an-address-as-a-person-writes-it; then
+  # Without its http:// the daemon's own address counted as a stranger's, and stayed. One that is none ended in a traceback
+  # before Codex was looked at.
+  mkdir -p "$H/.claude" "$H/.codex"
+  printf '{"env": {"ANTHROPIC_BASE_URL": "localhost:31415"}}\n' > "$H/.claude/settings.json"
+  printf 'openai_base_url = "127.0.0.1:31415/v1"\nchatgpt_base_url = "gateway.example.com:31415"\n' > "$H/.codex/config.toml"
+  run_unbrick
+  expect_rc 0; [ -z "$(claude_env "$H/.claude/settings.json")" ] && ok || bad "localhost:31415 was left in settings.json"
+  expect_out "disabled 1 line(s)"; expect_out "goes to gateway.example.com:31415, which is not subrouter's; left alone"
+  printf '{"env": {"ANTHROPIC_BASE_URL": "http://[::1"}}\n' > "$H/.claude/settings.json"; routed_codex "$H/.codex/config.toml"
+  run_unbrick
+  expect_rc 0; expect_no_out "Traceback"; expect_out "goes to http://[::1, which is not subrouter's; left alone"
+  [ "$(active_codex_keys "$H/.codex/config.toml")" = 0 ] && ok || bad "config.toml was not repaired after an address that is none"
+  finish
+fi
+
 if begin unbrick-check-touches-nothing; then
   routed_settings "$H/.claude/settings.json"; routed_codex "$H/.codex/config.toml"
   cp "$H/.claude/settings.json" "$C/settings-before"; cp "$H/.codex/config.toml" "$C/codex-before"
