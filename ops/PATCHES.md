@@ -2445,35 +2445,10 @@ A socket that opens at start and whose path nobody touches behaves as before. Th
   `cmd/subrouter/claude_socket.go` (`start`, `servedSocketParent`),
   `cmd/subrouter/local_data_listener_unix.go` (`pathState`, `rebind`, `retire`),
   `cmd/subrouter/supervisor.go` (supervisor-status), `internal/front/router.go` (`Serve`)
-- Tests, in Docker (`./deploy/docker/test.sh ./cmd/subrouter ./internal/front`), each seen failing with
-  its part of the change taken out: `TestSupervisorRecreatesDeletedClaudeSocket` (a stream opened
-  before the delete finishes, a waiter blocked on the lock never gets it, and the lock is held
-  through the same open file after the delete as before it),
-  `TestSupervisorReplacesADeadSocketAtTheClaudeSocketPath`,
-  `TestSupervisorTakesClaudeSocketWhenLeaseFrees`,
-  `TestSupervisorWaitsWhileAnotherProcessListensAtTheClaudeSocket`,
-  `TestSupervisorNeverTriesAClaudeSocketInAnUnsafeFolder` (a folder its group or anyone can write
-  to, and a folder that is a symlink: `unavailable`, and still unserved once the folder is put
-  right), `TestSupervisorDoesNotStealALiveForeignSocket`,
-  `TestSupervisorLeavesAnUnsafeEntryAtTheClaudeSocketPathAlone`,
-  `TestSupervisorTakesTheClaudeSocketAgainWhenItsFolderIsReplaced`,
-  `TestSupervisorStatusSaysItWaitsForTheClaudeSocketLock`,
-  `TestSupervisorShutsDownCleanlyWhileWaitingForTheClaudeSocket`,
-  `TestSupervisorShutsDownCleanlyWhileDisplacedFromTheClaudeSocket`,
-  `TestClaudeSocketAsksForItsLockAboutEvery250Milliseconds`,
-  `TestClaudeSocketPathIsBackAboutTwoSecondsAfterItIsDeleted`,
-  `TestClaudeSocketKeepsAcceptingAfterTemporaryError`,
-  `TestClaudeSocketGivesUpThePathWhenItStopsServing`, `TestClaudeSocketSecondOwnerIsSoft`,
-  `TestRouterKeepsAcceptingAfterTemporaryAcceptErrors` and
-  `TestRouterPausesBetweenTriesWhileAcceptKeepsFailing` (at most 20 tries in 400 ms of `EMFILE`).
-  The two tests of the 250 ms and the 2 s judge the shortest of several waits, and fail below
-  half the time or above twice the time. A loaded machine makes a wait longer and never shorter,
-  so load does not fail them. A waiter blocked in `flock` is woken when the holder lets go, and
-  is not handed the lock, so a holder that takes the lock again at once can beat the waiter to
-  it. The check of the open file cannot be beaten that way. With the path bound again by letting
-  go and opening again, the waiter caught 4 runs of 10 and the check of the open file caught the
-  other 6. Not tested on macOS. The tests run on Linux only, and the laptop's supervisor picks the
-  change up at its next restart.
+- Tests, in `cmd/subrouter`: `TestTheClaudeSocketComesBackWhateverHappensToItsPath`,
+  `TestTheClaudeSocketComesBackInANewFolder`, `TestASupervisorWaitsForAClaudeSocketThatSomebodyHas`,
+  `TestAClaudeSocketThatCannotBeServedLeavesTCPServing`, `TestAClaudeSocketWhoseAcceptFails` and
+  `TestClaudeSocketSecondOwnerIsSoft`. No test holds the 250 ms and the 2 s. None ran on macOS.
 - Related: builds on §30 (the socket and its lock) and §69 (the supervisor owns the socket). The
   activation still requires `serving`. The deploy's probe asks through the socket and prints the
   word only when nothing answers there.
@@ -2539,25 +2514,11 @@ With the probe off, `worker_probe` is `{"enabled": false, "misses": 0}`.
 - Code: `cmd/subrouter/supervisor_worker_probe.go` (`runWorkerProbe`, `probeActiveWorker`,
   `probeTargetLocked`, `replaceSilentWorker`), `cmd/subrouter/supervisor.go` (the flags,
   `readyStatus`, supervisor-status), `internal/front/router.go` (`workerCloseGrace`)
-- Tests, in Docker (`./deploy/docker/test.sh ./cmd/subrouter -run 'TestSupervisor.*(Probe|Unresponsive|Unready|Misses|SilentWorker|StoppedWorker|WhoseSocketIsGone)|WorkerProbeDefaults'`),
-  each seen failing with its part of the change taken out. They run a real supervisor over real
-  worker processes, and a worker is silenced while it stays alive and keeps accepting connections.
-  `TestSupervisorReplacesUnresponsiveWorker` runs on real time. It checks that another worker
-  answers on the port, that a stream the silent worker was sending finishes, and that the silent
-  worker's process is gone afterwards. The others move an injected clock one tick at a time:
-  `TestSupervisorKeepsAWorkerThatAnswersUnready`, `TestSupervisorDoesNotReadALateProbeTickAsAHang`,
-  `TestSupervisorReplacesAWorkerWhoseSocketIsGone`, `TestSupervisorReplacesAndEndsAStoppedWorker`
-  (a worker under `SIGSTOP` is replaced, and killed once `--worker-stop-grace` has passed),
-  `TestSupervisorForgetsMissesOnceTheWorkerAnswers`, `TestSupervisorCountsMissesPerWorker`,
-  `TestSupervisorDoesNotReplaceAWorkerItDidNotProbe`, `TestSupervisorSkipsAProbeRound` (the lock,
-  a canary, a shutdown), `TestSupervisorKeepsRunningWhenTheSilentWorkerCannotBeReplaced`,
-  `TestSupervisorWorkerProbeIsOffAtIntervalZero` and
-  `TestParseSupervisorConfigWorkerProbeDefaultsAndLimits`. In `./internal/front`,
-  `TestRouterReleasesAClientThatLeftAWorkerThatNeverCloses` sets the router's limit to 500 ms. No
-  test runs the 15 minutes with a real supervisor, because the stopped worker in the supervisor
-  test holds no connection. A real sleep is not tested. The late-tick test moves the injected clock, and no
-  test shows that the wall clock of a Mac jumps over its sleep while Go's monotonic clock does
-  not. Not tested on macOS.
+- Tests, in `cmd/subrouter`: `TestASilentWorkerIsReplaced`, `TestAStoppedWorkerIsReplacedAndEnded`,
+  `TestAWorkerThatAnswersUnreadyStays`, `TestWhatCountsAsSilence`,
+  `TestAnUpdateDuringTheProbeOfASilentWorker` and `TestASilentWorkerThatHoldsALockIsReplaced`. A real
+  sleep is not tested, and no test shows that the wall clock of a Mac jumps over its sleep while
+  Go's monotonic clock does not. None ran on macOS.
 - Related: builds on §69 (the supervisor and its upgrade path). The probe asks the route that
   gates every new generation, and it ignores whether the answer says ready.
 
@@ -2652,29 +2613,10 @@ reasons and the field name `claude_socket_yield` are fixed.
   (the status), `cmd/subrouter/supervisor.go` (the flag, `monitorWorker`),
   `cmd/subrouter/supervisor_worker_probe.go` (`probeActiveWorker`, `replaceSilentWorker`),
   `cmd/subrouter/local_data_listener_unix.go` (`socketLockHeldElsewhere`)
-- Tests, in Docker (`./deploy/docker/test.sh ./cmd/subrouter -run 'TestSupervisor.*(Yield|ClaudeSocketBack|StandsBy|StayedSteady|ReturnThatFailed|LastTenMinutes|GuardOff|LetGoOfTheClaudeSocket|OperatorCalls|FoundSilent)|ClaudeSocketYieldExits'`),
-  each seen failing with its part of the change taken out. They run a real supervisor over real
-  worker processes, kill the active worker, and stand by for the lock with a goroutine that
-  blocks in `flock` and keeps the lock once it has it. The supervisor reads an injected clock, so
-  the tests move 5 seconds, 90 seconds and 10 minutes at will.
-  `TestSupervisorYieldsTheClaudeSocketToAnOperator` takes the lock as soon as the yield call has
-  answered, sees a stream opened before the call finish, and sees the path come back after the
-  stated time. `TestSupervisorTakesTheClaudeSocketBackWhenAnOperatorEndsTheYield`,
-  `TestSupervisorRefusesAYieldWithoutAStatedTimeOfAtMostAnHour` and
-  `TestSupervisorWithoutAClaudeSocketHasNothingToYield` cover the two calls.
-  `TestSupervisorYieldsTheClaudeSocketOnTheThirdWorkerExit` sees the process standing by get the
-  lock at the third exit, and `waiting` and then `serving` after 90 seconds of answered probes.
-  `TestSupervisorAsksForTheClaudeSocketOnlyAfterTheWorkerStayedSteady` (a missed probe, an exit),
-  `TestSupervisorDoublesTheWaitAfterAReturnThatFailed` (90 seconds up to 15 minutes, and back),
-  `TestSupervisorTakesTheClaudeSocketBackWhenNobodyStandsBy` (the 5 seconds, no second yield, and
-  a yield again once the lock was seen held),
-  `TestSupervisorCountsOnlyWorkerExitsOfTheLastTenMinutes`,
-  `TestSupervisorCountsAWorkerItFoundSilentWithTheExits`,
-  `TestSupervisorKeepsTheClaudeSocketThroughWorkerExitsWithTheGuardOff`,
-  `TestSupervisorOperatorCallsOverrideAYieldForWorkerExits`,
-  `TestSupervisorLogsWhyItLetGoOfTheClaudeSocket`, `TestSupervisorForgetsAYieldWhenItRestarts` and
-  `TestParseSupervisorConfigClaudeSocketYieldExits`. No stand-in process exists yet, so no test
-  runs one. A real sleep is not tested. Not tested on macOS.
+- Tests, in `cmd/subrouter`: `TestAnOperatorHasTheClaudeSocketForAStatedTime`,
+  `TestAnOperatorsWordGoesBeforeTheSupervisorsOwn`, `TestAWorkerThatKeepsFailingMakesWayForAStandIn`
+  and `TestTheClaudeSocketStaysWhereNobodyStandsBy`, and with a real stand-in
+  `TestStandbyGivesThePathBackWhenTheSupervisorAsksForIt`. None ran on macOS.
 - Related: builds on §77.1 (the keeper and the `waiting` state) and §77.2 (the probe). The deploy
   scripts do not know `yielded` yet. The activation requires `serving`, so it fails during a
   yield. A deploy during a yield reports the socket down and prints the word, unless something
