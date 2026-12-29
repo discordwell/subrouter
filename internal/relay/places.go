@@ -184,6 +184,10 @@ func subagentOf(in *http.Request) (id string, rides bool) {
 	return id, false
 }
 
+// PlacesFile is the daemon's file for the chats of its first box, in its state folder; the one of box b is peer-holds-b.json. The
+// stand-in reads them by itself while the daemon is away, and a build finds there what the one before knew.
+const PlacesFile = "peer-holds.json"
+
 // Keep holds the places in the files at path and beside it, and what counts
 // against a silent box in one more. It reads what was there, and goes on writing
 // until the front ends. saved is closed once the last is written. A front that is

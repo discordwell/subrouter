@@ -25,8 +25,7 @@ func startFront(server *proxy.Server, stateDir, publicAddr string) (stop func(),
 	}
 	life, end := context.WithCancel(context.Background())
 	front := server.NewFront(life)
-	// The first box keeps peer-holds.json, every other one peer-holds-<name>.json.
-	kept := front.Keep(filepath.Join(stateDir, "peer-holds.json"))
+	kept := front.Keep(filepath.Join(stateDir, relay.PlacesFile))
 	go front.Run()
 	server.Front = front
 	return func() { end(); <-kept }, nil
