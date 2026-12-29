@@ -11,6 +11,7 @@
 package hooks
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -454,7 +455,8 @@ func TestMissingSourcesPassSilently(t *testing.T) {
 }
 
 // What the hooks keep between commits is this machine's private values, which
-// nobody else may read. What was kept long ago may lack an account of today.
+// nobody else may read. What was kept long ago may lack an account of today, and
+// that a source did not answer is not kept: it may the next time.
 func TestCache(t *testing.T) {
 	s := newSandbox(t, full)
 	out, err := s.commit("notes.md", "notes\nmore\n", "notes")
@@ -470,6 +472,26 @@ func TestCache(t *testing.T) {
 	write(t, filepath.Join(dir, "daemon.json"), fmt.Sprintf(`{"key":%q,"at":0,"values":[]}`, s.addr))
 	out, err = s.commit("notes.md", "notes\nQuillfeather\n", "notes")
 	refused(t, out, err, "notes.md:2")
+
+	says := filepath.Join(s.root, "tailscale.json")
+	must(t, errors.Join(os.Remove(filepath.Join(dir, "tailscale.json")), os.Rename(says, says+".away")))
+	out, err = s.commit("notes.md", "notes\nplain\n", "notes")
+	passed(t, out, err)
+	must(t, os.Rename(says+".away", says))
+	out, err = s.commit("notes.md", "notes\nfern-nas\n", "notes")
+	refused(t, out, err, "notes.md:2")
+}
+
+// A check that breaks has not looked, so git stops, and no trace of the program shows what it had read.
+func TestACheckThatBreaksRefuses(t *testing.T) {
+	s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n"})
+	cmd := exec.Command(filepath.Join(hooksDir(t), "commit-msg"), filepath.Join(s.root, "Fernwood Analytics")) // which is not there
+	cmd.Dir, cmd.Env = s.repo, s.env
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("a message that nobody could read passes:\n%s", out)
+	} else {
+		assertNoValues(t, string(out))
+	}
 }
 
 // core.hooksPath skips .git/hooks, so each hook runs the clone's own first,
