@@ -632,15 +632,23 @@ func unixHTTPClient(socket string) *http.Client {
 	}
 }
 
+// activeWorkerView has the names that the deploy scripts read.
+type activeWorkerView struct {
+	ID      string `json:"id"`
+	PID     int    `json:"pid"`
+	File    string `json:"file"`
+	Program string `json:"executable_identity"`
+}
+
 type supervisorControlStatus struct {
-	Accepting    bool                      `json:"accepting"`
-	Workers      int                       `json:"workers"`
-	Starts       string                    `json:"starts"`
-	Held         string                    `json:"held"`
-	Says         []string                  `json:"says"`
-	Worker       activeWorkerProcessStatus `json:"active_worker"`
-	Version      string                    `json:"version"`
-	ClaudeSocket string                    `json:"claude_socket"`
+	Accepting    bool             `json:"accepting"`
+	Workers      int              `json:"workers"`
+	Starts       string           `json:"starts"`
+	Held         string           `json:"held"`
+	Says         []string         `json:"says"`
+	Worker       activeWorkerView `json:"active_worker"`
+	Version      string           `json:"version"`
+	ClaudeSocket string           `json:"claude_socket"`
 
 	ClaudeSocketRebinds int `json:"claude_socket_rebinds"`
 

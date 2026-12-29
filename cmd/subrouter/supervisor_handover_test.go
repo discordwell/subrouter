@@ -81,8 +81,8 @@ func TestAHandoverServesThroughoutAndCutsOnlyWhatIsStuck(t *testing.T) {
 	if said, err := reload.CombinedOutput(); err != nil {
 		t.Fatalf("a reload: %v\n%s", err, said)
 	}
-	if getSupervisorStatus(t, s.control).Worker.PID == old {
-		t.Fatal("the reload changed no worker")
+	if now := getSupervisorStatus(t, s.control).Worker; now.PID == old || now.Program != identityOfFile(s.cmd.Path) {
+		t.Fatalf("the reload changed no worker, or a deploy script cannot tell which program serves: %+v", now)
 	}
 	for _, door := range doors {
 		if quick := turn(door, "hi"); quick.StatusCode != http.StatusOK {
