@@ -101,15 +101,28 @@ func TestWhoGetsIntoAHostedServer(t *testing.T) {
 			t.Errorf("%s: %+v (%v), want in: %t", c.name, who, err, c.in)
 		}
 	}
+}
 
-	// Tokens that somebody makes up do not have Stack asked for its keys each time.
-	claims := fields{"sub": "user", "project_id": "ours", "selected_team_id": "team", "role": "authenticated",
-		"iss": "https://stack.example/projects/ours", "aud": "ours", "exp": now.Add(24 * time.Hour).Unix()}
+// Stack changes its keys when it likes, and nobody says so. A new one counts at once, one that it took back not for long, and
+// whoever makes tokens up does not have Stack asked each time.
+func TestWhichKeysOfStackCount(t *testing.T) {
+	now := time.Now()
+	key := newKey(t)
+	service := &stack{keys: map[string]*ecdsa.PrivateKey{"key-1": key}}
+	verifier := &Verifier{APIURL: "https://stack.example", ProjectID: "ours", HTTPClient: &http.Client{Transport: service}, Now: func() time.Time { return now }}
+	verify := func(id string, by *ecdsa.PrivateKey) error {
+		_, err := verifier.Verify(t.Context(), signed(t, by, map[string]any{"alg": "ES256", "kid": id}, map[string]any{"sub": "user", "project_id": "ours",
+			"selected_team_id": "team", "role": "authenticated", "iss": "https://stack.example/projects/ours", "aud": "ours", "exp": now.Add(time.Hour).Unix()}))
+		return err
+	}
+	if err := verify("key-1", key); err != nil {
+		t.Fatal(err)
+	}
 	service.asked = 0
 	now = now.Add(5 * time.Minute)
 	for _, id := range []string{"key-1", "made-up", "another"} {
 		for range 10 {
-			if _, err := verifier.Verify(t.Context(), signed(t, newKey(t), fields{"alg": "ES256", "kid": id}, claims)); err == nil {
+			if verify(id, newKey(t)) == nil {
 				t.Fatal("somebody else's signature counts")
 			}
 		}
@@ -118,22 +131,22 @@ func TestWhoGetsIntoAHostedServer(t *testing.T) {
 		t.Errorf("Stack was asked for its keys %d times over 30 tokens that somebody made up, want once", service.asked)
 	}
 
-	// Stack changes its keys, and nobody is locked out over it: right after the start, and under the old name.
+	// Right after the start, and under the old name.
 	verifier = &Verifier{APIURL: verifier.APIURL, ProjectID: verifier.ProjectID, HTTPClient: verifier.HTTPClient, Now: verifier.Now}
 	for _, id := range []string{"key-1", "key-2", "key-2"} {
 		service.keys = map[string]*ecdsa.PrivateKey{id: newKey(t)}
-		if _, err := verifier.Verify(t.Context(), signed(t, service.keys[id], fields{"alg": "ES256", "kid": id}, claims)); err != nil {
+		if err := verify(id, service.keys[id]); err != nil {
 			t.Errorf("a new key %s: %v", id, err)
 		}
 		if id == "key-2" {
 			now = now.Add(time.Minute)
 		}
 	}
-	// A key that Stack has taken back lets nobody in for long, though no token comes with the new one.
+	// No token comes with the new one, by which the program would hear of it.
 	back := service.keys["key-2"]
 	service.keys = map[string]*ecdsa.PrivateKey{"key-3": newKey(t)}
 	now = now.Add(time.Hour)
-	if _, err := verifier.Verify(t.Context(), signed(t, back, fields{"alg": "ES256", "kid": "key-2"}, claims)); err == nil {
+	if verify("key-2", back) == nil {
 		t.Error("a key that Stack took back an hour ago lets in")
 	}
 }
