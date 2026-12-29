@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 const (
@@ -117,35 +118,7 @@ func (r *AccountRef) persistUsageThrottleState(cacheKey string, failure usageWin
 	if err != nil {
 		return
 	}
-	temp, err := os.CreateTemp(dir, ".usage-throttle-*")
-	if err != nil {
-		return
-	}
-	tempPath := temp.Name()
-	ok := false
-	defer func() {
-		_ = temp.Close()
-		if !ok {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := temp.Chmod(0o600); err != nil {
-		return
-	}
-	if _, err := temp.Write(body); err != nil {
-		return
-	}
-	if err := temp.Sync(); err != nil {
-		return
-	}
-	if err := temp.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(tempPath, usageThrottleStatePath(r.store, cacheKey)); err != nil {
-		return
-	}
-	_ = syncAccountStateDir(r.store.StoreDir())
-	ok = true
+	_ = fsutil.WriteFileAtomic(usageThrottleStatePath(r.store, cacheKey), body, 0o600)
 }
 
 // clearUsageThrottleState removes a persisted deadline when a true re-login

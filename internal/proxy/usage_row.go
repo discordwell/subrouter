@@ -18,20 +18,16 @@ type AccountUsageStatus struct {
 	// just-restarted peer -- and a reader can no longer tell "not looked at"
 	// from "looked at, nothing fresh". Rows with it set are unmeasured, not
 	// dead and not empty.
-	SweepCut          bool       `json:"sweep_cut,omitempty"`
-	Active            bool       `json:"active,omitempty"`
-	KeyFingerprint    string     `json:"key_fingerprint,omitempty"`
-	AssignedSessions  int        `json:"assigned_sessions,omitempty"`
-	ActiveSessions    int        `json:"active_sessions,omitempty"`
-	RecentSessions    int        `json:"recent_sessions,omitempty"`
-	FirstSessionAt    *time.Time `json:"first_session_at,omitempty"`
-	LastSessionAt     *time.Time `json:"last_session_at,omitempty"`
-	SessionsKnown     bool       `json:"sessions_known,omitempty"`
-	PlanType          string     `json:"plan_type,omitempty"`
-	ProviderHealth    string     `json:"provider_health,omitempty"`
-	ProviderModels    *int       `json:"provider_models,omitempty"`
-	ProviderEndpoints []string   `json:"provider_endpoints,omitempty"`
-	QuotaStatus       string     `json:"quota_status,omitempty"`
+	SweepCut          bool     `json:"sweep_cut,omitempty"`
+	Active            bool     `json:"active,omitempty"`
+	KeyFingerprint    string   `json:"key_fingerprint,omitempty"`
+	AssignedSessions  int      `json:"assigned_sessions,omitempty"`
+	SessionsKnown     bool     `json:"sessions_known,omitempty"`
+	PlanType          string   `json:"plan_type,omitempty"`
+	ProviderHealth    string   `json:"provider_health,omitempty"`
+	ProviderModels    *int     `json:"provider_models,omitempty"`
+	ProviderEndpoints []string `json:"provider_endpoints,omitempty"`
+	QuotaStatus       string   `json:"quota_status,omitempty"`
 	// UsageThrottled means the provider's telemetry endpoint declined this
 	// observation with a transient 429. It says nothing about account quota and
 	// must never be used as a quota exhaustion decision.
@@ -43,10 +39,6 @@ type AccountUsageStatus struct {
 	Credits            *accounts.CreditsInfo            `json:"credits,omitempty"`
 	ComplimentaryReset *accounts.ComplimentaryResetInfo `json:"complimentary_reset,omitempty"`
 	ExtraUsage         *accounts.ExtraUsageInfo         `json:"extra_usage,omitempty"`
-	// WeeklyCooked is this server's own verdict, from the same rule the
-	// reset endpoint uses, so clients never have to re-derive it from Windows.
-	WeeklyCooked       bool   `json:"weekly_cooked,omitempty"`
-	WeeklyCookedWindow string `json:"weekly_cooked_window,omitempty"`
 	// CostTier is the Claude cost tier this account is spent in ("plan",
 	// "api-credits", "extra-usage"; see ClaudeCostOrder), and CostTierRank
 	// its position in that order. CreditsExhaustedUntil is set while an API
@@ -329,21 +321,14 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 	return out
 }
 
-// withWeeklyCooked fills each status's WeeklyCooked verdict from its windows,
-// and re-anchors ResetAfterSeconds to now so clients that predate ResetAt do
+// withResetsAsOfNow re-anchors ResetAfterSeconds to now so clients that predate ResetAt do
 // not see resets late by the age of a cached reading. The input may be the
 // shared cached snapshot, so it is copied, not mutated.
-func withWeeklyCooked(statuses []AccountUsageStatus) []AccountUsageStatus {
+func withResetsAsOfNow(statuses []AccountUsageStatus) []AccountUsageStatus {
 	now := time.Now()
 	out := append([]AccountUsageStatus(nil), statuses...)
 	for i := range out {
 		out[i].Windows = accounts.ResetsAsOf(out[i].Windows, now)
-		window, cooked := accounts.WeeklyCookedWindow(out[i].Windows)
-		out[i].WeeklyCooked = cooked
-		out[i].WeeklyCookedWindow = ""
-		if cooked {
-			out[i].WeeklyCookedWindow = window.Name
-		}
 	}
 	return out
 }

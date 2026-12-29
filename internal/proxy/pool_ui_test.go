@@ -562,7 +562,7 @@ func TestSpendCapIsNotAFuse(t *testing.T) {
 }
 
 // A box row reaches the laptop's board through the box's usage-status, which
-// re-anchors resets to the moment it answers (withWeeklyCooked, upstream
+// re-anchors resets to the moment it answers (withResetsAsOfNow, upstream
 // #465). An untouched Codex weekly reads reset == length, and its ResetAt is
 // only fetch time plus the window, so re-anchoring it made the board draw a
 // pristine box account as RUNNING the moment the reading was a second old.
@@ -572,7 +572,7 @@ func TestFuseOfAnUntouchedWindowStaysPristineThroughUsageStatus(t *testing.T) {
 		Name: "secondary", LimitWindowSeconds: 604800, ResetAfterSeconds: 604800,
 		ResetAt: fetchedAt.Add(604800 * time.Second),
 	}
-	served := withWeeklyCooked([]AccountUsageStatus{{
+	served := withResetsAsOfNow([]AccountUsageStatus{{
 		AccountStatus: AccountStatus{ID: "box@example.com", Provider: accounts.ProviderCodex},
 		Windows:       []accounts.UsageWindow{untouched},
 	}})
@@ -584,7 +584,7 @@ func TestFuseOfAnUntouchedWindowStaysPristineThroughUsageStatus(t *testing.T) {
 	running := untouched
 	running.ResetAfterSeconds = 3600
 	running.ResetAt = fetchedAt.Add(time.Hour)
-	served = withWeeklyCooked([]AccountUsageStatus{{Windows: []accounts.UsageWindow{running}}})
+	served = withResetsAsOfNow([]AccountUsageStatus{{Windows: []accounts.UsageWindow{running}}})
 	if got := served[0].Windows[0].ResetAfterSeconds; got >= 3600 || got < 3590 {
 		t.Fatalf("running window reset = %d, want it re-anchored to now", got)
 	}

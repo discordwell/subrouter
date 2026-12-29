@@ -248,7 +248,8 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 					return
 				}
 			} else {
-				windows, fresh, measuredAt, err = s.fetchAccountUsageWindows(sweepCtx, client, refreshed)
+				read := s.AccountRef.readUsageWindowsCached(sweepCtx, client, refreshed)
+				windows, fresh, measuredAt, err = read.windows, read.fresh, read.measuredAt, read.err
 			}
 			if err != nil {
 				if s.Logger != nil {

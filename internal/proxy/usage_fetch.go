@@ -273,15 +273,6 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	return details, didRefresh, err
 }
 
-// fetchAccountUsageWindows returns an account's usage windows, whether they
-// are fresh (a recent successful fetch) versus a stale last-known-good
-// fallback, and when they were read upstream (see
-// fetchUsageWindowsCachedReason: a cache hit is as old as its entry).
-func (s Server) fetchAccountUsageWindows(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, bool, time.Time, error) {
-	windows, fresh, measuredAt, _, err := s.AccountRef.fetchUsageWindowsCachedReason(ctx, client, account)
-	return windows, fresh, measuredAt, err
-}
-
 func fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
 	if account.Provider != "" && account.Provider != accounts.ProviderCodex {
 		return nil, fmt.Errorf("%w for provider %q", errOAuthUsageUnavailable, account.Provider)
