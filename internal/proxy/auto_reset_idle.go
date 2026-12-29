@@ -75,6 +75,23 @@ func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now t
 	return why
 }
 
+// claimUnderWay is the claim that has not ended on another account of account's provider,
+// when this process makes it, and that account in words, "" for none. Another worker's,
+// and one by hand, are known by their record, for as long as a turn waits for a claim.
+func (s Server) claimUnderWay(account accounts.Account, now time.Time) (*autoResetClaim, string) {
+	provider := accountProviderOrCodex(account)
+	for _, other := range oauthAccounts(s.accountList()) {
+		if other.ID == account.ID || accountProviderOrCodex(other) != provider {
+			continue
+		}
+		running, last := s.autoResetRunningClaim(other), s.autoResetLatchNow(autoResetKey(other), nil)
+		if running != nil || !last.StartedAt.IsZero() && !last.Finished && now.Sub(last.StartedAt) < autoResetWaitFor(provider) {
+			return running, fmt.Sprintf("the claim on %s has not ended yet", autoResetLabel(s.autoResetRow(other), other.ID))
+		}
+	}
+	return nil, ""
+}
+
 // needOfASpentPool is the need of a pool in which nobody has room (hasRoom): whatever it
 // burned until now, there is no rest of it that could carry the work.
 var needOfASpentPool = MeterNeed{Answer: ResetNeedYes, Window: "1h", Pressure: map[string]Pressure{"1h": {state: pressureAllAtLimit}},

@@ -377,8 +377,8 @@ type autoResetWorth struct {
 	// next is whether the reset is used as soon as the meter is spent
 	// (budget.Choose).
 	next bool
-	// idle is an account with no demand of its own, and ahead why another
-	// account of the pool goes before it, "" when none does (§157).
+	// idle is an account with no demand of its own (§157), and ahead why another
+	// account of the pool goes before this one, "" when none does (claimAtLimit).
 	idle  bool
 	ahead string
 }
@@ -459,9 +459,9 @@ func (w autoResetWorth) hold(meter autoResetMeter, now time.Time) resetHold {
 // in its last chance, a reset is claimed at any value. Otherwise it is claimed
 // only when the pool needs its saved resets on the meter and a claim adds at
 // least resetValueFloor of a week before the roll. For an idle account the pool
-// must need them whatever the date, and no other account may go first, until the
-// day before the roll: a claim that keeps the roll needs a day to spend a week
-// (§157). It returns the verdict, its reason, and what the rule used (§94.3).
+// must need them whatever the date. No other account may go first (ahead), for an idle
+// one until the day before the roll: a claim that keeps the roll needs a day to spend a
+// week (§157). It returns the verdict, its reason, and what the rule used (§94.3).
 func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason string) (AutoResetVerdict, string, *AutoResetRule) {
 	rate := w.rate()
 	value := claimValueOf(w.restarts, w.roll.Sub(now), rate)
@@ -492,9 +492,9 @@ func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason s
 	asked := !w.idle || w.need.Answer == ResetNeedYes || w.next && w.roll.Before(w.expires)
 	if w.idle && w.need.Answer == ResetNeedYes {
 		reason += fmt.Sprintf("; no session is on the account, and the pool needs its saved resets on the %s (%s)", w.label, w.need.Why)
-		if w.ahead != "" && w.roll.Sub(now) >= ResetRollWaste {
-			return AutoResetHeldBack, reason + "; held back: empty accounts are claimed one at a time, and " + w.ahead, by(AutoResetByOneAtATime)
-		}
+	}
+	if w.ahead != "" && !(w.idle && w.roll.Sub(now) < ResetRollWaste) {
+		return AutoResetHeldBack, reason + "; held back: empty accounts are claimed one at a time, and " + w.ahead, by(AutoResetByOneAtATime)
 	}
 	// Before the window, so that a claim the gate let through on its last chance
 	// says so.
@@ -573,7 +573,10 @@ func autoResetMomentWords(f autoResetFacts) string {
 // autoResets is the daemon's memory of its decisions, shared by every Server
 // copy over one AccountRef (sharedAutoResets).
 type autoResets struct {
-	mu sync.Mutex
+	// deciding is held from the look at what the pool has left until the claim that this
+	// decides on has started (claimAtLimit). It is taken before mu.
+	deciding sync.Mutex
+	mu       sync.Mutex
 	// now is the clock; a test sets it.
 	now func() time.Time
 	// last is each account's last decision, by ScoreKey.
@@ -812,7 +815,8 @@ func (s Server) autoResetAtTheWall(wall autoResetWall, turn string) {
 
 // autoResetDecideAtTheWall decides for wall and acts on the decision. It
 // returns the claim that runs on the account, a new one or one already in
-// flight (then nothing is decided again), or nil.
+// flight (then nothing is decided again), the one on another account that has to
+// end first (claimAtLimit), or nil.
 func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall, turn string) *autoResetClaim {
 	account, own := s.autoResetOwnAccount(accountProviderOrCodex(wall.account), wall.account.ID)
 	// A pin-only account's resets are claimed by hand only (§98).
@@ -822,24 +826,62 @@ func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall
 	if claim := s.autoResetRunningClaim(account); claim != nil {
 		return claim
 	}
-	d, f := s.considerAutoReset(ctx, account, s.autoResetRow(account), autoResetFacts{
+	return s.claimAtLimit(ctx, account, s.autoResetRow(account), autoResetFacts{
 		moment: autoResetAtTheWall, wallMeter: wall.meter, demand: true,
 	}, turn)
-	return s.actOnAutoReset(account, f, d)
+}
+
+// claimAtLimit decides for an account at its limit and acts on the decision. It returns
+// the claim that runs on the account, or nil. One claim gives the pool a whole week. So
+// what is claimed only because nobody has room (poolSpent), and what a pass claims, waits
+// for a claim under way on another account, and is then decided by what the pool has. When
+// this process makes that claim, it is returned.
+func (s Server) claimAtLimit(ctx context.Context, account accounts.Account, row *AccountUsageStatus, f autoResetFacts, turn string) *autoResetClaim {
+	d, f := s.considerAutoReset(ctx, account, row, f, turn)
+	memory := s.AccountRef.sharedAutoResets()
+	memory.deciding.Lock()
+	defer memory.deciding.Unlock()
+	worth := f.worth
+	if worth == nil {
+		return s.actOnAutoReset(account, f, d)
+	}
+	// Before the pool is looked at, which shows what a claim gave back once it has ended.
+	running, underWay := s.claimUnderWay(account, memory.clock())
+	spent := d.Verdict != AutoResetWouldClaim && s.poolSpent(account, f)
+	if spent {
+		worth.need = needOfASpentPool
+	}
+	switch {
+	case worth.idle && worth.need.Answer == ResetNeedYes:
+		worth.ahead = s.goesBefore(account, f.next.kind.meter(), f.now)
+	case spent || f.moment == autoResetOnAReading:
+		worth.ahead = underWay
+	}
+	again := decideAutoReset(f)
+	d.Verdict, d.Reason, d.Rule = again.Verdict, again.Reason, again.Rule
+	claim := s.actOnAutoReset(account, f, d)
+	if d.Rule.DecidedBy == AutoResetByOneAtATime {
+		return running
+	}
+	return claim
 }
 
 // claimsAtTheWall has the reset used of the account that refused a turn at wall, by the
 // rules of every wall (§93.1), while the turn waits, and reports that the turn may go
-// again on the same account. A try below the limit that was still under way is no answer
-// to this wall, so it is decided anew after one.
+// again on the same account. A claim on another account, which had to end first, and a
+// try below the limit that was still under way are no answer to this wall: it is decided
+// anew after one, while a turn waits at all.
 func (s Server) claimsAtTheWall(ctx context.Context, wall autoResetWall) bool {
-	for {
+	for began := time.Now(); ; {
 		consider, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoResetConsiderTimeout)
 		claim := s.autoResetDecideAtTheWall(consider, wall, autoResetTurnWaits)
 		cancel()
 		result, answered := claim.waitFor(ctx, s.Lifecycle)
-		if !answered || !claim.latch.BelowLimit || result.landed || result.unsure {
-			return answered && result.servesInPlace()
+		if answered && claim.latch.Account == wall.account.ID && (!claim.latch.BelowLimit || result.landed || result.unsure) {
+			return result.servesInPlace()
+		}
+		if !answered || time.Since(began) > autoResetWaitFor(accountProviderOrCodex(wall.account)) {
+			return false
 		}
 	}
 }
@@ -950,10 +992,9 @@ func (s Server) autoResetReadings(ctx context.Context) {
 		if s.autoResetRunningClaim(account) != nil {
 			continue
 		}
-		d, f := s.considerAutoReset(ctx, account, &row, autoResetFacts{
+		s.claimAtLimit(ctx, account, &row, autoResetFacts{
 			moment: autoResetOnAReading, readingMeter: meter, demand: s.autoResetWarmSessionOn(account),
 		}, "")
-		s.actOnAutoReset(account, f, d)
 	}
 }
 
@@ -1021,17 +1062,11 @@ func (s Server) autoResetWorthFor(account accounts.Account, f autoResetFacts) *a
 		}
 	}
 	worth := s.resetPoolOf(rows, f.now).worth(provider, spec, f, own)
-	if s.poolSpent(account, f) {
-		worth.need = needOfASpentPool
-	}
 	atLimit := account.ID
 	if !f.demand {
 		atLimit = ""
 	}
 	worth.next = s.resetsNext(s.ownRows(), atLimit, f.now)[autoResetKey(account)]
-	if worth.idle && worth.need.Answer == ResetNeedYes {
-		worth.ahead = s.goesBefore(account, f.next.kind.meter(), f.now)
-	}
 	return worth
 }
 

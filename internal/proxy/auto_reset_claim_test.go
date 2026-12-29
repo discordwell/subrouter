@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -458,7 +459,23 @@ func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
 		model   string  // what the chat runs on
 		reading bool    // the daemon reads the limit before a turn meets it
 		claims  int
+		other   func(*claudeClaimFake, *claudeClaimDaemon) // what else is so of the other account
 	}{
+		"the other login is over": {burns: quiet, spare: 60, model: opusModel, claims: 1, other: func(_ *claudeClaimFake, d *claudeClaimDaemon) {
+			account, _ := d.server.autoResetOwnAccount(accounts.ProviderClaude, "spare")
+			d.server.AccountRef.noteCredResult(account, errors.New("Claude OAuth refresh failed: 400 invalid_grant"))
+		}},
+		"the other met its limit since it was read": {burns: quiet, spare: 60, model: opusModel, claims: 1, other: func(f *claudeClaimFake, d *claudeClaimDaemon) {
+			f.set("spare", func(p *claudeClaimProfile) { p.week = 100 })
+			d.pinSession("another", "spare")
+			d.turn("another", opusModel)
+		}},
+		"the other week comes back within hours": {burns: quiet, spare: 60, model: opusModel, reading: true, other: func(f *claudeClaimFake, _ *claudeClaimDaemon) {
+			f.set("spare", func(p *claudeClaimProfile) { p.week, p.roll = 100, 3*time.Hour })
+		}},
+		"the next reset gives back Fable, which no chat uses": {burns: quiet, model: opusModel, reading: true, other: func(f *claudeClaimFake, _ *claudeClaimDaemon) {
+			f.set("held", func(p *claudeClaimProfile) { p.fable, p.grants = 100, []bool{true} })
+		}},
 		"installed today":                      {model: opusModel, claims: 1},
 		"a quiet day":                          {burns: quiet, model: opusModel, claims: 1},
 		"a quiet day, read before":             {burns: quiet, model: opusModel, reading: true, claims: 1},
@@ -481,6 +498,9 @@ func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
 			}
 			d.pinSession("conversation", "held")
 			d.turn("conversation", c.model)
+			if c.other != nil {
+				c.other(f, d)
+			}
 			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
 			if c.reading {
 				d.measure()
@@ -493,6 +513,52 @@ func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
 				t.Errorf("%d claims, want %d: %s", claims, c.claims, d.decision("held").Reason)
 			}
 		})
+	}
+}
+
+// Accounts that run out together each used their reset though one week was enough for all
+// their chats. One is used when passes overlap, and by a turn that meets its limit beside
+// a pass: it goes on to the account that got its week back. The story
+// accounts-that-run-out-in-the-same-second has the turns alone.
+func TestOneResetIsUsedForAPoolThatRanOut(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetWorthForTest(t, true)
+	profiles := map[string]*claudeClaimProfile{}
+	for i := range 4 {
+		profiles[fmt.Sprint("a", i)] = &claudeClaimProfile{week: 95, grants: []bool{false}}
+	}
+	f := newClaudeClaimFake(t, profiles)
+	d := f.daemon(t, t.TempDir())
+	for i := range 4 {
+		d.pinSession(fmt.Sprint("chat", i), fmt.Sprint("a", i))
+		d.turn(fmt.Sprint("chat", i), opusModel)
+	}
+	for name := range profiles {
+		f.set(name, func(p *claudeClaimProfile) { p.week = 100 })
+	}
+	f.hold, f.gateFirst = make(chan struct{}), make(chan struct{})
+	before, sent := f.counts()
+	var turn, passes sync.WaitGroup
+	turn.Go(func() { // sent before the daemon reads the limits, and refused after
+		if answer := d.ask("chat0", opusModel, nil); answer.status != http.StatusOK {
+			t.Errorf("the turn beside the passes got %d %.200s", answer.status, answer.body)
+		}
+	})
+	waitUntil(t, "the turn is sent", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.gated })
+	d.measure()
+	for range 3 {
+		passes.Go(func() { d.server.autoResetPass(t.Context()) })
+	}
+	waitClaiming(t, f)
+	passes.Wait()
+	close(f.gateFirst)
+	waitUntil(t, "the turn is refused", func() bool { _, served := f.counts(); return len(served) > len(sent) })
+	time.Sleep(200 * time.Millisecond) // a second claim would be out by now
+	close(f.hold)
+	turn.Wait()
+	settle(t, d.server)
+	if claims, _ := f.counts(); claims-before != 1 {
+		t.Errorf("%d resets used, want 1", claims-before)
 	}
 }
 
