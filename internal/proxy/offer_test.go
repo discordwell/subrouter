@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -155,6 +156,27 @@ func TestEveryKindOfAccountIsOffered(t *testing.T) {
 		if status := p.asked(t, offerPath, offerQuestion{placement: chat}, &answer); status != http.StatusOK || len(answer.Offers) != 1 || answer.Offers[0].Standing != kind.want {
 			t.Errorf("%s: status %d, offers %+v; want one that is %s", name, status, answer.Offers, kind.want)
 		}
+	}
+}
+
+// While an update goes round, and longer, two machines of different builds decide about one chat. So each build reads what a laptop of
+// 2026-12-29 asks and what a box of that day answers. With one name changed a laptop takes for free what the box refuses, and after two
+// refusals its chat goes to a worse place.
+func TestAnOfferIsReadByAnotherBuild(t *testing.T) {
+	var asked, wantAsked offerQuestion
+	wantAsked.placement = placement{Method: "POST", URL: "/v1/messages", Header: http.Header{"X-Subrouter-Session": {"s1"}}, Crowded: true}
+	wantAsked.Sessions, wantAsked.Served = []string{"s1"}, "s1"
+	if err := json.Unmarshal([]byte(`{"method":"POST","url":"/v1/messages","header":{"X-Subrouter-Session":["s1"]},"crowded":true,"sessions":["s1"],"served":"s1"}`), &asked); err != nil || !reflect.DeepEqual(asked, wantAsked) {
+		t.Errorf("a laptop's question is read as %+v (%v), want %+v", asked, err, wantAsked)
+	}
+	at := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	var said, wantSaid offerAnswer
+	wantSaid.whoseAnswer = whoseAnswer{Session: "s1", Account: "a", Idle: time.Minute, Placed: true}
+	wantSaid.Arrivals = []string{"claude:s2"}
+	wantSaid.Offers = []accountOffer{{Refused: selectacct.VerdictAtCap, Sheds: 2, Offer: budget.Offer{ID: "a", Standing: budget.Crowded, Claim: true, Loss: budget.Loss{Share: 0.5, At: at, Expiry: true, StartBy: at}, Room: 0.25, Sessions: 3, Most: 4, Times: 2, First: true}}}
+	if err := json.Unmarshal([]byte(`{"session":"s1","account":"a","idle":60000000000,"placed":true,"arrivals":["claude:s2"],"offers":[{"id":"a","standing":"crowded","claim":true,
+		"loss":{"share":0.5,"at":"2026-12-29T18:00:00Z","expiry":true,"start_by":"2026-12-29T18:00:00Z"},"room":0.25,"sessions":3,"most":4,"times":2,"first":true,"refused":"at_cap","sheds":2}]}`), &said); err != nil || !reflect.DeepEqual(said, wantSaid) {
+		t.Errorf("a box's answer is read as %+v (%v), want %+v", said, err, wantSaid)
 	}
 }
 
