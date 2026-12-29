@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +18,6 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // What keeps a login from working is said as it is. The provider refused it
@@ -51,10 +49,6 @@ func TestARefusalBlamesTheProviderOnlyForWhatItSaid(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir()) // the daemon writes down what Claude refused
-			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
 			var pool []accounts.Account
 			var scores []selectacct.Score
 			for _, id := range []string{"one", "two"} {
@@ -62,27 +56,20 @@ func TestARefusalBlamesTheProviderOnlyForWhatItSaid(t *testing.T) {
 				scores = append(scores, selectacct.Score{AccountID: id, Provider: tc.provider, Headroom: 1, ShortHeadroom: 1})
 			}
 			ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, nil)
-			server := Server{Sessions: store, MaxBodyBytes: 1 << 20, AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
+			handler := Server{Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20, AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
 				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 					ref.noteCredResult(account, tc.cause)
 					return account, tc.cause
 				},
-			}
-			daemon := httptest.NewServer(server.Handler())
-			defer daemon.Close()
+			}.Handler()
 			path := map[accounts.Provider]string{claude: "/v1/messages", codex: "/v1/responses"}[tc.provider]
 			for range 2 { // while it is tried, and by what is on record
-				request, _ := http.NewRequest(http.MethodPost, daemon.URL+path, strings.NewReader(`{"model":"m","messages":[]}`))
-				request.Header = http.Header{"X-Subrouter-Agent": {string(tc.provider)}, "X-Subrouter-Session": {"chat"}}
-				response, err := http.DefaultClient.Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				body, _ := io.ReadAll(response.Body)
-				response.Body.Close()
-				told, reason := string(body), response.Header.Get(subrouterReasonHeader)
-				if response.StatusCode != http.StatusServiceUnavailable || !strings.Contains(told, `"one"`) || !strings.Contains(told, `"two"`) {
-					t.Errorf("a turn is answered %d %s", response.StatusCode, told)
+				r, w := requestFromHere(http.MethodPost, path, strings.NewReader(`{"model":"m","messages":[]}`)), httptest.NewRecorder()
+				r.Header = http.Header{"X-Subrouter-Agent": {string(tc.provider)}, "X-Subrouter-Session": {"chat"}}
+				handler.ServeHTTP(w, r)
+				told, reason := w.Body.String(), w.Header().Get(subrouterReasonHeader)
+				if w.Code != http.StatusServiceUnavailable || !strings.Contains(told, `"one"`) || !strings.Contains(told, `"two"`) {
+					t.Errorf("a turn is answered %d %s", w.Code, told)
 				}
 				if blamed := strings.Contains(told, " refused the login"); blamed != tc.refused || blamed == strings.Contains(told, tc.cause.Error()) {
 					t.Errorf("the provider refused: %v; told %s", tc.refused, told)

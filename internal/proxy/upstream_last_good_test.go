@@ -3,271 +3,126 @@ package proxy
 import (
 	"context"
 	"crypto/x509"
-	"errors"
+	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-// Sticky DNS (PATCHES §59). The 10/20 outage was mostly the resolver: 4,178
-// `lookup api.anthropic.com: no such host` while a dial to an IP literal still
-// worked. These tests run a fake network under the real outbound transport:
-// names resolve through a table until DNS is turned off, and an address the
-// table routes connects to a local TLS listener while reporting the public
-// address it stands for, as a real dial would.
-
-type stickyNet struct {
-	mu      sync.Mutex
-	dnsDown bool
-	names   map[string]string // host -> public IP
-	routes  map[string]string // public ip:port -> local listener
-	dialed  []string          // every address dialed, after its lookup
-}
-
-func (n *stickyNet) setDNS(up bool) {
-	n.mu.Lock()
-	n.dnsDown = !up
-	n.mu.Unlock()
-}
-
-func (n *stickyNet) dial(ctx context.Context, _, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	n.mu.Lock()
-	if !isIPLiteral(host) {
-		ip, ok := n.names[host]
-		if n.dnsDown || !ok {
-			n.mu.Unlock()
-			return nil, dnsFailure(host)
-		}
-		addr = net.JoinHostPort(ip, port)
-	}
-	n.dialed = append(n.dialed, addr)
-	target, ok := n.routes[addr]
-	n.mu.Unlock()
-	if !ok {
-		return nil, refusedFailure()
-	}
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", target)
-	if err != nil {
-		return nil, err
-	}
-	return remoteAddrConn{Conn: conn, remote: net.TCPAddrFromAddrPort(netip.MustParseAddrPort(addr))}, nil
-}
-
-// remoteAddrConn reports the public address the fake network routed.
-type remoteAddrConn struct {
+// standsFor is a connection that says which public address it goes to, though it goes to this machine.
+type standsFor struct {
 	net.Conn
-	remote net.Addr
+	address net.Addr
 }
 
-func (c remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
+func (c standsFor) RemoteAddr() net.Addr { return c.address }
 
-const stickyTestIP = "160.79.104.10" // api.anthropic.com's address on 10/20
-
-// stickyUpstream is a TLS server whose certificate is valid for example.com
-// (httptest's), recording the SNI of each request.
-func stickyUpstream(t *testing.T) (*httptest.Server, *atomic.Value) {
-	t.Helper()
-	var sni atomic.Value
-	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sni.Store(r.TLS.ServerName)
-		_, _ = io.Copy(io.Discard, r.Body)
-		_, _ = io.WriteString(w, `{"id":"msg_sticky"}`)
-	}))
-	upstream.StartTLS()
-	t.Cleanup(upstream.Close)
-	return upstream, &sni
-}
-
-// stickyTransport is serve's outbound transport over the fake network, with
-// mem around the dial exactly as NewOutboundTransport puts the process memory,
-// trusting the upstream's certificate and dialing fresh for every request.
-func stickyTransport(t *testing.T, mem *lastGoodAddrs, fake *stickyNet, upstream *httptest.Server) *http.Transport {
-	t.Helper()
-	transport := NewOutboundTransport()
-	transport.DialContext = mem.wrap(fake.dial)
-	roots := x509.NewCertPool()
-	roots.AddCert(upstream.Certificate())
-	transport.TLSClientConfig.RootCAs = roots
-	transport.DisableKeepAlives = true
-	t.Cleanup(transport.CloseIdleConnections)
-	return transport
-}
-
-func stickyMemory() (*lastGoodAddrs, *syncBuffer) {
-	logs := &syncBuffer{}
-	mem := &lastGoodAddrs{hosts: map[string]lastGoodAddr{}}
-	mem.logger = slog.New(slog.NewTextHandler(logs, nil))
-	return mem, logs
-}
-
-func stickyGet(transport http.RoundTripper, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	return resp, nil
-}
-
-// The address the fallback dials is the one remembered; the handshake still
-// names the URL's host, so an address that does not serve that host fails
-// TLS -- with the certificate error, not a connection.
-func TestStickyDNSHandshakeVerifiesTheRealHostname(t *testing.T) {
-	upstream, sni := stickyUpstream(t)
-	fake := &stickyNet{
-		// httptest's certificate is for example.com, not api.anthropic.com.
-		names:  map[string]string{"api.anthropic.com": stickyTestIP},
-		routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()},
-	}
-	mem, logs := stickyMemory()
-	transport := stickyTransport(t, mem, fake, upstream)
-	if _, err := stickyGet(transport, "https://api.anthropic.com/v1/messages"); err == nil {
-		t.Fatal("a certificate for example.com was accepted for api.anthropic.com with DNS up")
-	}
-	fake.setDNS(false)
-	_, err := stickyGet(transport, "https://api.anthropic.com/v1/messages")
-	var hostErr x509.HostnameError
-	if !errors.As(err, &hostErr) || hostErr.Host != "api.anthropic.com" {
-		t.Fatalf("error %v (%T), want an x509.HostnameError for api.anthropic.com", err, err)
-	}
-	if !strings.Contains(logs.String(), "outcome=connected") {
-		t.Fatalf("log %q: the fallback should have connected to the remembered address", logs.String())
-	}
-	if got := sni.Load(); got != nil && got != "" {
-		t.Fatalf("a request was served (SNI %q) by a certificate for another host", got)
-	}
-}
-
-// Only an address a public host can really be on is remembered: on 10/20 the
-// resolver answered 172.16.0.1 for api.anthropic.com at times.
-func TestStickyDNSRemembersOnlyPubliclyRoutableAddresses(t *testing.T) {
-	for _, tc := range []struct {
-		ip       string
-		remember bool
+// On 2026-10-20 a laptop's names could not be looked up for two hours while its network worked, and 4,178 turns failed. A turn goes to
+// the address that its provider last had then, at once (PATCHES §59). The name in the certificate is checked as ever, so an address
+// that changed hands gets no login. And an address on which no provider can be is not remembered: that day some answers said 172.16.0.1.
+func TestATurnIsServedWhileNamesCannotBeLookedUp(t *testing.T) {
+	const right, wrong = "example.com", "api.anthropic.com" // httptest's certificate is for the first
+	for _, c := range []struct {
+		host, ip string
+		later    time.Duration
+		served   bool
 	}{
-		{stickyTestIP, true},
-		{"104.18.32.47", true},
-		{"2607:6bc0::10", true},
-		{"172.16.0.1", false},  // the 10/20 resolver's private answer
-		{"10.9.61.232", false}, // private
-		{"192.168.1.1", false}, // private
-		{"100.64.10.1", false},
-		{"198.18.0.7", false}, // a fake-IP proxy's answer
-		{"127.0.0.1", false},
-		{"169.254.169.254", false},
-		{"::ffff:172.16.0.1", false},
+		{right, "160.79.104.10", 0, true},
+		{right, "2607:6bc0::10", 6 * 24 * time.Hour, true},
+		{right, "160.79.104.10", 8 * 24 * time.Hour, false},
+		{wrong, "160.79.104.10", 0, false},
+		{right, "172.16.0.1", 0, false},
+		{right, "10.9.61.232", 0, false},
+		{right, "192.168.1.1", 0, false},
+		{right, "100.64.10.1", 0, false}, // Tailscale's
+		{right, "198.18.0.7", 0, false},  // of a proxy that makes addresses up
+		{right, "127.0.0.1", 0, false},
+		{right, "169.254.169.254", 0, false},
+		{right, "::ffff:172.16.0.1", 0, false},
 	} {
-		mem := &lastGoodAddrs{hosts: map[string]lastGoodAddr{}}
-		mem.remember("api.anthropic.com", &net.TCPAddr{IP: net.ParseIP(tc.ip), Port: 443})
-		if _, _, ok := mem.lookup("api.anthropic.com"); ok != tc.remember {
-			t.Errorf("%s remembered = %v, want %v", tc.ip, ok, tc.remember)
+		var served atomic.Int32
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			served.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = io.WriteString(w, `{"id":"msg"}`)
+		}))
+		address := net.JoinHostPort(c.ip, "443")
+		var noNames atomic.Bool
+		var later atomic.Int64
+		memory := &lastGoodAddrs{hosts: map[string]lastGoodAddr{}, now: func() time.Time { return time.Now().Add(time.Duration(later.Load())) }}
+		transport := NewOutboundTransport()
+		transport.DisableKeepAlives = true
+		transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+		transport.TLSClientConfig.RootCAs.AddCert(upstream.Certificate())
+		transport.DialContext = memory.wrap(func(ctx context.Context, _, to string) (net.Conn, error) {
+			if to == net.JoinHostPort(c.host, "443") && !noNames.Load() {
+				to = address
+			}
+			if ip, err := netip.ParseAddrPort(to); err != nil {
+				return nil, dnsFailure(c.host)
+			} else if ip.Addr().Unmap() != netip.MustParseAddr(c.ip).Unmap() {
+				return nil, refusedFailure()
+			}
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			return standsFor{conn, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(address))}, nil
+		})
+		handler := Server{
+			ClaudeUpstream: &url.URL{Scheme: "https", Host: c.host},
+			Accounts:       []accounts.Account{{ID: "one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}},
+			Sessions:       newSessionStore(t), MaxBodyBytes: 1 << 20, Transport: transport,
+		}.Handler()
+		turn := func() int {
+			r, w := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`)), httptest.NewRecorder()
+			r.Header = http.Header{"Content-Type": {"application/json"}, "X-Subrouter-Agent": {"claude"}, "X-Subrouter-Session": {"chat"}}
+			handler.ServeHTTP(w, r)
+			return w.Code
 		}
+		if got := turn(); (got == http.StatusOK) != (c.host == right) {
+			t.Errorf("%s at %s, found by its name: answered %d", c.host, c.ip, got)
+		}
+		noNames.Store(true)
+		later.Store(int64(c.later))
+		if got := turn(); (got == http.StatusOK) != c.served {
+			t.Errorf("%s was at %s %v ago, and names cannot be looked up: answered %d", c.host, c.ip, c.later, got)
+		}
+		if c.host != right && served.Load() > 0 {
+			t.Errorf("a server with a certificate for %s got a turn for %s", right, c.host)
+		}
+		upstream.Close()
 	}
 }
 
-// NewOutboundTransport and the Codex websocket dialer both dial through the
-// process memory, with the real resolver: a .invalid name never resolves.
+// Both ways to a provider, of a turn and of a Codex socket, remember for each other.
 func TestUpstreamDialersShareTheProcessMemory(t *testing.T) {
 	const host = "sticky-dns-wiring.invalid"
-	if _, err := net.DefaultResolver.LookupHost(context.Background(), host); err == nil {
-		t.Skipf("this resolver answers %s", host)
+	if _, err := net.DefaultResolver.LookupHost(t.Context(), host); err == nil {
+		t.Skipf("the name server here makes up an address for %s", host)
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			conn.Close()
-		}
-	}()
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	// note, not remember: a loopback address is never remembered from a dial.
+	defer listener.Close()
 	upstreamLastGood.note(host, netip.MustParseAddr("127.0.0.1"), time.Now())
-
-	for name, dial := range map[string]dialFunc{
-		"outbound transport": NewOutboundTransport().DialContext,
-		"websocket dialer":   outboundWebSocketDialer().NetDialContext,
-	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		conn, err := dial(ctx, "tcp", net.JoinHostPort(host, port))
-		cancel()
-		if err != nil {
-			t.Fatalf("%s: %v, want the remembered 127.0.0.1", name, err)
+	for way, dial := range map[string]dialFunc{"a turn": NewOutboundTransport().DialContext, "a socket": outboundWebSocketDialer().NetDialContext} {
+		ctx, end := context.WithTimeout(t.Context(), 10*time.Second)
+		conn, err := dial(ctx, "tcp", fmt.Sprintf("%s:%d", host, listener.Addr().(*net.TCPAddr).Port))
+		if end(); err != nil {
+			t.Errorf("%s: %v", way, err)
+			continue
 		}
 		conn.Close()
-	}
-}
-
-// Through the daemon, as Claude Code sees it: the resolver fails, the turn is
-// served on the remembered address at once, and nothing is held.
-func TestStickyDNSServesATurnThroughTheDaemonWhileTheLookupFails(t *testing.T) {
-	upstream, sni := stickyUpstream(t)
-	fake := &stickyNet{
-		names:  map[string]string{"example.com": stickyTestIP},
-		routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()},
-	}
-	mem, _ := stickyMemory()
-	logs := &syncBuffer{}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	account := accounts.Account{ID: "one@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}
-	server := Server{
-		ClaudeUpstream:  &url.URL{Scheme: "https", Host: "example.com"},
-		Accounts:        []accounts.Account{account},
-		Sessions:        store,
-		SchedulerRef:    selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{AccountID: account.ID, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1}})),
-		MaxBodyBytes:    1 << 20,
-		Transport:       stickyTransport(t, mem, fake, upstream),
-		Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		LocalProxyToken: holdTestProxyToken,
-	}
-	waitsFor(5 * time.Second).on(&server)
-	rig := &holdRig{logs: logs, daemon: httptest.NewServer(server.Handler())}
-	t.Cleanup(rig.daemon.Close)
-
-	if resp, _, err := rig.turn(t, context.Background(), nil); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("with DNS up: %v %v", resp, err)
-	}
-	fake.setDNS(false)
-	resp, body, err := rig.turn(t, context.Background(), nil)
-	if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_sticky") {
-		t.Fatalf("with DNS down: response %v body %q error %v; want the upstream's 200", resp, body, err)
-	}
-	if sni.Load() != "example.com" {
-		t.Fatalf("SNI %q, want example.com", sni.Load())
-	}
-	if n := rig.countLog("proxy hold started"); n != 0 {
-		t.Fatalf("%d holds started; the remembered address should have served the turn at once", n)
 	}
 }

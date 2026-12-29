@@ -8,15 +8,8 @@ import (
 	"time"
 )
 
-// newProxyTestServer serves a subrouter handler for one test. Its cleanup
-// closes the server, then waits up to 10 s more for hijacked handlers to
-// return, before any cleanup registered earlier runs, t.TempDir()'s removal
-// among them. httptest.Server.Close waits for requests, but a websocket is a
-// hijacked connection, which it neither waits for nor closes, so a websocket's
-// handler ran on after its test. What it
-// wrote landed in a temp dir that cleanup was removing (every session-store
-// call creates sessions.json.lock), and the test failed on "directory not
-// empty" (CI, 2026-10-29, TestHandlerForcedCodexWebSocketServerErrorDoesNotDivertToAzure).
+// newProxyTestServer is httptest.NewServer whose end waits for the handlers of WebSockets too, which httptest lets run on after their
+// test. What one wrote then came into a folder that was being removed ("directory not empty", CI, 2026-10-29).
 func newProxyTestServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	var running sync.WaitGroup

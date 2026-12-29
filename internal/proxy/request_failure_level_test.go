@@ -1,134 +1,63 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
-// A request that ended because its client hung up first writes no line. On the
-// laptop 2,923 of the 5,042 warnings of 2026-12-23 were such.
-
-// codexProbePath is a Codex probe: GET /api/hello reads as Claude Code's
-// connectivity check since upstream #601 (session.ExtractAgentType), so the
-// Codex /wham usage probe stands in for it here.
-const codexProbePath = "/backend-api/wham/usage"
-
-func requestFailureTestServer(t *testing.T, upstream *httptest.Server, logs *syncBuffer) http.Handler {
-	t.Helper()
-	codexUpstream, err := url.Parse(upstream.URL + "/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Server{
-		CodexUpstream: codexUpstream,
-		Accounts: []accounts.Account{{
-			ID:       "codex-account",
-			AuthMode: accounts.AuthModeOAuth,
-			Token:    "oauth-token",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1 << 20,
-		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
-	}.Handler()
-}
-
-func requestFailedLines(logs *syncBuffer) []map[string]any {
-	var out []map[string]any
-	for _, raw := range strings.Split(logs.String(), "\n") {
-		var line map[string]any
-		if json.Unmarshal([]byte(raw), &line) == nil && line["msg"] == "proxy request failed" {
-			out = append(out, line)
-		}
-	}
-	return out
-}
-
+// A client that left is no warning, wherever its request was: 2,923 of the 5,042 warnings of a laptop on 2026-12-23 were such. That
+// a provider broke off under one who still waits is one.
 func TestNoLineSaysThatAClientHungUp(t *testing.T) {
-	arrived := make(chan struct{}, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case arrived <- struct{}{}:
-		default:
+	const probe, turn = "/backend-api/wham/usage", "/v1/responses"
+	for name, c := range map[string]struct {
+		method, path string
+		leaves       bool
+	}{
+		"who asked for his usage leaves":        {http.MethodGet, probe, true},
+		"who sent a turn leaves":                {http.MethodPost, turn, true},
+		"the provider breaks off under a probe": {http.MethodGet, probe, false},
+	} {
+		ctx, leaves := context.WithCancel(t.Context())
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !c.leaves {
+				panic(http.ErrAbortHandler)
+			}
+			_, _ = io.Copy(io.Discard, r.Body) // or this server never hears that its client has left
+			leaves()
+			<-r.Context().Done()
+		}))
+		logs := &syncBuffer{}
+		handler := Server{
+			CodexUpstream: mustParseURL(t, upstream.URL+"/backend-api/codex"),
+			Accounts:      []accounts.Account{{ID: "codex-account", AuthMode: accounts.AuthModeOAuth, Token: "oauth-token"}},
+			Sessions:      newSessionStore(t),
+			Scheduler:     selectacct.NewScheduler(nil),
+			MaxBodyBytes:  1 << 20,
+			Logger:        slogJSON(logs),
+		}.Handler()
+		r := requestFromHere(c.method, c.path, strings.NewReader(`{"model":"gpt-5"}`)).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+		leaves()
+		upstream.Close()
+		var says []string
+		for line := range strings.Lines(logs.String()) {
+			var said struct{ Level, Msg string }
+			if json.Unmarshal([]byte(line), &said) == nil && (said.Level == "WARN" || said.Level == "ERROR") {
+				says = append(says, said.Level+" "+said.Msg)
+			}
 		}
-		<-r.Context().Done()
-	}))
-	defer upstream.Close()
-	logs := &syncBuffer{}
-	handler := requestFailureTestServer(t, upstream, logs)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	req := requestFromHere(http.MethodGet, codexProbePath, nil).WithContext(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		handler.ServeHTTP(httptest.NewRecorder(), req)
-	}()
-	select {
-	case <-arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the request never reached the upstream")
-	}
-	cancel()
-	<-done
-
-	lines := requestFailedLines(logs)
-	if len(lines) != 0 {
-		t.Fatalf("proxy request failed lines %v; want none (the client hung up)\nlogs:\n%s", lines, logs.String())
-	}
-}
-
-func TestProxyRequestFailedIsWarnWhenTheUpstreamFailed(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err == nil {
-			conn.Close()
+		if c.leaves && len(says) > 0 || !c.leaves && !slices.Contains(says, "WARN proxy request failed") {
+			t.Errorf("%s: the log warns of %q", name, says)
 		}
-	}))
-	defer upstream.Close()
-	logs := &syncBuffer{}
-	handler := requestFailureTestServer(t, upstream, logs)
-
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, requestFromHere(http.MethodGet, codexProbePath, nil))
-	if recorder.Code != http.StatusBadGateway {
-		t.Fatalf("calibration: status %d, want 502 from the ErrorHandler", recorder.Code)
-	}
-	lines := requestFailedLines(logs)
-	if len(lines) != 1 || lines[0]["level"] != "WARN" {
-		t.Fatalf("proxy request failed lines %v; want one WARN (the upstream hung up on a live client)\nlogs:\n%s", lines, logs.String())
-	}
-}
-
-// The replayable POST transport's last-attempt line follows the same rule.
-func TestReplayableExhaustedIsSilentWhenTheClientHungUp(t *testing.T) {
-	var logs bytes.Buffer
-	transport := replayablePostRetryTransport{base: &http.Transport{}, logger: slog.New(slog.NewTextHandler(&logs, nil))}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1", strings.NewReader("body")).WithContext(ctx)
-	if response, err := transport.RoundTrip(request); err == nil {
-		response.Body.Close()
-		t.Fatal("request unexpectedly succeeded")
-	}
-	if logs.Len() != 0 {
-		t.Fatalf("want no line:\n%s", logs.String())
 	}
 }

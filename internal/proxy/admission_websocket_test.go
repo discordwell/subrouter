@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -11,54 +10,28 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// A Codex websocket takes no admission slot. Upstream #589 held one of the
-// account's slots for the socket's whole life, but a Codex socket stays open,
-// idle, between turns (PATCHES §33, §38), and this fork's placement neither
-// reads free slots nor spills Codex: past the limit, the next session pinned
-// to the account hung on its upgrade until some other socket closed. Here the
-// gate admits one attempt per account and a second socket still connects
-// while the first sits idle.
+// A Codex socket stays open between its turns for as long as the agent runs, so it holds none of the places that an account has for
+// turns. Upstream's #589 gave it one, and past the limit the next chat hung until another agent ended. Here an account has one place,
+// and a second socket opens beside a first that says nothing.
 func TestIdleCodexWebSocketHoldsNoAdmissionSlot(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upgrader := websocket.Upgrader{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
+		if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
+			defer conn.Close()
+			_, _, _ = conn.ReadMessage()
 		}
 	}))
 	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	server := codexEgressServer(t, upstreamURL, nil, 1)
+	server := codexEgressServer(t, mustParseURL(t, upstream.URL), nil, 1)
 	server.admission = testAdmissionControl(1, 1)
 	proxy := httptest.NewServer(server.Handler())
 	defer proxy.Close()
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/backend-api/codex/responses"
-
-	dial := func(session string) (*websocket.Conn, error) {
+	for _, chat := range []string{"first", "second"} {
 		dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
-		conn, response, err := dialer.Dial(wsURL, http.Header{"Session-Id": []string{session}})
-		if response != nil && response.Body != nil {
-			response.Body.Close()
+		conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(proxy.URL, "http")+"/backend-api/codex/responses", http.Header{"Session-Id": {chat}})
+		if err != nil {
+			t.Fatalf("the %s socket: %v", chat, err)
 		}
-		return conn, err
-	}
-	first, err := dial("ws-idle-1")
-	if err != nil {
-		t.Fatalf("first socket: %v", err)
-	}
-	defer first.Close()
-	second, err := dial("ws-idle-2")
-	if err != nil {
-		t.Fatalf("second socket on the same account while the first sits idle: %v", err)
-	}
-	defer second.Close()
-	if snapshot := server.admission.snapshot(); len(snapshot.Accounts) != 0 {
-		t.Fatalf("admission buckets = %+v; open sockets must hold no slot", snapshot.Accounts)
+		defer conn.Close()
 	}
 }

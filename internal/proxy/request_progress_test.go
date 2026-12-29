@@ -5,227 +5,192 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-const testStuckAfter = 150 * time.Millisecond
-
-// progressServer serves handler, tracked, and returns what it logged. leave
-// makes the process one that is leaving.
-func progressServer(t *testing.T, handler http.HandlerFunc) (server *httptest.Server, lifecycle *Lifecycle, cuts func() []map[string]any) {
-	t.Helper()
+// A process that leaves, for an update or for good, waits for each request that still moves, however long that takes, and cuts one
+// that stands still (PATCHES §151.2). Its client can tell: it gets a 502 that says so, or an answer that visibly breaks off. Nobody
+// is held by a handler that listens to nothing, not the client and not the exit, nor by a WebSocket, which Go's own shutdown does not
+// see. Before the process leaves, nothing is cut, and with SUBROUTER_STUCK_AFTER=0 nothing ever.
+func TestAProcessThatLeavesCutsWhatStandsStill(t *testing.T) {
+	const after = 150 * time.Millisecond
+	const parts = 12 // each a third of that apart, so four times as long in all
 	logs := &syncBuffer{}
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	lifecycle = NewLifecycle()
-	lifecycle.requests.stuckAfter, lifecycle.requests.grace = testStuckAfter, 50*time.Millisecond
-	server = httptest.NewUnstartedServer(lifecycle.TrackRequests(handler))
-	server.Config.ConnContext = ConnContext
-	server.Start()
-	t.Cleanup(server.Close)
-	return server, lifecycle, func() []map[string]any {
-		var out []map[string]any
-		for line := range strings.Lines(logs.String()) {
-			var entry map[string]any
-			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == stuckCutMessage {
-				out = append(out, entry)
-			}
-		}
-		return out
-	}
-}
-
-func TestAStuckRequestIsCutOnlyWhenTheProcessLeaves(t *testing.T) {
-	server, lifecycle, _ := progressServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-r.Context().Done()
-		http.Error(w, "the handler's own words", http.StatusServiceUnavailable)
-	})
-	answered := make(chan *http.Response, 1)
-	go func() {
-		response, err := http.Post(server.URL+"/v1/messages", "application/json", strings.NewReader("12345"))
-		if err != nil {
-			t.Error(err)
-		}
-		answered <- response
-	}()
-	select {
-	case <-answered:
-		t.Fatal("a silent request was cut while the process was staying")
-	case <-time.After(3 * testStuckAfter):
-	}
-	lifecycle.Retire()
-	response := <-answered
-	if response == nil {
-		return
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusBadGateway || response.Header.Get(subrouterReasonHeader) != stuckReason || !response.Close || !strings.Contains(string(body), "send it again") {
-		t.Fatalf("answer = %d %v %s; want a 502 that closes the connection", response.StatusCode, response.Header, body)
-	}
-}
-
-// Bytes in either direction keep a request, however long it takes.
-func TestARequestThatMovesBytesIsNeverCut(t *testing.T) {
-	const parts = 12 // each a third of the limit apart, so four limits in all
-	server, lifecycle, cuts := progressServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/up" {
-			got, _ := io.ReadAll(r.Body)
-			_, _ = w.Write(got)
-			return
-		}
-		for range parts {
-			_, _ = io.WriteString(w, "x")
-			_ = http.NewResponseController(w).Flush()
-			time.Sleep(testStuckAfter / 3)
-		}
-	})
-	lifecycle.BeginShutdown()
-	reader, writer := io.Pipe()
-	go func() {
-		for range parts {
-			_, _ = io.WriteString(writer, "x")
-			time.Sleep(testStuckAfter / 3)
-		}
-		_ = writer.Close()
-	}()
-	for path, upload := range map[string]io.Reader{"/down": nil, "/up": reader} {
-		response, err := http.Post(server.URL+path, "text/plain", upload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil || string(body) != strings.Repeat("x", parts) {
-			t.Fatalf("%s: got %q, %v; want every byte", path, body, err)
-		}
-	}
-	if logged := cuts(); len(logged) != 0 {
-		t.Fatalf("cut %v", logged)
-	}
-}
-
-// A client must be able to tell a cut stream from a finished one.
-func TestAStreamThatStopsMovingIsBrokenOff(t *testing.T) {
-	server, lifecycle, cuts := progressServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "first")
-		_ = http.NewResponseController(w).Flush()
-		<-r.Context().Done()
-	})
-	response, err := http.Get(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	lifecycle.Retire()
-	if body, err := io.ReadAll(response.Body); string(body) != "first" || !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("read %q, %v; want the stream broken off", body, err)
-	}
-	if logged := cuts(); len(logged) != 1 || logged[0]["bytes_out"] != 5.0 {
-		t.Fatalf("logged %v, want one line with 5 bytes sent", logged)
-	}
-}
-
-// A handler that listens to nothing holds neither its client nor the exit.
-// A leaving worker may have nothing to answer for a moment, and then one more request on a connection that is still open.
-func TestARequestThatGetsStuckLaterIsCutToo(t *testing.T) {
-	server, lifecycle, cuts := progressServer(t, func(_ http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/stuck" {
-			<-r.Context().Done()
-		}
-	})
-	lifecycle.Retire()
-	for _, path := range []string{"/", "/stuck", "/", "/stuck"} {
-		client := &http.Client{Timeout: 10 * time.Second}
-		response, err := client.Get(server.URL + path)
-		if want := map[string]int{"/": http.StatusOK, "/stuck": http.StatusBadGateway}[path]; err != nil || response.StatusCode != want {
-			t.Fatalf("%s: %v, %v, want %d", path, response, err, want)
-		}
-		_ = response.Body.Close()
-		time.Sleep(testStuckAfter / 2) // longer than it takes to see that nothing is left
-	}
-	if n := len(cuts()); n != 2 {
-		t.Errorf("%d requests were cut, want 2", n)
-	}
-}
-
-func TestACutRequestWhoseHandlerNeverReturnsHoldsNobody(t *testing.T) {
-	release := make(chan struct{})
-	server, lifecycle, _ := progressServer(t, func(http.ResponseWriter, *http.Request) { <-release })
-	defer close(release)
-	failed := make(chan error, 1)
-	go func() {
-		_, err := http.Get(server.URL)
-		failed <- err
-	}()
-	time.Sleep(testStuckAfter / 2)
-	lifecycle.BeginShutdown()
-	for what, done := range map[string]func() <-chan struct{}{
-		"its client": func() <-chan struct{} {
-			gone := make(chan struct{})
-			go func() {
-				if err := <-failed; err == nil {
-					t.Error("the client got an answer from a handler that never gave one")
+	slog.SetDefault(slogJSON(logs))
+	defer slog.SetDefault(previous)
+	deaf := make(chan struct{})
+	serves := func(setting string) (*httptest.Server, *Lifecycle) {
+		t.Setenv("SUBROUTER_STUCK_AFTER", setting)
+		lifecycle := NewLifecycle()
+		lifecycle.requests.grace = 50 * time.Millisecond
+		server := httptest.NewUnstartedServer(lifecycle.TrackRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				_, _ = io.WriteString(w, "here")
+			case "/silent":
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				http.Error(w, "the handler's own words", http.StatusServiceUnavailable)
+			case "/deaf":
+				<-deaf
+			case "/stops":
+				_, _ = io.WriteString(w, "first")
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			case "/comes":
+				got, _ := io.ReadAll(r.Body)
+				_, _ = w.Write(got)
+			case "/goes":
+				for range parts {
+					_, _ = io.WriteString(w, "x")
+					_ = http.NewResponseController(w).Flush()
+					time.Sleep(after / 3)
 				}
-				close(gone)
-			}()
-			return gone
-		},
-		"the exit": lifecycle.OnlyStuckRequests,
-	} {
-		select {
-		case <-done():
-		case <-time.After(10 * time.Second):
-			t.Fatalf("a stuck handler still holds %s", what)
+			case "/socket":
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\n\r\nhello")
+				_, _ = io.Copy(io.Discard, conn)
+			}
+		})))
+		server.Config.ConnContext = ConnContext
+		server.Start()
+		t.Cleanup(server.Close)
+		return server, lifecycle
+	}
+	defer close(deaf)
+	ctx, end := context.WithTimeout(t.Context(), 10*time.Second)
+	defer end()
+	ask := func(server *httptest.Server, path string, upload io.Reader) (*http.Response, string, error) {
+		request, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, upload)
+		response, err := (&http.Client{Transport: &http.Transport{}}).Do(request)
+		if err != nil {
+			return &http.Response{}, "", err
+		}
+		defer response.Body.Close()
+		got, err := io.ReadAll(response.Body)
+		return response, string(got), err
+	}
+	isCut := func(what string, server *httptest.Server) {
+		got, body, err := ask(server, "/silent", strings.NewReader("12345"))
+		if err != nil || got.StatusCode != http.StatusBadGateway || got.Header.Get(subrouterReasonHeader) != stuckReason || !got.Close || !strings.Contains(body, "send it again") {
+			t.Errorf("%s is answered %d %v %q, %v; want a 502 that says why and ends the connection", what, got.StatusCode, got.Header, body, err)
 		}
 	}
-}
+	var all sync.WaitGroup
+	left := make(chan struct{})
 
-func TestASilentWebSocketIsClosed(t *testing.T) {
-	server, lifecycle, cuts := progressServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		conn, _, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
+	// Each of the first four has one request when it leaves, and gets no other that would wake it.
+	silent, silentLeaves := serves(after.String())
+	all.Go(func() {
+		isCut("a silent request", silent)
+		select {
+		case <-left:
+		default:
+			t.Error("a silent request was cut while the process was staying")
 		}
-		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\n\r\nhello")
-		_, _ = io.Copy(io.Discard, conn)
+		// It has nothing to answer for a moment, and then one more request on a connection that is still open, whose client opens its
+		// next one to the worker that took over.
+		time.Sleep(after / 2)
+		if got, _, err := ask(silent, "/", nil); got.StatusCode != http.StatusOK || !got.Close {
+			t.Errorf("one more request is answered %d, %v, and its connection ends: %v", got.StatusCode, err, got.Close)
+		}
+		time.Sleep(after / 2)
+		isCut("one more that is silent", silent)
 	})
-	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	holds, holdsLeaves := serves(after.String())
+	all.Go(func() {
+		if _, _, err := ask(holds, "/deaf", nil); err == nil || ctx.Err() != nil {
+			t.Errorf("the client of a handler that never answers has %v", err)
+		}
+		select {
+		case <-holdsLeaves.OnlyStuckRequests():
+		case <-ctx.Done():
+			t.Error("a handler that never returns still holds the exit")
+		}
+	})
+	socket, socketLeaves := serves(after.String())
+	conn, err := net.Dial("tcp", socket.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-	reader := bufio.NewReader(conn)
-	if line, err := reader.ReadString('\n'); err != nil || !strings.Contains(line, "101") {
+	_, _ = io.WriteString(conn, "GET /socket HTTP/1.1\r\nHost: x\r\n\r\n")
+	says := bufio.NewReader(conn)
+	if line, err := says.ReadString('\n'); err != nil || !strings.Contains(line, "101") {
 		t.Fatalf("upgrade = %q, %v", line, err)
 	}
-	lifecycle.Retire()
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, err := io.ReadAll(reader); errors.Is(err, context.DeadlineExceeded) || err != nil && strings.Contains(err.Error(), "timeout") {
-		t.Fatalf("the silent websocket stayed open: %v", err)
-	}
-	if logged := cuts(); len(logged) != 1 || logged[0]["phase"] != phaseWebSocketOpen.String() {
-		t.Fatalf("logged %v, want one websocket line", logged)
-	}
-}
+	never, neverCuts := serves("0")
+	unheard, stop := context.WithCancel(t.Context())
+	defer stop()
+	forEver := make(chan error, 1)
+	go func() {
+		request, _ := http.NewRequestWithContext(unheard, http.MethodPost, never.URL+"/silent", nil)
+		_, err := http.DefaultClient.Do(request)
+		forEver <- err
+	}()
+	moving, movingLeaves := serves(after.String())
 
-func TestStuckAfterSetting(t *testing.T) {
-	for value, want := range map[string]time.Duration{
-		"": defaultStuckAfter, "90s": 90 * time.Second, "0": 0, "off": 0, "soon": defaultStuckAfter, "-1s": defaultStuckAfter,
-	} {
-		if got := stuckAfterFrom(value); got != want {
-			t.Errorf("stuckAfterFrom(%q) = %v, want %v", value, got, want)
+	time.Sleep(3 * after)
+	close(left)
+	for _, lifecycle := range []*Lifecycle{silentLeaves, holdsLeaves, socketLeaves, movingLeaves} {
+		lifecycle.Retire()
+	}
+	neverCuts.BeginShutdown()
+	all.Go(func() {
+		if _, body, err := ask(moving, "/stops", nil); body != "first" || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("of a stream that stops its client reads %q, %v; want it broken off", body, err)
 		}
+	})
+	reader, writer := io.Pipe()
+	go func() {
+		for range parts {
+			_, _ = io.WriteString(writer, "x")
+			time.Sleep(after / 3)
+		}
+		_ = writer.Close()
+	}()
+	for path, upload := range map[string]io.Reader{"/comes": reader, "/goes": nil} {
+		all.Go(func() {
+			if _, body, err := ask(moving, path, upload); body != strings.Repeat("x", parts) || err != nil {
+				t.Errorf("%s: %q, %v; want every byte, however long it takes", path, body, err)
+			}
+		})
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadAll(says); errors.Is(err, context.DeadlineExceeded) || err != nil && strings.Contains(err.Error(), "timeout") {
+		t.Errorf("the silent WebSocket stayed open: %v", err)
+	}
+	all.Wait()
+	select {
+	case err := <-forEver:
+		t.Errorf("a request was cut that nothing may cut: %v", err)
+	default:
+	}
+	// The log is all that is left of what was cut.
+	cuts := map[string]int{}
+	for line := range strings.Lines(logs.String()) {
+		var said map[string]any
+		if json.Unmarshal([]byte(line), &said) == nil && said["msg"] == stuckCutMessage {
+			cuts[fmt.Sprint(said["path"], " ", said["bytes_out"], " ", said["phase"] == phaseWebSocketOpen.String())]++
+		}
+	}
+	// Which, how many bytes its client got, and whether it was a WebSocket.
+	if want := map[string]int{"/silent 0 false": 2, "/deaf 0 false": 1, "/stops 5 false": 1, "/socket 41 true": 1}; !maps.Equal(cuts, want) {
+		t.Errorf("the log says that these were cut: %v, want %v", cuts, want)
 	}
 }

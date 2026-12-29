@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -360,20 +361,31 @@ func TestTheOtherProviderExitsStripInternalHeaders(t *testing.T) {
 		}
 	}
 
+	// This one makes the request anew, from the client's own, so nothing that a machine in between adds may go along either.
 	t.Run("fable API key", func(t *testing.T) {
 		var wired http.Header
-		server := Server{ClaudeFableAPIKey: "fable-key", Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			wired = req.Header.Clone()
-			return ok(), nil
-		})}
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		server := Server{ClaudeFableAPIKey: "fable-key", LocalProxyToken: "token", Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				wired = req.Header.Clone()
+				return ok(), nil
+			})}
+		req, recorder := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-fable-5","messages":[]}`)), httptest.NewRecorder()
 		internal(req)
-		resp, err := server.claudeFableAPIKeyResponse(req, []byte(`{"model":"claude-fable"}`))
-		if err != nil {
-			t.Fatal(err)
+		req.Header.Del(remotePoolHopHeader) // a turn from another box takes no paid route
+		req.Header.Set("X-Model", "claude-fable-5")
+		req.Header.Set("Authorization", "Bearer token")
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+		for _, name := range []string{"X-Forwarded-For", "Forwarded", "X-Real-Ip"} {
+			req.Header.Set(name, "192.0.2.7")
 		}
-		resp.Body.Close()
+		server.Handler().ServeHTTP(recorder, req)
+		if wired == nil {
+			t.Fatalf("answered %d %s", recorder.Code, recorder.Body)
+		}
 		requireClean(t, wired)
+		if got := fmt.Sprint(wired["Authorization"], wired["X-Forwarded-For"], wired["Forwarded"], wired["X-Real-Ip"], wired["X-Api-Key"], wired["Anthropic-Version"]); got != "[] [] [] [] [fable-key] [2023-06-01]" {
+			t.Errorf("the provider was sent %s", got)
+		}
 	})
 
 	t.Run("bedrock gateway", func(t *testing.T) {
