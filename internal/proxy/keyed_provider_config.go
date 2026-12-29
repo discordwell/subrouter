@@ -100,13 +100,10 @@ func ConfigureOpenAICompatibleProviders(declared []OpenAICompatibleProvider) err
 			Aliases:    names[1:],
 			PlanLabel:  name + " api key",
 			Auth:       authBearer,
-			// The declared base may or may not end in /v1, and an
-			// OpenAI-compatible client sends /v1/... either way.
-			CollapseVersionSegment: true,
-			LeaseAPI:               "openai-completions",
-			LeasePath:              "/" + name + "/chat/completions",
-			LeaseEnv:               leaseEnvOpenAI,
-			Upstream:               func(Server, accounts.AuthMode) *url.URL { return base },
+			LeaseAPI:   "openai-completions",
+			LeasePath:  "/" + name + "/chat/completions",
+			LeaseEnv:   leaseEnvOpenAI,
+			Upstream:   func(Server, accounts.AuthMode) *url.URL { return base },
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].PathPrefix < entries[j].PathPrefix })

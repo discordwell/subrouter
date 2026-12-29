@@ -168,10 +168,7 @@ func (s Server) pathForUpstream(path string, account accounts.Account) string {
 	}
 	if entry, ok := keyedProviderFor(account.Provider); ok {
 		path = stripProviderPathPrefix(path, entry.PathPrefix)
-		if entry.CollapseVersionSegment {
-			return collapseDuplicateVersionSegment(path, entry.Upstream(s, account.AuthMode))
-		}
-		return path
+		return collapseDuplicateVersionSegment(path, entry.Upstream(s, account.AuthMode))
 	}
 	if account.AuthMode == accounts.AuthModeOAuth {
 		if codexLivePath(path) {
