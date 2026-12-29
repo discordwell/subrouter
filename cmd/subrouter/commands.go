@@ -243,7 +243,7 @@ It asks first when more than 10% of the week is left, or the week rolls within a
 -n N           with --gto, how many (1)
 --min-wait D   leave out accounts whose week comes back by itself within this time: 1d, 12h
 --candidates   only show who would come into question
---list         only show each Codex account's saved resets
+--list         only show every saved reset and when it ends, as sr reset alone does
 --local        this machine's accounts, also when the environment names a box`,
 			run: func(r srRunner, ctx context.Context, args []string) error { return r.reset(ctx, args, localDaemon()) },
 			box: func(r srRunner, ctx context.Context, server srServerConfig, args []string) error {

@@ -23,9 +23,10 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// reset implements `sr reset`. Alone it lists every saved reset and uses none. With an account, --all or --gto it uses a saved Codex
-// reset on an account whose week is spent. server is the daemon that holds the accounts, and the daemon alone redeems: it knows which
-// claim is under way, keeps a record of each, and serves the account again at once.
+// reset implements `sr reset`. Alone or with --list it lists every saved reset and uses none. With an account, --all or --gto it uses
+// a saved Codex reset on an account whose week is spent. server is the daemon that holds the accounts, and the daemon alone redeems:
+// it knows which claim is under way, keeps a record of each, and serves the account again at once.
+// The pages name --list and never the bare command, on which an older sr uses one up. No sr ever did that on --list.
 func (r srRunner) reset(ctx context.Context, args []string, server srServerConfig) error {
 	flags := optionsOf("reset")
 	all := flags.Bool("all", false, "")
@@ -78,8 +79,6 @@ func (r srRunner) reset(ctx context.Context, args []string, server srServerConfi
 	}
 
 	switch {
-	case *list:
-		return r.resetList(ctx, server)
 	case *gto:
 		return r.resetGTO(ctx, server, *count, *dryRun)
 	case *listCandidates, *all:
@@ -407,56 +406,6 @@ func formatExpiryFromNow(expiry, now time.Time) string {
 		return "expired"
 	}
 	return "expires in " + formatDuration(int64(d/time.Second))
-}
-
-// resetList is every account's saved resets with the soonest end, as the daemon reads them at OpenAI.
-func (r srRunner) resetList(ctx context.Context, server srServerConfig) error {
-	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:  http.MethodGet,
-		path:    "/_subrouter/reset-credits",
-		timeout: 60 * time.Second,
-	})
-	if err != nil {
-		return r.silentHere(server, err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Errorf("reset-credits failed: %s", res.Status)
-	}
-	var page struct {
-		Accounts []proxy.ResetCreditsAccount `json:"accounts"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&page); err != nil {
-		return fmt.Errorf("decode reset-credits response: %w", err)
-	}
-	now, total, withCredits := time.Now(), 0, 0
-	for _, account := range page.Accounts {
-		total += account.Count
-		switch soonest := soonestCreditExpiry(account.Credits); {
-		case account.Error != "":
-			fmt.Fprintf(r.out, "  %-28s error: %s\n", account.Email, account.Error)
-			continue
-		case account.Count == 0:
-			continue
-		case soonest.IsZero():
-			fmt.Fprintf(r.out, "  %-28s %d credit(s), no expiry reported\n", account.Email, account.Count)
-		default:
-			fmt.Fprintf(r.out, "  %-28s %d credit(s), soonest %s\n", account.Email, account.Count, formatExpiryFromNow(soonest, now))
-		}
-		withCredits++
-	}
-	fmt.Fprintf(r.out, "%d reset credit(s) across %d account(s).\n", total, withCredits)
-	return nil
-}
-
-// soonestCreditExpiry is the earliest end of some credits, zero when none says one.
-func soonestCreditExpiry(credits []accounts.RateLimitResetCredit) (soonest time.Time) {
-	for _, credit := range credits {
-		if at, err := time.Parse(time.RFC3339, credit.ExpiresAt); err == nil && (soonest.IsZero() || at.Before(soonest)) {
-			soonest = at
-		}
-	}
-	return soonest
 }
 
 // A redeemed credit restarts the account's weekly window, so every later

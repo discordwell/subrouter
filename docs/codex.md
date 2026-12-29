@@ -223,8 +223,8 @@ SUBROUTER_TEST_CODEX_BINARY="$(command -v codex)" go test ./internal/proxy -run 
 
 ### Redeeming a reset credit by hand (`sr reset`)
 
-A reset credit is finite and never renews, so every spelling that spends one
-either names its target or previews first.
+A reset credit is finite and never renews, so nothing is spent unless you name
+an account, `--all` or `--gto`.
 
 - **Cooked** means one rule everywhere (`accounts.WeeklyCookedWindow`, shared by
   `sr status`, `sr switch`, `sr reset` and the server): a fully used
@@ -241,17 +241,20 @@ either names its target or previews first.
 - The daemon that holds the account redeems, never the command: this machine's,
   or a box's where the environment names one. So a claim that the daemon makes by
   itself at that moment does not use a second credit, and each claim is recorded.
-- `sr reset` with no target has the daemon pick (`best=true`): an expiring
-  credit on an account stuck at least 6h first, then the longest natural weekly
-  wait.
+- `sr reset --list` shows every saved reset, Claude's too, and when it ends, the
+  first to end first. It spends none. Type `--list`, although `sr reset` alone
+  does the same now: an older `sr` spends a credit on those words.
 - `sr reset <email>` resets that account. Flags work on either side of the
   email.
 - `sr reset --all` lists what it would redeem, with each account's weekly wait
   and credit expiry, and asks before spending. Without a terminal it refuses;
   pass `--yes` to confirm from a script. It then redeems exactly the listed
   accounts, one request per account.
-- `--min-wait D` (e.g. `1d`, `12h`) with no target, `--all` or `--candidates`
-  skips accounts whose weekly window resets on its own within `D`.
+- `sr reset --gto` redeems on the account where a credit skips the longest
+  weekly wait, and `-n N` on the first N of them. It says what a credit is
+  worth there, and does not ask.
+- `--min-wait D` (e.g. `1d`, `12h`) with `--all` or `--candidates` skips
+  accounts whose weekly window resets on its own within `D`.
 - `--candidates` lists what `--all` would redeem, without redeeming.
 - `--local` is this machine's accounts, also when the environment names a box.
 - `--all` and `--candidates` name the accounts whose usage could not be read, with why.

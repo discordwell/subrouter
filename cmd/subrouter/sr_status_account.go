@@ -216,6 +216,50 @@ func heldResetWords(reset accounts.HeldReset) string {
 	return fmt.Sprintf("%d %s, %s", reset.Count, kind, expiry)
 }
 
+// savedReset is a line of the list of saved resets.
+type savedReset struct {
+	ends    time.Time // zero for one whose end nobody has said
+	account string
+	words   string
+}
+
+// savedResetsOf is what a row says of its account's saved resets, and whether one can be used. A daemon from before 2026-11-23 gives
+// their number and no list.
+func savedResetsOf(row srUsageRow) (saved []savedReset, usable bool) {
+	for _, reset := range row.resets {
+		ends, _ := reset.Expires()
+		saved = append(saved, savedReset{ends: ends, words: heldResetWords(reset)})
+	}
+	info := row.complimentaryReset
+	if info == nil {
+		return saved, len(saved) > 0
+	}
+	refused := info.Eligible != nil && !*info.Eligible
+	if left := complimentaryResetRemaining(info); len(saved) == 0 {
+		if info.Remaining != nil {
+			left = *info.Remaining
+		}
+		ends, dated := accounts.HeldReset{ExpiresAt: info.ExpiresAt}.Expires()
+		switch {
+		case left > 0 && dated:
+			saved = []savedReset{{ends: ends, words: fmt.Sprintf("%d left, the first expires %s", left, ends.Local().Format("2006-01-02 15:04"))}}
+		case left > 0:
+			saved = []savedReset{{words: fmt.Sprintf("%d left, and its daemon does not say when they expire", left)}}
+		case refused && info.Remaining == nil && info.IneligibleReason != "" && info.IneligibleReason != "no_grant":
+			saved = []savedReset{{words: "not known how many"}}
+		}
+	}
+	if refused {
+		for i := range saved {
+			saved[i].words += ", can't be used: the provider calls the account ineligible"
+			if info.IneligibleReason != "" {
+				saved[i].words += " (" + strings.ReplaceAll(info.IneligibleReason, "_", " ") + ")"
+			}
+		}
+	}
+	return saved, len(saved) > 0 && !refused
+}
+
 // savedResets lists every saved reset with its account, the first to end first. It uses none. server is the box that the
 // command goes to, nil for this machine's daemon, which knows the accounts of the boxes too.
 func (r srRunner) savedResets(ctx context.Context, server *srServerConfig) error {
@@ -237,14 +281,9 @@ func (r srRunner) savedResets(ctx context.Context, server *srServerConfig) error
 		places = []accountPlace{{pool: server.Name, rows: usageRowsFromServerUsageStatuses(statuses, server.Name)}}
 	}
 
-	type saved struct {
-		ends    time.Time
-		account string
-		words   string
-	}
-	var held []saved
+	var held []savedReset
 	var unknown []string
-	width := 0
+	width, anyUsable := 0, false
 	for _, place := range places {
 		on := ""
 		switch {
@@ -264,28 +303,33 @@ func (r srRunner) savedResets(ctx context.Context, server *srServerConfig) error
 				(usageProvider(row) == accounts.ProviderClaude || usageProvider(row) == accounts.ProviderCodex) {
 				unknown = append(unknown, account)
 			}
-			for _, reset := range row.resets {
-				ends, _ := reset.Expires()
-				held = append(held, saved{ends, account, heldResetWords(reset)})
+			saved, usable := savedResetsOf(row)
+			for _, reset := range saved {
+				reset.account = account
+				held = append(held, reset)
 				width = max(width, runewidth.StringWidth(account))
 			}
+			anyUsable = anyUsable || usable
 		}
 	}
-	slices.SortStableFunc(held, func(a, b saved) int {
+	slices.SortStableFunc(held, func(a, b savedReset) int {
 		if a.ends.IsZero() != b.ends.IsZero() { // one without a date goes last
 			return b.ends.Compare(a.ends)
 		}
 		return a.ends.Compare(b.ends)
 	})
-	if len(held) == 0 {
+	switch {
+	case len(held) == 0 && len(unknown)+len(unread) > 0:
+		fmt.Fprintln(r.out, "No saved resets on the accounts that could be read.")
+	case len(held) == 0:
 		fmt.Fprintln(r.out, "No saved resets.")
-	} else {
+	default:
 		fmt.Fprintln(r.out, style(colorEnabled(r.out), ansiBold+ansiDim, "Saved resets, the first to end first"))
 	}
 	for _, reset := range held {
 		fmt.Fprintf(r.out, "  %s  %s\n", pad(reset.account, width), reset.words)
 	}
-	if len(held) > 0 {
+	if anyUsable {
 		program := r.programOrSubrouter()
 		fmt.Fprintf(r.out, "To use one: %s claude reset <account>, %s codex reset <account>\n", program, program)
 	}

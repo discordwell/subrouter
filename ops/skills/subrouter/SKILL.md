@@ -58,7 +58,7 @@ Prefer a Go test or `make docker-test` to running the CLI. Run tests of `./inter
 
 ### A shell from an ended login session
 
-If `launchctl managername` does not print `Aqua`, the shell belongs to a macOS login session that has ended. A shell from a tmux server, or from a terminal app's daemon, that started before the last logout is in this state. It has no Keychain, no TLS verification, and no launchd. In such a shell, read the daemon with `sr status` or `sr reset`, which lists the saved resets, and run no writing verb and no deploy script. Ask the operator to open a new Terminal.app window (§47).
+If `launchctl managername` does not print `Aqua`, the shell belongs to a macOS login session that has ended. A shell from a tmux server, or from a terminal app's daemon, that started before the last logout is in this state. It has no Keychain, no TLS verification, and no launchd. In such a shell, read the daemon with `sr status` or `sr reset --list`, and run no writing verb and no deploy script. Ask the operator to open a new Terminal.app window (§47).
 
 ## Ask `sr`, then the JSON routes
 
@@ -67,7 +67,7 @@ sr status --chat           # which account serves this chat, on which machine, s
 sr status <chat id>        # the same of another chat; exit 3 when no daemon knows it
 sr status --why            # every account in the router's order, and why it takes new chats or not
 sr status <account>        # one account: its meters, saved resets, last decision on a claim, tokens; exit 3 when it takes no new chats
-sr reset                   # every saved reset of the pool, the first to end first; alone it uses none
+sr reset --list            # every saved reset of the pool, the first to end first; never without --list, see Saved resets
 sr stats [<account>] [--weeks N] [--json]   # what each account gave, what was used and lost and why, and its tokens at API list prices, by the week
 ```
 
@@ -139,7 +139,7 @@ The `proxy hold started` line carries the `reason`, and the `proxy hold ended` l
 
 ## Saved resets: never claim one
 
-`sr reset` lists every saved reset of the pool with its account, machine and end, the first to end first, and uses none. `sr status <account>` says whether the account's reset can be used now, and the daemon's last decision on a claim with its reason. In the `Resets` column of `sr status` a blank is none, `?` or `unknown` is not read and never "none", `2 Fable 3/9` is two that clear only the Fable limit, `1 left !elig` is one that Anthropic calls ineligible, and `^` is what is known from the claim just made and not read since (§102). The `resets` list on a `usage-status` row has each kind (`week`, `fable`, `codex_rate_limits`, `unknown`) with its count and `expires_at`. An `expiry` of `not_read` is no "never expires".
+`sr reset --list` lists every saved reset of the pool with its account, machine and end, the first to end first, and uses none. Always type `--list`: on an older `sr` the bare `sr reset` spends one, unasked, on an account of its own choice. With `--list` that `sr` names Codex's only, and `sr status` has the count of every account. `sr status <account>` says whether the account's reset can be used now, and the daemon's last decision on a claim with its reason. In the `Resets` column of `sr status` a blank is none, `?` or `unknown` is not read and never "none", `2 Fable 3/9` is two that clear only the Fable limit, `1 left !elig` is one that Anthropic calls ineligible, and `^` is what is known from the claim just made and not read since (§102). The `resets` list on a `usage-status` row has each kind (`week`, `fable`, `codex_rate_limits`, `unknown`) with its count and `expires_at`. An `expiry` of `not_read` is no "never expires".
 
 The daemon that holds an account can claim its next reset by itself (§93). `claim_resets` in `config.json` turns that on. Without it the daemon claims nothing and logs `auto reset: would claim the next saved reset`. These rules are the owner's, and neither they nor the setting are yours to change:
 
