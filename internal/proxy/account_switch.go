@@ -74,12 +74,6 @@ type accountSwitchEvidence struct {
 	// A local upstream answer, as responseUsageLimited and the overload
 	// predicates classified it.
 	UsageLimited, Exhausted, CredentialFailure, Overload bool
-	// PoolRejected: a Claude answer rejected by a MODEL-POOL window alone
-	// (claudeRejectionIsModelPoolScoped: the Fable 7d_oi bucket said rejected,
-	// the account-wide 5h/7d did not). Exhausted stays false for it on
-	// purpose -- the account still serves every other model -- but for the
-	// request's model the window is spent.
-	PoolRejected bool
 	// ModelUnsupported: the account's plan does not serve the request's model
 	// (a Codex model-unsupported 400, a Kimi capability failure).
 	ModelUnsupported bool
@@ -134,12 +128,6 @@ func classifyAccountSwitch(e accountSwitchEvidence) accountSwitch {
 	case e.Exhausted:
 		// A spent window, as the upstream's own answer said.
 		return accountSwitch{switchForced, "exhausted"}
-	case e.PoolRejected:
-		// A spent MODEL-POOL window (Fable's weekly bucket): forced for that
-		// model. It used to fall to the rate_limited row below, so the session
-		// kept an account that will reject every turn of its model until the
-		// weekly roll, and the failover's replacement was never committed.
-		return accountSwitch{switchForced, "pool_exhausted"}
 	case e.ModelUnsupported:
 		// The account cannot serve the model at all: nothing to wait out.
 		return accountSwitch{switchForced, "model_unsupported"}

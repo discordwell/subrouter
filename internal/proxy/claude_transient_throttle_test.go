@@ -220,41 +220,70 @@ func TestClaudeTransient429StillUsesConfiguredFallback(t *testing.T) {
 	}
 }
 
-// The fork's terminal stages -- the Opus substitution, which commits a forced
-// move, and the peer pool, which sets a hold -- run only where the local pool
-// is spent (PATCHES §11, §16). A transient throttle on the session's account
-// and one alternate is not that (P8): upstream #645 hands it back to the
-// client's backoff, and upstream's give-up there runs the Fable chain alone.
-func TestClaudeTransient429GiveUpSkipsOpusAndPeerStages(t *testing.T) {
-	s := transientThrottleServer(6)
-	calls := 0
-	var stages []string
-	served := func(stage string) func(string) (*http.Response, bool) {
-		return func(reason string) (*http.Response, bool) {
-			stages = append(stages, stage+":"+reason)
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, true
-		}
-	}
-	transport := usageLimitRetryTransport{
-		server: &s, provider: accounts.ProviderClaude, account: "account-0", maxAttempts: 6,
-		method: http.MethodPost, path: "/v1/messages", poolModel: "claude-fable", budget: newAttemptBudget(20),
-		base: roundTripFunc(func(*http.Request) (*http.Response, error) {
-			calls++
-			return transientThrottleResponse("allowed", "10"), nil
-		}),
-		opusSubstitute: served("opus"),
-		remotePool:     served("remote"),
-	}
-	resp, err := transport.RoundTrip(claudeOverloadRequest("account-0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if len(stages) != 0 {
-		t.Fatalf("transient throttle reached %v; want no Opus or peer stage", stages)
-	}
-	if resp.StatusCode != http.StatusTooManyRequests || calls != 2 {
-		t.Fatalf("status=%d calls=%d, want the throttle's 429 after one alternate", resp.StatusCode, calls)
+// A refusal that ends by itself, or is about one request alone, moves no chat to
+// another box or model and takes no account from the others. Found in the review
+// of 2026-12-28: with one account of its own a machine gave a warm chat to the box
+// at the first short 429, and a plain 403 shut the account for ten minutes.
+func TestARefusalThatPassesMovesNoChat(t *testing.T) {
+	const (
+		burst   = `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`
+		refused = `{"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}`
+		opus    = "claude-opus-5-6"
+	)
+	one := map[string]string{"ann": usageRolling(0, 40*time.Hour)}
+	for _, row := range []struct {
+		name, model string
+		own         map[string]string
+		status      int
+		body        string
+		times       int32
+		want        int
+	}{
+		{"a short burst", opus, one, http.StatusTooManyRequests, burst, 1, http.StatusOK},
+		{"a longer one", opus, one, http.StatusTooManyRequests, burst, 3, http.StatusTooManyRequests},
+		{"a longer one, and the other account is spent", opus, map[string]string{"ann": usageRolling(0, 40*time.Hour), "abe": boxUsage(100)},
+			http.StatusTooManyRequests, burst, 3, http.StatusTooManyRequests},
+		{"a longer one under a Fable chat", "claude-fable-5-2", one, http.StatusTooManyRequests, burst, 3, http.StatusTooManyRequests},
+		{"one request that is not allowed", opus, one, http.StatusForbidden, refused, 9, http.StatusForbidden},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			l := newLaptopAndBox(t, row.own, map[string]string{"bee": usageRolling(0, 150*time.Hour)}, nil, nil)
+			turn := func(chat string) (status int, on string) {
+				t.Helper()
+				header := claudeCodeHeaders()
+				header.Set("X-Claude-Code-Session-Id", chat)
+				got := l.post(t, l.home, "/v1/messages?beta=true", strings.Replace(claudeBody(100), opus, row.model, 1), header)
+				last := l.provider.last(t)
+				if !strings.Contains(last.Body, row.model) {
+					t.Errorf("%s went on with another model: %.60s", chat, last.Body)
+				}
+				return got.status, last.Token
+			}
+			for _, chat := range []string{"s1", "s2"} {
+				if status, on := turn(chat); status != http.StatusOK || on != "tok-ann" {
+					t.Fatalf("the first turn of %s: %d on %s", chat, status, on)
+				}
+			}
+			var refusals atomic.Int32
+			l.provider.setAnswer(func(_ providerRequest, w http.ResponseWriter) bool {
+				if refusals.Add(1) > row.times {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(row.status)
+				_, _ = io.WriteString(w, row.body)
+				return true
+			})
+			if status, on := turn("s1"); status != row.want || on != "tok-ann" {
+				t.Errorf("the refused turn: %d on %s, want %d on its own account", status, on, row.want)
+			}
+			l.provider.setAnswer(nil)
+			for _, chat := range []string{"s2", "s1"} {
+				if status, on := turn(chat); status != http.StatusOK || on != "tok-ann" {
+					t.Errorf("%s after it: %d on %s, want its own account\n%s", chat, status, on, l.logged())
+				}
+			}
+		})
 	}
 }
 
