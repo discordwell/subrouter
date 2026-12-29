@@ -17,9 +17,9 @@ import (
 // Claude Code's own refresh lock, which subrouter takes before it rotates a
 // profile's chain (PATCHES §129).
 //
-// Claude Code run on a profile's config directory (`sr claude run`, or
-// `claude remote-control` with CLAUDE_CONFIG_DIR set to it) refreshes the same
-// login the daemon serves. A refresh rotates the refresh token, so whichever
+// Claude Code run on a profile's own login (`claude remote-control` with
+// CLAUDE_CONFIG_DIR set to its directory) refreshes the same login the daemon
+// serves. A refresh rotates the refresh token, so whichever
 // of the two refreshes second presents a spent token; Claude Code answers a
 // refused refresh by clearing the login from the store both read. Claude Code
 // serializes its refreshes with proper-lockfile directories, read from its

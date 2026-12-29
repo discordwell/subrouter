@@ -147,33 +147,19 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 			}
 			return r.proxyClaudeTo(ctx, args, root, server.TenantKey)
 		}
-		if source == broker.CredentialSourceTeam {
-			// Team credentials are leased from cmux.com and must be sent from
-			// this machine, so they are pinned to the local daemon and never
-			// follow the configured server the way local storage does.
-			if !ensureLocalHealthy(
-				ctx,
-				fallbackHTTPClient(),
-				localBaseURL(),
-				defaultDaemonStarter(),
-				r.errOut,
-			) {
-				return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
-			}
-			localProxyToken := clientTokenFor(localBaseURL())
-			return r.proxyClaude(ctx, args, localProxyToken)
-		}
-		if source == broker.CredentialSourceLocal {
+		// Everything else runs on this machine's daemon. A box that the
+		// environment names is refused, except with team credentials, which
+		// are sent from here whatever it says.
+		if source != broker.CredentialSourceTeam {
 			if _, _, err := r.launchServer(); err != nil {
 				return err
 			}
-			local := localBaseURL()
-			if !ensureLocalHealthy(ctx, fallbackHTTPClient(), local, defaultDaemonStarter(), r.errOut) {
-				return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
-			}
-			return r.proxyClaudeTo(ctx, args, local, clientTokenFor(local))
 		}
-		ensureLocalHealthy(ctx, fallbackHTTPClient(), localBaseURL(), defaultDaemonStarter(), r.errOut)
+		local := localBaseURL()
+		if !ensureLocalHealthy(ctx, fallbackHTTPClient(), local, defaultDaemonStarter(), r.errOut) {
+			return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
+		}
+		return r.proxyClaudeTo(ctx, args, local, clientTokenFor(local))
 	}
 	return r.newClaudeRunner(claude.DefaultStore()).run(ctx, args)
 }
