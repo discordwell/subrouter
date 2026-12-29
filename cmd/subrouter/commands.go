@@ -288,8 +288,9 @@ It asks first when more than 10% of the week is left, or the week rolls within a
 		{words: "setup", args: "[claude|codex]", about: "Do what this machine still needs, until Claude Code and Codex answer through Subrouter", marks: daily,
 			store: accounts.DefaultCodexStoreForReadOnlyInspection, // it writes nothing before somebody agreed
 			more: `It lists what is missing and does it after one Enter: the daemon in the background, a sign-in where a client has no account
-yet, and one answer of Claude Code and of Codex through Subrouter, after which they go there by themselves. A client that
-you name is the only one that it is about. Run it again at any time.
+yet, and one answer of Claude Code and of Codex through Subrouter, after which they go there by themselves
+(~/.claude/settings.json, ~/.codex/config.toml). A client that you name is the only one that it is about. Run it again at
+any time.
 
 --plan            print the list and change nothing
 --yes             agree to the list without a question; no browser is opened
