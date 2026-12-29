@@ -56,6 +56,9 @@ func TestPressureIsTheBurnOfTheAccountsThatCouldStillSpend(t *testing.T) {
 	}
 }
 
+// The owner's 1.0 (2026-11-22), and a pool that sat at its limit for six hours, rest on this table
+// alone: every other test of a claim takes the pool's need from it.
+//
 // Behaviour 2. Need: yes at a 24-hour pressure of 1.0 or all at the limit,
 // or when the 6-hour pressure plus its trend reaches 1.1; with too little
 // history over 24 hours the 6-hour pressure alone decides at 1.0, then the

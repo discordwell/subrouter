@@ -125,6 +125,9 @@ func checkWorth(t *testing.T, cases []worthCase) {
 	}
 }
 
+// That a Claude claim which adds a little over a quarter of a week is made rests on this table alone.
+// TestAResetWaitsForARollWithinADay has the day before the roll, and takes the rest from here.
+//
 // 1, 2 and 4, on facts. A pool at pressure 0.7 does not need the reset: held
 // back with the pressure. At 1.2 with 60 hours to the roll a claim adds 0.43
 // of a week: claimed. At 1.2 with the account's own burn 1.2 and 10 hours to
