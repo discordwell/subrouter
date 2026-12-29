@@ -1,12 +1,14 @@
 package accounts
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -20,8 +22,8 @@ func activeRefreshToken(t *testing.T) string {
 	return auth.Tokens.RefreshToken
 }
 
-// A login that `sr switch` gives to the person's own Codex leaves the pool, and the command can say so. When Codex's file can't
-// be written the login stays where it was.
+// A login that `sr switch` gives to the person's own Codex leaves the pool, and the command can say so. When one of the two can't
+// be written the other stays as it was: a login that both go on with ends with the first renewal.
 func TestASwitchTakesALoginOutOfThePool(t *testing.T) {
 	for origin, served := range map[CodexOAuthCredentialOrigin]bool{
 		CodexOAuthOriginIsolatedServerLogin: true, CodexOAuthOriginServerAttested: true, CodexOAuthOriginInteractiveImport: false, "": false,
@@ -44,6 +46,16 @@ func TestASwitchTakesALoginOutOfThePool(t *testing.T) {
 		if err := os.Remove(codex); err != nil {
 			t.Fatal(err)
 		}
+		if served && os.Geteuid() != 0 { // root writes everywhere
+			err := os.Chmod(store.Dir, 0o500)
+			_, _, switched := store.SwitchActiveStored(record.Email)
+			if _, has, _ := ReadActiveCodexAuth(); switched == nil || has {
+				t.Errorf("origin %q: Codex has the login (%v), and its record could not be written (%v)", origin, has, switched)
+			}
+			if err := errors.Join(err, os.Chmod(store.Dir, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		want := origin
 		if served {
 			want = CodexOAuthOriginInteractiveImport
@@ -56,7 +68,8 @@ func TestASwitchTakesALoginOutOfThePool(t *testing.T) {
 }
 
 // Codex gets the login as it was stored, with what this program does not know in it, and the login that it had lies beside
-// that. A key goes without its empty tokens: with them Codex takes it for a ChatGPT login.
+// that. One that looks meanwhile finds the one or the other, and never none. A key goes without its empty tokens: with them Codex
+// takes it for a ChatGPT login.
 func TestCodexGetsTheLoginAsItWasStored(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}
@@ -78,6 +91,15 @@ func TestCodexGetsTheLoginAsItWasStored(t *testing.T) {
 	if all, err := store.List(); err != nil || len(all) != 2 {
 		t.Errorf("the store lists %+v (%v), want the two accounts", all, err)
 	}
+	ctx, stop := context.WithCancel(t.Context())
+	var none error
+	var codex sync.WaitGroup
+	codex.Go(func() {
+		for ctx.Err() == nil {
+			_, err := os.ReadFile(DefaultCodexAuthPath())
+			none = cmp.Or(none, err)
+		}
+	})
 	got := func(id string) (active map[string]any) {
 		if _, _, err := store.SwitchActiveStored(id); err != nil {
 			t.Fatal(err)
@@ -96,6 +118,10 @@ func TestCodexGetsTheLoginAsItWasStored(t *testing.T) {
 	}
 	if active := got("apikey:work"); active["OPENAI_API_KEY"] != "sk-test" || active["tokens"] != nil {
 		t.Errorf("Codex got %v, want the key alone", active)
+	}
+	stop()
+	if codex.Wait(); none != nil {
+		t.Errorf("a Codex that looked meanwhile found no login: %v", none)
 	}
 }
 
@@ -127,6 +153,9 @@ func TestARenewalWritesNothingOverASwitch(t *testing.T) {
 	})}
 	if _, renewed, err := store.RefreshStoredIfExpired(context.Background(), client, a); err != nil || !renewed {
 		t.Fatalf("renewed %v (%v)", renewed, err)
+	}
+	if afterActiveCodexAuthSyncRead != nil {
+		t.Fatal("the renewal kept the new login from Codex, which has the old one")
 	}
 	if err := <-done; err != nil || activeRefreshToken(t) != "b-refresh" {
 		t.Errorf("Codex has %s (%v), want the login that it was switched to", activeRefreshToken(t), err)
