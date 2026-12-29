@@ -21,7 +21,7 @@ import (
 // writer and the readers of the transcript "who asked" field through the real
 // code on both ends, because a hand-written seed is exactly how they drifted.
 //
-// Since 684e1ea (2026-08-27) recordHTTPMeta and recordWebSocketMeta store the
+// Since 2026-08-27 the proxy stores the
 // requester only as "user_hash" (userEmailHash, so the address never lands on
 // disk). transcript.Analyze and transcript.ListSummaries kept reading only
 // "user", so every usage row fell into "(unknown)" and every transcript row
