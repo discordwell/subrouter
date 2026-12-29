@@ -1,6 +1,8 @@
 package kimi_test
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -10,13 +12,18 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/kimi"
 )
 
 type roundTrip func(*http.Request) string
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(f(r))), Request: r}, nil
+	status, said := 200, f(r)
+	if _, err := fmt.Sscan(said, &status); err == nil {
+		said = ""
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{"Location": {"https://elsewhere.example"}}, Body: io.NopCloser(strings.NewReader(said)), Request: r}, nil
 }
 
 func login(token string) kimi.CredentialInfo {
@@ -85,8 +92,8 @@ func TestThePersonsOwnKimiLoginIsLeftAlone(t *testing.T) {
 			_ = os.WriteFile(file, []byte("no login"), 0o600)
 		}
 	}
-	if got, err := tokens(t, all); got != "home" || err == nil || !strings.Contains(err.Error(), "kimi-subscription:torn") {
-		t.Errorf("beside two torn logins there is %q (%v), want home, and the name of the torn one", got, err)
+	if got, err := tokens(t, all); got != "home" || err == nil || !strings.Contains(err.Error(), "kimi-subscription:torn") || !strings.Contains(err.Error(), "CLI") {
+		t.Errorf("beside two torn logins there is %q (%v), want home, and which two are torn", got, err)
 	}
 }
 
@@ -122,13 +129,23 @@ func TestWhatAKimiPlanHasLeft(t *testing.T) {
 			return `{"usage":` + detail + `,"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":` + detail + `}]}`
 		})}
 		_, windows, err := kimi.ServingStore().FetchUsage(t.Context(), client, account.Account{Token: "at"})
-		if err != nil || len(windows) != 2 || windows[0].LimitWindowSeconds != 7*24*3600 || windows[1].LimitWindowSeconds != 5*3600 {
+		if err != nil || len(windows) != 2 || windows[0].Name != "weekly" || windows[0].LimitWindowSeconds != 7*24*3600 || windows[1].Name != "5h" || windows[1].LimitWindowSeconds != 5*3600 {
 			t.Fatalf("%s: %+v, %v", detail, windows, err)
 		}
 		for _, window := range windows {
 			if window.UsedPercent != want || !window.ResetAt.Equal(ends) || window.ResetAfterSeconds <= 0 {
 				t.Errorf("%s: %+v, want %v percent used until %s", detail, window, want, ends)
 			}
+		}
+	}
+	// A page that refuses says so by its status, by which the daemon knows a login that is no good, and nobody goes where it sends us.
+	for _, status := range []int{401, 307} {
+		asked := 0
+		client := &http.Client{Transport: roundTrip(func(*http.Request) string { asked++; return fmt.Sprint(status) })}
+		_, _, err := kimi.ServingStore().FetchUsage(t.Context(), client, account.Account{Token: "at"})
+		var refused *accounts.UsageStatusError
+		if !errors.As(err, &refused) || refused.StatusCode != status || asked != 1 {
+			t.Errorf("a page that answers %d is asked %d times and says %v", status, asked, err)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package oauthdevice_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -37,7 +38,10 @@ func (p provider) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
 		body, _ = io.ReadAll(r.Body)
 	}
-	form, _ := url.ParseQuery(string(body))
+	form := url.Values{}
+	if r.Header.Get("Content-Type") == "application/x-www-form-urlencoded" { // or a server reads none
+		form, _ = url.ParseQuery(string(body))
+	}
 	status, header, said, err := p(r, form)
 	if err == nil {
 		err = r.Context().Err()
@@ -139,6 +143,7 @@ type subscription struct {
 	}
 	signIn func(ctx context.Context, client *http.Client, out io.Writer) error
 	remove func() (bool, error)
+	scope  string // without which a login opens nothing
 }
 
 // The life of a login at Kimi and at Grok, from the sign-in to the removal, as the story
@@ -157,30 +162,34 @@ func TestALoginLivesThroughEachRenewal(t *testing.T) {
 		{"kimi", ours, func(ctx context.Context, client *http.Client, out io.Writer) error {
 			_, err := ours.SignInManaged(ctx, client, "work", out)
 			return err
-		}, func() (bool, error) { _, ok, err := ours.RemoveManagedAccount("work"); return ok, err }},
+		}, func() (bool, error) { _, ok, err := ours.RemoveManagedAccount("work"); return ok, err }, ""},
 		{"grok", xai, func(ctx context.Context, client *http.Client, out io.Writer) error {
 			login, err := xai.Authorize(ctx, client, out)
 			if err == nil {
 				_, err = xai.SaveCredential(login)
 			}
 			return err
-		}, func() (bool, error) { _, ok, err := xai.RemoveCredential(); return ok, err }},
+		}, func() (bool, error) { _, ok, err := xai.RemoveCredential(); return ok, err }, "grok-cli:access"},
 	} {
 		t.Run(s.name, func(t *testing.T) {
 			state := t.TempDir()
 			t.Setenv("SUBROUTER_STATE_DIR", state)
 			synctest.Test(t, func(t *testing.T) {
 				var token, sent string // what the provider gives next, and the refresh token that it was sent last
-				var renewals int
+				var renewals, addresses int
 				var devices []string
 				answering := func(context.Context) {}
 				client := &http.Client{Timeout: 30 * time.Second, Transport: provider(func(r *http.Request, form url.Values) (int, http.Header, string, error) {
 					if r.Method == http.MethodGet {
+						addresses++
 						return 200, nil, `{"device_authorization_endpoint":"https://auth.x.ai/device","token_endpoint":"https://auth.x.ai/token"}`, nil
 					}
 					devices = append(devices, r.Header.Get("X-Msh-Device-Id"))
 					switch form.Get("grant_type") {
 					case "":
+						if form.Get("client_id") == "" || !strings.Contains(form.Get("scope"), s.scope) {
+							t.Errorf("a sign-in asks for %v", form)
+						}
 						return 200, nil, `{"device_code":"d","user_code":"ABCD-1234","verification_uri":"https://go.example","interval":5,"expires_in":600}`, nil
 					case "refresh_token":
 						if renewals++; !held {
@@ -198,7 +207,7 @@ func TestALoginLivesThroughEachRenewal(t *testing.T) {
 					}
 					var tokens []string
 					for _, one := range all {
-						tokens = append(tokens, one.Token)
+						tokens = append(tokens, cmp.Or(one.Token, "an account without a login"))
 					}
 					return strings.Join(tokens, " ")
 				}
@@ -275,8 +284,13 @@ func TestALoginLivesThroughEachRenewal(t *testing.T) {
 						t.Errorf("the file has %s: %s", torn, said)
 					}
 				}
-				if ok, err := s.remove(); !ok || err != nil || lists() != "" {
-					t.Errorf("removed: %t (%v), and there is %q", ok, err, lists())
+				for _, there := range []bool{true, false} {
+					if ok, err := s.remove(); ok != there || err != nil || lists() != "" {
+						t.Errorf("removed: %t (%v), and there is %q", ok, err, lists())
+					}
+				}
+				if addresses > 1 {
+					t.Errorf("xAI was asked %d times for its addresses, want once", addresses)
 				}
 			})
 		})
