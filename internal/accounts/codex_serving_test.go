@@ -125,7 +125,8 @@ func TestAttestingAnOldCodexLogin(t *testing.T) {
 		before, _ := os.ReadFile(record.SourcePath(store))
 		ctx, leave := context.WithCancel(context.Background())
 		_, err := store.AttestStoredLegacyOAuth(ctx, &http.Client{Transport: codexRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-			switch leave(); {
+			leave()
+			switch {
 			case c.renewed == "":
 				t.Errorf("origin %q, %s: OpenAI was asked", c.origin, c.personal)
 			case c.renewed == "no":
