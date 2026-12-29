@@ -1123,6 +1123,12 @@ func TestSRSwitchAPIKeyWritesCodexAuthJSON(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	// OpenCode has a key of another company, and pi a login of its own.
+	openCode, pi := filepath.Join(home, ".local/share/opencode/auth.json"), filepath.Join(home, ".pi/agent/auth.json")
+	putFile(t, openCode, `{"anthropic":{"type":"api","key":"theirs"}}`)
+	putFile(t, pi, `{"openai":{"type":"oauth","refresh":"theirs"}}`)
 	store := accounts.DefaultCodexStore()
 	if err := store.SaveStored(accounts.StoredCodexAccount{
 		Email:   "apikey:paid",
@@ -1161,6 +1167,13 @@ func TestSRSwitchAPIKeyWritesCodexAuthJSON(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Switched to apikey:paid") {
 		t.Fatalf("missing switch confirmation:\n%s", out.String())
+	}
+	for file, want := range map[string]string{openCode: `{"anthropic":{"type":"api","key":"theirs"},"openai":{"key":"sk-test","type":"api"}}`, pi: `{"openai":{"type":"oauth","refresh":"theirs"}}`} {
+		var has bytes.Buffer
+		body, _ := os.ReadFile(file)
+		if err := json.Compact(&has, body); err != nil || has.String() != want {
+			t.Errorf("%s has %s (%v), want %s", file, body, err, want)
+		}
 	}
 }
 
@@ -1385,6 +1398,11 @@ func TestSRSwitchPutsALoginInOnePlace(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("PI_CODING_AGENT_DIR", "")
+	for _, folder := range []string{".local/share/opencode", ".pi/agent"} { // both are installed
+		if err := os.MkdirAll(filepath.Join(home, folder), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	store := accounts.DefaultCodexStore()
 	if err := store.SaveStored(accounts.StoredCodexAccount{
 		Email: "one@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339), Auth: testCodexAuth("one@example.com", "acct_test"),

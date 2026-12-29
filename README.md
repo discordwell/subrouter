@@ -457,7 +457,7 @@ account itself, as upstream's bare `sr reset` does. All follow
 | `sr codex list [--ids]` | Lists the stored accounts. `(not serving)` after the plan marks one the daemon refuses. Where two records share a login email, each is named `<email> (workspace <id>)`, as in `sr status`. `--ids` adds each stored key. |
 | `sr codex status [--json]` | Shows the usage tables. |
 | `sr codex remove <account>` | Removes one account, named by its whole stored key, login email, display name or API-key label. |
-| `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`. If the pool was serving the account's login, it no longer does, and the switch says so. An API key keeps serving. `sr codex use` is the same. |
+| `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`. If the pool was serving the account's login, it no longer does, and the switch says so. An API key keeps serving, and OpenCode and pi get it too, where they are installed. `sr codex use` is the same. |
 | `sr codex pick` | Switches to the recommended account, at the same cost. |
 | `sr codex import` | Stores your own `~/.codex` login as a record. The pool does not serve it. |
 | `sr codex reset <name\|email>` | Spends that account's saved reset credit. It does not come back. |
