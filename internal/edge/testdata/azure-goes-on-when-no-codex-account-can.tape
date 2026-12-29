@@ -27,4 +27,14 @@ a laptop without a Codex account, and its box has one: c2
 the box's has nothing left either. Codex opens a socket, which Azure does not have, and by a 426 it asks again without one:
 socket y2 -> refused: 426
 it is answered by azure
-read usage: c1 c2
+  provider renews c3
+  provider renews c4
+  provider responses as c3 (model gpt-5.6-codex; has x-api-key)
+a laptop with two accounts, and its box has room again: c3
+  provider responses as c3 (model gpt-5.6-codex; has x-api-key)
+  provider responses as c2 (model gpt-5.6-codex)
+its account says inside a 200 that it has nothing left: c2
+  provider responses as c2 (model gpt-5.6-codex)
+  provider responses as c4 (model gpt-5.6-codex; has x-api-key)
+the two others say so too: azure
+read usage: c1 c2 c3 c4

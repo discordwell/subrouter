@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -261,6 +262,33 @@ func TestCodexStreamPeekIsTimeBounded(t *testing.T) {
 		if rest, err := io.ReadAll(response.Body); err != nil || string(rest) != head+tail {
 			t.Fatalf("the client gets %q (err %v), want %q", rest, err, head+tail)
 		}
+	})
+}
+
+// Each layer that chooses looks at how an answer opens, and what lies between them wraps its body. A quiet answer is held
+// once for all of them, or each would keep it from the client for seconds more.
+func TestAQuietCodexAnswerIsHeldOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		quiet := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			reader, writer := io.Pipe()
+			go func() {
+				_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\"}\n\n")
+				time.Sleep(time.Minute)
+				_ = writer.Close()
+			}()
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+		})
+		server := &Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), Sessions: newSessionStore(t), CodexOverloadFailover: withoutCapacityRetry()}
+		request, _ := http.NewRequest(http.MethodPost, "http://openai.example/responses", strings.NewReader("{}"))
+		request = request.WithContext(context.WithValue(request.Context(), requestProgressKey{}, &requestProgress{}))
+		transport := upstreamLayers{usageLimit: &usageLimitRetryTransport{commitFirstSuccess: true}, codexOverload: &codexOverloadFailoverTransport{}, azureCodex: &azureCodexFallbackTransport{}}.build(
+			codexLimitTransport{base: quiet}, &upstreamAttempt{server: server, provider: accounts.ProviderCodex, agent: "codex", session: "s", account: accounts.Account{ID: "a", Provider: accounts.ProviderCodex}, getBody: request.GetBody})
+		began := time.Now()
+		response, err := transport.RoundTrip(request)
+		if held := time.Since(began); err != nil || held != codexStreamPeekTimeout {
+			t.Fatalf("%v, held for %v, want %v", err, held, codexStreamPeekTimeout)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
 	})
 }
 

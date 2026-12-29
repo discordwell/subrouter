@@ -64,7 +64,7 @@ func codexCapacityRetryHint(response *http.Response) time.Duration {
 	if until := parseRetryAfter(strings.TrimSpace(response.Header.Get("Retry-After")), now); !until.IsZero() {
 		return until.Sub(now)
 	}
-	if peeked, ok := response.Body.(*codexPeekedBody); ok {
+	if peeked := codexPeeked(response.Body); peeked != nil {
 		return codexRetryHintJSON(peeked.payload)
 	}
 	return 0

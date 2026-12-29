@@ -208,6 +208,15 @@ func TestAnExitWithAPasswordNeedsTLS(t *testing.T) {
 // beneath it moves the request to another account.
 // Only this and TestUpstreamStackPinnedEgressDropsPinOnAccountFailure see a chat stay at an exit whose account is spent.
 func TestCodexEgressPinDropsOnUsageLimitAndFailsOverAccount(t *testing.T) {
+	for name, refuses := range map[string]says{
+		"as a 429":     poolSpent,
+		"inside a 200": opens(`{"type":"response.created"}`, `{"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}}`),
+	} {
+		t.Run(name, func(t *testing.T) { anExitMeetsALimit(t, refuses) })
+	}
+}
+
+func anExitMeetsALimit(t *testing.T, refuses says) {
 	var mu sync.Mutex
 	var seen []string
 	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -216,9 +225,7 @@ func TestCodexEgressPinDropsOnUsageLimitAndFailsOverAccount(t *testing.T) {
 		seen = append(seen, token+"@"+r.Header.Get(codexEgressHeader))
 		mu.Unlock()
 		if token == "oauth-token-0" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"quota"}}`)
+			refuses(w, azureCall{}, 0)
 			return
 		}
 		codexEgressWriteCompleted(w, token)

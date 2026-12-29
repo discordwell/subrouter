@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -71,7 +72,7 @@ const codexStreamPeekTimeout = 3 * time.Second
 // verdict travels with the returned body, so the next layer up (overload
 // failover, egress, Azure) reuses it instead of waiting out a second cap.
 func codexStreamPeek(response *http.Response) (codexFailureClass, bool, *http.Response) {
-	if peeked, ok := response.Body.(*codexPeekedBody); ok && !peeked.consumed {
+	if peeked := codexPeeked(response.Body); peeked != nil {
 		return peeked.class, peeked.capacity, response
 	}
 	rest := response.Body
@@ -230,6 +231,71 @@ type codexPeekedBody struct {
 func (b *codexPeekedBody) Read(p []byte) (int, error) {
 	b.consumed = true
 	return b.Reader.Read(p)
+}
+
+// codexPeeked is the verdict on a stream that a layer below has peeked at, also through what counts the
+// answer's bytes and its place or waits for its end. It is nil when nobody has, or somebody has read on.
+func codexPeeked(body io.ReadCloser) *codexPeekedBody {
+	for {
+		switch b := body.(type) {
+		case *codexPeekedBody:
+			if b.consumed {
+				return nil
+			}
+			return b
+		case *progressBody:
+			body = b.ReadCloser
+		case *inflightResponseBody:
+			body = b.ReadCloser
+		case *sessionCommitSSEReadCloser:
+			body = b.ReadCloser
+		default:
+			return nil
+		}
+	}
+}
+
+// codexLimitTransport makes a 429 of a limit that OpenAI names inside a 200, before the client has seen anything
+// of an answer. It lies under every layer that chooses, so the turn goes on as after any 429: at another account
+// here or on a box, and at Azure, which costs money, only when none has room. An answer that has begun stays as it is.
+type codexLimitTransport struct{ base http.RoundTripper }
+
+func (t codexLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(req)
+	if err != nil {
+		return response, err
+	}
+	class, response := azureCodexStreamFailure(response)
+	if class != codexFailureQuota {
+		return response, nil
+	}
+	body := codexRefusalBody(codexPeeked(response.Body).payload)
+	_ = response.Body.Close()
+	response.StatusCode, response.Status = http.StatusTooManyRequests, "429 Too Many Requests"
+	response.Header.Set("Content-Type", "application/json")
+	response.Header.Del("Content-Length")
+	response.Body, response.ContentLength, response.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+	return response, nil
+}
+
+// codexRefusalBody says what a failure event says as the body of a 429 does: the error on top, and its name in type,
+// where Codex looks for it.
+func codexRefusalBody(payload []byte) []byte {
+	var event map[string]any
+	_ = json.Unmarshal(payload, &event)
+	said := event
+	response, _ := event["response"].(map[string]any)
+	for _, at := range []map[string]any{response, event} {
+		if nested, ok := at["error"].(map[string]any); ok {
+			said = nested
+		}
+	}
+	code, _ := codexFailureCodeAndMessage(event)
+	if name := cmp.Or(code, codexFailureErrorType(event)); name != "" {
+		said["type"] = name
+	}
+	body, _ := json.Marshal(map[string]any{"error": said})
+	return body
 }
 
 // azureCodexAbsorbableStreamFailure maps a stream event onto the classes the
