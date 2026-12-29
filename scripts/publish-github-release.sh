@@ -18,6 +18,12 @@ asset_dir="$(cd "${asset_dir}" && pwd)"
 )
 
 work_dir="$(mktemp -d)"
+notes="${work_dir}/notes.md"
+"$(dirname "${BASH_SOURCE[0]}")/release-notes.sh" "${TAG_NAME#v}" >"${notes}"
+standing=()
+if [[ "${TAG_NAME}" == *-* ]]; then
+  standing=(--prerelease --latest=false) # or install.sh and sr update would bring a trial to everybody
+fi
 local_assets="${work_dir}/local-assets.tsv"
 remote_assets="${work_dir}/remote-assets.tsv"
 release_error="${work_dir}/release-view.stderr"
@@ -69,7 +75,7 @@ fi
 if [[ "${published_immutable}" != true ]]; then
   gh release create "${TAG_NAME}" --repo "${GH_REPO}" --draft --verify-tag \
     --title "Subrouter ${TAG_NAME}" \
-    --notes "Subrouter ${TAG_NAME}"
+    --notes-file "${notes}" ${standing[@]+"${standing[@]}"}
   gh release upload "${TAG_NAME}" --repo "${GH_REPO}" "${asset_dir}"/*
 fi
 
@@ -100,7 +106,7 @@ while IFS= read -r -d '' asset; do
 done < <(find "${asset_dir}" -maxdepth 1 -type f -print0 | sort -z)
 
 if [[ "${published_immutable}" != true ]]; then
-  gh release edit "${TAG_NAME}" --repo "${GH_REPO}" --draft=false
+  gh release edit "${TAG_NAME}" --repo "${GH_REPO}" --draft=false ${standing[@]+"${standing[@]}"}
 fi
 gh release view "${TAG_NAME}" --repo "${GH_REPO}" --json isDraft,isImmutable \
   --jq '(.isDraft == false and .isImmutable == true) or error("published release is not immutable")'
