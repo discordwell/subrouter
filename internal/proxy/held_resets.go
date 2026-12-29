@@ -24,8 +24,6 @@ const (
 	// codexResetExpiryEvery is the most often the list is read for an account
 	// whose count has not changed.
 	codexResetExpiryEvery = time.Hour
-	// codexResetExpiryTimeout bounds one read of the list.
-	codexResetExpiryTimeout = 20 * time.Second
 	// unknownResetWarnEvery bounds the unknown-kind line to one per account
 	// and kind an hour: every usage-status read lists the resets.
 	unknownResetWarnEvery = time.Hour
@@ -66,7 +64,7 @@ type codexResetExpiry struct {
 }
 
 func newHeldResets() *heldResets {
-	return &heldResets{codex: map[string]*codexResetExpiry{}, counts: map[string]*accounts.ComplimentaryResetInfo{}, warned: map[string]time.Time{}, timeout: codexResetExpiryTimeout}
+	return &heldResets{codex: map[string]*codexResetExpiry{}, counts: map[string]*accounts.ComplimentaryResetInfo{}, warned: map[string]time.Time{}, timeout: accounts.UsagePageTimeout}
 }
 
 // sharedHeldResets returns the daemon's memory, created on first use.

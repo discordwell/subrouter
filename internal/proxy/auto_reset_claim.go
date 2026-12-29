@@ -49,11 +49,12 @@ const (
 
 // How long a turn waits on the same account for a claim, counted from when
 // the claim started. Past it the turn gets today's answer and the claim goes
-// on. Claude Code waits 600 s for an answer's headers (§58); Codex's redeem
-// takes seconds. Vars only so tests do not sit through them.
+// on. Claude Code waits 600 s for an answer's headers (§58). Codex's redeem takes
+// seconds, and with slow pages the time of four requests: the usage, the credits, the
+// redeem and the usage after it. Vars only so tests do not sit through them.
 var (
 	autoResetClaudeWait = autoResetClaudeTime
-	autoResetCodexWait  = time.Minute
+	autoResetCodexWait  = 2 * time.Minute
 )
 
 func autoResetWaitFor(provider accounts.Provider) time.Duration {

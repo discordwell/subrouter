@@ -295,11 +295,11 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 }
 
 // usageScoreRefreshTimeout bounds one whole score-refresh sweep that nobody waits
-// for: accountFetchBatchesPerSweep batches of pages that take usagePageTimeout each.
+// for: accountFetchBatchesPerSweep batches of pages that take accounts.UsagePageTimeout each.
 // The sweep runs detached from the triggering request's context, so this deadline is
 // the only thing keeping a wedged upstream from holding the refresh claim open
 // indefinitely.
-const usageScoreRefreshTimeout = accountFetchBatchesPerSweep * usagePageTimeout
+const usageScoreRefreshTimeout = accountFetchBatchesPerSweep * accounts.UsagePageTimeout
 
 func setZeroScore(scores []selectacct.Score, scoreByID map[string]int, provider accounts.Provider, accountID string) {
 	if idx, ok := scoreByID[selectacct.ScoreKey(provider, accountID)]; ok {

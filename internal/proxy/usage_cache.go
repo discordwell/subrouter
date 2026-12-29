@@ -315,7 +315,7 @@ func usageWindowsCredentialKey(account accounts.Account) string {
 // overlap on every account), and records a success in the usage-window cache.
 //
 // The shared fetch runs on a context detached from whichever caller started
-// it, bounded by usagePageTimeout, so that caller disconnecting does
+// it, bounded by accounts.UsagePageTimeout, so that caller disconnecting does
 // not fail every other waiter (PATCHES §18: a caller's cancellation never
 // poisons shared state). Each caller still stops waiting when its own context
 // ends. It reads usage only: no token is refreshed here.
@@ -348,7 +348,7 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 			r.usageWindowsLatest = map[string]string{}
 		}
 		r.usageWindowsLatest[cacheKey] = flightKey
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usagePageTimeout)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accounts.UsagePageTimeout)
 		done := r.hold()
 		go func() {
 			defer done()
@@ -421,7 +421,7 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 				}
 				close(flight.done)
 			}()
-			flight.windows, flight.resetStatus, flight.supplementalFresh, flight.err = r.fetchAccountUsageLive(fetchCtx, client, account)
+			flight.windows, flight.resetStatus, flight.supplementalFresh, flight.err = r.fetchAccountUsageLive(fetchCtx, accounts.Patient(client), account)
 		}()
 	}
 	r.usageWindowsMu.Unlock()

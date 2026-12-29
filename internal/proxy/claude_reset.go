@@ -55,8 +55,9 @@ const (
 	// Anthropic's 429s, over every read and claim try together.
 	claudeResetRateLimitBound = 4 * time.Minute
 	// claudeResetClaimReserve is kept back from the budget for the claim POST
-	// and the re-read after it: a wait that would eat into it is not taken.
-	claudeResetClaimReserve = 45 * time.Second
+	// and the re-read after it, which may take 25 and 30 seconds: a wait that
+	// would eat into it is not taken.
+	claudeResetClaimReserve = time.Minute
 	// claudeResetCacheFresh is how old a cached saved-reset block (the
 	// sweep's usage read, or Claude Code's own read) may be for a claim to
 	// take its next_grant_id without reading live. Only a claimable answer is
@@ -1031,9 +1032,6 @@ func (r *AccountRef) cachedClaudeResetState(accountID, token string) claudeReset
 	return state
 }
 
-// claudeResetFallbackTimeout bounds one fallback read.
-const claudeResetFallbackTimeout = 15 * time.Second
-
 // EnableClaudeResetFallback turns on the sweep's fallback read of the saved
 // reset (PATCHES §46): when a Claude account's usage read (?cedar_ember=1,
 // without skip_spend, which Claude Code itself never sends) comes back with
@@ -1175,7 +1173,7 @@ func (r *AccountRef) startClaudeResetFallback(account accounts.Account) {
 	entry.inflight = true
 	r.claudeResetStatuses[account.ID] = entry
 	go func() {
-		ctx, cancel := context.WithTimeout(withBlockReadPath(context.Background(), readByFallback), claudeResetFallbackTimeout)
+		ctx, cancel := context.WithTimeout(withBlockReadPath(context.Background(), readByFallback), accounts.UsagePageTimeout)
 		defer cancel()
 		_ = r.fetchClaudeResetFallback(ctx, account)
 	}()
