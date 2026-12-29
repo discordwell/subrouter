@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,203 +12,80 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/providers"
 )
 
-type qwenConsoleRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f qwenConsoleRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-func TestQwenConsoleCredentialSyncUsesAccountStoreScope(t *testing.T) {
-	accountID := "qwen-token:shared-label"
-	newServer := func(storeRoot string) (Server, string) {
-		store := accounts.CodexStore{Dir: filepath.Join(storeRoot, "codex", "accounts")}
-		stored := accounts.StoredCodexAccount{
-			Email:    accountID,
-			Provider: accounts.ProviderQwenToken,
-			Auth: accounts.CodexAuthFile{
-				AuthMode:     "apikey",
-				OpenAIAPIKey: "model-secret",
-			},
+// Qwen tells the limits of a Token Plan only to somebody who is signed in to its console, so `sr qwen login` hands that login on
+// to the daemon that has the key. Two teams may have a key of the same name, and each sees by its own login. One for a key that
+// is not here, or with escape codes in its name, which would write into every terminal that lists it, is refused. When Qwen
+// answers one of the two questions the page has that half, and keeps nothing of an earlier answer. When the login has ended it
+// says which command helps.
+func TestALoginToTheConsoleOfQwenShowsTheLimits(t *testing.T) {
+	limits, asked := `"per1WeekPercentage":0.25,`, ""
+	qwen := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		asked += r.Header.Get("Authorization")
+		switch {
+		case limits == "ended":
+			return paidAnswer(200, "application/json", []byte(`{"code":"BailianGateway.Login.NotLogined","message":"login expired"}`)), nil
+		case strings.Contains(r.URL.Query().Get("api"), "/usage"):
+			return paidAnswer(200, "application/json", fmt.Appendf(nil, `{"data":{"data":{%s"per1WeekResetTime":%d}}}`, limits, time.Now().Add(time.Hour).UnixMilli())), nil
 		}
+		return paidAnswer(502, "text/plain", []byte("unavailable")), nil
+	})}
+	const key = "qwen-token:work"
+	team := func() (send func(account, label string) int, page func() AccountUsageStatus) {
+		store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "codex", "accounts")}
+		stored := accounts.StoredCodexAccount{Email: key, Provider: accounts.ProviderQwenToken, Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk"}}
 		if err := store.SaveStored(stored); err != nil {
 			t.Fatal(err)
 		}
-		account, ok := stored.Account(stored.SourcePath(store))
-		if !ok {
-			t.Fatal("stored Qwen account was not loadable")
-		}
-		ref := NewAccountRef(store, []accounts.Account{account}, nil)
-		return Server{AdminToken: "admin-secret", AccountRef: ref}, ref.qwenRoot()
-	}
-
-	root := t.TempDir()
-	serverA, consoleRootA := newServer(filepath.Join(root, "tenant-a"))
-	serverB, consoleRootB := newServer(filepath.Join(root, "tenant-b"))
-	for _, tc := range []struct {
-		server Server
-		token  string
-		label  string
-	}{
-		{server: serverA, token: "tenant-a-token", label: "a@example.com"},
-		{server: serverB, token: "tenant-b-token", label: "b@example.com"},
-	} {
-		body, err := json.Marshal(map[string]any{
-			"account_id": accountID,
-			"credential": agentqwen.ConsoleCredential{AccessToken: tc.token, Account: tc.label},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer admin-secret")
-		rec := httptest.NewRecorder()
-		tc.server.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-		}
-	}
-	credentialA, err := agentqwen.ExportConsoleCredentialIn(consoleRootA, accountID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialB, err := agentqwen.ExportConsoleCredentialIn(consoleRootB, accountID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credentialA.AccessToken != "tenant-a-token" || credentialA.Account != "a@example.com" {
-		t.Fatalf("tenant A credential = %+v", credentialA)
-	}
-	if credentialB.AccessToken != "tenant-b-token" || credentialB.Account != "b@example.com" {
-		t.Fatalf("tenant B credential = %+v", credentialB)
-	}
-}
-
-// A console login for an account that is not here, or with escape codes in its name, which would write into every terminal that
-// lists it, is refused and not kept.
-// Nothing else asks this route what the others ask of a name (validTenantAccountText).
-func TestQwenConsoleCredentialSyncRefusesWhatItCannotShow(t *testing.T) {
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	server := Server{AdminToken: "admin-secret", Accounts: []accounts.Account{{
-		ID: "qwen-token:work", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey, Token: "model-secret"}}}
-	for body, want := range map[string]int{
-		`{"account_id":"qwen-token:missing","credential":{"access_token":"console-secret"}}`:                           http.StatusNotFound,
-		`{"account_id":"qwen-token:work","credential":{"access_token":"console-secret","account":"unsafe\u001b[31m"}}`: http.StatusBadRequest,
-	} {
-		req := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer admin-secret")
-		rec := httptest.NewRecorder()
-		if server.Handler().ServeHTTP(rec, req); rec.Code != want {
-			t.Errorf("%s: status = %d body = %s, want %d", body, rec.Code, rec.Body.String(), want)
-		}
-	}
-	for _, account := range []string{"qwen-token:missing", "qwen-token:work"} {
-		if _, err := agentqwen.ExportConsoleCredentialIn(agentqwen.DefaultConsoleRoot(), account); err == nil {
-			t.Errorf("a login was kept for %s", account)
-		}
-	}
-}
-
-func TestQwenUsageStatusPreservesQuotaWhenPlanLookupFails(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "codex", "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email:    "qwen-token:work",
-		Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "model-secret",
-		},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	account, ok := stored.Account(stored.SourcePath(store))
-	if !ok {
-		t.Fatal("stored Qwen account was not loadable")
-	}
-	reset := time.Now().Add(time.Hour).UnixMilli()
-	includeWindow := true
-	client := &http.Client{Transport: qwenConsoleRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if strings.Contains(req.URL.Query().Get("api"), "/usage") {
-			body := `{"data":{"data":{"per1WeekResetTime":` + fmt.Sprint(reset) + `}}}`
-			if includeWindow {
-				body = `{"data":{"data":{"per1WeekPercentage":0.25,"per1WeekResetTime":` + fmt.Sprint(reset) + `}}}`
+		account, _ := stored.Account(stored.SourcePath(store))
+		ref := NewAccountRef(store, []accounts.Account{account}, qwen)
+		handler := Server{AdminToken: "admin", AccountRef: ref, ProviderUpstreams: providers.Set{"qwen-token": mustURL(t, "https://qwen.test/v1")}}.Handler()
+		return func(account, label string) int {
+				body, _ := json.Marshal(map[string]any{"account_id": account, "credential": map[string]string{"access_token": "login of " + label, "account": label}})
+				r, client := httptest.NewRequest(http.MethodPost, "/_subrouter/qwen-console", bytes.NewReader(body)), httptest.NewRecorder()
+				r.Header.Set("Authorization", "Bearer admin")
+				handler.ServeHTTP(client, r)
+				return client.Code
+			}, func() AccountUsageStatus {
+				asked = ""
+				ref.InvalidateUsageStatusCache()
+				for _, row := range ref.UsageStatuses(t.Context()) {
+					if row.ID == key {
+						return row
+					}
+				}
+				t.Fatal("the key is not on the page")
+				return AccountUsageStatus{}
 			}
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
-		}
-		return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
-	})}
-	ref := NewAccountRef(store, []accounts.Account{account}, client)
-	ref.SetProviderUpstreams(providers.Set{"qwen-token": mustParseURL(t, "https://qwen.test/v1")})
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{
-		AccessToken: "console-secret",
-		Account:     "saved-account@example.test",
-	}); err != nil {
-		t.Fatal(err)
 	}
-	statuses := ref.UsageStatuses(t.Context())
-	var status *AccountUsageStatus
-	for i := range statuses {
-		if statuses[i].ID == stored.Email {
-			status = &statuses[i]
-			break
+	sendA, pageA := team()
+	sendB, pageB := team()
+	for label, send := range map[string]func(string, string) int{"ann": sendA, "bob": sendB} {
+		if code := send(key, label); code != http.StatusNoContent {
+			t.Fatalf("the login of %s: %d", label, code)
 		}
 	}
-	if status == nil || status.QuotaStatus != "partial" || len(status.Windows) != 1 || status.Error == "" ||
-		status.AccountIdentity != "saved-account@example.test" {
-		t.Fatalf("Qwen status = %+v; all statuses = %+v", status, statuses)
+	if code := sendA("qwen-token:another", "eve"); code != http.StatusNotFound {
+		t.Errorf("a login for a key that is not here: %d", code)
 	}
-	includeWindow = false
-	ref.InvalidateUsageStatusCache()
-	statuses = ref.UsageStatuses(t.Context())
-	for i := range statuses {
-		if statuses[i].ID == stored.Email {
-			status = &statuses[i]
-			break
+	if code := sendA(key, "eve \x1b[31m"); code != http.StatusBadRequest {
+		t.Errorf("a login with escape codes in its name: %d", code)
+	}
+	for label, page := range map[string]func() AccountUsageStatus{"ann": pageA, "bob": pageB} {
+		if row := page(); row.AccountIdentity != label || row.QuotaStatus != "partial" || len(row.Windows) != 1 || row.Windows[0].UsedPercent != 25 || row.Error == "" || !strings.Contains(asked, label) {
+			t.Errorf("the page of %s: %+v, and Qwen was asked %s", label, row, asked)
 		}
 	}
-	if status == nil || !status.QuotaUsageKnown || len(status.Windows) != 0 {
-		t.Fatalf("successful empty quota response restored stale windows: %+v", status)
+	limits = ""
+	if row := pageA(); !row.QuotaUsageKnown || len(row.Windows) != 0 {
+		t.Errorf("Qwen names no limit any more: %+v", row)
 	}
-}
-
-func TestQwenUsageStatusExplainsExpiredConsoleLoginOnce(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "codex", "accounts")}
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
+	limits = "ended"
+	sendC, pageC := team()
+	sendC(key, "carl")
+	if row := pageC(); row.QuotaStatus != "login needed" || strings.Count(row.Error, "sr qwen login '"+key+"'") != 1 {
+		t.Errorf("the login has ended: %+v", row)
 	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	account, ok := stored.Account(stored.SourcePath(store))
-	if !ok {
-		t.Fatal("stored Qwen account was not loadable")
-	}
-	client := &http.Client{Transport: qwenConsoleRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		body := `{"code":"BailianGateway.Login.NotLogined","message":"login expired"}`
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	})}
-	ref := NewAccountRef(store, []accounts.Account{account}, client)
-	ref.SetProviderUpstreams(providers.Set{"qwen-token": mustParseURL(t, "https://qwen.test/v1")})
-	if err := agentqwen.SaveConsoleCredentialIn(ref.qwenRoot(), stored.Email, agentqwen.ConsoleCredential{
-		AccessToken: "expired-console-token", Account: "saved-account@example.test",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	statuses := ref.UsageStatuses(t.Context())
-	for _, status := range statuses {
-		if status.ID != stored.Email {
-			continue
-		}
-		if status.QuotaStatus != "login needed" || status.AccountIdentity != "saved-account@example.test" ||
-			!strings.Contains(status.Error, "sr qwen login 'qwen-token:work'") || strings.Count(status.Error, "login needed") != 1 {
-			t.Fatalf("expired Qwen status = %+v", status)
-		}
-		return
-	}
-	t.Fatal("Qwen status row was missing")
 }

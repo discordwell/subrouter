@@ -3,186 +3,70 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// codexTokenExpiredBody is OpenAI's answer, as the box logged it on
-// 2026-11-16, to a usage read after a ChatGPT plan change. The access token
-// it rejects had 8 days left on its JWT exp, and one refresh of its chain
-// brought the account back.
+// codexTokenExpiredBody is what OpenAI said on 2026-11-16 of a login whose plan had changed, eight days before it was to end.
+// One renewal brought it back.
 const codexTokenExpiredBody = `{"error":{"message":"Your authentication token has expired. Please try refreshing it.","type":"invalid_request_error","code":"token_expired","param":null},"status":401,"detail":{"code":"token_expired","message":"Your authentication token has expired. Please try refreshing it."}}`
 
 const codexRenewedProUsageBody = `{"plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,
 	"primary_window":{"used_percent":10,"limit_window_seconds":18000,"reset_after_seconds":3600},
 	"secondary_window":{"used_percent":20,"limit_window_seconds":604800,"reset_after_seconds":300000}}}`
 
-// planChangeOpenAI fakes both OpenAI hosts for one Codex account whose access
-// token the usage endpoint rejects with rejectBody: the usage endpoint, and
-// the token endpoint that renews the chain.
-type planChangeOpenAI struct {
-	t       *testing.T
-	stored  accounts.StoredCodexAccount
-	renewed accounts.CodexTokens
-
-	rejectBody string
-	// tokenRefusal, when set, is the token endpoint's 401 body.
-	tokenRefusal string
-	// beforeRejecting runs with the count of rejections so far, before the
-	// rejection is answered.
-	beforeRejecting func(req *http.Request, rejections int)
-
-	mu         sync.Mutex
-	tokenCalls int
-	rejections int
-	usageReads int
-}
-
-func newPlanChangeOpenAI(t *testing.T, rejectBody string) *planChangeOpenAI {
-	t.Helper()
-	email := "plan-change@example.com"
-	renewedExp := time.Now().Add(10 * 24 * time.Hour)
-	return &planChangeOpenAI{
-		t:      t,
-		stored: proxyStoredOAuthAccount(email, "before-plan-change", time.Now().Add(8*24*time.Hour)),
-		renewed: accounts.CodexTokens{
-			AccessToken:  proxyTestCodexJWT(email, "renewed-access", renewedExp),
-			RefreshToken: "renewed-refresh",
-			IDToken:      proxyTestCodexJWT(email, "renewed-id", renewedExp),
-		},
-		rejectBody: rejectBody,
-	}
-}
-
-func (o *planChangeOpenAI) RoundTrip(req *http.Request) (*http.Response, error) {
-	respond := func(status int, body string) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: status,
-			Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
-			Header:     http.Header{"Content-Type": {"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    req,
-		}, nil
-	}
-	switch {
-	case req.Method == http.MethodPost && req.URL.Host == "auth.openai.com" && req.URL.Path == "/oauth/token":
-		o.mu.Lock()
-		o.tokenCalls++
-		o.mu.Unlock()
-		if o.tokenRefusal != "" {
-			return respond(http.StatusUnauthorized, o.tokenRefusal)
-		}
-		body, err := json.Marshal(map[string]string{
-			"access_token":  o.renewed.AccessToken,
-			"refresh_token": o.renewed.RefreshToken,
-			"id_token":      o.renewed.IDToken,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return respond(http.StatusOK, string(body))
-	case req.Method == http.MethodGet && req.URL.Host == "chatgpt.com" && req.URL.Path == "/backend-api/wham/usage":
-		o.mu.Lock()
-		o.usageReads++
-		o.mu.Unlock()
-		switch strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ") {
-		case o.stored.Auth.Tokens.AccessToken:
-			o.mu.Lock()
-			o.rejections++
-			rejections := o.rejections
-			o.mu.Unlock()
-			if o.beforeRejecting != nil {
-				o.beforeRejecting(req, rejections)
-			}
-			return respond(http.StatusUnauthorized, o.rejectBody)
-		case o.renewed.AccessToken:
-			return respond(http.StatusOK, codexRenewedProUsageBody)
-		}
-	}
-	o.t.Errorf("unexpected OpenAI request %s %s", req.Method, req.URL)
-	return respond(http.StatusNotFound, "")
-}
-
-func (o *planChangeOpenAI) counts() (tokenCalls, usageReads int) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.tokenCalls, o.usageReads
-}
-
-// newPlanChangeServer serves the account from a store configured as `serve`
-// configures it.
-func newPlanChangeServer(t *testing.T, openai *planChangeOpenAI) (Server, []accounts.Account) {
-	t.Helper()
+// The daemon reads the limits for its choice and for the page, two readings that do not know of each other. When both meet a
+// login that OpenAI has ended early, it is renewed once, since its refresh token is good for one time, and both have the
+// answer of the new one.
+func TestTwoReadingsRenewALoginOnce(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	store := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
-	if err := store.SaveStored(openai.stored); err != nil {
-		t.Fatal(err)
-	}
-	pool := storedPoolAccounts(t, store)
-	return Server{
-		AccountRef:   NewAccountRef(store, pool, &http.Client{Transport: openai}),
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-	}, pool
-}
-
-func planChangeUsageStatusRow(t *testing.T, server Server, id string) AccountUsageStatus {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	server.handleUsageStatus(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("usage-status = %d %s", recorder.Code, recorder.Body.String())
-	}
-	var rows []AccountUsageStatus
-	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode usage-status: %v\n%s", err, recorder.Body.String())
-	}
-	for _, row := range rows {
-		if row.ID == id {
-			return row
+	synctest.Test(t, func(t *testing.T) {
+		const email = "owner@example.com"
+		old, renewed := proxyStoredOAuthAccount(email, "old", time.Now().Add(8*24*time.Hour)), proxyStoredOAuthAccount(email, "new", time.Now().Add(10*24*time.Hour)).Auth.Tokens
+		var renewals atomic.Int32
+		openAI := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(100 * time.Millisecond)
+			switch by := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); {
+			case r.URL.Host == "auth.openai.com":
+				renewals.Add(1)
+				body, _ := json.Marshal(map[string]string{"access_token": renewed.AccessToken, "refresh_token": renewed.RefreshToken, "id_token": renewed.IDToken})
+				return paidAnswer(200, "application/json", body), nil
+			case by == renewed.AccessToken:
+				return paidAnswer(200, "application/json", []byte(codexRenewedProUsageBody)), nil
+			}
+			return paidAnswer(401, "application/json", []byte(codexTokenExpiredBody)), nil
+		})
+		store := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
+		if err := store.SaveStored(old); err != nil {
+			t.Fatal(err)
 		}
-	}
-	t.Fatalf("usage-status has no row for %s: %s", id, recorder.Body.String())
-	return AccountUsageStatus{}
-}
-
-// The scheduler's sweep and the usage-status sweep meet the rejected token at the
-// same time. OpenAI rotates the refresh token on use, so the chain must be renewed
-// once, and both go by the renewed token's usage.
-func TestConcurrentSweepsRenewARejectedCodexTokenOnce(t *testing.T) {
-	openai := newPlanChangeOpenAI(t, codexTokenExpiredBody)
-	openai.beforeRejecting = func(*http.Request, int) { time.Sleep(100 * time.Millisecond) }
-	server, pool := newPlanChangeServer(t, openai)
-	email := openai.stored.Email
-
-	var scores []selectacct.Score
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		scores, _ = server.scoreAccounts(context.Background(), pool)
-	}()
-	row := planChangeUsageStatusRow(t, server, email)
-	wg.Wait()
-
-	score, ok := selectacct.NewScheduler(scores).LookupScore(accounts.ProviderCodex, email)
-	if !ok || !score.Fresh || score.Headroom < 0.79 || score.Headroom > 0.81 {
-		t.Fatalf("scheduler sweep score: known=%v fresh=%v headroom=%v, want fresh with headroom 0.80 (min of 1-0.10 and 1-0.20)",
-			ok, score.Fresh, score.Headroom)
-	}
-	if row.Error != "" || !row.Refreshed || row.PlanType != "pro" {
-		t.Fatalf("usage-status row error = %q, refreshed %v, plan %q, want the renewed login's answer", row.Error, row.Refreshed, row.PlanType)
-	}
-	if tokenCalls, _ := openai.counts(); tokenCalls != 1 {
-		t.Fatalf("token endpoint calls = %d, want 1 across both sweeps", tokenCalls)
-	}
+		pool := storedPoolAccounts(t, store)
+		server := Server{AccountRef: NewAccountRef(store, pool, &http.Client{Transport: openAI}), SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))}
+		scores := make(chan []selectacct.Score, 1)
+		go func() {
+			read, _ := server.scoreAccounts(context.Background(), pool)
+			scores <- read
+		}()
+		page := httptest.NewRecorder()
+		server.handleUsageStatus(page, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
+		var rows []AccountUsageStatus
+		if err := json.Unmarshal(page.Body.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].Error != "" || rows[0].PlanType != "pro" {
+			t.Errorf("the page says %s", page.Body)
+		}
+		if score, ok := selectacct.NewScheduler(<-scores).LookupScore(accounts.ProviderCodex, email); !ok || !score.Fresh || score.Headroom < 0.79 || score.Headroom > 0.81 {
+			t.Errorf("the choice goes by %+v, want 80%% left", score)
+		}
+		if n := renewals.Load(); n != 1 {
+			t.Errorf("OpenAI was sent the refresh token %d times", n)
+		}
+	})
 }
