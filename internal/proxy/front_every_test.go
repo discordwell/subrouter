@@ -46,5 +46,5 @@ func newCarrier(t testing.TB, boxes []*relay.Box, token string) carrier {
 		box.Know(token)
 	}
 	f := relay.NewFront(t.Context(), func() []*relay.Box { return boxes }, slog.New(slog.DiscardHandler))
-	return carrier{f, func(context.Context) { f.Run() }}
+	return carrier{f, func(context.Context) { f.Run() }, boxes}
 }
