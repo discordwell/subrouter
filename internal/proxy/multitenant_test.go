@@ -3,6 +3,7 @@ package proxy
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -306,10 +307,11 @@ func TestWhatATeamsKeyMay(t *testing.T) {
 	const use, manage = "srt_11111111111111111111111111111111", "srt_22222222222222222222222222222222"
 	const team = "6f0c2b1e-7d5a-4c1b-9e57-0a1b2c3d4e5f" // as Stack names one
 	h := newHosted(t)
-	for key, right := range map[string]tenant.Capability{use: tenant.CapabilityUse, manage: tenant.CapabilityManageAccounts} {
-		if _, err := h.registry.EnsureExternal(team, "Team", key, []tenant.Capability{right}); err != nil {
-			t.Fatal(err)
-		}
+	// The list as the build before wrote it. A right that this one reads by another name would be none, and a key without any opens everything.
+	list := fmt.Sprintf(`{"tenants":[{"id":%q,"name":"Team","keys":[{"hash":"%x","prefix":"srt_11111111","restricted":true,"capabilities":["use"]},`+
+		`{"hash":"%x","prefix":"srt_22222222","restricted":true,"capabilities":["manage_accounts"]}]}]}`, team, sha256.Sum256([]byte(use)), sha256.Sum256([]byte(manage)))
+	if err := os.WriteFile(h.registry.Path(), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	writeTenantAPIKeyAccount(t, h.registry, team, "apikey:a", "sk-team")
 	chats, err := session.NewStore(filepath.Join(h.registry.Dir(team), "sessions.json"))
@@ -330,6 +332,7 @@ func TestWhatATeamsKeyMay(t *testing.T) {
 		{"POST", "/_subrouter/leases", `{"provider":"codex","sessionId":"s"}`, 200, refused},
 		{"POST", "/_subrouter/leases/lease_missing/events", `{"outcome":"success"}`, 404, refused},
 		{"POST", "/internal/v1/session-leases", `{}`, 400, refused},
+		{"POST", "/internal/v1/session-leases/lease_missing/renew", "", 401, refused}, // with no lease in it
 		{"GET", "/_subrouter/accounts", "", 200, 200},
 		{"GET", "/_subrouter/usage-status", "", 200, 200},
 		{"GET", "/_subrouter/account-status", "", 200, 200},
@@ -339,6 +342,7 @@ func TestWhatATeamsKeyMay(t *testing.T) {
 		{"POST", "/_subrouter/accounts", `{"provider":"openai-apikey","label":"work","apiKey":"sk-test"}`, refused, 200},
 		{"DELETE", "/_subrouter/accounts/missing", "", refused, 404},
 		{"POST", "/_subrouter/account-import", `{}`, refused, 400},
+		{"POST", "/_subrouter/qwen-console", `{`, refused, 400},
 		{"GET", "/_subrouter/sessions?agent_type=claude&session_id=chat-1", "", 200, 200},
 		{"GET", "/_subrouter/sessions?agent_type=claude&session_id=", "", refused, 200},
 		{"GET", "/_subrouter/sessions", "", refused, 200},
@@ -567,6 +571,10 @@ func TestATenantHasNothingOfTheOperators(t *testing.T) {
 		}},
 	}
 	waitsFor(time.Second).on(&base)
+	base.AutoResetStateDir = t.TempDir() // where it also stands which account the operator put first, by its name alone
+	if err := base.keepFirst(selectacct.ScoreKey(accounts.ProviderClaude, "claude-key"), &First{By: "operator", Until: time.Now().Add(time.Hour)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	registry := tenant.NewRegistry(t.TempDir())
 	created, key, err := registry.Create("alpha")
 	if err != nil {
@@ -593,8 +601,10 @@ func TestATenantHasNothingOfTheOperators(t *testing.T) {
 	if got := ask(http.MethodPost, "/v1/messages/count_tokens", `{"model":"claude-sonnet-4-5","messages":[]}`); got.Code != http.StatusOK {
 		t.Errorf("a turn at a bad moment of the provider = %d %q", got.Code, got.Body)
 	}
-	if got := ask(http.MethodGet, "/_subrouter/health", ""); got.Code != http.StatusOK || strings.Contains(got.Body.String(), "operator") {
-		t.Errorf("the health page = %d %s", got.Code, got.Body)
+	for _, page := range []string{"/_subrouter/health", "/_subrouter/usage-status"} {
+		if got := ask(http.MethodGet, page, ""); got.Code != http.StatusOK || strings.Contains(got.Body.String(), "operator") {
+			t.Errorf("%s = %d %s", page, got.Code, got.Body)
+		}
 	}
 	ask(http.MethodPost, "/bedrock/model/anthropic.claude/invoke", `{}`)
 	ask(http.MethodPost, "/v1/messages", `{"model":"claude-fable-5-2","max_tokens":1,"messages":[]}`)
@@ -612,6 +622,28 @@ func TestATenantHasNothingOfTheOperators(t *testing.T) {
 	// Whether an operator ever made an administrator's token says nothing about a tenant's passes.
 	if got := ask(http.MethodPost, "/internal/v1/session-leases", `{}`); got.Code != http.StatusBadRequest {
 		t.Errorf("an empty question for a pass = %d %q", got.Code, got.Body)
+	}
+}
+
+// What the operator has set for the whole server holds for its teams. With --require-session-leases none has a turn without a lease. And a
+// worker that leaves for an update gives a team's sandbox no lease, which would end with it, nor does it end before a renewal of a team's
+// login is written down, which would end that login: both go by the operator's Lifecycle.
+func TestWhatHoldsForTheServerHoldsForItsTeams(t *testing.T) {
+	leaves := NewLifecycle()
+	leaves.Drain()
+	for path, row := range map[string]struct {
+		base Server
+		want int
+	}{
+		"/v1/responses":               {Server{RequireSessionLease: true}, http.StatusUnauthorized},
+		"/internal/v1/session-leases": {Server{Lifecycle: leaves}, http.StatusServiceUnavailable},
+	} {
+		h := newHosted(t)
+		_, key := h.team("team")
+		h.handler = (&MultiTenant{Base: row.base, Registry: h.registry}).Handler(row.base.Handler())
+		if code, body := h.ask("POST", "/t/"+key+path, `{}`); code != row.want {
+			t.Errorf("%s = %d %s, want %d", path, code, body, row.want)
+		}
 	}
 }
 
@@ -977,7 +1009,8 @@ func TestATeamsLoginsGoThoughTheCloudRefuses(t *testing.T) {
 }
 
 // Found on 2026-12-29: what goes on without its request was not waited for when a team was deleted, and made the team's folder anew
-// once the provider had answered. A login whose renewal was refused lay there for good, or the names and limits of the accounts.
+// once the provider had answered. A login whose renewal was refused lay there for good, or the names and limits of the accounts. Nor does the
+// chat of a moment ago come back, which the recorder has not written down yet.
 func TestNothingOfADeletedTeamComesBack(t *testing.T) {
 	const ann = "/t/srt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, row := range []struct {
@@ -993,8 +1026,8 @@ func TestNothingOfADeletedTeamComesBack(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				asked, answer := false, make(chan struct{})
-				registry, handler, whoami, remove := teamsToDelete(t, Server{UsageScoreTTL: row.stale, AdminToken: "operator", Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				asked, answer, chats := false, make(chan struct{}), t.TempDir()
+				registry, handler, whoami, remove := teamsToDelete(t, Server{UsageScoreTTL: row.stale, AdminToken: "operator", Upstream: mustParseURL(t, "https://provider.test"), Transcripts: transcript.NewRecorder(chats), Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 					status, body := http.StatusOK, `{}`
 					switch r.URL.Path {
 					case "/backend-api/wham/usage":
@@ -1033,6 +1066,9 @@ func TestNothingOfADeletedTeamComesBack(t *testing.T) {
 					synctest.Wait()
 				}
 				remove("ann")
+				if turn := doProxyRequest(t, handler, "/t/srt_"+strings.Repeat("b", 32)+"/v1/responses", "chat"); turn.Code != http.StatusOK {
+					t.Errorf("bob's turn = %d %s", turn.Code, turn.Body)
+				}
 				remove("bob")
 				close(answer)
 				time.Sleep(3 * time.Minute) // longer than the front of a test lives
@@ -1040,12 +1076,14 @@ func TestNothingOfADeletedTeamComesBack(t *testing.T) {
 				if left, err := registry.PendingDeletionIDs(); err != nil || len(left) > 0 {
 					t.Errorf("not deleted: %v %v", left, err)
 				}
-				_ = filepath.WalkDir(registry.TenantsDir(), func(path string, entry os.DirEntry, err error) error {
-					if err == nil && !entry.IsDir() {
-						t.Errorf("the teams are deleted, and %s is there", strings.TrimPrefix(path, registry.TenantsDir()))
-					}
-					return nil
-				})
+				for _, folder := range []string{registry.TenantsDir(), chats} {
+					_ = filepath.WalkDir(folder, func(path string, entry os.DirEntry, err error) error {
+						if err == nil && !entry.IsDir() {
+							t.Errorf("the teams are deleted, and %s is there", strings.TrimPrefix(path, folder))
+						}
+						return nil
+					})
+				}
 			})
 		})
 	}

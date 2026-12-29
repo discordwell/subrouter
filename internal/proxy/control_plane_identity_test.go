@@ -146,21 +146,19 @@ func identityDo(t *testing.T, req *http.Request) identityReply {
 	return identityReply{status: response.StatusCode, reason: response.Header.Get(subrouterReasonHeader), body: string(body)}
 }
 
-// healthIdentity is what the page of health says of the identity, as "state id pin", and nothing where none was configured.
+// healthIdentity is what the page of health says of the identity, as "state id pin", and nothing where none was configured. It is read by
+// these names, since a deploy on a Mac does so too (probe_identity in laptop-deploy-lib.sh), and takes a build back that has no identity.
 func healthIdentity(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, requestFromHere(http.MethodGet, "/_subrouter/health", nil))
 	var page struct {
-		Identity *ControlPlaneIdentity `json:"control_plane_identity"`
+		Identity map[string]string `json:"control_plane_identity"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if page.Identity == nil {
-		return ""
-	}
-	return strings.TrimSpace(page.Identity.State + " " + page.Identity.ID + " " + page.Identity.Pin)
+	return strings.TrimSpace(page.Identity["state"] + " " + page.Identity["id"] + " " + page.Identity["pin"])
 }
 
 // Claude Code asks who it is and what its organization allows, and keeps the first answer. So one account answers, never one that a

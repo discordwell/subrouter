@@ -557,6 +557,25 @@ func TestATurnByALeaseStaysOnItsAccount(t *testing.T) {
 	}
 }
 
+// Nor with the operator's Azure, which answers for a login of Codex that is spent, or where a turn asks for it.
+func TestATurnByALeaseGoesToNoAzure(t *testing.T) {
+	var asked []string
+	says := func(who string, status int) http.RoundTripper {
+		return proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			asked = append(asked, who)
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"usage_limit_reached","message":"quota"}}`)), Request: r}, nil
+		})
+	}
+	handler := leases(t, Server{Transport: says("OpenAI", http.StatusTooManyRequests), AzureCodex: &AzureCodexConfig{Transport: says("Azure", http.StatusOK),
+		Endpoints: []AzureCodexEndpoint{{Name: "the-operators", BaseURL: mustParseURL(t, "https://azure.example.com/openai/v1"), APIKey: "the-operators"}}}}, login("ann@example.com", accounts.ProviderCodex)).Handler()
+	lease, _ := issueSessionLease(t, handler, "codex", "gpt-5.4")
+	for header, want := range map[string]int{"X-Nothing": http.StatusTooManyRequests, azureCodexForceHeader: http.StatusServiceUnavailable} {
+		if got := turnByLease(handler, tokenOf(lease), lease.Pi.BaseURL+"/codex/responses", `{"model":"gpt-5.4"}`, header, "1"); got.Code != want || slices.Contains(asked, "Azure") {
+			t.Errorf("with %s: %d %s, and %v were asked, want %d", header, got.Code, got.Body, asked, want)
+		}
+	}
+}
+
 // A subrouter before another one (ForwardSessionHeaders) tells it the chat of the lease, or the other would place each turn anew.
 func TestAnotherSubrouterHearsTheChatOfALease(t *testing.T) {
 	var heard string
