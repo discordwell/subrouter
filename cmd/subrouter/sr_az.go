@@ -116,6 +116,9 @@ func (r srRunner) azTest(ctx context.Context, args []string) error {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	request.Header.Set(azureForceHeader, "force")
+	if token := clientTokenFor(baseURL); token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	started := time.Now()
 	response, err := (&http.Client{Timeout: 5 * time.Minute}).Do(request)
 	if err != nil {
@@ -250,12 +253,8 @@ func azInt(value any) int {
 	return int(number)
 }
 
-// azCodex runs Codex with every request forced onto the Azure route, through
-// the same daemon and session bookkeeping as `sr codex`.
-func azCodex(args []string) error {
-	return providerCodex(context.Background(), args, "azure")
-}
-
+// providerCodex runs Codex with every request forced onto one provider's route, through the daemon of `sr codex` and with the
+// token that `sr codex` shows it.
 func providerCodex(ctx context.Context, args []string, provider string) error {
 	baseURL, err := azBaseURL()
 	if err != nil {
@@ -270,21 +269,21 @@ func providerCodex(ctx context.Context, args []string, provider string) error {
 		return errors.New("the Subrouter daemon does not support exclusive Codex providers; upgrade the daemon before using sr oai codex or sr az codex")
 	}
 	bin := envOrDefault("SUBROUTER_CODEX_BIN", "codex")
-	cmd := exec.CommandContext(ctx, bin, providerCodexArgs(args, baseURL+"/v1", provider)...)
+	token := clientTokenFor(baseURL)
+	cmd := exec.CommandContext(ctx, bin, providerCodexArgs(args, baseURL+"/v1", provider, token != "")...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	if token != "" {
+		cmd.Env = upsertEnv(os.Environ(), "SUBROUTER_CODEX_DUMMY_API_KEY", token)
+	}
 	return cmd.Run()
 }
 
-// azCodexArgs pins Codex to a Subrouter provider that carries the force header.
+// providerCodexArgs pins Codex to a Subrouter provider that carries the force header.
 // WebSockets are off: Azure has no WebSocket Responses surface, so a forced
 // session must speak HTTP.
-func azCodexArgs(args []string, baseURL string) []string {
-	return providerCodexArgs(args, baseURL, "azure")
-}
-
-func providerCodexArgs(args []string, baseURL, provider string) []string {
+func providerCodexArgs(args []string, baseURL, provider string, tokenInEnv bool) []string {
 	name, header := "Azure", azureForceHeader
 	if provider == "openai" {
 		name, header = "OpenAI", "X-Subrouter-OpenAI"
@@ -294,7 +293,7 @@ func providerCodexArgs(args []string, baseURL, provider string) []string {
 		"-c", "model_provider=" + strconv.Quote("subrouter-"+provider),
 		"-c", prefix + "name=" + strconv.Quote("Subrouter "+name),
 		"-c", prefix + "base_url=" + strconv.Quote(baseURL),
-		"-c", prefix + `experimental_bearer_token="subrouter"`,
+		"-c", prefix + codexSubrouterProviderAuth(tokenInEnv),
 		"-c", prefix + `wire_api="responses"`,
 		"-c", prefix + "supports_websockets=false",
 		"-c", prefix + `http_headers={"X-Subrouter-Agent"="codex","` + header + `"="force"}`,

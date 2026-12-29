@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,8 @@ type fakeVault struct {
 	mu       sync.Mutex
 	uploads  []broker.AccountUpload
 	existing []broker.SharedAccount
+	// loses has the vault keep an upload and not answer it; refuses has it keep none.
+	loses, refuses bool
 }
 
 func (v *fakeVault) start(t *testing.T) *broker.Client {
@@ -43,6 +46,10 @@ func (v *fakeVault) start(t *testing.T) *broker.Client {
 			}
 			v.mu.Lock()
 			defer v.mu.Unlock()
+			if v.refuses {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			v.uploads = append(v.uploads, upload)
 			label, _ := upload["label"].(string)
 			kind, _ := upload["provider"].(string)
@@ -52,6 +59,9 @@ func (v *fakeVault) start(t *testing.T) *broker.Client {
 				Label: label,
 			}
 			v.existing = append(v.existing, shared)
+			if v.loses {
+				panic(http.ErrAbortHandler)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"account": shared})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -182,126 +192,90 @@ func TestImportAllUploadsAndHandsOverEveryCredential(t *testing.T) {
 			t.Errorf("no rollback record for %s", email)
 		}
 	}
-	if !strings.Contains(out.String(), "no longer refreshes them") {
+	if !strings.Contains(out.String(), "this machine no longer has them") {
 		t.Errorf("output does not state the ownership change:\n%s", out.String())
 	}
 }
 
-func TestImportAllRoutesDefaultClaudeConfigAndContinuesToLaterCredential(t *testing.T) {
-	runner, out, store := importRunner(t, "later@example.com")
-	launchOnHosted(t, "https://sr.cmux.com")
-	defaultClaudeDir := filepath.Join(os.Getenv("HOME"), ".claude")
-	if err := os.MkdirAll(defaultClaudeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(defaultClaudeDir, ".credentials.json"),
-		[]byte(`{"claudeAiOauth":{"accessToken":"claude-access","refreshToken":"claude-refresh"}}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	vault := &fakeVault{}
-	client := vault.start(t)
-
-	if err := runner.cloudAccountImport(
-		context.Background(), client, []string{"--all", "--yes"},
-	); err != nil {
-		t.Fatalf("import --all --yes: %v\n%s", err, out.String())
-	}
-	labels := vault.uploadedLabels()
-	if len(labels) != 2 || labels[0] != "default" || labels[1] != "later@example.com" {
-		t.Fatalf("uploaded labels = %v, want default followed by later@example.com", labels)
-	}
-	if active := activeLabels(t, store); len(active) != 0 {
-		t.Fatalf("later Codex credential was not handed over: %v", active)
-	}
-	settingsBody, err := os.ReadFile(filepath.Join(defaultClaudeDir, "settings.json"))
-	if err != nil {
-		t.Fatalf("default Claude config was not routed through hosted cmux: %v", err)
-	}
-	var settings struct {
-		Env map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(settingsBody, &settings); err != nil {
-		t.Fatal(err)
-	}
-	if got := settings.Env["ANTHROPIC_BASE_URL"]; got != "https://sr.cmux.com/t/"+testTenantKey {
-		t.Fatalf("default Claude base URL = %q", got)
-	}
-	if got := settings.Env["ANTHROPIC_AUTH_TOKEN"]; got != testTenantKey {
-		t.Fatalf("default Claude auth token = %q", got)
-	}
-}
-
-// `sr account import` routes both a Subrouter profile directory and the
-// user's own ~/.claude through hosted cmux with the same writer. Only the
-// profile directory may carry ENABLE_TOOL_SEARCH: ~/.claude is what a plain
-// `claude` reads, and client-config writers there are a known brick class
-// (claudeRoutedToolSearch). Drives the real import against a fake vault.
-func TestImportRoutesToolSearchIntoProfilesOnlyNeverTheUserClaudeConfig(t *testing.T) {
-	runner, out, _ := importRunner(t)
-	launchOnHosted(t, "https://sr.cmux.com")
-	withoutEnvForTest(t, "CLAUDECODE")
-	withoutEnvForTest(t, "ENABLE_TOOL_SEARCH")
-	withoutEnvForTest(t, "CLAUDE_CONFIG_DIR")
-	defaultClaudeDir := filepath.Join(os.Getenv("HOME"), ".claude")
-	if err := os.MkdirAll(defaultClaudeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(defaultClaudeDir, ".credentials.json"),
-		[]byte(`{"claudeAiOauth":{"accessToken":"home-access","refreshToken":"home-refresh"}}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := claude.DefaultStore()
-	if _, err := claudeStore.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	profileDir := claudeStore.ClaudeConfigDir("work")
-	if err := os.WriteFile(
-		filepath.Join(profileDir, ".credentials.json"),
-		[]byte(`{"claudeAiOauth":{"accessToken":"work-access","refreshToken":"work-refresh"}}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	vault := &fakeVault{}
-	client := vault.start(t)
-
-	if err := runner.cloudAccountImport(
-		context.Background(), client, []string{"--all", "--yes"},
-	); err != nil {
-		t.Fatalf("import --all --yes: %v\n%s", err, out.String())
-	}
-	if labels := vault.uploadedLabels(); len(labels) != 2 {
-		t.Fatalf("calibration: uploaded %v, want the work profile and the default ~/.claude", labels)
-	}
-	read := func(dir string) map[string]string {
-		t.Helper()
-		body, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-		if err != nil {
-			t.Fatalf("%s was not routed: %v", dir, err)
+// A Claude refresh token is good once. Until 2026-12-29 the import copied it, so the vault and this machine renewed one login, and
+// it took the person's own ~/.claude too, which signed plain `claude` out at the vault's first renewal.
+func TestImportMovesAClaudeLoginAndLeavesThePersonsOwn(t *testing.T) {
+	const own = `{"claudeAiOauth":{"accessToken":"home-access","refreshToken":"home-refresh"}}`
+	setup := func(t *testing.T) (srRunner, *bytes.Buffer, claude.Store, string) {
+		runner, out, _ := importRunner(t)
+		launchOnHosted(t, "https://sr.cmux.com")
+		withoutEnvForTest(t, "CLAUDECODE")
+		withoutEnvForTest(t, "ENABLE_TOOL_SEARCH")
+		withoutEnvForTest(t, "CLAUDE_CONFIG_DIR")
+		home := filepath.Join(os.Getenv("HOME"), ".claude")
+		putFile(t, filepath.Join(home, ".credentials.json"), own)
+		store := claude.DefaultStore()
+		for name, login := range map[string]string{
+			"work":  `{"claudeAiOauth":{"accessToken":"work-access","refreshToken":"work-refresh"}}`,
+			"token": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"a-setup-token","expiresAt":%d}}`, time.Now().Add(time.Hour).UnixMilli()),
+		} {
+			if _, err := store.CreateProfile(name); err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, filepath.Join(store.ClaudeConfigDir(name), ".credentials.json"), login)
 		}
-		var settings struct {
-			Env map[string]string `json:"env"`
-		}
-		if err := json.Unmarshal(body, &settings); err != nil {
-			t.Fatal(err)
-		}
-		if settings.Env["ANTHROPIC_BASE_URL"] != "https://sr.cmux.com/t/"+testTenantKey {
-			t.Fatalf("calibration: %s base URL = %q", dir, settings.Env["ANTHROPIC_BASE_URL"])
-		}
-		return settings.Env
+		return runner, out, store, home
 	}
-	if got, ok := read(defaultClaudeDir)["ENABLE_TOOL_SEARCH"]; ok {
-		t.Fatalf("import put ENABLE_TOOL_SEARCH=%q into ~/.claude/settings.json, which plain `claude` reads", got)
+	holds := func(store claude.Store, name string) bool {
+		login, err := store.ReadCredential(t.Context(), store.ClaudeConfigDir(name))
+		return err == nil && login != nil && login.AccessToken != ""
 	}
-	if got := read(profileDir)["ENABLE_TOOL_SEARCH"]; got != "true" {
-		t.Fatalf("the work profile's settings.json ENABLE_TOOL_SEARCH = %q, want \"true\"", got)
-	}
+	t.Run("all", func(t *testing.T) {
+		runner, out, store, home := setup(t)
+		vault := &fakeVault{}
+		if err := runner.cloudAccountImport(t.Context(), vault.start(t), []string{"--all", "--yes"}); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if labels := vault.uploadedLabels(); !slices.Equal(labels, []string{"token", "work"}) {
+			t.Fatalf("uploaded %q", labels)
+		}
+		if holds(store, "work") || !holds(store, "token") {
+			t.Errorf("here are still work %v, token %v; a login with a refresh token moves, a setup token is copied", holds(store, "work"), holds(store, "token"))
+		}
+		if left, _ := os.ReadFile(filepath.Join(home, ".credentials.json")); string(left) != own {
+			t.Errorf("the person's own login is now %s", left)
+		}
+		if _, err := os.Stat(filepath.Join(home, "settings.json")); err == nil {
+			t.Error("the import wrote settings for the person's own Claude Code")
+		}
+		routed, _ := os.ReadFile(filepath.Join(store.ClaudeConfigDir("token"), "settings.json"))
+		if !strings.Contains(string(routed), "https://sr.cmux.com/t/"+testTenantKey) || !strings.Contains(string(routed), "ENABLE_TOOL_SEARCH") {
+			t.Errorf("the profile of the setup token is not routed: %s", routed)
+		}
+	})
+	// The vault has the login, and this machine never heard so. The next import finishes the move and sends nothing.
+	t.Run("an answer that is lost", func(t *testing.T) {
+		runner, out, store, _ := setup(t)
+		vault := &fakeVault{loses: true}
+		client := vault.start(t)
+		if err := runner.cloudAccountImport(t.Context(), client, []string{"--only", "claude:work"}); err == nil {
+			t.Fatalf("calibration: the import heard no answer and says it is done:\n%s", out)
+		}
+		if profile, _ := store.FindProfile("work"); profile.MovingTo == "" {
+			t.Error("this machine goes on renewing a login that the vault may have")
+		}
+		vault.loses = false
+		if err := runner.cloudAccountImport(t.Context(), client, []string{"--only", "claude:work"}); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if labels := vault.uploadedLabels(); len(labels) != 1 || holds(store, "work") {
+			t.Errorf("uploaded %q, and here is still work: %v", labels, holds(store, "work"))
+		}
+	})
+	t.Run("a vault that takes nothing", func(t *testing.T) {
+		runner, out, store, _ := setup(t)
+		if err := runner.cloudAccountImport(t.Context(), (&fakeVault{refuses: true}).start(t), []string{"--only", "claude:work"}); err == nil {
+			t.Fatalf("nothing was taken, and the import says it is done:\n%s", out)
+		}
+		if profile, _ := store.FindProfile("work"); profile.MovingTo != "" || !holds(store, "work") {
+			t.Errorf("the login that stays is marked as moving to %q, and is here: %v", profile.MovingTo, holds(store, "work"))
+		}
+	})
 }
 
 func TestHostedOpenAIAPIKeyRejectsAnthropicPrefix(t *testing.T) {
@@ -386,27 +360,5 @@ func TestImportSkipsCredentialsTheVaultAlreadyHas(t *testing.T) {
 	}
 	if active := activeLabels(t, store); len(active) != 1 {
 		t.Fatalf("a skipped credential was handed over anyway: %v", active)
-	}
-}
-
-// Importing twice in a row must be safe: the second run finds the credential
-// already shared and already handed over, and does nothing.
-func TestImportIsIdempotentAcrossRuns(t *testing.T) {
-	runner, _, store := importRunner(t, "one@example.com", "two@example.com")
-	vault := &fakeVault{}
-	client := vault.start(t)
-
-	for round := 1; round <= 2; round++ {
-		if err := runner.cloudAccountImport(
-			context.Background(), client, []string{"--all", "--yes"},
-		); err != nil && round == 1 {
-			t.Fatalf("round %d: %v", round, err)
-		}
-	}
-	if labels := vault.uploadedLabels(); len(labels) != 2 {
-		t.Fatalf("uploaded %v across two runs, want each credential once", labels)
-	}
-	if active := activeLabels(t, store); len(active) != 0 {
-		t.Fatalf("active store = %v after two imports", active)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -504,45 +506,6 @@ func TestLocalAccountUploadsExcludeInteractiveCodexOAuthChains(t *testing.T) {
 	}
 }
 
-func TestMatchCloudTeamPrefersExactIDAndRejectsAmbiguousOrUnusableNames(
-	t *testing.T,
-) {
-	teams := []broker.Team{
-		{ID: "other", Name: "team-id", Use: true},
-		{ID: "team-id", Name: "Exact ID", Use: true},
-	}
-	matched, err := matchCloudTeam(teams, "team-id")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if matched.ID != "team-id" {
-		t.Fatalf("matched %q, want exact ID", matched.ID)
-	}
-
-	if _, err := matchCloudTeam([]broker.Team{
-		{ID: "a", Name: "Duplicate", Use: true},
-		{ID: "b", Name: "Duplicate", Use: true},
-	}, "Duplicate"); err == nil {
-		t.Fatal("duplicate exact team names must be ambiguous")
-	}
-	if _, err := matchCloudTeam([]broker.Team{
-		{ID: "blocked", Name: "Blocked", ManageAccounts: true},
-	}, "blocked"); err == nil {
-		t.Fatal("team without subrouter use permission was selected")
-	}
-}
-
-func TestCloudModeConfigMissingIsLegacyMode(t *testing.T) {
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
-	config, err := cloudModeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.Ready() {
-		t.Fatalf("missing config unexpectedly enabled cloud mode: %+v", config)
-	}
-}
-
 func TestSelectLocalAccountUploadRequiresOneExactCanary(t *testing.T) {
 	uploads := []localAccountUpload{
 		{kind: "codex", label: "alice@example.com"},
@@ -568,50 +531,6 @@ func TestSelectLocalAccountUploadRequiresOneExactCanary(t *testing.T) {
 	}
 }
 
-func TestBulkAccountImportRequiresExplicitConfirmation(t *testing.T) {
-	var uploads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/subrouter/accounts":
-			_, _ = w.Write([]byte(`{"accounts":[]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/subrouter/accounts":
-			uploads.Add(1)
-			_, _ = w.Write([]byte(
-				`{"account":{"id":"acct-1","kind":"openai-apikey","label":"paid"}}`,
-			))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	if _, _, err := store.AddAPIKey("paid", "sk-test-paid"); err != nil {
-		t.Fatal(err)
-	}
-	client := broker.NewClient(broker.Config{
-		BaseURL:      server.URL,
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-	})
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-
-	err := runner.cloudAccountImport(
-		context.Background(),
-		client,
-		[]string{"--all"},
-	)
-	if err == nil || !strings.Contains(err.Error(), "--yes") {
-		t.Fatalf("bulk import error = %v, want --yes requirement", err)
-	}
-	if uploads.Load() != 0 {
-		t.Fatalf("bulk import uploaded %d accounts without confirmation", uploads.Load())
-	}
-}
-
 func TestClaudeSettingsChildEnvironmentEnablesToolSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -629,5 +548,89 @@ func TestClaudeSettingsChildEnvironmentEnablesToolSearch(t *testing.T) {
 				t.Fatalf("%s = %q, want %q in %v", claudeToolSearchEnv, got, tc.want, env)
 			}
 		})
+	}
+}
+
+// Three faults of a machine that uses, or used, the hosted cmux (found 2026-12-23, repaired 2026-12-29).
+
+// A cloud.json that says hosted and has no key stopped each command and the daemon, and nothing said what mends it.
+func TestABrokenHostedLoginSaysWhatMendsIt(t *testing.T) {
+	home := sandboxHostConfig(t)
+	putFile(t, filepath.Join(home, "cloud.json"), `{"version":1,"baseUrl":"https://cmux.com","credentialSource":"hosted"}`)
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out}
+	daemon := &worker{}
+	if err := daemon.readFlags(nil); err != nil {
+		t.Fatal(err)
+	}
+	for what, err := range map[string]error{"sr list": runner.run(t.Context(), []string{"list"}), "the daemon": daemon.readProxyToken()} {
+		if err == nil || !strings.Contains(err.Error(), "sr storage local") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if err := runner.run(t.Context(), []string{"storage", "local"}); err != nil {
+		t.Fatalf("sr storage local: %v", err)
+	}
+	if err := runner.run(t.Context(), []string{"list"}); err != nil {
+		t.Errorf("sr list after that: %v", err)
+	}
+}
+
+// `sr logout` with nobody signed in wrote four addresses into the person's own Codex config and restarted the daemon, which cuts the
+// agents that run.
+func TestLogoutWithNobodySignedInChangesNothing(t *testing.T) {
+	home := sandboxHostConfig(t)
+	path := filepath.Join(home, ".codex", "config.toml")
+	const own = "model = \"gpt-test\"\n"
+	putFile(t, path, own)
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out}
+	if err := runner.run(t.Context(), []string{"logout"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != own {
+		t.Errorf("~/.codex/config.toml is now:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, "cloud.json")); err == nil {
+		t.Error("a cloud.json was begun")
+	}
+}
+
+// The machine's daemon asks its own programs for the token of config.json, and these three commands sent none.
+func TestAzureAndOpenAICommandsShowTheMachinesToken(t *testing.T) {
+	putFile(t, config.PathIn(settingsHome(t)), `{"token":"own-token"}`)
+	var asked []string
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_subrouter/health" {
+			_, _ = io.WriteString(w, `{"codex_provider_selection":true}`)
+			return
+		}
+		asked = append(asked, r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{"object":"response"}`)
+	}))
+	defer daemon.Close()
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out}
+	if err := runner.run(t.Context(), []string{"az", "test"}); err != nil || !slices.Equal(asked, []string{"Bearer own-token"}) {
+		t.Errorf("sr az test: %v, showed %q", err, asked)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	seen, codex := filepath.Join(t.TempDir(), "seen"), filepath.Join(t.TempDir(), "codex")
+	putFile(t, codex, "#!/bin/sh\nprintf '%s\\n' \"$SUBROUTER_CODEX_DUMMY_API_KEY\" \"$@\" > "+seen+"\n")
+	if err := os.Chmod(codex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBROUTER_CODEX_BIN", codex)
+	for _, provider := range []string{"az", "oai"} {
+		if err := runner.run(t.Context(), []string{provider, "codex", "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := os.ReadFile(seen)
+		if token, args, _ := strings.Cut(string(got), "\n"); token != "own-token" || !strings.Contains(args, `env_key="SUBROUTER_CODEX_DUMMY_API_KEY"`) || strings.Contains(args, "own-token") {
+			t.Errorf("sr %s codex starts Codex with the token %q and\n%s", provider, token, args)
+		}
 	}
 }

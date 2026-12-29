@@ -28,17 +28,17 @@ A command goes to another machine only when it names one (`--server <box>`, or `
 
 ## Authorization
 
-The API resolves Stack membership and permissions on every request. `subrouter:use` can list accounts and lease access credentials. `subrouter:manage_accounts` can upload, repair, and delete credentials. `SUBROUTER_ALLOWED_TEAM_IDS` limits the private beta.
+The API resolves Stack membership and permissions on every request. `subrouter:use` can list accounts and lease access credentials. `subrouter:manage_accounts` can upload, repair, and delete credentials.
 
-The local daemon binds only to loopback and requires the signed-in user's Stack access token on provider proxy requests. This prevents another operating-system user on a shared Linux host from spending team credentials through the loopback port. Health and readiness probes remain unauthenticated. Cloud mode fails closed if login, team selection, or the local daemon is unavailable. It never silently routes through a legacy shared host or a local personal credential store.
+The local daemon binds only to loopback and asks this machine's own programs for the `token` of `config.json`, which `sr setup` makes and `sr` gives them. This prevents another operating-system user on a shared Linux host from spending team credentials through the loopback port. Health and readiness probes remain unauthenticated. Cloud mode fails closed if login, team selection, or the local daemon is unavailable. It never silently routes through a legacy shared host or a local personal credential store.
 
-## Rollout
+## Begin
 
-1. Deploy the Worker and `cmux.com` API with a one-team allowlist.
-2. Run `sr setup` for team storage, or `sr setup --storage local` for machine-only storage.
-3. Import one low-use account with `sr account import --only <label>`.
-4. Make a real Codex or Claude request from that machine. This is the canary validation and must egress locally.
-5. Exercise one forced refresh and one `invalid_grant` repair.
-6. Only then run `sr account import --all --dry-run`, review the list, and confirm it with `sr account import --all --yes`.
+`sr login` signs in at `cmux.com`, the service of upstream's company. This repository holds no part of it, so whether a team gets in is decided there.
 
-Local source files are not deleted during the canary, but central adoption may rotate their OAuth refresh chain. `sr logout` selects local storage; restoring direct provider use can require a fresh local OAuth login.
+1. `sr login`, then `sr storage team`.
+2. Import one low-use account with `sr account import --only <label>`.
+3. Make a real Codex or Claude request from that machine. It must leave from here.
+4. Only then run `sr account import --all --dry-run`, review the list, and confirm it with `sr account import --all --yes`.
+
+An import moves a login that has a refresh token: the vault renews it from then on, and this machine no longer has it. Keys and setup tokens are copied. Your own logins in `~/.claude` and `~/.codex` are never among them. `sr logout` selects local storage; to use an imported login here again, sign in anew.

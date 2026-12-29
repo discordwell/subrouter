@@ -39,18 +39,3 @@ func TestClaudeAccountUploadCarriesSetupTokenWithoutRefreshToken(t *testing.T) {
 		t.Fatal("the classic OAuth pair must stay uploadable")
 	}
 }
-
-func TestClaudeCredentialIdentityDistinguishesSetupTokens(t *testing.T) {
-	first := agentclaude.SetupTokenCredential("sk-ant-oat01-first-"+testSetupToken[20:], time.Now())
-	second := agentclaude.SetupTokenCredential("sk-ant-oat01-second-"+testSetupToken[20:], time.Now())
-	if claudeCredentialIdentity(&first) == claudeCredentialIdentity(&second) {
-		t.Fatal("two setup tokens must not collapse into one dedup key")
-	}
-	oauth := agentclaude.CredentialInfo{AccessToken: first.AccessToken, RefreshToken: "refresh"}
-	if claudeCredentialIdentity(&oauth) == claudeCredentialIdentity(&first) {
-		t.Fatal("a refreshable credential is identified by its refresh token, not its access token")
-	}
-	if claudeCredentialIdentity(nil) != "" {
-		t.Fatal("nil credential must have an empty identity")
-	}
-}

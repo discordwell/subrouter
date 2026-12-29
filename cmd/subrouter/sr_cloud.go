@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -306,7 +307,15 @@ func cloudModeConfig() (broker.Config, error) {
 	if err == nil && config.CredentialSource == "" && !config.Ready() && !knowsABox() {
 		config.CredentialSource = broker.CredentialSourceLocal
 	}
-	return config, err
+	return config, mendCloudConfig(path, err)
+}
+
+// mendCloudConfig says of an error in cloud.json what gets past it.
+func mendCloudConfig(path string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w. `sr storage local` puts that file right and keeps the logins on this machine, and `sr login` signs in at cmux.com anew", path, err)
 }
 
 // saveCredentialSource writes cloud.json, but begins none that would only say what a machine without one does anyway: a build
@@ -384,8 +393,7 @@ func loadCloudConfigForLogin(path string) (broker.Config, bool, error) {
 	fmt.Fprintf(
 		os.Stderr,
 		"WARNING: the cmux.com config %s does not parse.\n%s\n"+
-			"Commands that rewrite this file will mint a NEW local proxy secret and\n"+
-			"re-point the Codex and Claude Code client configs on this machine at it.\n",
+			"Commands that rewrite this file begin it anew.\n",
 		path,
 		saved,
 	)
@@ -541,6 +549,11 @@ func (r srRunner) cloudLogout(ctx context.Context) error {
 			"warning: the unreadable cmux.com session could not be revoked and will be replaced locally",
 		)
 	}
+	if source := config.EffectiveCredentialSource(); !recovered && !config.LoggedIn() && config.TenantKey == "" &&
+		source != broker.CredentialSourceHosted && source != broker.CredentialSourceTeam {
+		fmt.Fprintln(r.out, "Nobody is signed in to cmux.com on this machine. Nothing was changed.")
+		return nil
+	}
 	if config.LoggedIn() {
 		if config.StackProjectID != "" && config.StackPublishable != "" {
 			client := nativeStackClient(config, r.client)
@@ -591,6 +604,13 @@ func (r srRunner) cloudLogout(ctx context.Context) error {
 			)
 		}
 	}
+	// Before the session goes from cloud.json: with it, a second logout finishes what this one could not.
+	codexPath, err := writeCodexConfigForLocal()
+	if err != nil {
+		return fmt.Errorf("logout incomplete: the Codex config still names the hosted remote; rerun 'sr logout': %w", err)
+	}
+	fmt.Fprintf(r.out, "Codex config: %s\n", codexPath)
+	borrowed := config.TeamModeReady()
 	config.AccessToken = ""
 	config.RefreshToken = ""
 	config.TeamID = ""
@@ -603,13 +623,13 @@ func (r srRunner) cloudLogout(ctx context.Context) error {
 	if err := saveCredentialSource(path, config); err != nil {
 		return err
 	}
-	codexPath, err := writeCodexConfigForLocal()
-	if err != nil {
-		return fmt.Errorf("logout incomplete: the cmux.com session was cleared, but the Codex config still names the hosted remote; rerun 'sr logout': %w", err)
-	}
-	fmt.Fprintf(r.out, "Codex config: %s\n", codexPath)
-	if err := r.cloudStorage([]string{"local"}); err != nil {
+	if err := r.printCredentialSource(config); err != nil {
 		return err
+	}
+	if borrowed {
+		if err := restartInstalledDaemon(); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(r.out, "Logged out of cmux.com. Credential storage is now local.")
 	return nil
@@ -779,7 +799,8 @@ func (r srRunner) cloudStorage(args []string) error {
 		return err
 	}
 	config, err := cloudModeConfig()
-	if err != nil {
+	broken := err != nil
+	if broken {
 		if source == broker.CredentialSourceHosted {
 			return err
 		}
@@ -809,12 +830,16 @@ func (r srRunner) cloudStorage(args []string) error {
 			return fmt.Errorf("cmux local egress requires login and a hosted tenant; run 'sr login'")
 		}
 	}
+	borrowed := config.TeamModeReady()
 	config.CredentialSource = source
 	if err := saveCredentialSource(path, config); err != nil {
 		return err
 	}
 	if err := r.printCredentialSource(config); err != nil {
 		return err
+	}
+	if !broken && borrowed == config.TeamModeReady() {
+		return nil // the daemon reads nothing else of this, and a restart cuts the agents that run
 	}
 	return restartInstalledDaemon()
 }
@@ -1552,7 +1577,8 @@ func (r srRunner) cloudAccountImport(
 	}
 	pending := make([]localAccountUpload, 0, len(uploads))
 	for _, upload := range uploads {
-		if !seen[sharedAccountKey(upload.kind, upload.label)] {
+		upload.there = seen[sharedAccountKey(upload.kind, upload.label)]
+		if !upload.there || upload.leaving {
 			pending = append(pending, upload)
 		}
 	}
@@ -1578,64 +1604,96 @@ func (r srRunner) cloudAccountImport(
 			"bulk import requires --yes after reviewing 'sr account import --all --dry-run'",
 		)
 	}
-	uploaded := 0
-	migrated := 0
+	uploaded, moved := 0, 0
 	for _, upload := range pending {
+		if upload.moves {
+			if err := r.moveClaudeToVault(ctx, client, upload); err != nil {
+				return err
+			}
+			uploaded, moved = uploaded+1, moved+1
+			fmt.Fprintf(r.out, "moved %-20s %s\n", upload.kind, upload.label)
+			continue
+		}
 		if _, err := client.UploadAccount(ctx, upload.body); err != nil {
 			return fmt.Errorf("upload %s %s: %w", upload.kind, upload.label, err)
 		}
 		uploaded++
 		fmt.Fprintf(r.out, "uploaded %-20s %s\n", upload.kind, upload.label)
-		// Hand over ownership as well as the bytes. The provider rotates the
-		// refresh token on every use, so leaving a refreshable local copy makes
-		// this machine and the vault invalidate each other's chain. The record
-		// is kept for rollback, just where the daemon will not refresh it.
-		if upload.kind != "codex" {
-			if upload.kind == "claude" {
-				if err := r.routeClaudeConfigDirThroughHosted(upload.configDir, upload.profileOwned); err != nil {
-					return fmt.Errorf("Claude credential uploaded, but local proxy routing failed: %w", err)
-				}
+		switch upload.kind {
+		case "claude": // a setup token, which is good in two places
+			if err := r.routeClaudeConfigDirThroughHosted(upload.configDir); err != nil {
+				return fmt.Errorf("Claude credential uploaded, but local proxy routing failed: %w", err)
 			}
-			continue
-		}
-		path, ok, err := r.store.MigrateStoredAway(upload.label)
-		if err != nil {
-			return fmt.Errorf("hand over %s: %w", upload.label, err)
-		}
-		if ok {
-			migrated++
-			fmt.Fprintf(r.out, "  local copy kept as a record at %s\n", path)
+		case "codex":
+			// Hand over ownership as well as the bytes. The provider rotates the
+			// refresh token on every use, so leaving a refreshable local copy makes
+			// this machine and the vault invalidate each other's chain. The record
+			// is kept for rollback, just where the daemon will not refresh it.
+			path, ok, err := r.store.MigrateStoredAway(upload.label)
+			if err != nil {
+				return fmt.Errorf("hand over %s: %w", upload.label, err)
+			}
+			if ok {
+				moved++
+				fmt.Fprintf(r.out, "  local copy kept as a record at %s\n", path)
+			}
 		}
 	}
 	fmt.Fprintf(
 		r.out,
-		"\nUploaded %d shared account(s); %d local credential(s) handed over. This machine no longer refreshes them, so the vault owns their token chains. Rollback records remain in %s.\n",
+		"\nUploaded %d shared account(s), and %d of them moved: the vault renews those now, and this machine no longer has them. The records of Codex logins remain in %s.\n",
 		uploaded,
-		migrated,
+		moved,
 		filepath.Join(r.store.StoreDir(), accounts.MigratedDirName),
 	)
 	return restartInstalledDaemon()
 }
 
-// profileOwned is true for a Subrouter profile directory and false for the
-// user's own ~/.claude (localAccountUploads' "default" upload): only a
-// profile directory may carry tool search (claudeRoutedToolSearch).
-func (r srRunner) routeClaudeConfigDirThroughHosted(configDir string, profileOwned bool) error {
-	configDir = strings.TrimSpace(configDir)
-	if configDir == "" {
-		return errors.New("Claude credential source directory is missing")
-	}
-	configDir, err := filepath.Abs(configDir)
-	if err != nil {
-		return err
-	}
-	info, err := os.Stat(configDir)
-	if err != nil {
-		return fmt.Errorf("validate Claude credential source directory: %w", err)
-	}
-	if !info.IsDir() {
-		return errors.New("Claude credential source path is not a directory")
-	}
+// moveClaudeToVault hands a Claude login with a refresh token to the vault. Such a token is good once, so one place alone may hold
+// it. As in `sr claude move`, the profile is marked before anything is sent, and from then on this machine does not renew it. An
+// import that broke off is finished by the next one.
+func (r srRunner) moveClaudeToVault(ctx context.Context, client *broker.Client, upload localAccountUpload) error {
+	store, name := agentclaude.DefaultStore(), upload.label
+	again := fmt.Sprintf("it is marked as moving, so nothing here renews it; run `%s account import --only claude:%s` again", r.programOrSubrouter(), name)
+	return proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
+		return store.HoldProfileRefresh(ctx, name, func() error {
+			if err := errors.Join(store.TakeLogin(ctx, name), publish()); err != nil {
+				return fmt.Errorf("move Claude %s: nothing was uploaded: %w", name, err)
+			}
+			login, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
+			if err != nil {
+				return fmt.Errorf("move Claude %s: nothing was uploaded: %w", name, err)
+			}
+			current, ok := claudeAccountUpload(name, login)
+			if !ok {
+				return fmt.Errorf("move Claude %s: nothing was uploaded: it holds no usable login", name)
+			}
+			if err := store.MarkProfileMoving(name, hostedServerName, ""); err != nil {
+				return fmt.Errorf("move Claude %s: nothing was uploaded: %w", name, err)
+			}
+			if !upload.there {
+				if _, err := client.UploadAccount(ctx, current.body); err != nil {
+					if held, listErr := client.ListAccounts(ctx); listErr == nil && !slices.ContainsFunc(held, func(a broker.SharedAccount) bool {
+						return sharedAccountKey(a.Kind, a.Label) == sharedAccountKey("claude", name)
+					}) {
+						return errors.Join(fmt.Errorf("upload claude %s, which stays here: %w", name, err), store.ClearProfileMoving(name))
+					}
+					return fmt.Errorf("upload claude %s: %w; %s", name, err, again)
+				}
+			}
+			// On its own clock: the vault has the login, and a Ctrl-C must not leave two holders.
+			removing, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeProfileReconcileTimeout)
+			defer cancel()
+			if _, err := store.RemoveProfileIfCredentialContext(removing, name, *login); err != nil && !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
+				return fmt.Errorf("Claude %s is uploaded, and the copy here could not be removed: %w; %s", name, err, again)
+			}
+			return nil
+		})
+	})
+}
+
+// routeClaudeConfigDirThroughHosted points a profile's own settings at the hosted cmux.
+func (r srRunner) routeClaudeConfigDirThroughHosted(configDir string) error {
 	stored, err := cloudModeConfig()
 	if err != nil {
 		return err
@@ -1643,17 +1701,17 @@ func (r srRunner) routeClaudeConfigDirThroughHosted(configDir string, profileOwn
 	if stored.HostedURL == "" || stored.TenantKey == "" {
 		return errors.New("this machine has no hosted cmux pool; run 'sr login'")
 	}
-	return writeClaudeProxyEnvForHosted(filepath.Clean(configDir), hostedServer(stored), profileOwned)
+	return writeClaudeProxyEnvForHosted(configDir, hostedServer(stored), true)
 }
 
 type localAccountUpload struct {
 	kind      string
 	label     string
 	configDir string
-	// profileOwned marks configDir as a Subrouter profile directory rather
-	// than the user's own ~/.claude, which plain `claude` reads.
-	profileOwned bool
-	body         broker.AccountUpload
+	body      broker.AccountUpload
+	moves     bool // a Claude login with a refresh token: moved, and never copied
+	leaving   bool // an import that broke off had begun with it
+	there     bool // the vault lists it
 }
 
 func selectLocalAccountUpload(
@@ -1681,7 +1739,7 @@ func selectLocalAccountUpload(
 		matches = partial
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("local account %q not found", selector)
+		return nil, fmt.Errorf("local account %q not found (your own logins in ~/.claude and ~/.codex are never shared)", selector)
 	}
 	if len(matches) != 1 {
 		return nil, fmt.Errorf(
@@ -1759,32 +1817,17 @@ func localAccountUploads(
 	if err := claudeStore.ProfilesUnknown(); err != nil {
 		return nil, err
 	}
-	seenClaude := map[string]bool{}
+	// The person's own logins, in ~/.claude and ~/.codex, are never among them: the vault would renew one, and plain `claude` or
+	// `codex` would be signed out.
 	for _, profile := range claudeStore.ListProfiles() {
 		configDir := claudeStore.ClaudeConfigDir(profile.Name)
-		credential, err := claudeStore.ReadCredential(
-			ctx,
-			configDir,
-		)
-		if err != nil || credential == nil {
+		credential, err := claudeStore.ReadCredential(ctx, configDir)
+		if err != nil || credential == nil || profile.MovingTo != "" && profile.MovingTo != hostedServerName {
 			continue
 		}
 		if upload, ok := claudeAccountUpload(profile.Name, credential); ok {
-			upload.configDir = configDir
-			upload.profileOwned = true
+			upload.configDir, upload.moves, upload.leaving = configDir, credential.RefreshToken != "", profile.MovingTo != ""
 			out = append(out, upload)
-			seenClaude[claudeCredentialIdentity(credential)] = true
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		configDir := filepath.Join(home, ".claude")
-		credential, readErr := claudeStore.ReadCredential(ctx, configDir)
-		if readErr == nil && credential != nil && !seenClaude[claudeCredentialIdentity(credential)] {
-			if upload, ok := claudeAccountUpload("default", credential); ok {
-				upload.configDir = configDir
-				out = append(out, upload)
-			}
 		}
 	}
 	return out, nil
@@ -1821,19 +1864,6 @@ func claudeAccountUpload(
 	}, true
 }
 
-// claudeCredentialIdentity tells two stored Claude credentials apart. Refresh
-// tokens are unique per login; a setup token has none, so the access token
-// itself is the identity.
-func claudeCredentialIdentity(credential *agentclaude.CredentialInfo) string {
-	if credential == nil {
-		return ""
-	}
-	if credential.RefreshToken != "" {
-		return "refresh\x00" + credential.RefreshToken
-	}
-	return "access\x00" + credential.AccessToken
-}
-
 func sharedAccountKey(kind, label string) string {
 	return strings.ToLower(strings.TrimSpace(kind)) + "\x00" +
 		strings.ToLower(strings.TrimSpace(label))
@@ -1855,70 +1885,6 @@ func loadCloudClient(requireTeam bool) (broker.Config, string, *broker.Client, e
 		return broker.Config{}, "", nil, fmt.Errorf("no team selected; run 'sr team use <team>'")
 	}
 	return config, path, broker.NewClient(config), nil
-}
-
-func matchCloudTeam(teams []broker.Team, selector string) (broker.Team, error) {
-	selector = strings.TrimSpace(selector)
-	if selector == "" {
-		var usable []broker.Team
-		for _, team := range teams {
-			if team.Use {
-				usable = append(usable, team)
-			}
-		}
-		if len(usable) == 1 {
-			return usable[0], nil
-		}
-		return broker.Team{}, fmt.Errorf("choose a team with 'sr team use <team>'")
-	}
-	for _, team := range teams {
-		if team.ID != selector {
-			continue
-		}
-		if !team.Use {
-			return broker.Team{}, fmt.Errorf(
-				"team %q does not grant Subrouter use permission",
-				selector,
-			)
-		}
-		return team, nil
-	}
-	lower := strings.ToLower(selector)
-	var exactNames, partial []broker.Team
-	matchedWithoutPermission := false
-	for _, team := range teams {
-		exactName := strings.EqualFold(team.Name, selector)
-		contains := strings.Contains(strings.ToLower(team.Name), lower) ||
-			strings.Contains(strings.ToLower(team.ID), lower)
-		if !team.Use {
-			matchedWithoutPermission = matchedWithoutPermission ||
-				exactName ||
-				contains
-			continue
-		}
-		if exactName {
-			exactNames = append(exactNames, team)
-		} else if contains {
-			partial = append(partial, team)
-		}
-	}
-	matches := exactNames
-	if len(matches) == 0 {
-		matches = partial
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	if len(matches) == 0 {
-		if matchedWithoutPermission {
-			return broker.Team{}, fmt.Errorf(
-				"team %q does not grant Subrouter use permission",
-				selector,
-			)
-		}
-		return broker.Team{}, fmt.Errorf("team %q not found", selector)
-	}
-	return broker.Team{}, fmt.Errorf("team %q is ambiguous", selector)
 }
 
 func openBrowser(target string) {
