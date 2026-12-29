@@ -201,6 +201,7 @@ var seldom = []Scenario{
 		}
 	}},
 	{"a-pin-follows-its-account", virtual, func(s *Stage) {
+		// The small tests leave it to this story what a pin is told that no machine has.
 		mac := s.lab.machine("mac")
 		one, two := s.lab.machine("one", "SUBROUTER_PUBLIC_ADMIN=1").box().joins(), s.lab.machine("two", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
 		b1 := liked("b1")

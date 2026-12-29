@@ -646,6 +646,7 @@ func TestATurnThatMayRunIsPlacedNowhereElse(t *testing.T) {
 
 // What must have its failure at once: Codex goes over to HTTPS when a socket is refused, and a request can ask not to
 // be tried again. The first box that takes such a request has the last word on it.
+// A pin that asks for one try rests on this: it goes to no other box.
 func TestWhatNeverWaits(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")

@@ -160,6 +160,7 @@ var places = []Scenario{
 		}
 	}},
 	{"many-subagents-begin-at-once", virtual, func(s *Stage) {
+		// The small tests leave a burst of subagents on one machine to this story.
 		// The owner, 2026-12-25: "honestly worth fixing this now". A daemon has just started, so few turns run side by side on an
 		// account, and dozens of subagents begin on one that is on its last day. Some of their turns went to other accounts and the
 		// next ones back, and wrote the whole cache each time.

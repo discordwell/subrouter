@@ -298,6 +298,7 @@ func TestATeamsChatLeavesALoginThatEnded(t *testing.T) {
 
 // The provider refuses a turn in words that are not final. The account is tried again after an hour, and that says nothing about
 // its login: until an answer does, a refused turn, the page and the needs go on saying so. The page fell silent after the hour.
+// Beside it only the story a-login-is-barred-and-can-be-renewed has a login whose turns alone are refused.
 func TestARefusalStandsWhenTheAccountIsTriedAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		one := accounts.Account{ID: "one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
