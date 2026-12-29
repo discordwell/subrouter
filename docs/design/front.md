@@ -35,7 +35,7 @@ A box that has no account for a chat names another box only to a machine without
 
 No box passes a turn on to another one. A box names only those that the front says it can reach, and places a chat among them and itself. So a machine without a daemon needs every box in its list.
 
-One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. A test holds it against every case.
+One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. `TestAChatLeavesABoxOnlyWhenItsCacheIsGone` is the table of when a chat leaves its box, and where it goes then.
 
 A token count or a title goes to the chat's home too, but it never changes the home.
 
