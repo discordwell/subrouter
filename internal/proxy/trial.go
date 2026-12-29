@@ -92,7 +92,8 @@ func newTrafficRecord(stats *TrafficStats, r *http.Request) (*http.Request, *tra
 		sum := sha256.Sum256([]byte(strings.Join(of, "\n")))
 		return hex.EncodeToString(sum[:8])
 	}
-	login := hash(r.Header.Get("Authorization"), r.Header.Get("X-Api-Key"), map[bool]string{true: "public"}[r.TLS != nil])
+	team, _ := r.Context().Value(teamOf{}).(string) // its key is no longer in the request
+	login := hash(cmp.Or(team, r.Header.Get("Authorization")), r.Header.Get("X-Api-Key"), map[bool]string{true: "public"}[r.TLS != nil])
 	record.caller = Caller{Login: login, Path: r.URL.Path, ID: hash(login, cmp.Or(session.ExtractRoutingID(r), clientRemoteIP(r)), r.URL.Path)}
 	return r, record
 }
