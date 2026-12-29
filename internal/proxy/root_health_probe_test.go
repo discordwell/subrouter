@@ -12,7 +12,7 @@ import (
 // (2026-10-14, #605). This daemon has no provider to forward them to. On the
 // public listener the proxy handler runs on PublicHandler's credential-stripped
 // copy of the server, whose own health would report a token-protected box as
-// auth "open" with account import "disabled": both listeners must answer what
+// auth "open": both listeners must answer what
 // /_subrouter/health does there, the configured daemon. They still take the
 // proxy token first.
 func TestRootHealthProbesDescribeTheConfiguredDaemon(t *testing.T) {
@@ -31,7 +31,7 @@ func TestRootHealthProbesDescribeTheConfiguredDaemon(t *testing.T) {
 			return rec.Code, body
 		}
 		status, want := get("/_subrouter/health", nil)
-		if status != http.StatusOK || want["auth"] != "token" || want["account_import"] != AccountImportEnabled {
+		if status != http.StatusOK || want["auth"] != "token" {
 			t.Fatalf("%s /_subrouter/health = %d %v, want 200 describing a token-protected daemon", name, status, want)
 		}
 		for _, path := range []string{"/", "/health", "/healthz", "/v1/health", "/status"} {

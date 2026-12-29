@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -178,20 +177,5 @@ func (w *worker) inheritedListenerGuard() listenerGuard {
 				addr)
 		}
 		return nil
-	}
-}
-
-// warnWithoutImportToken says once that nobody can send this server an account.
-func (w *worker) warnWithoutImportToken() {
-	// A server with no import credential rejects every `sr add`, and no other
-	// signal reports it: ordinary admin reads stay open, health stays green, and
-	// the accounts already on disk keep serving traffic. Say it once at startup
-	// so the gap is visible when it appears rather than when someone next needs
-	// to onboard an account.
-	if !*w.multiTenant && w.server.AccountImportState() == proxy.AccountImportDisabled {
-		slog.Warn(
-			"account import is disabled: this server has no administrator's token, so it rejects every sr add",
-			"fix", "subrouter token mint <name> --role admin",
-		)
 	}
 }
