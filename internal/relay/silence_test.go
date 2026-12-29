@@ -67,11 +67,21 @@ func TestHowABoxIsSpokenOf(t *testing.T) {
 		w.sends("s1")
 		time.Sleep(2 * lasts)
 		w.stands("away for longer", a.Box, Down)
-		time.Sleep(goneAfter)
+		offline := func(while State) { // what was counted before that says nothing of now
+			w.outside(syscall.ENETUNREACH)
+			w.box("b").away(syscall.ENETUNREACH)
+			time.Sleep(2 * unwatched)
+			w.stands("this machine is offline while it is "+string(while), a.Box, Offline)
+			w.outside(nil)
+			w.box("b").back()
+		}
+		offline(Down)
+		time.Sleep(goneAfter + lasts)
 		w.stands("away for a quarter of an hour", a.Box, Gone)
 		if got := w.ask("s1"); got.code != 503 || !strings.Contains(got.text, "the box that has this session cannot be reached: "+a.Silence().Words(time.Now())) || got.took < w.f.Wait {
 			t.Error("its agent is not told since when:", got)
 		}
+		offline(Gone)
 		if w.warned() != 1 {
 			w.Fatal("one silence that lasts is one warning:", w.logged())
 		}
