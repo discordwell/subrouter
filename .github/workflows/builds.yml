@@ -1,0 +1,68 @@
+name: Builds of main
+
+# Each commit of main is built once, for the systems that people's machines have, and kept as a pre-release where every
+# machine can fetch it with no login. `sr update main` and `sr update --everywhere main` go by these files. This waits for no
+# tests, so a commit has its build within minutes, and `main` means the newest one whose tests are green (`main-tested`, ci.yml).
+# A release is another matter (release.yml), and none of these is ever "the latest" one.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and keep
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Each run keeps what it compiled for the next one, so a small change is built in seconds.
+      - name: Restore what the last build compiled
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: builds-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: builds-${{ hashFiles('go.mod', 'go.sum') }}-
+
+      - name: Build
+        run: scripts/build-release.sh devel linux/amd64 linux/arm64 darwin/arm64 darwin/amd64
+
+      # A published release cannot be changed here, so a run that is started again leaves it as it is. A draft is what a run left that
+      # was killed while it sent the files: nobody can fetch it, and it is made anew.
+      - name: Keep it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="build-${GITHUB_SHA::12}"
+          case "$(gh release view "${tag}" --json isDraft --jq .isDraft 2>/dev/null || true)" in
+            false) exit 0 ;;
+            true) gh release delete "${tag}" --yes ;;
+          esac
+          gh release create "${tag}" dist/release/* --prerelease --target "${GITHUB_SHA}" --title "Build ${GITHUB_SHA::12}" \
+            --notes "What GitHub built from this commit of main, for \`sr update ${GITHUB_SHA::12}\`. It is no release. \`scripts/build-release.sh devel linux/amd64\` on the same commit gives the same bytes."
+
+      - name: Keep the last thirty
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^build-[0-9a-f]{12}$"))] | sort_by(.createdAt) | reverse | .[30:][].tagName' |
+            while read -r tag; do gh release delete "${tag}" --yes --cleanup-tag; done

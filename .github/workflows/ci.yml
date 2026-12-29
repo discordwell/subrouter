@@ -62,7 +62,7 @@ jobs:
         if: ${{ github.ref != 'refs/heads/main' }}
         run: |
           git fetch --quiet --depth=1 origin main
-          git diff --name-only FETCH_HEAD HEAD | grep -E '^(cmd/subrouter/(supervisor|update|trial|serve|control_sock|self_start|install_service)|internal/proxy/(handover|front|offer|asking|at_box|pieces|turn_body)|internal/relay/|session/)' || exit 0
+          git diff --name-only FETCH_HEAD HEAD | grep -E '^(cmd/subrouter/(supervisor|update|trial|serve|control_sock|self_start|install_service)|internal/proxy/(handover|front|offer|asking|at_box|pieces|turn_body|trial|settings_report)|internal/relay/|session/)' || exit 0
           old="$(sed -nE 's/.* old: "([0-9a-f,]+)".*/\1/p' .github/workflows/big.yml)"
           git fetch --quiet --depth=1 origin $(echo "${old}" | tr , ' ')
           echo "EDGE_OLD=${old}" >> "$GITHUB_ENV"
@@ -121,3 +121,30 @@ jobs:
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: echo "${RESULTS}"; [ "${RESULTS}" = "success success" ]
+
+  # `sr update main` puts the newest commit whose tests are green on people's machines, and nobody watches. Two branches say which
+  # one that is, and which one is red, where any machine can read it with no login. What this token pushes starts no workflow.
+  tell:
+    name: Say whether main is green
+    needs: test
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Bring main-tested or main-red to this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.test.result }}
+          REFS: repos/${{ github.repository }}/git
+          COMPARE: repos/${{ github.repository }}/compare
+        run: |
+          set -euo pipefail
+          branch=main-tested force=false # it only goes forward
+          [ "${RESULT}" = success ] || { branch=main-red force=true; }
+          if ! gh api "${REFS}/ref/heads/${branch}" >/dev/null 2>&1; then
+            gh api "${REFS}/refs" -f ref="refs/heads/${branch}" -f sha="${GITHUB_SHA}" >/dev/null
+          elif ! gh api -X PATCH "${REFS}/refs/heads/${branch}" -f sha="${GITHUB_SHA}" -F force="${force}" >/dev/null; then
+            # The tests of a newer commit ended first.
+            [ "$(gh api "${COMPARE}/${GITHUB_SHA}...${branch}" --jq .status)" = ahead ]
+          fi
