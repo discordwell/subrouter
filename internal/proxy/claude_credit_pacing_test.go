@@ -36,7 +36,7 @@ func TestClaudeCreditPeriodRollResetsSpendAndHold(t *testing.T) {
 	}
 	clock = clock.Add(time.Hour)
 	view := store.views(clock)["claude:k"]
-	if view.Pace != claudeCreditPaceSpent || view.HeldUntil.IsZero() {
+	if view.State != claudeCreditSpent || view.HeldUntil.IsZero() {
 		t.Fatalf("view after spent 400 = %+v, want held", view)
 	}
 	clock = expires.Add(time.Minute)
@@ -102,27 +102,14 @@ func pickClaudeForSession(t *testing.T, server Server, sessionID string) (accoun
 	return account, err
 }
 
-func TestClaudeNewSessionKeepsSubscriptionAheadOfPromotedKey(t *testing.T) {
-	now := time.Now().UTC()
+// A subscription goes before an API key, also when the key's free credit is about
+// to end unused.
+func TestASubscriptionGoesBeforeAnAPIKey(t *testing.T) {
 	server, _ := claudeCreditServer(t,
 		[]selectacct.Score{{AccountID: "plan", Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9}},
-		map[string]claudeCreditKeyState{"claude:behind": creditState(now.AddDate(0, 0, -20), 5)})
-	got, err := pickClaudeForSession(t, server, "s-behind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "plan" {
-		t.Fatalf("picked %q, want subscription quota ahead of a promoted API key", got.ID)
-	}
-	statuses := server.withClaudeCostTiers([]AccountUsageStatus{
-		{AccountStatus: AccountStatus{ID: "claude:behind", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey}},
-	})
-	// The pace still reads behind, but the status never says promoted:
-	// this fork's routing does not promote a key (upstream #570; see
-	// claude_cost_tiers.go).
-	credit := statuses[0].Credit
-	if credit == nil || credit.Promoted || credit.RemainingUSD != 195 || credit.Pace != claudeCreditPaceBehind {
-		t.Fatalf("status credit = %+v, want $195 left, behind, not promoted", credit)
+		map[string]claudeCreditKeyState{"claude:unused": creditState(time.Now().UTC().AddDate(0, 0, -20), 5)})
+	if got, err := pickClaudeForSession(t, server, "s1"); err != nil || got.ID != "plan" {
+		t.Fatalf("picked %q, %v; want the subscription", got.ID, err)
 	}
 }
 

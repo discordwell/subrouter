@@ -509,8 +509,6 @@ func usageTableSpendCell(row srUsageRow) usageGridCell {
 	text := strings.ReplaceAll(row.costTier, "-", " ")
 	if row.costTierRank > 0 {
 		text = fmt.Sprintf("%d %s", row.costTierRank, text)
-	} else if row.credit != nil && row.credit.Promoted {
-		text = "0 " + text + " (deadline)"
 	}
 	return usageGridCell{Text: text, Style: ansiDim}
 }
