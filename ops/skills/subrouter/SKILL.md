@@ -111,7 +111,7 @@ Window names differ by provider. No single window name means the week for every 
 
 | Provider | Windows |
 |---|---|
-| Claude | `5h`, `7d`, and `oauth-apps-weekly` (the Fable meter, from the usage answer's Fable row, else `seven_day_oauth_apps`; §64). `opus-weekly` and `sonnet-weekly` appear only when Anthropic reports those buckets (§24). |
+| Claude | `5h`, `7d`, and `oauth-apps-weekly` (the Fable meter, from the usage answer's Fable row, else `seven_day_oauth_apps`; §64). Any other family has a window `<family>-weekly`, opus-weekly for one, only while Anthropic's page shows a weekly limit for it (§24). |
 | Codex | `primary`, `secondary`, `<model>/primary`, and `reached`. On a plan with a 5h window `primary` is that window and `secondary` is the week. On the others `primary` is the week, or a free plan's month. Go by `LimitWindowSeconds`, never by the name. |
 | Codex, usage-based seat (`rate_limit: null`) | `spend` and `spend/reached`, the monthly workspace spend cap (§42). |
 
