@@ -318,12 +318,13 @@ func TestAForcedTurnGoesToItsProviderOrFails(t *testing.T) {
 	none := func(s *Server) { s.AzureCodex = nil }
 	fails := saying(http.StatusBadRequest, "application/json", `{}`)
 	for _, row := range []struct {
-		name, azure, openai, path, body string
-		paid                            says
-		change                          func(*Server)
-		status                          int
-		asked                           []string
-		says                            string
+		name, azure, openai, path string
+		list                      bool // it asks for a list, and sends nothing
+		paid                      says
+		change                    func(*Server)
+		status                    int
+		asked                     []string
+		says                      string
 	}{
 		{name: "Azure", azure: "force", paid: fromAzure, change: two, status: http.StatusOK, asked: []string{"azure-key"}},
 		{name: "Azure, which fails", azure: "force", paid: fails, change: two, status: http.StatusBadGateway, asked: []string{"azure-key"}},
@@ -333,12 +334,15 @@ func TestAForcedTurnGoesToItsProviderOrFails(t *testing.T) {
 		{name: "Azure without a setting", azure: "force", paid: fromAzure, change: none, status: http.StatusServiceUnavailable, says: "SUBROUTER_AZURE_CODEX_ENDPOINT"},
 		{name: "both", azure: "force", openai: "force", paid: fromAzure, change: two, status: http.StatusBadRequest},
 		{name: "a compaction", azure: "force", path: "/responses/compact", paid: fromAzure, status: http.StatusBadRequest},
-		{name: "the list of models", azure: "force", path: "/v1/models", body: "-", paid: fromAzure, status: http.StatusBadRequest},
+		{name: "the list of models", azure: "force", path: "/v1/models", list: true, paid: fromAzure, status: http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stage := newAzureStage(t, 1, fromPool, row.paid, row.change)
-			body := cmp.Or(row.body, azureTurn)
-			status, got, _, calls := stage.turn(t, cmp.Or(row.path, "/responses"), strings.TrimPrefix(body, "-"), "X-Subrouter-Azure", row.azure, "X-Subrouter-OpenAI", row.openai)
+			body := azureTurn
+			if row.list {
+				body = ""
+			}
+			status, got, _, calls := stage.turn(t, cmp.Or(row.path, "/responses"), body, "X-Subrouter-Azure", row.azure, "X-Subrouter-OpenAI", row.openai)
 			if status != row.status || !slices.Equal(keys(calls), row.asked) || !strings.Contains(got, row.says) {
 				t.Errorf("%d %s after asking %v, want %d after %v", status, got, keys(calls), row.status, row.asked)
 			}
@@ -367,7 +371,7 @@ func TestAzureGetsATurnThatItCanRead(t *testing.T) {
 		name, fields, input string
 		azure               says
 		left, leftInput     string // what Azure gets in the end. Without a word here it is what was sent
-		tries, next         int
+		tries, next         int    // times that Azure is asked for this turn, and for the next one: 0 where it refuses for good
 		packed              bool
 	}{
 		{name: "a value", fields: `"reasoning":{"effort":"high","context":"all_turns"}`, input: said,
