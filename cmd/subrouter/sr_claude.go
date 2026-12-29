@@ -672,10 +672,7 @@ func (r srRunner) proxyClaudeTo(
 	baseURL string,
 	proxyToken string,
 ) error {
-	configDir, launchArgs, err := proxyClaudeInvocation(
-		claude.DefaultStore(),
-		args,
-	)
+	configDir, launchArgs, err := r.claudeInvocation(args)
 	if err != nil {
 		return err
 	}
@@ -697,9 +694,7 @@ func (r srRunner) proxyClaudeArgsTo(
 	if err := os.Chmod(configDir, 0o700); err != nil {
 		return fmt.Errorf("secure isolated Claude proxy config: %w", err)
 	}
-	if err := prepareClaudeProxySharedState(configDir, r.store.StoreDir()); err != nil {
-		return fmt.Errorf("prepare shared Claude proxy history: %w", err)
-	}
+	r.sayNotShared(prepareClaudeProxySharedState(configDir, r.store.StoreDir()))
 	if sameLocalProxyEndpoint(baseURL, localBaseURL()) {
 		upstreamToken := strings.TrimSpace(proxyToken)
 		if upstreamToken == "" {
@@ -744,9 +739,7 @@ func (r srRunner) proxyClaudeArgsToServer(
 	if err := os.Chmod(configDir, 0o700); err != nil {
 		return fmt.Errorf("secure isolated Claude proxy config: %w", err)
 	}
-	if err := prepareClaudeProxySharedState(configDir, r.store.StoreDir()); err != nil {
-		return fmt.Errorf("prepare shared Claude proxy history: %w", err)
-	}
+	r.sayNotShared(prepareClaudeProxySharedState(configDir, r.store.StoreDir()))
 	return r.runProxyClaudeForServerAccount(ctx, args, server, proxyToken, configDir, accountID)
 }
 
@@ -765,9 +758,7 @@ func prepareClaudeProxySharedState(configDir, storeDir string) error {
 		// Hermetic/test stores must never attach to the user's real Claude home.
 		return nil
 	}
-	if err := defaultStore.PrepareSharedStateDir(configDir); err != nil {
-		return err
-	}
+	notShared := defaultStore.PrepareSharedStateDir(configDir)
 	// Skills, agents, commands, CLAUDE.md and key bindings (upstream #441). A
 	// launch never depends on them, so a failure is logged, not returned.
 	if err := defaultStore.ShareUserConfigDir(configDir); err != nil {
@@ -780,7 +771,20 @@ func prepareClaudeProxySharedState(configDir, storeDir string) error {
 	if err := syncClaudeProjectTrustToProxy(claudeUserConfigPath(), configDir); err != nil {
 		slog.Warn("share Claude folder trust with proxy config", "error", err)
 	}
-	return nil
+	return notShared
+}
+
+// sayNotShared says in one line which chats of a launch's folder are not beside
+// the person's others in ~/.claude, and why. Claude Code runs without.
+func (r srRunner) sayNotShared(err error) {
+	if err == nil {
+		return
+	}
+	first, others, more := strings.Cut(err.Error(), "\n")
+	if more {
+		first += fmt.Sprintf(" (and %d more)", strings.Count(others, "\n")+1)
+	}
+	fmt.Fprintf(r.errOut, "%s: not all chats of this profile are beside your others in ~/.claude; the next launch tries again: %s\n", r.programOrSubrouter(), first)
 }
 
 func (r srRunner) runProxyClaudeForServerAccount(ctx context.Context, args []string, server srServerConfig, proxyToken, configDir, accountID string) error {
@@ -1040,6 +1044,14 @@ func withClaudeCacheTTL(env []string, settings map[string]any) []string {
 	// The full slice expression forces a copy, so the caller's backing array
 	// is never written through.
 	return append(env[:len(env):len(env)], claudePromptCacheTTLEnv+"="+claudeRoutedPromptCacheTTL)
+}
+
+func (r srRunner) claudeInvocation(args []string) (configDir string, launchArgs []string, err error) {
+	store := claude.DefaultStore()
+	if configDir, launchArgs, err = proxyClaudeInvocation(store, args); err == nil && configDir != "" {
+		r.sayNotShared(store.PrepareSharedStateDir(configDir))
+	}
+	return configDir, launchArgs, err
 }
 
 func proxyClaudeInvocation(

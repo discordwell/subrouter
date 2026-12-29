@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLocalProfilesShareClaudeHistoryWithoutLosingExistingFiles(t *testing.T) {
@@ -176,12 +177,12 @@ func TestAnOpenChatGoesOnAfterItsFolderMoved(t *testing.T) {
 // A Claude Code that is running begins chats while a launch moves its folder.
 // Those that came late were deleted with the folder (found 2026-12-29).
 func TestAChatBegunWhileItsFolderMovesIsKept(t *testing.T) {
-	for round := range 10 {
+	for round := range 3 {
 		root := t.TempDir()
 		shared, instance := filepath.Join(root, ".claude"), filepath.Join(root, "profile")
 		old := map[string]string{}
-		for index := range 20 {
-			old[fmt.Sprintf("projects/-old-%d/chat.jsonl", index)] = "old"
+		for index := range 300 { // so many that others come while these move
+			old[fmt.Sprintf("projects/-old/chat-%d.jsonl", index)] = "old"
 		}
 		chatFiles(t, instance, old)
 		stop, begun := make(chan struct{}), make(chan []string)
@@ -192,9 +193,12 @@ func TestAChatBegunWhileItsFolderMovesIsKept(t *testing.T) {
 				case <-stop:
 					begun <- names
 					return
-				default:
+				case <-time.After(100 * time.Microsecond):
 				}
 				name := fmt.Sprintf("projects/-new-%d/chat.jsonl", index)
+				if index%2 == 0 {
+					name = fmt.Sprintf("projects/-old/late-%d.jsonl", index)
+				}
 				path := filepath.Join(instance, name)
 				if os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, []byte("new"), 0o600) == nil {
 					names = append(names, name)

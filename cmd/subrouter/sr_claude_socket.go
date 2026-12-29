@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -94,7 +93,7 @@ func (r srRunner) claudeViaUnixSocket(ctx context.Context, args []string, socket
 	if !ensureLocalHealthy(ctx, fallbackHTTPClient(), local, defaultDaemonStarter(), r.errOut) {
 		return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
 	}
-	configDir, launchArgs, err := proxyClaudeInvocation(claude.DefaultStore(), args)
+	configDir, launchArgs, err := r.claudeInvocation(args)
 	if err != nil {
 		return err
 	}
