@@ -170,7 +170,8 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 		livenessOnly := false
 		if s.SchedulerRef != nil {
 			currentScore := current.ScoreFor(schedulerAccountProvider(account.Provider), account.ID)
-			if _, blocked := knownAccountWideQuotaReset(currentScore, time.Now()); blocked {
+			_, blocked := knownAccountWideQuotaReset(currentScore, time.Now())
+			if blocked || s.AccountRef.doubt(account).until.After(time.Now()) {
 				if account.Provider == accounts.ProviderClaude && scoreWeeklyCooked(currentScore, time.Now()) &&
 					s.AccountRef.claimClaudeQuotaProbe(account, time.Now()) {
 					reverifyClaudeQuota = true

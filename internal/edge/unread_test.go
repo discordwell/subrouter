@@ -4,6 +4,7 @@ package edge
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -12,6 +13,63 @@ func init() { scenarios = append(scenarios, unread...) }
 // The usage page of an account refuses. For a quarter of an hour everybody goes by what it said last, on whichever machine the
 // account is. It loses its week five days before the others, or somebody has put it first.
 var unread = []Scenario{
+	{"a-small-question-misjudges-an-account", virtual, func(s *Stage) {
+		// While the usage page fails, the daemon asks a model for the limits. Anthropic refuses that now and then as if everything were
+		// spent, though it takes each turn. Such an account got no new chat for days. The page and the question go out no more often than
+		// for an account that is spent.
+		m := s.lab.machine("mac")
+		m.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		m.hold(harbor, meadow)
+		warm := m.chat("warm", opus)
+		s.quietly(func() {
+			warm.turn()
+			time.Sleep(10 * time.Minute)
+			s.set("harbor", func(a *Account) { a.Silent, a.Misjudged = "an error", true })
+		})
+		plays := func(words string, play func()) {
+			from := len(s.unbidden)
+			s.quietly(play)
+			pages, questions := 0, 0
+			for _, u := range s.unbidden[from:] {
+				if u.account == "harbor" && strings.Contains(u.what, "/usage") {
+					pages++
+				} else if u.account == "harbor" && strings.Contains(u.what, "/messages") {
+					questions++
+				}
+			}
+			var by string
+			s.quietly(func() { by = m.chat(fmt.Sprintf("new-%d", from), opus).turn().By })
+			s.say("%s: its page is asked for %d times, and a model %d times. Then a new chat goes to %s", words, pages, questions, by)
+		}
+		plays("a chat works on it for an hour", func() {
+			for range 20 {
+				warm.turn()
+				time.Sleep(3 * time.Minute)
+			}
+		})
+		plays("somebody looks for a quarter of an hour while its chat works", func() {
+			for range 30 {
+				m.page()
+				warm.turn()
+				time.Sleep(30 * time.Second)
+			}
+		})
+		plays("a night of eight hours", func() { time.Sleep(8 * time.Hour) })
+		s.set("meadow", func(a *Account) { a.Five = 100 })
+		s.say("the five hours of meadow are used up")
+		m.chat("late", opus).until(10*time.Second, 3)
+		s.set("meadow", func(a *Account) { a.Five = 0 })
+		s.quietly(func() {
+			for range 5 {
+				time.Sleep(time.Minute)
+				m.page()
+			}
+		})
+		s.set("harbor", func(a *Account) { a.Week = 100 })
+		s.say("meadow has room again, and harbor is spent indeed")
+		warm.turn()
+	}},
 	{"a-page-refuses-and-chats-go-on-to-its-account", virtual, func(s *Stage) {
 		for n, c := range []struct {
 			words        string

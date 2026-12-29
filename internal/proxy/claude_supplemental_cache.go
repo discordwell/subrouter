@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -36,6 +37,51 @@ func claudeSupplementalCacheKey(account accounts.Account) string {
 // authentication failure: its text is neither auth-like nor throttle-like,
 // which keeps the last known usage and routing score in place.
 var errClaudeUsageProbeEmpty = errors.New("Claude usage unavailable: the Messages probe returned no limits")
+
+// claudeDoubt is a question of the daemon's own that Anthropic refused as if the whole account were spent, while the usage
+// page failed and the last reading showed room. The reading stands. The page and the question go out as seldom as for a
+// spent account all the same, until the page answers or the resets come that the refusal named (until, zero without any).
+type claudeDoubt struct{ asked, until time.Time }
+
+// errClaudeQuestionDoubted is not worded as a refused login or a throttle, so the last known usage and routing score stay.
+var errClaudeQuestionDoubted = errors.New("Claude usage unavailable: the usage page fails, and Anthropic refuses the question for its limits")
+
+// doubtsQuestion reports an answer to the question that says the account is spent against its last reading, and keeps that.
+// One that no reading speaks against counts.
+func (r *AccountRef) doubtsQuestion(account accounts.Account, answered []accounts.UsageWindow) bool {
+	now, key := time.Now(), account.ID+"\x00"+string(account.Provider)
+	until, _ := knownAccountWideQuotaReset(scoreFromUsageWindows(accounts.ProviderClaude, account.ID, answered), now)
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	delete(r.claudeDoubts, key)
+	last := r.usageWindows[key]
+	if !accountSpent(answered, now) || !hasAccountWindows(last.windows) || accountSpent(last.windows, now) ||
+		last.credentialKey != "" && last.credentialKey != usageWindowsCredentialKey(account) {
+		return false
+	}
+	if r.claudeDoubts == nil {
+		r.claudeDoubts = map[string]claudeDoubt{}
+	}
+	r.claudeDoubts[key] = claudeDoubt{now, until}
+	return true
+}
+
+// doubt is the one about account, zero without one. It outlives a renewed login, as the score of a spent account does.
+func (r *AccountRef) doubt(account accounts.Account) claudeDoubt {
+	if r == nil || account.Provider != accounts.ProviderClaude {
+		return claudeDoubt{}
+	}
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	return r.claudeDoubts[account.ID+"\x00"+string(account.Provider)]
+}
+
+// accountSpent: a limit that every model spends is used up in windows, and has not rolled since.
+func accountSpent(windows []accounts.UsageWindow, now time.Time) bool {
+	return slices.ContainsFunc(windows, func(window accounts.UsageWindow) bool {
+		return (window.Name == "5h" || window.Name == "7d") && window.UsedPercent >= 100 && (window.ResetAt.IsZero() || now.Before(window.ResetAt))
+	})
+}
 
 // claudeUsageScopeDeniedFor reports whether this exact credential cannot read
 // the usage endpoint: either the endpoint already refused it for scope, or its
