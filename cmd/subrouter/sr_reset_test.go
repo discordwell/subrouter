@@ -33,7 +33,8 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 		{"reset --all", []string{"all=true&dry_run=true"}, "--yes"},
 		{"reset --all --dry-run", []string{"all=true&dry_run=true"}, ""},
 		{"reset --candidates", []string{"all=true&dry_run=true"}, ""},
-		{"reset carol@example.com", []string{"email=carol%40example.com"}, "1 of 1"}, // it fails there
+		{"reset carol@example.com", []string{"email=carol%40example.com"}, "1 of 1"},        // it fails there
+		{"reset dave@example.com", []string{"email=dave%40example.com"}, "may have landed"}, // the daemon has it, and its answer gets lost
 		{"reset alice@example.com --list", nil, "--list only reports"},
 		{"reset alice@example.com bob@example.com", nil, "at most one account"},
 		{"reset alice@example.com --dryrun", nil, "not defined"},
@@ -55,6 +56,8 @@ func TestResetHasTheDaemonRedeem(t *testing.T) {
 				dry := query.Has("dry_run")
 				answer := resetAnswer{DryRun: dry, Results: []proxy.RateLimitResetResult{{Email: aliceID, Name: "alice@example.com", Eligible: true, DryRun: dry, Reset: !dry}}}
 				switch {
+				case query.Get("email") == "dave@example.com":
+					panic(http.ErrAbortHandler)
 				case query.Get("email") == "carol@example.com":
 					answer.Results = []proxy.RateLimitResetResult{{Email: "carol@example.com", Error: "OpenAI answered 500"}}
 				case query.Get("email") == bobID:
