@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,32 @@ func TestOnlyAnEndedConsoleLoginAsksForAPerson(t *testing.T) {
 		}
 		if command := `sr qwen login 'qwen-token:team'"'"'s $(x)'`; strings.Count(said.Error(), command) != map[bool]int{true: 1}[c.want] {
 			t.Errorf("%d %s: he reads %v, want the command %t", c.status, c.body, said, c.want)
+		}
+	}
+}
+
+// Alibaba's own program needs the key of the plan while somebody signs in in his browser. Its folder does not keep it, and when it
+// ends well without a login, since nobody went through with it, that is no sign-in.
+func TestASignInThatNobodyFinishedIsNone(t *testing.T) {
+	for _, finished := range []bool{true, false} {
+		root := t.TempDir()
+		file := ConsoleConfigPathIn(root, "a")
+		if err := PrepareConsoleLoginIn(root, "a", "plan-key", "https://plan.example/v1"); err != nil {
+			t.Fatal(err)
+		}
+		text, _ := os.ReadFile(file)
+		if !strings.Contains(string(text), `"plan-key"`) || !strings.Contains(string(text), "plan.example") {
+			t.Errorf("the program finds %s", text)
+		}
+		if finished {
+			if err := os.WriteFile(file, []byte(strings.Replace(string(text), "{", `{"access_token":"secret",`, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := FinishConsoleLoginIn(root, "a")
+		login, missing := ExportConsoleCredentialIn(root, "a")
+		if text, _ := os.ReadFile(file); (err == nil) != finished || (missing == nil) != finished || finished && login.AccessToken != "secret" || strings.Contains(string(text), "plan") {
+			t.Errorf("he finished it: %v; it says %v and %v, and the folder keeps %s", finished, err, missing, text)
 		}
 	}
 }
