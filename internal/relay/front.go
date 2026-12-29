@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httputil"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -151,6 +152,10 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		return
 	case strings.HasPrefix(in.URL.Path, "/_subrouter/"):
 		http.Error(w, "this is a relay; ask a box", http.StatusNotFound)
+		return
+	case in.Header.Get("Origin") != "" || !slices.Contains([]string{"", "none"}, in.Header.Get("Sec-Fetch-Site")):
+		// Whoever gets past here spends this machine's token. No agent sends these, and a browser puts an Origin on each POST of a page.
+		http.Error(w, "this relay serves no web page", http.StatusForbidden)
 		return
 	}
 	var whole bytes.Buffer

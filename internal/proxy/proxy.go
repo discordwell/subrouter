@@ -41,7 +41,7 @@ func (s Server) proxyHandler() http.Handler {
 		requestStarted := time.Now()
 		if baseURLProbeRequest(r) {
 			if s.RequireSessionLease || !s.localProxyAuthorized(r) {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				s.refuseTurn(w, r)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -65,7 +65,7 @@ func (s Server) proxyHandler() http.Handler {
 		}
 		caller, authorized := s.proxyCaller(r)
 		if !authorized {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			s.refuseTurn(w, r)
 			return
 		}
 		// Whose credential this is rides the request to the proxy request log

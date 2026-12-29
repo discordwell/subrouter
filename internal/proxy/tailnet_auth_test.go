@@ -48,6 +48,13 @@ func TestTailnetIdentityAuthorizesWithoutAnyToken(t *testing.T) {
 		if resp.Code != http.StatusOK {
 			t.Fatalf("%s status = %d, want 200: %s", path, resp.Code, resp.Body.String())
 		}
+		// A page that is open on that peer has its identity too, and until 2026-12-28 it could write a login.
+		page := tailnetRequest(http.MethodGet, path)
+		page.Header.Set("Origin", "https://page.example")
+		resp = httptest.NewRecorder()
+		if handler.ServeHTTP(resp, page); resp.Code != http.StatusForbidden {
+			t.Errorf("%s to a web page status = %d, want 403", path, resp.Code)
+		}
 	}
 	if auth.seen != "100.82.214.112:52344" {
 		t.Fatalf("authorizer saw %q, want the peer address", auth.seen)

@@ -349,6 +349,23 @@ func TestAWorkerIsHandedMoreThanItsFileNames(t *testing.T) {
 	}
 }
 
+// Claude Code comes in at the Claude socket with Anthropic's Host, or by address with this machine's. A real worker, with the sockets
+// that a supervisor hands it, takes neither for a web page.
+func TestAWorkerServesClaudeCodeWhereverItComesIn(t *testing.T) {
+	h := holdSockets(t, friendlyProvider(t).URL)
+	w := h.start(t, "").serve(t)
+	for client, address := range map[*http.Client]string{unixHTTPClient(h.claude): "api.anthropic.com", http.DefaultClient: h.private} {
+		answer, err := claudeTurnBy(client, address, "hi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = answer.Body.Close()
+		if answer.StatusCode != http.StatusOK {
+			t.Errorf("a turn to %s gets %d:\n%s", address, answer.StatusCode, w.output)
+		}
+	}
+}
+
 // A real bug, found on 2026-12-27: a worker opened its doors and asked for its signals afterwards. Of 540 on a busy machine 14 never
 // heard that they had to leave, and on sockets that they were handed they would have accepted beside the next one for good. Two that
 // were told to stop died on the spot. Here it is slow to ask, and is told as soon as any door is answered.

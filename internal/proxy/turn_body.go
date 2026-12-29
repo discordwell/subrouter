@@ -323,7 +323,7 @@ const (
 // keepTurnBody wraps the provider proxy, outside the hold.
 func (s Server) keepTurnBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A caller the proxy will refuse gets its 401 with its body unread:
+		// A caller the proxy will refuse is refused with its body unread:
 		// reading first would let anyone who can reach the listener make it
 		// keep 128 MiB per request.
 		caller, authorized := s.proxyCaller(r)

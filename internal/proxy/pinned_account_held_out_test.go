@@ -59,7 +59,7 @@ func TestLeasedRequestOnAHeldOutAccountStaysRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-5"}`))
-	req.RemoteAddr = "127.0.0.1:5000"
+	req.RemoteAddr, req.Host = "127.0.0.1:5000", "127.0.0.1:31415"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Lease", lease.Token)
 	response := httptest.NewRecorder()

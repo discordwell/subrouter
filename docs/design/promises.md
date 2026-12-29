@@ -136,9 +136,9 @@ Held by `a-share-that-is-kept` and `a-share-is-kept-and-fable-runs-low`: the sha
 
 ### No token, no service
 
-Beyond this machine nothing answers without a token but health and readiness. A client's token opens turns, and tells it neither which accounts there are nor which one served it.
+Beyond this machine nothing answers without a token but health and readiness. On this machine a program needs none, and a web page needs one for a turn. A client's token opens turns, and tells it neither which accounts there are nor which one served it.
 
-Held by `who-may-call`, for one private address with a proxy token. Not tested yet: a public address.
+Held by `who-may-call`, for one private address with a proxy token, and by `TestAWebPageNeedsATokenForATurn`. Not tested yet: a public address.
 
 The owner decides about a gap: a daemon with neither an admin token nor an import token takes any caller of its private address as its administrator (his ruling of 2026-09-24), and the one shared proxy token also reads addresses and spend.
 

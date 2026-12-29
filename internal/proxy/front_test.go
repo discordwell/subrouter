@@ -39,7 +39,7 @@ func (p *pair) laptop(t *testing.T) (ask func(sessionID, token string, body io.R
 			request.Header[name] = values
 		}
 		handler := private
-		if request.RemoteAddr = "127.0.0.1:5000"; token == p.token {
+		if request.RemoteAddr, request.Host = "127.0.0.1:5000", "127.0.0.1:31415"; token == p.token {
 			handler, request.RemoteAddr = public, "203.0.113.4:5000"
 		}
 		recorder := httptest.NewRecorder()

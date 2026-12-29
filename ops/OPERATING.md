@@ -942,7 +942,7 @@ To cut a box off, take its entry out of the file (`sr box remove <name>`) or bla
 
 An unknown key or a bad value is named, and its default counts. `sr config set` and `sr box` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
 
-Each caller from another machine has a named token of its own (`subrouter token mint`). There is no shared one.
+Each caller from another machine has a named token of its own (`subrouter token mint`). There is no shared one. A web page on this machine, or an app that sends an `Origin`, needs one too, and so does whoever reaches the daemon here under a host name that it does not know.
 
 Turns that wait for an answer may keep a third of `memory` in request bodies, or 1 GiB without it. Past that a turn gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`. `request_bodies` in the health body says how much is kept.
 

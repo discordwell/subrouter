@@ -2889,7 +2889,7 @@ func (r srRunner) claudeAWS(ctx context.Context, args []string) error {
 	cmd.Stdin = r.in
 	cmd.Stdout = r.out
 	cmd.Stderr = r.errOut
-	gatewayToken := strings.TrimSpace(os.Getenv("SUBROUTER_BEDROCK_GATEWAY_TOKEN"))
+	gatewayToken := cmp.Or(strings.TrimSpace(os.Getenv("SUBROUTER_BEDROCK_GATEWAY_TOKEN")), clientTokenFor(server.URL))
 	env := claudeAWSChildEnvironment(os.Environ(), baseURL, region, model, gatewayToken)
 	cmd.Env = directPlainHTTPEnvironment(env, baseURL)
 	return cmd.Run()

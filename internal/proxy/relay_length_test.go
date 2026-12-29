@@ -19,7 +19,7 @@ func TestARelaysLengthIsHeldToWhatATurnMayHave(t *testing.T) {
 		s := Server{bodies: budget}
 		reached := false
 		handler := s.keepTurnBody(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
-		r := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}"))
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", strings.NewReader("{}"))
 		r.RemoteAddr = "127.0.0.1:1"
 		r.Header.Set(relay.ReachesHeader, "")
 		r.Header.Set(relay.PackedHeader, relay.PackedZstd+" "+strconv.FormatInt(length, 10))

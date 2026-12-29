@@ -149,20 +149,59 @@ func TestLoopbackSessionLeaseAdminRejectsCrossSiteOrigin(t *testing.T) {
 	}
 }
 
-func TestLoopbackModelProxyUnaffectedByAdminBrowserChecks(t *testing.T) {
-	handler := newAdminOriginTestServer(t).Handler()
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, adminOriginRequest(http.MethodHead, "/", "127.0.0.1:31415", nil))
-	if resp.Code != http.StatusNoContent {
-		t.Fatalf("base url probe status = %d, want 204", resp.Code)
+// Until 2026-12-28 a page in a browser on the daemon's machine was served like a program there: its turns went out on the pool's
+// logins. And Bedrock was served to every machine that reached it. Programs that work today go on without a token, under each name
+// that they have for this machine: a container, and a local proxy that passes on the provider's Host.
+func TestAWebPageNeedsATokenForATurn(t *testing.T) {
+	const here, page = "127.0.0.1:31415", "https://page.example"
+	tokens, checker := newNamedTokenFixture(t)
+	self, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A foreign Host and a cross-site Origin on the model surface are not the
-	// admin gate's business: the provider proxy has its own token gate, and
-	// the admin checks must not leak onto it.
-	resp = httptest.NewRecorder()
-	handler.ServeHTTP(resp, adminOriginRequest(http.MethodHead, "/", "rebind.evil.example:31415", map[string]string{"Origin": "https://evil.example"}))
-	if resp.Code != http.StatusNoContent {
-		t.Fatalf("base url probe with foreign host status = %d, want 204", resp.Code)
+	self, _, _ = strings.Cut(self, ".")
+	for _, c := range []struct {
+		name, method, path, host string
+		headers                  map[string]string
+		want                     int
+	}{
+		{"a program", "POST", "/v1/messages", here, nil, 200},
+		{"a program in Node", "POST", "/v1/messages", "localhost:31415", map[string]string{"Sec-Fetch-Mode": "cors"}, 200},
+		{"a program to Bedrock", "POST", "/bedrock/model/m/invoke", here, nil, 200},
+		{"a container", "POST", "/v1/messages", "host.docker.internal:31415", nil, 200},
+		{"a container that knows an address", "POST", "/v1/messages", "192.168.65.254:31415", nil, 200},
+		{"a local proxy", "POST", "/v1/messages", "api.openai.com", nil, 200},
+		{"this machine by its name", "POST", "/v1/messages", self + ":31415", nil, 200},
+		{"this machine by its Tailscale name", "POST", "/v1/messages", self + ".tailnet.ts.net", nil, 200},
+		{"another site's page", "POST", "/v1/messages", here, map[string]string{"Origin": page, "Sec-Fetch-Site": "cross-site", "Content-Type": "text/plain"}, 403},
+		{"another site's page, to Bedrock", "POST", "/bedrock/model/m/invoke", here, map[string]string{"Origin": page}, 403},
+		{"another port's page counts tokens", "POST", "/v1/messages/count_tokens", here, map[string]string{"Sec-Fetch-Site": "same-site"}, 403},
+		{"a page whose name leads here", "GET", "/v1/models", "page.example:31415", nil, 403},
+		{"a page whose name leads here from a network's own server", "POST", "/v1/messages", "api.openai.com:31415", map[string]string{"Origin": "http://api.openai.com:31415"}, 403},
+		{"a page with a token", "POST", "/v1/messages", here, map[string]string{"Origin": page, "Sec-Fetch-Site": "cross-site", "Authorization": "Bearer " + tokens.membership}, 200},
+		{"what the browser asks before that", "OPTIONS", "/v1/messages", here, map[string]string{"Origin": page, "Sec-Fetch-Site": "cross-site", "Access-Control-Request-Method": "POST"}, 204},
+		{"another machine to Bedrock", "POST", "/bedrock/model/m/invoke", "192.168.1.5:31415", nil, 401},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			provider, at := newIdentityUpstream(t)
+			aws := 0
+			server := identityServer(t, at, "", false)
+			server.AccessTokens = checker
+			server.Bedrock = &BedrockConfig{Regions: []string{"us-east-1"}, Credentials: staticBedrockCreds(), Transport: bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				aws++
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+			})}
+			r := adminOriginRequest(c.method, c.path, c.host, c.headers)
+			r.Body = io.NopCloser(strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+			if c.want == http.StatusUnauthorized {
+				r.RemoteAddr = "192.168.1.9:5000"
+			}
+			w := httptest.NewRecorder()
+			server.Handler().ServeHTTP(w, r)
+			if went := len(provider.seen()) + aws; w.Code != c.want || (went == 1) != (c.want == http.StatusOK) {
+				t.Errorf("status %d with %d requests to a provider, want %d: %s", w.Code, went, c.want, w.Body)
+			}
+		})
 	}
 }
 
