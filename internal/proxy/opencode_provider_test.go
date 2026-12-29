@@ -34,34 +34,22 @@ func opencodeProviderTestServer(t *testing.T, account accounts.Account, provider
 	return server
 }
 
-// Where a turn of each vendor goes. A version in its base address is not said twice, one that the base lacks stays, and Qwen's
-// Anthropic page keeps the client's. The client's own key goes nowhere.
+// Where a turn goes that is not as the story what-each-answer-does-to-a-turn-by-key has it: a client may leave the version out, and
+// an address may have none, which then stays the client's. Kimi alone takes its key in X-Api-Key too, and there as well no client's
+// own key goes along.
 func TestHandlerRoutesEachVendorsTurn(t *testing.T) {
 	for _, c := range []struct {
 		provider     accounts.Provider
 		base, to, at string
-		keyHeader    bool // the vendor takes its key in X-Api-Key too
 	}{
-		{accounts.ProviderKimi, "/coding/v1", "/kimi/messages", "/coding/v1/messages", true},
-		{accounts.ProviderKimi, "", "/kimi/v1/messages", "/v1/messages", true},
-		{accounts.ProviderZAI, "/api/coding/paas/v4", "/zai/chat/completions", "/api/coding/paas/v4/chat/completions", false},
-		{accounts.ProviderOpenRouter, "/api/v1", "/openrouter/chat/completions", "/api/v1/chat/completions", false},
-		{accounts.ProviderOpenRouter, "/api/v1", "/openrouter/v1/chat/completions", "/api/v1/chat/completions", false},
-		{accounts.ProviderOpenRouter, "", "/openrouter/v1/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderGrok, "/v1", "/grok/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderGrok, "/v1", "/grok/v1/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderQwen, "/v1", "/qwen/v1/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderQwenAnthropic, "/apps/anthropic", "/qwen-anthropic/v1/messages", "/apps/anthropic/v1/messages", false},
-		{accounts.ProviderDeepSeek, "/v1", "/deepseek/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderTogether, "/v1", "/together/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderFireworks, "/v1", "/fireworks/chat/completions", "/v1/chat/completions", false},
-		{accounts.ProviderOpenCodeZen, "/v1", "/" + string(accounts.ProviderOpenCodeZen) + "/chat/completions", "/v1/chat/completions", false},
+		{accounts.ProviderKimi, "/coding/v1", "/kimi/messages", "/coding/v1/messages"},
+		{accounts.ProviderKimi, "", "/kimi/v1/messages", "/v1/messages"},
+		{accounts.ProviderZAI, "/api/coding/paas/v4", "/zai/chat/completions", "/api/coding/paas/v4/chat/completions"},
+		{accounts.ProviderOpenRouter, "", "/openrouter/v1/chat/completions", "/v1/chat/completions"},
+		{accounts.ProviderQwenAnthropic, "/apps/anthropic", "/qwen-anthropic/v1/messages", "/apps/anthropic/v1/messages"},
 	} {
 		var got *http.Request
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			got = r
-			w.WriteHeader(http.StatusNoContent)
-		}))
+		upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r }))
 		handler := opencodeProviderTestServer(t, accounts.Account{ID: string(c.provider) + ":main", Provider: c.provider,
 			AuthMode: accounts.AuthModeAPIKey, Token: "vendor-key"}, c.provider, upstream.URL+c.base).Handler()
 		req := requestFromHere(http.MethodPost, c.to, strings.NewReader(`{"model":"test"}`))
@@ -69,17 +57,16 @@ func TestHandlerRoutesEachVendorsTurn(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		upstream.Close()
-		if rec.Code != http.StatusNoContent || got == nil {
+		if rec.Code != http.StatusOK || got == nil {
 			t.Errorf("%s: %d %s", c.to, rec.Code, rec.Body)
 			continue
 		}
-		wantKey := map[bool]string{true: "vendor-key"}[c.keyHeader]
-		if got.URL.Path != c.at || got.Header.Get("Authorization") != "Bearer vendor-key" || got.Header.Get("X-Api-Key") != wantKey {
-			t.Errorf("%s at a base of %q goes to %s, want %s; its own key is shown: %v, in X-Api-Key: %v", c.to, c.base, got.URL.Path, c.at,
-				got.Header.Get("Authorization") == "Bearer vendor-key", got.Header.Get("X-Api-Key") == wantKey)
+		kimi := c.provider == accounts.ProviderKimi
+		if got.URL.Path != c.at || got.Header.Get("Authorization") != "Bearer vendor-key" || got.Header.Get("X-Api-Key") != map[bool]string{true: "vendor-key"}[kimi] {
+			t.Errorf("%s at a base of %q goes to %s with %q in X-Api-Key, want %s", c.to, c.base, got.URL.Path, got.Header.Get("X-Api-Key"), c.at)
 		}
-		if anthropic := got.Header.Get("Anthropic-Version") != ""; anthropic != (c.provider == accounts.ProviderKimi) && c.provider != accounts.ProviderQwenAnthropic {
-			t.Errorf("%s says a version of Anthropic's: %v", c.to, anthropic)
+		if kimi && got.Header.Get("Anthropic-Version") == "" {
+			t.Errorf("%s says no version of Anthropic's", c.to)
 		}
 	}
 }
@@ -116,49 +103,42 @@ func TestHandlerRoutesGrokOAuthToTheSubscriptionUpstream(t *testing.T) {
 	}
 }
 
-func TestSessionLeaseInfersBareQwenFromAvailablePlanPool(t *testing.T) {
-	tokenPlan := accounts.Account{ID: "qwen-token:main", Provider: accounts.ProviderQwenToken}
-	codingPlan := accounts.Account{ID: "qwen:main", Provider: accounts.ProviderQwen}
-	sharedAnthropic := accounts.Account{ID: "qwen-token:anthropic", Provider: accounts.ProviderQwenAnthropic}
-
-	for _, test := range []struct {
-		name     string
-		provider string
-		model    string // "" for a bare Qwen one
-		pool     []accounts.Account
-		want     accounts.Provider
+// Which provider a sandbox's lease is for, by what it asks for and what the pool has. OpenRouter's models are named with their vendor,
+// and keep that name; for everybody else it names the provider.
+func TestWhichProviderALeaseIsFor(t *testing.T) {
+	const coder = "qwen3-coder-plus"
+	coding, token, shared := accounts.ProviderQwen, accounts.ProviderQwenToken, accounts.ProviderQwenAnthropic
+	for _, c := range []struct {
+		provider, model string
+		pool            []accounts.Provider
+		want            accounts.Provider
+		as              string // the model's name, if it is another
 	}{
-		{name: "token plan only", pool: []accounts.Account{tokenPlan}, want: accounts.ProviderQwenToken},
-		{name: "shared anthropic view only", pool: []accounts.Account{sharedAnthropic}, want: accounts.ProviderQwenToken},
-		{name: "coding plan only", pool: []accounts.Account{codingPlan}, want: accounts.ProviderQwen},
-		{name: "both prefer coding plan", pool: []accounts.Account{tokenPlan, codingPlan}, want: accounts.ProviderQwen},
-		{name: "explicit coding plan is not redirected", provider: "qwen", pool: []accounts.Account{tokenPlan}, want: accounts.ProviderQwen},
-		{name: "explicit token plan is preserved", provider: "qwen-token", pool: []accounts.Account{codingPlan}, want: accounts.ProviderQwenToken},
-		{name: "explicit anthropic protocol is preserved", provider: "qwen-anthropic", pool: []accounts.Account{codingPlan, tokenPlan}, want: accounts.ProviderQwenAnthropic},
-		{name: "no pool", want: accounts.ProviderQwen},
-		{name: "another name of Qwen", provider: "dashscope", want: accounts.ProviderQwen},
-		{name: "a third", provider: "modelstudio", want: accounts.ProviderQwen},
-		{name: "a Grok model", model: "grok-4", want: accounts.ProviderGrok},
-		{name: "another name of Grok", provider: "xai", model: "grok-4", want: accounts.ProviderGrok},
-		{name: "a third of Grok", provider: "x-ai", model: "grok-4", want: accounts.ProviderGrok},
-		{name: "another vendor's model", provider: "grok", model: "openai/gpt-5"},
+		{"", coder, []accounts.Provider{token}, token, ""},
+		{"", coder, []accounts.Provider{shared}, token, ""},
+		{"", coder, []accounts.Provider{coding}, coding, ""},
+		{"", coder, []accounts.Provider{token, coding}, coding, ""},
+		{"", coder, nil, coding, ""},
+		{"qwen", coder, []accounts.Provider{token}, coding, ""},
+		{"qwen-token", coder, []accounts.Provider{coding}, token, ""},
+		{"qwen-anthropic", coder, []accounts.Provider{coding, token}, shared, ""},
+		{"dashscope", coder, nil, coding, ""},
+		{"", "grok-4", nil, accounts.ProviderGrok, ""},
+		{"x-ai", "grok-4", nil, accounts.ProviderGrok, ""},
+		{"grok", "openai/gpt-5", nil, "", ""},
+		{"claude", "openai/gpt-5", nil, "", ""},
+		{"claude", "anthropic/claude-opus-5", nil, accounts.ProviderClaude, "claude-opus-5"},
+		{"openrouter", "anthropic/claude-opus-5", nil, accounts.ProviderOpenRouter, ""},
+		{"", "openrouter/vendor-model", nil, accounts.ProviderOpenRouter, ""},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			asked := cmp.Or(test.model, "qwen3-coder-plus")
-			provider, model, err := sessionLeaseProviderForAccounts(test.provider, asked, test.pool)
-			if test.want == "" {
-				if err == nil {
-					t.Fatalf("%s gives a lease for %s", test.provider, asked)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if provider != test.want || model != asked {
-				t.Fatalf("got (%q, %q), want (%q, %q)", provider, model, test.want, asked)
-			}
-		})
+		var pool []accounts.Account
+		for _, provider := range c.pool {
+			pool = append(pool, accounts.Account{ID: string(provider), Provider: provider})
+		}
+		provider, model, err := sessionLeaseProviderForAccounts(c.provider, c.model, pool)
+		if (err != nil) != (c.want == "") || err == nil && (provider != c.want || model != cmp.Or(c.as, c.model)) {
+			t.Errorf("%q asks for %q with %v in the pool: %q, %q, %v, want %q", c.provider, c.model, c.pool, provider, model, err, c.want)
+		}
 	}
 }
 
@@ -172,6 +152,33 @@ func TestALeaseForQwenSpeaksTheProtocolOfItsPage(t *testing.T) {
 		both := lease.Environment["ANTHROPIC_API_KEY"] + lease.Environment["OPENAI_API_KEY"]
 		if token := lease.Environment["CLOUDMUX_SUBROUTER_LEASE_TOKEN"]; both != token || lease.Environment[variable] != token || (lease.Pi.API == "anthropic-messages") != (variable == "ANTHROPIC_API_KEY") {
 			t.Errorf("a lease for %s has not %s alone, or speaks %s", provider, variable, lease.Pi.API)
+		}
+	}
+}
+
+// No login goes over a wire in the clear, whatever address somebody set. It may to this machine.
+func TestNoLoginGoesOverPlainHTTP(t *testing.T) {
+	for address, safe := range map[string]bool{"https://openrouter.example/v1": true, "http://127.0.0.1:8080/v1": true, "http://[::1]:8080/v1": true, "http://localhost:8080/v1": true,
+		"http://openrouter.example/v1": false, "https:///v1": false} {
+		for name, server := range map[string]Server{"openrouter": {ProviderUpstreams: providers.Set{"openrouter": mustParseURL(t, address)}}, "ClaudeUpstream": {ClaudeUpstream: mustParseURL(t, address)}, "CodexUpstream": {CodexUpstream: mustParseURL(t, address)}} {
+			if err := server.ValidateCredentialUpstreams(); (err == nil) != safe || err != nil && !strings.Contains(err.Error(), name) {
+				t.Errorf("%s at %s: %v", name, address, err)
+			}
+		}
+	}
+}
+
+// A key for somebody's own gateway is asked about there, and never at the vendor's.
+func TestAKeyForAGatewayIsNotShownToTheVendor(t *testing.T) {
+	for upstream, c := range map[string]struct {
+		page   string
+		vendor bool
+	}{
+		"": {"", false}, "https://api.kimi.com/coding/v1": {"https://api.kimi.com/coding/v1/models", true}, "https://API.KIMI.COM:443/gateway": {"https://API.KIMI.COM:443/gateway/models", true},
+		"https://gateway.example/v1?tenant=alpha#x": {"https://gateway.example/v1/models?tenant=alpha", false}, "https://api.kimi.com:8443/v1": {"https://api.kimi.com:8443/v1/models", false}, "http://api.kimi.com/v1": {"http://api.kimi.com/v1/models", false},
+	} {
+		if page, vendor := ProviderHealthURL(accounts.ProviderKimi, upstream), providerUpstreamUsesDefaultAuthority(accounts.ProviderKimi, upstream); page != c.page || vendor != c.vendor {
+			t.Errorf("a key at %q is tried at %q, and counts as the vendor's own: %v", upstream, page, vendor)
 		}
 	}
 }
