@@ -117,7 +117,7 @@ jobs:
         run: cd ops && go test -count=1 -timeout 25m ./...
 
   builds:
-    name: Every build of a release, and the Docker profiles
+    name: Every build of a release, the Docker profiles and a new machine
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
@@ -128,6 +128,9 @@ jobs:
           cache: false
       - name: Exercise both Docker profiles under the production memory limit
         run: deploy/docker/smoke-test.sh
+      - name: Set up a new machine from nothing, for a person and for others
+        if: ${{ !cancelled() }}
+        run: go build -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter && deploy/docker/new-linux.sh "$RUNNER_TEMP/subrouter"
       - name: Build as a release does
         if: ${{ !cancelled() }}
         run: scripts/build-release.sh 0.0.0

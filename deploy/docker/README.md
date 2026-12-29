@@ -36,6 +36,10 @@ cmux.com API deployment.
 
 Run one profile at a time because both publish the same loopback port. Use `compose.sh` so the container UID matches the owner of the `0600` files and `0700` directories. To bind another private interface, set `SUBROUTER_BIND_IP` for the launcher. Do not bind a public address without a network firewall.
 
+## A new machine
+
+`./deploy/docker/new-linux.sh <linux build>` sets up two clean Ubuntu containers with a systemd of their own, one with `sr setup` and one with `sr install-systemd`, up to an answered turn. The provider is made up, and the containers have no network. `big.yml` runs it each night.
+
 ## Test runner caches
 
 `./deploy/docker/test.sh`, which `make docker-test` runs, keeps two Docker volumes between runs. `subrouter-test-gomod` holds the downloaded modules, and `subrouter-test-gobuild` holds Go's build cache. When the build cache has more than 6 GB, the next run starts it anew and compiles everything once.
