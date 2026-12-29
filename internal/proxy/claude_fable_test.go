@@ -53,12 +53,15 @@ func paidAnswer(status int, kind string, body []byte) *http.Response {
 // takes the turn whatever Bedrock fails with. A key of the pool never comes before Bedrock: it costs money too. With
 // Bedrock first, what it refuses comes to the subscriptions as the client sent it. The key's request carries no login of
 // a subscription, and no field that Anthropic takes from subscriptions alone.
+//
+// Nothing else goes these ways: no turn of Opus, also where it stands in for Fable, no chat that is pinned to its account,
+// no count of tokens, for which Bedrock would write an answer, and nothing more once the client has left.
 func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
-	const body = `{"model":"claude-fable-5", "context_management":{"edits":[]},"max_tokens":8,"messages":[]}`
 	const served = `{"type":"message"}`
 	burst := func() *http.Response { return transientThrottleResponse("allowed", "") }
 	for _, row := range []struct {
 		name    string
+		asks    string                // for something else than a turn of Fable
 		first   bool                  // Bedrock comes before the subscriptions
 		left    float64               // what the subscriptions have of Fable, as far as one knows
 		pool    func() *http.Response // what they answer; nil: they serve
@@ -67,37 +70,67 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 		status  int
 		asked   string
 	}{
-		{"nobody has Fable left", false, 0, nil, 200, "paid", 200, "bedrock"},
-		{"Bedrock is throttled", false, 0, nil, 429, "paid", 200, "bedrock paid"},
-		{"Bedrock does not like the turn", false, 0, nil, 400, "paid", 200, "bedrock paid"},
-		{"Bedrock cannot be reached", false, 0, nil, 0, "paid", 200, "bedrock paid"},
-		{"there is no key", false, 0, nil, 429, "", 429, "bedrock"},
-		{"every subscription refuses", false, 1, opusRejected429, 200, "paid", 200, "tok-one tok-two bedrock"},
-		{"a burst", false, 1, burst, 200, "paid", 200, "tok-one tok-one tok-one tok-two bedrock"},
-		{"Bedrock is first", true, 1, nil, 200, "paid", 200, "bedrock"},
-		{"Bedrock is first and throttled", true, 1, nil, 429, "paid", 200, "bedrock tok-one"},
+		{"nobody has Fable left", "", false, 0, nil, 200, "paid", 200, "bedrock"},
+		{"Bedrock is throttled", "", false, 0, nil, 429, "paid", 200, "bedrock paid"},
+		{"Bedrock does not like the turn", "", false, 0, nil, 400, "paid", 200, "bedrock paid"},
+		{"Bedrock cannot be reached", "", false, 0, nil, 0, "paid", 200, "bedrock paid"},
+		{"there is no key", "", false, 0, nil, 429, "", 429, "bedrock"},
+		{"every subscription refuses", "", false, 1, opusRejected429, 200, "paid", 200, "tok-one tok-two bedrock"},
+		{"a burst", "", false, 1, burst, 200, "paid", 200, "tok-one tok-one tok-one tok-two bedrock"},
+		{"Bedrock is first", "", true, 1, nil, 200, "paid", 200, "bedrock"},
+		{"Bedrock is first and throttled", "", true, 1, nil, 429, "paid", 200, "bedrock tok-one"},
+		{"Bedrock is first, for Fable alone", "opus", true, 1, nil, 200, "paid", 200, "tok-one"},
+		{"Bedrock is first, and the chat is pinned", "pinned", true, 1, nil, 200, "paid", 200, "tok-one"},
+		{"Bedrock is first, and tokens are counted", "count", true, 1, nil, 200, "paid", 200, "tok-one"},
+		{"the client leaves while Bedrock thinks", "leaves", false, 0, nil, 0, "paid", 502, "bedrock"},
+		{"a subagent goes on as Opus, which is refused", "subagent", false, 0, opusRejected429, 200, "paid", 200, "tok-one tok-two of-the-pool"},
+		{"so does a chat, as Bedrock cannot be reached", "", false, 0, opusRejected429, 0, "", 200, "bedrock tok-one tok-two of-the-pool"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				server, store, _ := opusPoolServer(t, row.left, 0)
+				server, store, _ := opusPoolServer(t, row.left, 1)
 				if _, err := store.Put("claude", "s", "one@example.com", ""); err != nil {
 					t.Fatal(err)
+				}
+				asks, leave := context.WithCancel(t.Context())
+				defer leave()
+				body := `{"model":"claude-fable-5", "context_management":{"edits":[]},"max_tokens":8,"messages":[]}`
+				if row.asks == "opus" {
+					body = strings.Replace(body, "claude-fable-5", models.Opus, 1)
+				}
+				request := opusHandlerRequest(t, "s", body).WithContext(asks)
+				request.Header.Set("Authorization", "Bearer of-the-client")
+				switch row.asks {
+				case "pinned":
+					request.Header.Set("X-Subrouter-Account-ID", "one@example.com")
+				case "count":
+					request.URL.Path += "/count_tokens"
+				case "subagent":
+					request.Header.Set("X-Claude-Code-Agent-Id", "a1")
 				}
 				server.Accounts = append(server.Accounts, accounts.Account{ID: "key", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "of-the-pool"})
 				server.FableBedrockPrimary, server.ClaudeFableAPIKey = row.first, row.key
 				var asked []string
-				server.Bedrock = fableStreamTestServer(func(*http.Request) (*http.Response, error) {
+				server.Bedrock = fableStreamTestServer(func(r *http.Request) (*http.Response, error) {
 					asked = append(asked, "bedrock")
+					if row.asks == "leaves" {
+						if leave(); r.Context().Err() == nil {
+							t.Error("Bedrock goes on for a client that has left")
+						}
+					}
 					if row.bedrock == 0 {
 						return nil, errors.New("connection reset by peer")
 					}
 					return paidAnswer(row.bedrock, "application/json", []byte(served)), nil
 				}).Bedrock
 				server.Transport = bedrockRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.Context().Err() != nil {
+						return nil, r.Context().Err() // as a real one: nobody is asked
+					}
 					key, login := r.Header.Get("X-Api-Key"), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 					asked = append(asked, key+login)
 					sent, _ := io.ReadAll(r.Body)
-					if key != "" && strings.Contains(string(sent), "context_management") || key == "" && string(sent) != body || key != "" && login != "" || r.URL.Path != "/v1/messages" {
+					if key == "paid" && strings.Contains(string(sent), "context_management") || key == "" && string(sent) != body && !strings.Contains(string(sent), standIn) || key != "" && login != "" || r.URL.Path != request.URL.Path {
 						t.Errorf("%s is sent %s at %s, with %v", key+login, sent, r.URL, r.Header)
 					}
 					if key == "" && row.pool != nil {
@@ -105,10 +138,8 @@ func TestThePaidRoutesOfFableInTheirOrder(t *testing.T) {
 					}
 					return paidAnswer(200, "application/json", []byte(served)), nil
 				})
-				request := opusHandlerRequest(t, "s", body)
-				request.Header.Set("Authorization", "Bearer of-the-client")
 				client := handles(server, request)
-				if got := strings.Join(asked, " "); client.Code != row.status || got != row.asked || client.Body.String() != served {
+				if got := strings.Join(asked, " "); client.Code != row.status || got != row.asked || row.status == 200 && client.Body.String() != served {
 					t.Errorf("%d from %q, want %d from %q: %s", client.Code, got, row.status, row.asked, client.Body)
 				}
 			})
