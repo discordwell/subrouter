@@ -35,6 +35,17 @@ func (n Need) Line() string {
 	return n.Do + ": " + n.Words
 }
 
+// needsPerson is every kind of line, and whether it needs a person. One that does not is not shown. Three stand here as needs
+// that no person can end, or only time: the owner is asked about them (2026-12-29).
+var needsPerson = map[string]bool{
+	"reset":          true,
+	"lost reset":     true, // nobody can use it any more
+	"box":            true,
+	"pool":           true, // it says until when to wait, or to add an account
+	"login":          true,
+	"given-up login": true, // it ended long ago, and nobody signed in
+}
+
 const (
 	// poolLow is the share of its week under which an account is nearly empty. A
 	// five-hour limit comes back by itself.
@@ -182,7 +193,7 @@ func needsOf(own []AccountUsageStatus, boxes []PeerUsageView, now time.Time) []N
 	}
 	needs := []Need{resetNeed(held, now), boxNeed(boxes), poolNeed(held, now), loginNeed(held, now)}
 	return slices.DeleteFunc(needs, func(n Need) bool {
-		return n.Words == "" || n.Kind == "pool" && unread // a box may have room that nobody knows of
+		return n.Words == "" || !needsPerson[n.Kind] || n.Kind == "pool" && unread // a box may have room that nobody knows of
 	})
 }
 
@@ -202,7 +213,7 @@ func resetNeed(held []heldAccount, now time.Time) Need {
 		if _, known := reset.RestartsClock.Restarts(); known && a.claimsItself() || hindered != "" {
 			lead = autoResetLastMinutes
 		}
-		if dated && ends.After(now) && ends.Sub(now) <= lead && !a.ResetsFromClaim && !a.loginEnded() && !a.shut() && a.worthClaiming(reset, ends, now) {
+		if dated && ends.After(now) && ends.Sub(now) <= lead && (hindered == "" || needsPerson["lost reset"]) && !a.ResetsFromClaim && !a.loginEnded() && !a.shut() && a.worthClaiming(reset, ends, now) {
 			due = append(due, dueAccount{a, ends, hindered})
 		}
 	}
@@ -279,7 +290,9 @@ func loginNeed(held []heldAccount, now time.Time) Need {
 		switch ended := a.worked(now); {
 		case a.gone:
 		case a.loginEnded() && ended.Before(now.Add(-loginCall)):
-			due = append(due, dueAccount{a, now.AddDate(1, 0, 0), ""})
+			if needsPerson["given-up login"] {
+				due = append(due, dueAccount{a, now.AddDate(1, 0, 0), ""})
+			}
 		case a.loginEnded():
 			due = append(due, dueAccount{a, ended, ""})
 		case !a.shut() && agentclaude.LoginEndsSoon(a.LoginEndsAt, now):

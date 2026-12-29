@@ -142,6 +142,29 @@ func TestNeeds(t *testing.T) {
 	}
 }
 
+// Whether a kind of line needs a person is one word in a table: a kind that needs none is not shown, and hides no other.
+func TestALineThatNeedsNobodyIsNotShown(t *testing.T) {
+	const day = 24 * time.Hour
+	lost := strings.Replace(needsRow("a", "claude", .5, day, needsReset("week", autoResetLastMinutes-time.Minute, "measured_no")), `"usable_now":true`, `"usable_now":true,"not_usable_why":"paused"`, 1)
+	empty := needsRow("a", "claude", poolLow/2, day, "") + "," + needsRow("b", "claude", poolLow/2, day, "")
+	given := fmt.Sprintf(`{"id":"a","provider":"claude","auth_mode":"oauth","auth_checked":true,"error":"invalid_grant","login_worked_at":%q}`, needsAt(-30*day))
+	for kind, page := range map[string]string{"lost reset": lost, "pool": empty, "given-up login": given} {
+		var rows []AccountUsageStatus
+		if err := json.Unmarshal([]byte("["+page+"]"), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if shown := needsOf(rows, nil, needsNow); len(shown) != 1 {
+			t.Errorf("%s: %v is shown, want its line", kind, shown)
+		}
+		was := needsPerson[kind]
+		needsPerson[kind] = false
+		if shown := needsOf(rows, nil, needsNow); len(shown) != 0 {
+			t.Errorf("%s: %v is shown though it needs nobody", kind, shown)
+		}
+		needsPerson[kind] = was
+	}
+}
+
 // The box fell silent, and its last page stays as it was while the clock goes on.
 func TestANeedReadOffAnOldPageDoesNotMove(t *testing.T) {
 	box := []PeerUsageView{{Name: "main", AsOf: needsAt(0), Accounts: json.RawMessage("[" + needsRow("a", "codex", 0, 2*time.Hour, "") + "," + needsRow("b", "codex", 0, 3*time.Hour, "") + "]")}}
