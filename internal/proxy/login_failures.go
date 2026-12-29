@@ -250,11 +250,11 @@ func (b *loginBook) out(loaded func() []accounts.Account, now time.Time) map[str
 	return out
 }
 
-// mayProbe allows one look a while at an account that nobody uses, whether its login still works.
-func (b *loginBook) mayProbe(account accounts.Account, now time.Time) bool {
+// mayProbe allows one look a while at an account that nobody uses, whether its login works.
+func (b *loginBook) mayProbe(account accounts.Account, now time.Time, every time.Duration) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if last, ok := b.probed[account.ID]; ok && now.Sub(last) < claudeLivenessProbeInterval {
+	if last, ok := b.probed[account.ID]; ok && now.Sub(last) < every {
 		return false
 	}
 	if b.probed == nil {

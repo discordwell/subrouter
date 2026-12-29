@@ -179,7 +179,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 					// reset, so it gets a sparse liveness probe that never
 					// touches its score.
 					if account.Provider != accounts.ProviderClaude ||
-						!s.AccountRef.logins().mayProbe(account, time.Now()) {
+						!s.AccountRef.logins().mayProbe(account, time.Now(), claudeLivenessProbeInterval) {
 						continue
 					}
 					livenessOnly = true
@@ -191,7 +191,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 		account, refusal, resting := s.AccountRef.restingLogin(sweepCtx, account)
 		// An organization may let its logins in again, and no turn goes there to find that out. So a small question to Claude does.
 		barred := resting && refusal.Kind == loginForbidden && account.Provider == accounts.ProviderClaude
-		if barred && (livenessOnly || s.AccountRef.logins().mayProbe(account, time.Now())) {
+		if barred && (livenessOnly || s.AccountRef.logins().mayProbe(account, time.Now(), barredProbeInterval(refusal, time.Now()))) {
 			livenessOnly = true
 		} else if resting {
 			if s.Logger != nil {
