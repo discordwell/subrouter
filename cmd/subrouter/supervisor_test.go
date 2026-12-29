@@ -781,7 +781,8 @@ func TestTheFirstWorkerServesWhenReadinessNeverArrives(t *testing.T) {
 }
 
 // A box whose Codex logins are all dead is never ready, and still takes a new
-// build. One whose worker is ready keeps it.
+// build. One whose worker is ready keeps it, until that one dies: then an unready
+// one is better than nobody.
 func TestAnUnreadyReplacementIsTakenOnlyForAnUnreadyWorker(t *testing.T) {
 	for name, incumbentReady := range map[string]bool{"a ready worker stays": true, "an unready one goes": false} {
 		t.Run(name, func(t *testing.T) {
@@ -796,6 +797,10 @@ func TestAnUnreadyReplacementIsTakenOnlyForAnUnreadyWorker(t *testing.T) {
 			err := ts.upgradeWith(nil)
 			if replaced := ts.activeWorker() != before; replaced == incumbentReady || (err == nil) == incumbentReady {
 				t.Fatalf("replaced = %v, err = %v", replaced, err)
+			}
+			next := killActiveWorker(t, unixHTTPClient(config.ControlSocket))
+			if pid, err := answeringWorkerPID(config.Addr); err != nil || pid != next.Worker.PID {
+				t.Fatalf("after its worker died %d answers, %v; want %d", pid, err, next.Worker.PID)
 			}
 		})
 	}
