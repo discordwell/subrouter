@@ -19,9 +19,11 @@ import (
 
 // openAIPages answers the usage page of each account by its workspace.
 type openAIPages struct {
-	mu   sync.Mutex
-	used map[string]float64 // of the week, by email; below zero the page fails
-	slow map[string]time.Duration
+	mu     sync.Mutex
+	used   map[string]float64 // of the week, by email; below zero the page fails
+	slow   map[string]time.Duration
+	rolls  map[string]time.Time // when the week ends, far ahead without one
+	refuse string               // the login that OpenAI no longer lets in
 }
 
 func (p *openAIPages) set(email string, used float64) {
@@ -30,14 +32,24 @@ func (p *openAIPages) set(email string, used float64) {
 	p.used[email] = used
 }
 
+// change is for what a page that is being read may meet.
+func (p *openAIPages) change(what func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	what()
+}
+
 func (p *openAIPages) RoundTrip(req *http.Request) (*http.Response, error) {
 	email := strings.TrimPrefix(req.Header.Get("ChatGPT-Account-ID"), "workspace:")
 	p.mu.Lock()
-	used, slow := p.used[email], p.slow[email]
+	used, slow, rolls, refused := p.used[email], p.slow[email], p.rolls[email], p.refuse == email
 	p.mu.Unlock()
+	if rolls.IsZero() {
+		rolls = time.Now().Add(300000 * time.Second)
+	}
 	answer := &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Request: req,
-		Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"plan_type":"plus","rate_limit_reset_credits":{"available_count":3},"rate_limit":{"allowed":true,"limit_reached":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":%d}}}`,
-			used >= 100, used, time.Now().Add(300000*time.Second).Unix())))}
+		Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"plan_type":"plus","rate_limit_reset_credits":{"available_count":3},"rate_limit":{"allowed":true,"limit_reached":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_after_seconds":%d,"reset_at":%d}}}`,
+			used >= 100, used, int(time.Until(rolls).Seconds()), rolls.Unix())))}
 	select {
 	case <-time.After(slow):
 	case <-req.Context().Done():
@@ -45,6 +57,9 @@ func (p *openAIPages) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if used < 0 {
 		answer.StatusCode, answer.Status, answer.Body = 500, "500 Internal Server Error", io.NopCloser(strings.NewReader("{}"))
+	}
+	if refused {
+		answer.StatusCode, answer.Status, answer.Body = 403, "403 Forbidden", io.NopCloser(strings.NewReader("{}"))
 	}
 	return answer, nil
 }
@@ -60,6 +75,15 @@ func codexDaemon(t *testing.T, pages *openAIPages) Server {
 	ref := NewAccountRef(store, storedPoolAccounts(t, store), &http.Client{Transport: pages})
 	ref.claudeStore.Dir = t.TempDir()
 	return Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), UsageScoreTTL: 30 * time.Second}
+}
+
+// withChats is s with all that a turn needs, for newChat.
+func (s Server) withChats(t *testing.T) Server {
+	s.Sessions, s.ActiveSessions, s.Lifecycle, s.MaxBodyBytes = newTestSessionStore(t), NewActiveSessions(), NewLifecycle(), 1<<20
+	s.CodexUpstream = mustURL(t, "https://chatgpt.com/backend-api/codex")
+	s.Front = s.NewFront(t.Context())
+	go s.Front.Run()
+	return s
 }
 
 func (s Server) usagePage(t *testing.T, question string) map[string]AccountUsageStatus {
@@ -106,18 +130,13 @@ func TestNewChatsGoByAPageThatIsSlow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const first, other, pageTakes = "first@example.com", "other@example.com", 6 * time.Second
 		pages := &openAIPages{used: map[string]float64{first: 60, other: 10}, slow: map[string]time.Duration{}}
-		s := codexDaemon(t, pages)
-		s.Sessions, s.ActiveSessions, s.Lifecycle, s.MaxBodyBytes = newTestSessionStore(t), NewActiveSessions(), NewLifecycle(), 1<<20
-		s.CodexUpstream = mustURL(t, "https://chatgpt.com/backend-api/codex")
-		s.Front = s.NewFront(t.Context())
-		go s.Front.Run()
+		s := codexDaemon(t, pages).withChats(t)
 		s.usagePage(t, "")
 		if account, _ := s.newChat(t, "before"); account != first {
 			t.Fatalf("a new chat goes to %s, and %s has less left to empty", account, first)
 		}
 		time.Sleep(usageWindowsTTL)
-		pages.set(first, 100)
-		pages.slow[first] = pageTakes
+		pages.change(func() { pages.used[first], pages.slow[first] = 100, pageTakes })
 		spent := time.Now()
 		for i := range 20 {
 			account, waited := s.newChat(t, fmt.Sprint("chat-", i))
@@ -240,5 +259,53 @@ func TestAnOlderReadingReplacesNoNewerOne(t *testing.T) {
 		if s.SchedulerRef.Get().UsableForNewSession(accounts.ProviderCodex, a) {
 			t.Fatal("the account is spent, as the last reading says, and gets the next chat once the refusal's minute is over")
 		}
+	})
+}
+
+// Whoever looks at a spent account just after its week has rolled sees the new week, though the
+// last reading is a minute old and would do for another.
+func TestTheFirstLookAfterARollShowsTheNewWeek(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a = "a@example.com"
+		rolls := time.Now().Add(usageWindowsTTL / 2)
+		pages := &openAIPages{used: map[string]float64{a: 100}, rolls: map[string]time.Time{a: rolls}}
+		s := codexDaemon(t, pages)
+		s.usagePage(t, "")
+		time.Sleep(time.Until(rolls) + 2*time.Second)
+		pages.change(func() { pages.used[a], pages.rolls[a] = 3, rolls.Add(7*24*time.Hour) })
+		if row := s.usagePage(t, "")[a]; len(row.Windows) == 0 || row.Windows[0].UsedPercent != 3 {
+			t.Errorf("after the roll the page still has %+v", row.Windows)
+		}
+	})
+}
+
+// While somebody's look at the page waits for one slow account, OpenAI refuses the login of
+// another. What the look had read of that one before is older than the refusal, and brings it no
+// new chat when the look ends.
+func TestAnOlderReadingOpensNoRefusedLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const refused, slow, open = "refused@example.com", "slow@example.com", "open@example.com"
+		pages := &openAIPages{used: map[string]float64{refused: 60, slow: 10, open: 10}, slow: map[string]time.Duration{}}
+		s := codexDaemon(t, pages).withChats(t)
+		s.usagePage(t, "")
+		if account, _ := s.newChat(t, "before"); account != refused {
+			t.Fatalf("a new chat goes to %s, and %s has less left to empty", account, refused)
+		}
+		time.Sleep(usageWindowsTTL - time.Second)
+		s.AccountRef.forgetUsageWindows(s.AccountRef.credentialSnapshot(accounts.ProviderCodex, slow))
+		pages.change(func() { pages.slow[slow] = 2 * scoreSweepTimeout })
+		look := make(chan struct{})
+		go func() {
+			defer close(look)
+			s.usagePage(t, "")
+		}()
+		time.Sleep(2 * time.Second)
+		pages.change(func() { pages.refuse = refused })
+		s.refreshUsageScoresIfStale(context.Background())
+		<-look
+		if account, _ := s.newChat(t, "after"); account == refused {
+			t.Error("the new chat goes to the login that OpenAI refuses")
+		}
+		s.Lifecycle.WaitBackground(t.Context())
 	})
 }
