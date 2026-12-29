@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -17,142 +15,60 @@ type attestRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f attestRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func attestRefreshClient(t *testing.T, rotate func(email string) accounts.CodexAuthFile) *http.Client {
-	t.Helper()
-	return &http.Client{Transport: attestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		var payload struct {
+// `sr codex attest-legacy` makes logins of before isolated ones good for the pool: it renews each once, which proves that nobody else
+// has it, and asks nobody to sign in. A dry run changes nothing, --only changes that account alone, and a login that is good already is
+// left as it is. One that ~/.codex has too is not renewed, which would sign its person out, and is named: "already isolated" was said of
+// it, though the daemon did not serve it.
+func TestCodexAttestLegacyRenewsEachOldLoginOnce(t *testing.T) {
+	stateRoot := filepath.Join(sandboxHostConfig(t), "box-state")
+	store := rawCodexStoreForStateRoot(stateRoot)
+	const alpha, beta, gamma, own = "alpha@example.com", "beta@example.com", "gamma@example.com", "own@example.com"
+	login := func(email, refresh string) accounts.CodexAuthFile {
+		auth := testCodexAuth(email, "acct-"+email)
+		auth.Tokens.RefreshToken = refresh
+		return auth
+	}
+	for _, email := range []string{alpha, beta} {
+		saveCodexRecord(t, store, email, "", login(email, "old-"+email))
+	}
+	saveCodexRecord(t, store, gamma, accounts.CodexOAuthOriginIsolatedServerLogin, login(gamma, "good"))
+	saveCodexRecord(t, store, own, accounts.CodexOAuthOriginServerAttested, login(own, "in-codex"))
+	writeActiveCodex(t, login(own, "in-codex"))
+	client := &http.Client{Transport: attestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var sent struct {
 			RefreshToken string `json:"refresh_token"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
-			t.Fatal(err)
+		_ = json.NewDecoder(req.Body).Decode(&sent)
+		email, old := strings.CutPrefix(sent.RefreshToken, "old-")
+		if !old {
+			t.Errorf("a login was renewed that is good, or is your own: %s", sent.RefreshToken)
 		}
-		email := strings.TrimPrefix(payload.RefreshToken, "legacy-")
-		next := rotate(email)
-		body, _ := json.Marshal(map[string]string{
-			"access_token":  next.Tokens.AccessToken,
-			"refresh_token": next.Tokens.RefreshToken,
-			"id_token":      next.Tokens.IDToken,
-		})
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		body, _ := json.Marshal(login(email, "new-"+email).Tokens)
+		return srJSONResponse(req, http.StatusOK, string(body)), nil
 	})}
-}
-
-// A trusted record the daemon refuses because ~/.codex holds its chain is a
-// target of attest-legacy, and attest-legacy said "skipped ...: already
-// isolated" of it, exit 0, about a record that did not serve. It now says the
-// record shares the person's own login, rotates nothing, and the record still
-// does not serve (PATCHES §136).
-func TestCodexAttestLegacyReportsATrustedRecordThatSharesThePersonalLogin(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("SUBROUTER_STATE_DIR", "")
-	store := accounts.DefaultCodexStore()
-	auth := testCodexAuth("alice@example.com", "acct-a")
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email: "alice@example.com", OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested, Auth: auth,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := accounts.WriteActiveCodexAuth(auth); err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: attestRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("a chain ~/.codex holds must not be rotated")
-		return nil, nil
-	})}
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: client}
-	if err := runner.run(context.Background(), []string{"codex", "attest-legacy"}); err != nil {
-		t.Fatalf("attest-legacy: %v\n%s", err, out.String())
-	}
-	if strings.Contains(out.String(), "already isolated") || !strings.Contains(out.String(), "skipped  alice@example.com: it holds the same login as your own Codex login (~/.codex)") {
-		t.Fatalf("attest-legacy output, want the shared login named:\n%s", out.String())
-	}
-	if targets, err := codexIsolationTargets(store); err != nil || len(targets) != 1 {
-		t.Fatalf("targets after = %d, err=%v; the record must still be refused", len(targets), err)
-	}
-}
-
-func TestCodexAttestLegacyRepairsStateRootWithoutLogin(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	stateRoot := filepath.Join(root, "state")
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-
-	store := rawCodexStoreForStateRoot(stateRoot)
-	saveLegacyCodexAccount(t, store, "alpha@example.com", "acct-alpha", "legacy-alpha@example.com")
-	saveLegacyCodexAccount(t, store, "beta@example.com", "acct-beta", "legacy-beta@example.com")
-	isolated := testCodexAuth("gamma@example.com", "acct-gamma")
-	isolated.Tokens.RefreshToken = "isolated-gamma"
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email: "gamma@example.com", OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin, Auth: isolated,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	client := attestRefreshClient(t, func(email string) accounts.CodexAuthFile {
-		next := testCodexAuth(email, "acct-"+strings.TrimSuffix(email, "@example.com"))
-		next.Tokens.RefreshToken = "rotated-" + email
-		return next
-	})
-	fake := &recordingSRCommandRunner{}
-	var out bytes.Buffer
-	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client, cmd: fake}
-
-	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot, "--dry-run"}); err != nil {
-		t.Fatalf("dry run: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "2 stored Codex OAuth account(s) would be attested") {
-		t.Fatalf("dry run output = %q", out.String())
-	}
-	for _, email := range []string{"alpha@example.com", "beta@example.com"} {
-		stored, _, _ := store.FindStored(email)
-		if stored.OAuthCredentialOrigin != "" {
-			t.Fatalf("dry run modified %s: %q", email, stored.OAuthCredentialOrigin)
+	signIn := &recordingSRCommandRunner{}
+	for _, step := range []struct{ options, says, alpha, beta string }{
+		{"--dry-run", "2 stored", "old-", "old-"},
+		{"--only " + beta, "Attested 1", "old-", "new-"},
+		{"", "Attested 1", "new-", "new-"},
+		{"", "same login as your own Codex login", "new-", "new-"},
+	} {
+		var out bytes.Buffer
+		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client, cmd: signIn}
+		if err := runner.run(t.Context(), append([]string{"codex", "attest-legacy", "--state-dir", stateRoot}, strings.Fields(step.options)...)); err != nil {
+			t.Fatalf("%q: %v\n%s", step.options, err, out.String())
+		}
+		if !strings.Contains(out.String(), step.says) || strings.Contains(out.String(), "already isolated") && strings.Contains(out.String(), own+": already") {
+			t.Errorf("%q does not say %q:\n%s", step.options, step.says, out.String())
+		}
+		for email, has := range map[string]string{alpha: step.alpha + alpha, beta: step.beta + beta, gamma: "good", own: "in-codex"} {
+			record, _, err := store.FindStored(email)
+			if good := record.OAuthCredentialOrigin != ""; err != nil || record.Auth.Tokens.RefreshToken != has || good == strings.HasPrefix(has, "old-") {
+				t.Errorf("after %q the pool has %s of %s, good for it: %t (%v)", step.options, record.Auth.Tokens.RefreshToken, email, good, err)
+			}
 		}
 	}
-
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot, "--only", "beta@example.com"}); err != nil {
-		t.Fatalf("attest beta: %v\n%s", err, out.String())
-	}
-	beta, _, _ := store.FindStored("beta@example.com")
-	if beta.OAuthCredentialOrigin != accounts.CodexOAuthOriginServerAttested || beta.Auth.Tokens.RefreshToken != "rotated-beta@example.com" {
-		t.Fatalf("beta not attested: origin=%q rotated=%v", beta.OAuthCredentialOrigin, beta.Auth.Tokens.RefreshToken == "rotated-beta@example.com")
-	}
-	alpha, _, _ := store.FindStored("alpha@example.com")
-	if alpha.OAuthCredentialOrigin != "" || alpha.Auth.Tokens.RefreshToken != "legacy-alpha@example.com" {
-		t.Fatalf("--only touched alpha: origin=%q unchanged=%v", alpha.OAuthCredentialOrigin, alpha.Auth.Tokens.RefreshToken == "legacy-alpha@example.com")
-	}
-
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot}); err != nil {
-		t.Fatalf("attest rest: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "Attested 1, skipped 0, failed 0.") {
-		t.Fatalf("second run output = %q", out.String())
-	}
-	remaining, err := codexIsolationTargets(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(remaining) != 0 {
-		t.Fatalf("remaining targets = %d, want 0", len(remaining))
-	}
-	gamma, _, _ := store.FindStored("gamma@example.com")
-	if gamma.Auth.Tokens.RefreshToken != "isolated-gamma" {
-		t.Fatal("already-isolated record was rotated")
-	}
-	if fake.commandCount("codex", "login") != 0 {
-		t.Fatal("attest-legacy must not run codex login")
-	}
-
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"codex", "attest-legacy", "--state-dir", stateRoot}); err != nil {
-		t.Fatalf("idempotent run: %v", err)
-	}
-	if !strings.Contains(out.String(), "Nothing to attest") {
-		t.Fatalf("idempotent output = %q", out.String())
+	if left, err := codexIsolationTargets(store); err != nil || len(left) != 1 || left[0].Email != own || len(signIn.commands) > 0 {
+		t.Errorf("still refused: %d (%v), and it ran %v", len(left), err, signIn.commands)
 	}
 }

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -52,27 +50,17 @@ func TestGrammarCodexLauncherGuardSkipsTheLaunchersOptions(t *testing.T) {
 		t.Fatalf("the real Codex ran: %v", runs)
 	}
 
-	// The command it names sends the word as the prompt (the launcher puts
-	// its own options before the `--`), and a prompt that is not such a word
-	// still launches.
-	for _, tc := range []struct {
-		args               []string
-		starts, promptEnds string
-	}{
-		{[]string{"codex", "-m", "o3", "--", "move"}, "-m o3 ", " -- move"},
-		{[]string{"codex", "-m", "o3", "fix", "the", "tests"}, "-m o3 fix the tests -c ", ""},
+	// The command that it names sends the word, behind the launcher's own options, and a prompt that is no such word starts Codex.
+	for _, test := range []struct{ typed, starts, ends string }{
+		{"codex -m o3 -- move", "-m o3 ", " -- move"}, {"codex -m o3 fix the tests", "-m o3 fix the tests -c ", ""},
 	} {
 		before := len(m.codexInvocations())
-		if out, err := m.run("sr", tc.args...); err != nil {
-			t.Fatalf("sr %s: %v\n%s", strings.Join(tc.args, " "), err, out)
+		if out, err := m.run("sr", strings.Fields(test.typed)...); err != nil {
+			t.Fatalf("sr %s: %v\n%s", test.typed, err, out)
 		}
 		runs := m.codexInvocations()
-		if len(runs) != before+1 {
-			t.Fatalf("sr %s ran Codex %d times", strings.Join(tc.args, " "), len(runs)-before)
-		}
-		launched := strings.SplitN(runs[before], "|", 2)[0]
-		if !strings.HasPrefix(launched, tc.starts) || !strings.HasSuffix(launched, tc.promptEnds) {
-			t.Fatalf("sr %s ran Codex as %q; want it to start %q and end %q", strings.Join(tc.args, " "), launched, tc.starts, tc.promptEnds)
+		if launched, _, _ := strings.Cut(runs[len(runs)-1], "|"); len(runs) != before+1 || !strings.HasPrefix(launched, test.starts) || !strings.HasSuffix(launched, test.ends) {
+			t.Errorf("sr %s ran Codex as %q", test.typed, runs[before:])
 		}
 	}
 }
@@ -99,87 +87,33 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 	}
 }
 
-// A provider word alone in a Claude account slot is the profile's name, and a
-// Claude verb that takes no account, such as help, reads no slot (PATCHES
-// §136). The store refuses those words as new profile names but keeps the
-// profiles that had them already, and the two-provider refusal read every
-// such word as Codex: no spelling could switch, rename or remove such a
-// profile, and `sr claude help codex` was refused.
+// A word such as codex, alone where an account stands, is the account's name: the store refuses it for a new profile, and keeps those
+// that had it before. Read as a provider it left them where nobody could switch to them, rename or remove them (PATCHES §136). help
+// takes no account, so nothing is one there, and a Codex add takes an address alone.
 func TestGrammarAProviderWordAloneInTheAccountSlotIsTheAccountsName(t *testing.T) {
 	m := newGrammarMachine(t)
 	for _, name := range []string{"codex", "openai", "chatgpt"} {
-		m.plantProfileNamedBeforeItWasReserved(name)
+		m.addOAuthProfile("standin")
+		path := agentclaude.DefaultStore().ProfilesPath()
+		putFile(t, path, strings.ReplaceAll(readFile(t, path), `"standin"`, `"`+name+`"`))
+		m.requireLocalProfile(name)
 	}
-	for _, args := range [][]string{
-		{"claude", "switch", "chatgpt"},
-		{"claude", "use", "openai"},
-		{"claude", "rename", "openai", "renamed"},
-		{"claude", "remove", "codex"},
-		{"remove", "claude", "chatgpt"},
-	} {
-		if out, err := m.run("sr", args...); err != nil {
-			t.Fatalf("sr %s: %v\n%s", strings.Join(args, " "), err, out)
+	for _, line := range []string{"claude switch chatgpt", "claude use openai", "claude rename openai renamed", "claude remove codex", "remove claude chatgpt", "claude help codex", "claude --help openai"} {
+		if out, err := m.run("sr", strings.Fields(line)...); err != nil || strings.Contains(line, "help") && !strings.Contains(out, "sr claude") {
+			t.Fatalf("sr %s: %v\n%s", line, err, out)
 		}
 	}
 	m.requireNoLocalProfile("codex")
 	m.requireNoLocalProfile("chatgpt")
 	m.requireLocalProfile("renamed")
-	for _, args := range [][]string{{"claude", "help", "codex"}, {"claude", "--help", "openai"}} {
-		if out, err := m.run("sr", args...); err != nil || !strings.Contains(out, "sr claude") {
-			t.Errorf("sr %s did not print the Claude help: %v\n%s", strings.Join(args, " "), err, out)
-		}
+	if _, err := m.run("sr", "codex", "add", "claude"); err == nil || !strings.Contains(err.Error(), `"claude" is not an email`) || len(m.codexInvocations()) > 0 {
+		t.Errorf("sr codex add claude: %v, after %v", err, m.codexInvocations())
 	}
-	// In a Codex slot the word is the account too, and a Codex add takes only
-	// an email.
-	if _, err := m.run("sr", "codex", "add", "claude"); err == nil || !strings.Contains(err.Error(), `"claude" is not an email`) {
-		t.Errorf("sr codex add claude: %v", err)
-	}
-	if runs := m.codexInvocations(); len(runs) > 0 {
-		t.Fatalf("the real Codex CLI ran: %v", runs)
-	}
-
-	// An option after the word leaves it the name: this removes the server's
-	// Claude account "codex".
+	// With an option behind it too: this is the account of a box.
 	boxed := newGrammarMachine(t, "home")
 	boxed.boxes["home"].plant("codex")
-	if out, err := boxed.run("sr", "claude", "remove", "codex", "--server", "home"); err != nil {
-		t.Fatalf("with a box, sr claude remove codex --server home: %v\n%s", err, out)
+	out, err := boxed.run("sr", "claude", "remove", "codex", "--server", "home")
+	if _, still := boxed.boxes["home"].holds("codex"); err != nil || still {
+		t.Errorf("sr claude remove codex --server home: %v, and the box has it: %t\n%s", err, still, out)
 	}
-	if _, ok := boxed.boxes["home"].holds("codex"); ok {
-		t.Fatal("the server still holds its Claude account \"codex\"")
-	}
-}
-
-// plantProfileNamedBeforeItWasReserved gives this machine a Claude profile
-// called name, a word the store now refuses for a new profile, as one created
-// before that: an OAuth profile enrolled through the CLI, then renamed in the
-// registry, keeping its directory.
-func (m *grammarMachine) plantProfileNamedBeforeItWasReserved(name string) {
-	m.t.Helper()
-	const standIn = "standin"
-	m.addOAuthProfile(standIn)
-	path := agentclaude.DefaultStore().ProfilesPath()
-	body, err := os.ReadFile(path)
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	var registry map[string]any
-	if err := json.Unmarshal(body, &registry); err != nil {
-		m.t.Fatal(err)
-	}
-	profiles := registry["profiles"].(map[string]any)
-	profile := profiles[standIn].(map[string]any)
-	profile["name"] = name
-	profiles[name] = profile
-	delete(profiles, standIn)
-	if registry["active"] == standIn {
-		registry["active"] = name
-	}
-	if body, err = json.Marshal(registry); err != nil {
-		m.t.Fatal(err)
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		m.t.Fatal(err)
-	}
-	m.requireLocalProfile(name)
 }
