@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -495,5 +496,36 @@ func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
 	body, _ = os.ReadFile(record)
 	if got := string(body); !strings.Contains(got, `model_provider="subrouter"`) || !strings.Contains(got, "home:"+filepath.Join(home, "user-codex")+"\n") {
 		t.Fatalf("a -m launch must keep the per-launch provider block in the user's home: %q", got)
+	}
+}
+
+// Two switches of upstream's sr stood in the shell of each launch, where no daemon saw them. The first launch that finds one takes it into
+// config.json, and the file alone counts after that.
+func TestALaunchTakesUpstreamsSwitchesIntoTheFile(t *testing.T) {
+	home := sandboxHostConfig(t)
+	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, ".subrouter"))
+	launchOnHosted(t, healthServer(t, http.StatusOK).URL)
+	bin, record := filepath.Join(home, "codex-fake"), filepath.Join(home, "record")
+	putFile(t, filepath.Join(home, ".codex", "auth.json"), `{"tokens":{"id_token":"i","access_token":"a","refresh_token":"r"},"last_refresh":"`+time.Now().UTC().Format(time.RFC3339)+`"}`)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"$@\" > "+shellQuote(record)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBROUTER_CODEX_BIN", bin)
+	for _, c := range []struct{ name, value, account, normally, then string }{
+		{"SUBROUTER_CODEX_SHARED_DAEMON", "0", "", codexSharedHomeDirName, `model_provider="subrouter"`},
+		{"SUBROUTER_CODEX_CHATGPT_AUTH", "1", "codex-work", `experimental_bearer_token="subrouter"`, "requires_openai_auth=true"},
+	} {
+		t.Setenv("SUBROUTER_CODEX_ACCOUNT_ID", c.account)
+		for i, shell := range []string{"", c.value, ""} {
+			t.Setenv(c.name, shell)
+			if err := codex([]string{"fix"}); err != nil {
+				t.Fatal(err)
+			}
+			started, _ := os.ReadFile(record)
+			if normally, then := strings.Contains(string(started), c.normally), strings.Contains(string(started), c.then); normally != (i == 0) || then != (i > 0) {
+				t.Errorf("launch %d with %s=%q starts codex with\n%s", i, c.name, shell, started)
+			}
+		}
 	}
 }

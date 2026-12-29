@@ -71,6 +71,11 @@ type Settings struct {
 	// are remembered with their folder and process: "" those of `sr claude proxy` alone, "on" each that `sr claude` starts too, "off"
 	// none. sr reads it at each launch. Which it is to be is asked (2026-12-29).
 	StatusLine string `json:"status_line,omitempty"`
+	// CodexSharedDaemon is whether `sr codex` starts chats on Codex's background server, "off" for never, and CodexChatGPTAuth whether one
+	// that names its account and goes to another address shows this user's own ChatGPT login there, "on" or not: then Codex offers what
+	// only the plan of that account has. sr reads both at each launch.
+	CodexSharedDaemon string `json:"codex_shared_daemon,omitempty"`
+	CodexChatGPTAuth  string `json:"codex_chatgpt_auth,omitempty"`
 
 	// What the rules go by: what each number does stands in Numbers.
 	Rules
@@ -185,7 +190,7 @@ func ParseSize(text string) (Size, error) {
 // Default is a machine that was told nothing.
 func Default() Settings {
 	settings := Settings{Listen: DefaultListen, LogLevel: "info"}
-	settings.SpareScarceModels = "auto"
+	settings.SpareScarceModels, settings.CodexMovesAtCapacity, settings.BedrockHourCache = "auto", "on", "on"
 	for _, number := range Numbers {
 		if field, ok := fieldOf(reflect.ValueOf(&settings).Elem(), number.Key); ok {
 			field.Set(reflect.ValueOf(number.Default))
@@ -745,11 +750,11 @@ func settle(s *Settings) (problems []problem) {
 	if !slices.Contains([]string{"auto", "on", "off"}, s.SpareScarceModels) {
 		back("spare_scarce_models", "is not auto, on or off")
 	}
-	if !slices.Contains([]string{"", "on", "off"}, s.PayWhenPlansAreSpent) {
-		back("pay_when_plans_are_spent", "is not on or off")
-	}
-	if !slices.Contains([]string{"", "on", "off"}, s.StatusLine) {
-		back("status_line", "is not on or off")
+	for _, one := range [][2]string{{"pay_when_plans_are_spent", s.PayWhenPlansAreSpent}, {"status_line", s.StatusLine}, {"codex_shared_daemon", s.CodexSharedDaemon},
+		{"codex_chatgpt_auth", s.CodexChatGPTAuth}, {"codex_moves_at_capacity", s.CodexMovesAtCapacity}, {"bedrock_hour_cache", s.BedrockHourCache}} {
+		if !slices.Contains([]string{"", "on", "off"}, one[1]) {
+			back(one[0], "is not on or off")
+		}
 	}
 	if s.ClaudeCodeVersion != "" && !versionPattern.MatchString(s.ClaudeCodeVersion) {
 		back("claude_code_version", "is no version such as 2.1.300")

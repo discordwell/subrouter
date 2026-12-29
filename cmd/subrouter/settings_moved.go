@@ -43,6 +43,10 @@ var movedTo = map[string]string{
 	"SUBROUTER_AUTO_RESET": "claim_resets", "SUBROUTER_SELF_START_WEEK": "start_codex_weeks", "SUBROUTER_FABLE_RESERVATION": "spare_scarce_models", "GOMEMLIMIT": "memory",
 	"SUBROUTER_RESERVED_ACCOUNTS": "accounts.<name>.keep", "SUBROUTER_PIN_ONLY_ACCOUNTS": "accounts.<name>.pinned_only", "SUBROUTER_IDENTITY_ONLY": "accounts.<name>.pinned_only",
 	admissionFile: "turns_per_account", "SUBROUTER_REMOTE_POOLS_FILE": "boxes", "SUBROUTER_REMOTE_POOL": "boxes", serversFile: "boxes", oldSessions: "sessions.json",
+	"SUBROUTER_CODEX_OVERLOAD_FAILOVER": "codex_moves_at_capacity", "SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT": "capacity_keeps_over",
+	"SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS": "capacity_accounts", "SUBROUTER_CODEX_OVERLOAD_MARK_TTL": "capacity_mark",
+	"SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT": "capacity_wait", "SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL": "capacity_pause",
+	"SUBROUTER_FABLE_CACHE_1H_OFF": "bedrock_hour_cache", "SUBROUTER_CODEX_SHARED_DAEMON": "codex_shared_daemon", "SUBROUTER_CODEX_CHATGPT_AUTH": "codex_chatgpt_auth",
 }
 
 // A secret that several callers had becomes an access token with a name, an end and the right that it had.
@@ -84,7 +88,7 @@ var goneSince = map[string]string{
 	"SUBROUTER_RELEASE_RESERVE_FINAL_DAY": fixedNow, "SUBROUTER_ENDGAME_MEASURED_INPUTS": fixedNow,
 	"--allow-unauthenticated-admin": "whoever commands this daemon from another machine shows a token",
 	// Upstream's.
-	"--reset-credit-interval": fixedNow, "SUBROUTER_FABLE_CACHE_1H_OFF": fixedNow,
+	"--reset-credit-interval":    fixedNow,
 	"--min-new-session-headroom": "each new chat goes where most of a week would be lost",
 	"--antigravity-upstream":     noGoogle, "--antigravity-local-credential": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_ID": noGoogle, "SUBROUTER_ANTIGRAVITY_CLIENT_SECRET": noGoogle,
 	"--local-data-socket": "commands go over control.sock in the state folder",
@@ -92,8 +96,6 @@ var goneSince = map[string]string{
 	"--upgrade-inhibit-file":            "no update comes by itself, so no file holds one back",
 	"SUBROUTER_SHADOW_HEALTH_KEY_FILE":  itsTrial,
 	"SUBROUTER_HOST_ID":                 "a login lies on one machine alone, and no name claims it",
-	"SUBROUTER_CODEX_OVERLOAD_FAILOVER": theirWait, "SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT": theirWait, "SUBROUTER_CODEX_OVERLOAD_MARK_TTL": theirWait, "SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS": theirWait,
-	"SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT": theirWait, "SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL": theirWait,
 	"SUBROUTER_CLAUDE_OVERLOAD_REROUTE": theirWait, "SUBROUTER_CLAUDE_OVERLOAD_MAX_WAIT": theirWait, "SUBROUTER_CLAUDE_OVERLOAD_RETRY_INTERVAL": theirWait,
 }
 
@@ -457,6 +459,12 @@ func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value st
 			b.Left = append(b.Left, name+": "+strings.Join(wrong, "; ")+". sr config set "+key+" <value>")
 		}
 		return keys, nil
+	case "codex_moves_at_capacity", "codex_shared_daemon", "codex_chatgpt_auth", "bedrock_hour_cache":
+		value = map[bool]string{true: "on", false: "off"}[truthy(value) != strings.HasSuffix(name, "_OFF")]
+	case "capacity_wait", "capacity_keeps_over": // 0 was for no limit
+		if at := slices.IndexFunc(config.Numbers, func(number config.Number) bool { return number.Key == key }); value == "0" || value == "0s" {
+			value = fmt.Sprint(config.Numbers[at].High)
+		}
 	}
 	if err := set(key, value); err != nil {
 		return nil, err

@@ -18,6 +18,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -70,6 +71,7 @@ func codex(args []string) error {
 	if err != nil {
 		return err
 	}
+	settings := codexLaunchSettings(os.Stderr)
 	var localRelayTransport *http.Transport
 	if localTarget {
 		localRelayTransport, err = nativeProxyRelayTransport(codexProxyRootURL(baseURL))
@@ -126,7 +128,7 @@ func codex(args []string) error {
 	}
 
 	sharedHome := ""
-	if codexSharedDaemonEligible(args, localTarget, userEmail, accountID) {
+	if settings.CodexSharedDaemon != "off" && codexSharedDaemonEligible(args, localTarget, userEmail, accountID) {
 		if sharedHome, err = prepareCodexSharedHomeForLaunch(baseURL); err != nil {
 			fmt.Fprintf(os.Stderr, "subrouter: cannot prepare the shared Codex home, starting Codex without its background server: %v\n", err)
 			sharedHome = ""
@@ -172,6 +174,29 @@ func codex(args []string) error {
 	launcher := trustedCodexLauncher(programBase())
 	srRunner{program: launcher}.sayChatEnded(os.Stderr, running, runErr, launcher+" codex resume")
 	return runErr
+}
+
+// codexLaunchSettings is config.json as a launch goes by it. Upstream's sr read two of its settings in the shell of each launch, where no
+// daemon saw them. What stands there is taken into the file once, and then the file has the word.
+func codexLaunchSettings(out io.Writer) config.Settings {
+	settings, _, _, _ := config.Load(daemonFolder())
+	for name, said := range map[string]string{"SUBROUTER_CODEX_SHARED_DAEMON": settings.CodexSharedDaemon, "SUBROUTER_CODEX_CHATGPT_AUTH": settings.CodexChatGPTAuth} {
+		value := strings.TrimSpace(os.Getenv(name))
+		if value == "" || said != "" {
+			continue
+		}
+		take := func(settings *config.Settings) error {
+			_, err := oldPlaces{}.take(settings, &begun{}, name, movedTo[name], value)
+			return err
+		}
+		_ = take(&settings)
+		if err := changeSettings(movedTo[name], take); err != nil {
+			fmt.Fprintf(out, "subrouter: %s counts for this launch and could not be written into config.json: %v\n", name, err)
+			continue
+		}
+		fmt.Fprintf(out, "subrouter: %s=%s of this shell is %s in config.json now, and only that counts from here on\n", name, value, movedTo[name])
+	}
+	return settings
 }
 
 // codexInvocationRunsChat reports whether a launch runs an agent.
@@ -491,7 +516,7 @@ func codexConfigArgs(
 	model string,
 	forceAuthenticatedProvider bool,
 ) []string {
-	authConfig := "model_providers.subrouter." + codexSubrouterProviderAuth(forceAuthenticatedProvider)
+	authConfig := "model_providers.subrouter." + codexSubrouterProviderAuth(baseURL, accountID, forceAuthenticatedProvider)
 	return []string{
 		"-c", `model_provider="subrouter"`,
 		"-c", `model_providers.subrouter.name="Subrouter"`,
@@ -526,17 +551,39 @@ func codexRealtimeCallBaseURL(baseURL string) string {
 
 // codexSubrouterProviderAuth is how the Codex child authenticates to the
 // Subrouter provider: with a word that means nothing. ~/.codex is the human's
-// own login (PATCHES §22), so no launch sends its access token to a router, as
-// upstream #616 does, and no answer of a router makes the child refresh it.
-func codexSubrouterProviderAuth(forceAuthenticatedProvider bool) string {
+// own login (PATCHES §22), so no launch sends its access token to a router, and
+// no answer of a router makes the child refresh it.
+//
+// codex_chatgpt_auth allows it for a launch that names its account: Codex fetches
+// the provider's list of models only with such a login, and the router serves the
+// list of that account, so what only its plan has is offered (upstream #616). The
+// login goes to this machine or the tailnet alone, and only one renewed within the
+// week, since Codex would renew an older one after the launch.
+func codexSubrouterProviderAuth(baseURL, accountID string, forceAuthenticatedProvider bool) string {
 	if forceAuthenticatedProvider {
 		return `env_key="SUBROUTER_CODEX_DUMMY_API_KEY"`
+	}
+	if accountID != "" && codexLoginMayGoTo(baseURL) {
+		settings, _, _, _ := config.Load(daemonFolder())
+		login, found, err := accounts.ReadActiveCodexAuth()
+		renewed, _ := time.Parse(time.RFC3339Nano, strings.TrimSpace(login.LastRefresh))
+		if settings.CodexChatGPTAuth == "on" && found && err == nil && login.Tokens != nil && login.RefreshFailure == nil &&
+			login.Tokens.AccessToken != "" && login.Tokens.RefreshToken != "" && time.Since(renewed) < 7*24*time.Hour {
+			return `requires_openai_auth=true`
+		}
 	}
 	return `experimental_bearer_token="subrouter"`
 }
 
+// codexLoginMayGoTo is this machine and an address of Tailscale. A name of one word is neither: a search domain of the local network could
+// make it any machine.
+func codexLoginMayGoTo(baseURL string) bool {
+	parsed, err := url.Parse(baseURL)
+	return err == nil && (loopbackEndpoint(baseURL) || config.TailscaleAddress(parsed.Hostname()) || strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".ts.net"))
+}
+
 func codexSubrouterProviderTable(baseURL, userEmail, accountID, model string, forceAuthenticatedProvider bool) string {
-	auth := codexSubrouterProviderAuth(forceAuthenticatedProvider)
+	auth := codexSubrouterProviderAuth(baseURL, accountID, forceAuthenticatedProvider)
 	return `{name="Subrouter",base_url=` + strconv.Quote(baseURL) + `,` + auth + `,wire_api="responses",supports_websockets=true,http_headers=` + codexSubrouterHeaders(userEmail, accountID, model) + `}`
 }
 

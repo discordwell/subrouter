@@ -301,7 +301,7 @@ func providerCodexArgs(args []string, baseURL, provider string, tokenInEnv bool)
 		"-c", "model_provider=" + strconv.Quote("subrouter-"+provider),
 		"-c", prefix + "name=" + strconv.Quote("Subrouter "+name),
 		"-c", prefix + "base_url=" + strconv.Quote(baseURL),
-		"-c", prefix + codexSubrouterProviderAuth(tokenInEnv),
+		"-c", prefix + codexSubrouterProviderAuth(baseURL, "", tokenInEnv),
 		"-c", prefix + `wire_api="responses"`,
 		"-c", prefix + "supports_websockets=false",
 		"-c", prefix + `http_headers={"X-Subrouter-Agent"="codex","` + header + `"="force"}`,

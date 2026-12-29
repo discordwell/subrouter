@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // A Codex turn that keeps its account at capacity is sent again there for minutes, with seconds between the tries, and then its
@@ -18,14 +20,15 @@ import (
 func TestATurnWaitsForRoomAtCapacityAndNotForEver(t *testing.T) {
 	azure := &AzureCodexConfig{Endpoints: []AzureCodexEndpoint{{BaseURL: mustParseURL(t, "https://azure.example/openai/v1"), APIKey: "key"}}}
 	exit := &CodexEgressConfig{Proxies: []*url.URL{mustParseURL(t, "http://egress.example:3128")}}
+	wait := config.InForce().CapacityWait.Duration
 	for name, c := range map[string]struct {
 		server      Server
 		takes       time.Duration // each try
 		leaves      time.Duration // after so long, if it does
 		least, most time.Duration
 	}{
-		"nobody else":                 {Server{}, 0, 0, time.Minute, codexCapacityStayMaxWait},
-		"each try takes long":         {Server{}, codexCapacityStayMaxWait / 3, 0, codexCapacityStayMaxWait / 2, codexCapacityStayMaxWait * 3 / 2},
+		"nobody else":                 {Server{}, 0, 0, time.Minute, wait},
+		"each try takes long":         {Server{}, wait / 3, 0, wait / 2, wait * 3 / 2},
 		"Azure":                       {Server{AzureCodex: azure}, 0, 0, time.Second, codexCapacityQuickBudget},
 		"an exit":                     {Server{CodexEgress: exit}, 0, 0, time.Second, codexCapacityQuickBudget},
 		"its client leaves meanwhile": {Server{}, 0, 20 * time.Second, 20 * time.Second, 20 * time.Second},

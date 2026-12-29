@@ -375,7 +375,8 @@ and hook trust) are kept unless you change the same setting in your own config.
 Every other entry links to your Codex home, so sessions, auth, skills and
 plugins are shared with plain `codex`. Launches that need per-launch settings
 (`-m`, `-c`, `--profile`, account or user pins, `SUBROUTER_CODEX_BASE_URL`,
-the built-in local relay, `exec`) keep the `-c` flags.
+the built-in local relay, `exec`) keep the `-c` flags, and
+`sr config set codex_shared_daemon off` has every launch keep them.
 
 `sr codex` never edits your own `~/.codex/config.toml` and does not depend on
 `~/.codex/auth.json`. This is intentional: an expired or logged-out local ChatGPT credential must not prevent

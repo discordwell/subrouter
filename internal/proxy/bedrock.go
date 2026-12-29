@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/session"
@@ -207,7 +208,9 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 	if strippedTools > 0 && s.Logger != nil {
 		s.Logger.Warn("stripped bedrock-unsupported server tools from claude-fable request", "count", strippedTools)
 	}
-	body = upgradeEphemeralCacheTTL(body)
+	if config.InForce().BedrockHourCache != "off" {
+		body = upgradeEphemeralCacheTTL(body)
+	}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, err

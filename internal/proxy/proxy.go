@@ -904,6 +904,7 @@ func (s Server) proxyHandler() http.Handler {
 			usageRetryMaxAttempts = s.usageLimitRetryMaxAttempts(r.Context(), requestProvider)
 		}
 		usageFailoverInstalled := false
+		waits, waitLeads := roomWaitFor(requestProvider), false
 		if retryPost && postReplayable {
 			requestMaxAttempts := replayablePostMaxAttempts
 			quotaRetryBudget := requestMaxAttempts - 1
@@ -937,6 +938,7 @@ func (s Server) proxyHandler() http.Handler {
 				budget:    requestRetryBudget,
 				getBody:   proxyRequest.GetBody,
 				forwarded: remotePoolInboundHop(r) > 0,
+				waits:     waits,
 			}
 			var layers upstreamLayers
 			if installUsageFailover {
@@ -1073,6 +1075,7 @@ func (s Server) proxyHandler() http.Handler {
 				requestProvider == accounts.ProviderCodex && azureCodexRequest(r.Method, r.URL.Path) &&
 				account.AuthMode == accounts.AuthModeOAuth && boundLease == nil && s.CredentialBroker == nil
 			if codexOverloadFailoverReady {
+				waitLeads = waits.leads
 				layers.codexOverload = &codexOverloadFailoverTransport{
 					targeted: targetAccountID != "",
 					// The layer below commits this move whatever the reason
@@ -1182,11 +1185,11 @@ func (s Server) proxyHandler() http.Handler {
 				if !sideChannel && response.StatusCode >= 200 && response.StatusCode < 300 {
 					s.noteAnswered(sessionAgentType, sessionID)
 				}
-				if holdableUpstreamStatus(response.StatusCode) {
+				if holdableUpstreamStatus(response.StatusCode) && !waitLeads {
 					// A server failure from a pool account, after the same-
 					// account overload retries below gave up: nothing about
 					// the account, and nothing served. The front brings the
-					// turn again.
+					// turn again, unless somebody said how long they may take.
 					noteHoldable(r.Context(), holdMark{status: response.StatusCode,
 						reason: fmt.Sprintf("upstream_status:%d", response.StatusCode),
 						agent:  sessionAgentType, session: sessionID, account: responseAccount.ID})

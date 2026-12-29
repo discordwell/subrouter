@@ -45,6 +45,8 @@ type upstreamAttempt struct {
 	getBody func() (io.ReadCloser, error)
 	// forwarded is a turn that a peer daemon forwarded (nonzero X-Pool-Hop).
 	forwarded bool
+	// waits is how it waits at its account while the provider has no room.
+	waits roomWait
 
 	mu sync.Mutex
 	// addressed is the account the request most recently sent downward is
@@ -94,7 +96,7 @@ func (a *upstreamAttempt) releaseReserved() {
 // constructed on its own rather than by upstreamLayers.build, as unit tests
 // do. It reproduces what that layer saw before the shared state existed.
 func standaloneUpstreamAttempt(req *http.Request, server *Server, account accounts.Account, budget *attemptBudget) *upstreamAttempt {
-	return &upstreamAttempt{server: server, account: account, budget: budget, getBody: req.GetBody}
+	return &upstreamAttempt{server: server, account: account, budget: budget, getBody: req.GetBody, waits: roomWaitFor(account.Provider)}
 }
 
 // replayable reports whether the client body can be sent again.

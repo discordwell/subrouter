@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -185,7 +186,7 @@ func TestCodexOverloadMarkTTLHonorsRetryHints(t *testing.T) {
 		"milliseconds":          {"", `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","retry_after_ms":100000}}}`, 100 * time.Second},
 		"seconds with a letter": {"", `{"error":{"code":"server_is_overloaded","retry_after":"100s"}}`, 100 * time.Second},
 		"seconds until it ends": {"", `{"error":{"code":"slow_down","resets_in_seconds":"100"}}`, 100 * time.Second},
-		"not a word":            {"", `{"error":{"code":"server_is_overloaded"}}`, codexOverloadMarkTTL},
+		"not a word":            {"", `{"error":{"code":"server_is_overloaded"}}`, config.InForce().CapacityMark.Duration},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

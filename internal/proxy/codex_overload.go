@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -25,8 +26,8 @@ import (
 // switch is gated (Enabled, and the size cap below).
 //
 // Without it a capacity failure is still tried again on the session's own account
-// (codex_capacity_retry.go). serve always turns it on (the owner, 2026-09-28: "ship it
-// on"); the rest is for tests.
+// (codex_capacity_retry.go). serve always turns it on, and codex_moves_at_capacity off;
+// the rest is for tests.
 type CodexOverloadFailoverConfig struct {
 	// Enabled turns on the capacity marks and switching accounts.
 	Enabled bool
@@ -42,13 +43,6 @@ type CodexOverloadFailoverConfig struct {
 }
 
 const (
-	// codexOverloadMaxAccounts is how many further accounts one request may try.
-	codexOverloadMaxAccounts = 3
-	// codexOverloadMarkTTL is how long a capacity mark lasts on the (model, tier)
-	// pool that failed when the provider named no time. The mark ranks the account
-	// last for that pool and, repeated, releases its sticky sessions
-	// (selectacct/capacity.go). Short: overload is a probability and not a state.
-	codexOverloadMarkTTL = 2 * time.Minute
 	// codexCapacityTargetedRetryBudget bounds a targeted turn's same-account
 	// ladder: a third of remotePoolResponseHeaderTimeout, the failover
 	// ladder's own ~10s, so the answer (served or stamped overload) reaches
@@ -62,7 +56,7 @@ const (
 )
 
 func (c *CodexOverloadFailoverConfig) enabled() bool {
-	return c != nil && c.Enabled
+	return c != nil && c.Enabled && config.InForce().CodexMovesAtCapacity != "off"
 }
 
 // codexOverloadFailure classifies a pool response as a capacity failure the
@@ -267,7 +261,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 	// start lives in the request's shared attempt state (upstream #486's
 	// capacityRetryStart; its persist-after-fallback re-entry is not ported).
 	started := a.capacityRetryStart(t.clock())
-	budget := t.server.codexCapacityBudget(!failover)
+	budget := t.server.codexCapacityBudget(!failover, a.waits)
 	if t.targeted {
 		// Under the decider's header timeout: see the field.
 		budget = min(budget, codexCapacityTargetedRetryBudget)
@@ -528,7 +522,7 @@ func (t codexOverloadFailoverTransport) planStayRetry(accountID, reason string, 
 		t.logOverload("codex capacity retry exhausted", accountID, reason, 0, "max_retries")
 		return codexCapacityAttemptPlan{}, false
 	}
-	gap := config.stayDelay(*retries)
+	gap := config.stayDelay(*retries, t.attempt.waits)
 	if t.clock().Add(gap).After(deadline) {
 		t.logOverload("codex capacity retry exhausted", accountID, reason, 0, "time_budget")
 		return codexCapacityAttemptPlan{}, false
@@ -541,7 +535,7 @@ func (t codexOverloadFailoverTransport) planStayRetry(accountID, reason string, 
 // account, then the overload failover to other accounts, all inside the
 // time budget and the request's shared attempt budget.
 func (t codexOverloadFailoverTransport) planDefaultRetry(ctx context.Context, accountID, reason string, tried map[string]struct{}, sameAccountLeft, switched *int, deadline time.Time) (codexCapacityAttemptPlan, bool) {
-	config := t.server.CodexOverloadFailover
+	gaps := t.server.CodexOverloadFailover
 	if *sameAccountLeft > 0 {
 		// One failure is usually shedding that a retry clears
 		// (selectacct/capacity.go), and the session's prompt cache is on
@@ -550,7 +544,7 @@ func (t codexOverloadFailoverTransport) planDefaultRetry(ctx context.Context, ac
 		// is the same "two in a row" that evicts every other sticky session
 		// on it.
 		*sameAccountLeft--
-		gap := config.sameAccountDelay()
+		gap := gaps.sameAccountDelay()
 		if time.Now().Add(gap).After(deadline) {
 			t.logOverload("codex capacity retry exhausted", accountID, reason, *switched, "time_budget")
 			return codexCapacityAttemptPlan{}, false
@@ -563,11 +557,11 @@ func (t codexOverloadFailoverTransport) planDefaultRetry(ctx context.Context, ac
 	}
 	// The same account shed the request again (its capacity mark now
 	// ranks it last for this pool): move on.
-	if *switched >= codexOverloadMaxAccounts {
+	if *switched >= config.InForce().CapacityAccounts {
 		t.logOverload("codex overload failover exhausted", accountID, reason, *switched, "max_accounts")
 		return codexCapacityAttemptPlan{}, false
 	}
-	gap := config.switchDelay()
+	gap := gaps.switchDelay()
 	if time.Now().Add(gap).After(deadline) {
 		t.logOverload("codex overload failover exhausted", accountID, reason, *switched, "time_budget")
 		return codexCapacityAttemptPlan{}, false
