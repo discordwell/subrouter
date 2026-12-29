@@ -157,7 +157,11 @@ fi
 
 echo "Subrouter $version is installed:"
 echo "  $binary_path"
-[ -z "$names" ] || echo "  $names beside it, two short names for the same program"
+case "$names" in
+  "") ;;
+  *" and "*) echo "  $names beside it, two short names for the same program" ;;
+  *) echo "  $names beside it, a short name for the same program" ;;
+esac
 for name in $others; do
   echo "$install_dir/$name is another program, and stays as it is. Say subrouter where a guide says $name."
 done
