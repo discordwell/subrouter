@@ -23,15 +23,16 @@ import (
 
 const (
 	loanTTL = 5 * time.Minute
-	// A borrower says what the provider answered it, and nothing proves that. So it keeps an account out of the pool for minutes, and
-	// never until the reset that it names.
-	borrowerRefusalTTL = 5 * time.Minute
-	borrowerRefusalMax = 15 * time.Minute
-	maxLoans           = 4096
-	maxLoanBody        = 64 << 10
+	// A borrower says what it was answered, and nothing proves that it was the provider who answered: a network that refuses says 403
+	// too. So a refusal keeps an account from the borrower's own chat, for loanRefusalTTL. Only a limit that names its end keeps the
+	// account from the whole team, until then and for teamRefusalMax at most.
+	loanRefusalTTL = 5 * time.Minute
+	teamRefusalMax = 15 * time.Minute
+	maxLoans       = 4096
+	maxLoanBody    = 64 << 10
 )
 
-// loanBook has the loans that a borrower may still report on.
+// loanBook has the loans that a borrower may still report on, and those with which its chat was refused.
 type loanBook struct {
 	mu    sync.Mutex
 	loans map[string]loan
@@ -39,9 +40,20 @@ type loanBook struct {
 
 // loan is a login that another daemon has for a while, to send the turns of a chat with.
 type loan struct {
+	chat      loanChat
 	account   accounts.Account
 	poolModel string
-	expiresAt time.Time
+	expiresAt time.Time    // or when the refusal ends
+	refused   *loanRefusal // nil until it is reported
+}
+
+// loanChat is a chat of one borrower. The token tells apart two borrowers whose chats have one name.
+type loanChat struct{ agent, session, token string }
+
+// loanRefusal is what a chat was refused.
+type loanRefusal struct {
+	poolModel string // "" is every model
+	login     bool   // and not the account with another login
 }
 
 type loanRequest struct {
@@ -107,8 +119,10 @@ func (b *loanBook) handleIssue(server *Server, t tenant.Tenant, w http.ResponseW
 		return
 	}
 
+	chat, poolModel := loanChat{input.AgentType, input.SessionID, input.SessionToken}, loanPoolModel(provider, input.Model)
+	refused := b.refusedTo(chat, poolModel, filterAccountsForProvider(server.accountListContext(r.Context()), provider), time.Now())
 	placement := server.openPlacement(input.AgentType, input.SessionID)
-	account, err := server.accountToLend(r, provider, input, placement)
+	account, err := server.accountToLend(r, provider, input, refused, placement)
 	if err != nil {
 		placement.end()
 		if r.Context().Err() != nil {
@@ -117,14 +131,16 @@ func (b *loanBook) handleIssue(server *Server, t tenant.Tenant, w http.ResponseW
 		if server.Logger != nil {
 			server.Logger.Warn("no login to lend", "provider", provider, "session", input.SessionID, "model", input.Model, "error", err)
 		}
-		if again := server.lendsAgainAt(r.Context(), provider, input, err); !again.IsZero() {
+		if again := server.lendsAgainAt(r.Context(), provider, input, refused, err); !again.IsZero() {
 			w.Header().Set("Retry-After", strconv.FormatInt(ceilSeconds(time.Until(again)), 10))
 		}
 		http.Error(w, "credential lease unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	issuedAt := time.Now().UTC()
-	lent := loan{account: account, poolModel: loanPoolModel(provider, input.Model), expiresAt: issuedAt.Add(loanTTL)}
+	// A borrower that has a token asks for the loans of a chat's models side by side, and else one after the other.
+	chat.token = cmp.Or(chat.token, "session_"+rand.Text())
+	lent := loan{chat: chat, account: account, poolModel: poolModel, expiresAt: issuedAt.Add(loanTTL)}
 	leaseID := b.add(lent, issuedAt)
 	// Its turns run at the borrower. The chat counts on the account here for as long as it may send them.
 	placement.lentOut(account, loanTTL)
@@ -140,10 +156,9 @@ func (b *loanBook) handleIssue(server *Server, t tenant.Tenant, w http.ResponseW
 		"token": account.Token,
 		"label": account.Label, "email": account.Email,
 		"credentialGeneration": max(1, generation),
-		// A borrower that has one asks for the loans of a chat's models side by side, and else one after the other.
-		"sessionToken": cmp.Or(input.SessionToken, "session_"+rand.Text()),
-		"issuedAt":     issuedAt.Format(time.RFC3339Nano),
-		"expiresAt":    lent.expiresAt.Format(time.RFC3339Nano),
+		"sessionToken":         chat.token,
+		"issuedAt":             issuedAt.Format(time.RFC3339Nano),
+		"expiresAt":            lent.expiresAt.Format(time.RFC3339Nano),
 	}
 	if account.AccountID != "" {
 		// Codex refuses a request whose ChatGPT-Account-ID does not match the
@@ -156,9 +171,10 @@ func (b *loanBook) handleIssue(server *Server, t tenant.Tenant, w http.ResponseW
 	writeJSON(w, map[string]any{"teamId": t.ID, "lease": wire})
 }
 
-// accountToLend is the account that a turn of the borrower's chat would get here, with a login that works now. It is chosen as for
-// a turn, and again while the renewal of a login, or what is heard during it, takes the chosen account out.
-func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input loanRequest, placement *turnPlacement) (accounts.Account, error) {
+// accountToLend is the account that a turn of the borrower's chat would get here if the refused ones were not there, with a login
+// that works now. It is chosen as for a turn, and again while the renewal of a login, or what is heard during it, takes the chosen
+// account out.
+func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input loanRequest, refused map[string]time.Time, placement *turnPlacement) (accounts.Account, error) {
 	turn := r.Clone(r.Context())
 	turn.Header, turn.Body, turn.URL.RawQuery = http.Header{}, http.NoBody, ""
 	for header, value := range map[string]string{
@@ -168,19 +184,20 @@ func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input
 			turn.Header.Set(header, value)
 		}
 	}
+	poolModel, tried := loanPoolModel(provider, input.Model), map[string]struct{}{}
+	for id := range refused {
+		tried[id] = struct{}{}
+	}
 	options := accountSelectionOptions{
 		allowFableAPIKeyPool: true,
 		oauthOnly:            input.RequiredAuthMode == string(accounts.AuthModeOAuth),
 		keysOnly:             input.RequiredAuthMode == string(accounts.AuthModeAPIKey),
+		without:              tried,
 		preferredAccountID:   input.PreferAccountID,
 		placement:            placement,
 	}
-	poolModel, tried := loanPoolModel(provider, input.Model), map[string]struct{}{}
 	for {
 		account, _, _, err := s.accountForSessionProviderWithOptions(provider, input.AgentType, input.SessionID, turn, options)
-		if _, twice := tried[account.ID]; err == nil && twice {
-			err = errors.New("every account is out for now")
-		}
 		if err != nil {
 			if input.ForceAccountID != "" || options.keysOnly {
 				return accounts.Account{}, err
@@ -211,7 +228,7 @@ func (s Server) accountToLend(r *http.Request, provider accounts.Provider, input
 
 // lendsAgainAt is when it is worth asking again after err: at once if a renewal only did not get through, else when the first of
 // the accounts comes back. It is zero where no time brings one back.
-func (s Server) lendsAgainAt(ctx context.Context, provider accounts.Provider, input loanRequest, err error) (first time.Time) {
+func (s Server) lendsAgainAt(ctx context.Context, provider accounts.Provider, input loanRequest, refused map[string]time.Time, err error) (first time.Time) {
 	now := time.Now()
 	if errors.Is(err, errRefreshTransient) {
 		return now.Add(2 * time.Second)
@@ -221,7 +238,11 @@ func (s Server) lendsAgainAt(ctx context.Context, provider accounts.Provider, in
 			input.RequiredAuthMode != "" && string(account.AuthMode) != input.RequiredAuthMode {
 			continue
 		}
-		if until, _ := s.outUntil(account, loanPoolModel(provider, input.Model), now); until.After(now) && (first.IsZero() || until.Before(first)) {
+		until, _ := s.outUntil(account, loanPoolModel(provider, input.Model), now)
+		if own := refused[account.ID]; own.After(until) {
+			until = own
+		}
+		if until.After(now) && (first.IsZero() || until.Before(first)) {
 			first = until
 		}
 	}
@@ -249,7 +270,7 @@ func (b *loanBook) add(lent loan, now time.Time) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for old, other := range b.loans {
-		if !now.Before(other.expiresAt) || len(b.loans) >= maxLoans { // only its report is lost
+		if !now.Before(other.expiresAt) || len(b.loans) >= maxLoans { // only its report is lost, or its refusal
 			delete(b.loans, old)
 		}
 	}
@@ -258,6 +279,25 @@ func (b *loanBook) add(lent loan, now time.Time) string {
 	}
 	b.loans[id] = lent
 	return id
+}
+
+// refusedTo is which of these accounts a chat was refused with for poolModel, and until when it gets them no more.
+func (b *loanBook) refusedTo(chat loanChat, poolModel string, all []accounts.Account, now time.Time) map[string]time.Time {
+	refused := map[string]time.Time{}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, lent := range b.loans {
+		if lent.refused == nil || lent.chat != chat || !now.Before(lent.expiresAt) || lent.refused.poolModel != "" && lent.refused.poolModel != poolModel {
+			continue
+		}
+		for _, account := range all {
+			if account.ID == lent.account.ID && schedulerAccountProvider(account.Provider) == schedulerAccountProvider(lent.account.Provider) &&
+				(!lent.refused.login || account.Token == lent.account.Token) && lent.expiresAt.After(refused[account.ID]) {
+				refused[account.ID] = lent.expiresAt
+			}
+		}
+	}
+	return refused
 }
 
 func (b *loanBook) handleReport(server *Server, w http.ResponseWriter, r *http.Request) {
@@ -273,68 +313,63 @@ func (b *loanBook) handleReport(server *Server, w http.ResponseWriter, r *http.R
 	}
 	now := time.Now()
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	lent, known := b.loans[id]
-	b.mu.Unlock()
-	if !known || !now.Before(lent.expiresAt) {
+	if !known || lent.refused != nil || !now.Before(lent.expiresAt) {
 		http.NotFound(w, r)
 		return
 	}
-	poolModel, until, ok := lent.refusal(report, now)
+	refusal, ok := lent.refusalIn(report)
 	if !ok {
 		http.Error(w, "invalid credential lease report", http.StatusBadRequest)
 		return
 	}
-	if !until.IsZero() {
-		b.mu.Lock()
-		delete(b.loans, id)
-		b.mu.Unlock()
-		server.keepOut(lent.account, poolModel, until, report.Outcome == broker.LeaseUnauthorized)
+	if refusal != nil {
+		until := now.Add(loanRefusalTTL)
+		named := time.UnixMilli(report.RetryAt)
+		team := report.Outcome == broker.LeaseRateLimited && named.After(now)
+		if team {
+			if until = named; until.After(now.Add(teamRefusalMax)) {
+				until = now.Add(teamRefusalMax)
+			}
+			server.keepOut(lent.account, refusal.poolModel, until)
+		}
+		lent.refused, lent.expiresAt = refusal, until
+		b.loans[id] = lent
 		if server.Logger != nil {
 			server.Logger.Warn("a borrower was refused with an account", "account", lent.account.ID, "outcome", report.Outcome,
-				"status", report.StatusCode, "pool", poolModel, "until", until.Format(time.RFC3339))
+				"status", report.StatusCode, "pool", refusal.poolModel, "until", until.Format(time.RFC3339), "for_the_whole_team", team)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// refusal is what a report says about the account: which models it refuses, "" for all, and until when it is left out. The zero
-// time is for one that refuses nothing.
-func (l loan) refusal(report loanReport, now time.Time) (poolModel string, until time.Time, ok bool) {
+// refusalIn is what a report says that the loan was refused, nil for nothing.
+func (l loan) refusalIn(report loanReport) (refusal *loanRefusal, ok bool) {
 	claude := schedulerAccountProvider(l.account.Provider) == accounts.ProviderClaude
-	until = now.Add(borrowerRefusalTTL)
 	switch report.Outcome {
 	case broker.LeaseSuccess, broker.LeaseProviderError:
-		return "", time.Time{}, true
+		return nil, true
 	case broker.LeaseUnauthorized:
-		return "", until, true
+		return &loanRefusal{login: true}, true
 	case broker.LeaseForbidden:
 		if claude && l.account.AuthMode == accounts.AuthModeOAuth { // the organization has turned OAuth off
-			return "", until, true
+			return &loanRefusal{}, true
 		}
-		return l.poolModel, until, true
+		return &loanRefusal{poolModel: l.poolModel}, true
 	case broker.LeaseRateLimited:
-		if named := time.UnixMilli(report.RetryAt); named.After(now) {
-			until = named
-		}
-		if latest := now.Add(borrowerRefusalMax); until.After(latest) {
-			until = latest
-		}
 		if claude && report.Scope != broker.LeaseCooldownAccount {
-			return l.poolModel, until, true
+			return &loanRefusal{poolModel: l.poolModel}, true
 		}
-		return "", until, true
+		return &loanRefusal{}, true
 	}
-	return "", time.Time{}, false
+	return nil, false
 }
 
 // keepOut takes an account out on the word of a borrower. What this server was told itself stands if it lasts longer.
-func (s Server) keepOut(account accounts.Account, poolModel string, until time.Time, login bool) {
+func (s Server) keepOut(account accounts.Account, poolModel string, until time.Time) {
 	provider := schedulerAccountProvider(account.Provider)
 	if held, _ := s.SchedulerRef.ExplicitBlockedUntilFor(provider, account.ID, poolModel, time.Now()); held.After(until) {
-		return
-	}
-	if login { // until a new one is there
-		s.refuseLogin(account, loginRefusal{Kind: loginDenied, Status: http.StatusUnauthorized, Source: "a borrower"})
 		return
 	}
 	s.SchedulerRef.MarkExhaustedUntil(provider, account.ID, poolModel, until)

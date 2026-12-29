@@ -1952,48 +1952,48 @@ func TestClaudeExhaustionExpiry(t *testing.T) {
 	now := time.Unix(1_750_000_000, 0)
 	h := http.Header{}
 	// No headers: scheduler default TTL.
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(selectacct.DefaultExhaustedTTL)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(selectacct.DefaultExhaustedTTL)) {
 		t.Fatalf("default = %v, want now+%v", got, selectacct.DefaultExhaustedTTL)
 	}
 	// Authoritative unified-reset epoch wins.
 	h.Set("Anthropic-Ratelimit-Unified-Reset", "1750003600")
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(time.Unix(1_750_003_600, 0)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(time.Unix(1_750_003_600, 0)) {
 		t.Fatalf("unified-reset = %v, want epoch 1750003600", got)
 	}
 	// A reset already in the past floors to now+1m (clock skew guard).
 	h.Set("Anthropic-Ratelimit-Unified-Reset", "1749990000")
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(time.Minute)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(time.Minute)) {
 		t.Fatalf("past reset = %v, want floor now+1m", got)
 	}
 	// One that is still ahead is taken at its word, however near: a box kept an account
 	// shut for 43 seconds after it was full again and lent its warm chats (2026-12-26).
 	h.Set("Anthropic-Ratelimit-Unified-Reset", "1750000017")
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(17 * time.Second)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(17 * time.Second)) {
 		t.Fatalf("near reset = %v, want now+17s", got)
 	}
 	// Far-future reset is capped at 8d.
 	h.Set("Anthropic-Ratelimit-Unified-Reset", "1999999999")
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(8 * 24 * time.Hour)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(8 * 24 * time.Hour)) {
 		t.Fatalf("far reset = %v, want cap now+8d", got)
 	}
 	// Retry-After honored when unified-reset absent.
 	h = http.Header{}
 	h.Set("Retry-After", "300")
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(5 * time.Minute)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(5 * time.Minute)) {
 		t.Fatalf("retry-after = %v, want now+5m", got)
 	}
 	// HTTP-date is the second Retry-After form permitted by RFC 9110.
 	h.Set("Retry-After", now.Add(10*time.Minute).Format(http.TimeFormat))
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(10 * time.Minute)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(10 * time.Minute)) {
 		t.Fatalf("retry-after HTTP-date = %v, want now+10m", got)
 	}
 	h.Set("Retry-After", now.Add(30*24*time.Hour).Format(http.TimeFormat))
-	if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(8 * 24 * time.Hour)) {
+	if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(8 * 24 * time.Hour)) {
 		t.Fatalf("retry-after future HTTP-date = %v, want cap now+8d", got)
 	}
 	for _, retryAfter := range []string{now.Add(-time.Second).Format(http.TimeFormat), "not-a-date"} {
 		h.Set("Retry-After", retryAfter)
-		if got := claudeExhaustionExpiry(h, now); !got.Equal(now.Add(selectacct.DefaultExhaustedTTL)) {
+		if got := claudeExhaustionExpiryForPool(h, now, ""); !got.Equal(now.Add(selectacct.DefaultExhaustedTTL)) {
 			t.Fatalf("retry-after %q = %v, want default", retryAfter, got)
 		}
 	}
