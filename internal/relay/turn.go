@@ -130,8 +130,7 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body, from
 		t.once = true
 	}
 	id := session.ExtractRoutingID(in)
-	raw, _ := body.Bytes()
-	named, model := session.NamedInBody(in.Header, raw)
+	named, model := body.Named(in.Header, id == "")
 	if stated := in.Header.Get("X-Subrouter-Model"); stated != "" {
 		model = stated
 	} else {
