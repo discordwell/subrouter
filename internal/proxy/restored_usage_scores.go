@@ -37,6 +37,7 @@ func (s Server) SeedScoresFromRestoredUsage(now time.Time) int {
 		score := scoreFromUsageWindows(account.Provider, account.ID, windows)
 		score.Provider = account.Provider
 		score.Fresh = false
+		score.Credits = s.AccountRef.creditsLeft(account)
 		scores = append(scores, score)
 	}
 	if len(scores) == 0 {
