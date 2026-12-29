@@ -168,7 +168,7 @@ func TestACodexCreditIsUsedAsCodexDoes(t *testing.T) {
 			return
 		}
 		var asked map[string]string
-		if _ = json.NewDecoder(r.Body).Decode(&asked); r.URL.Path != "/credits/consume" || asked["credit_id"] != "soon" || asked["redeem_request_id"] != "req-7" {
+		if _ = json.NewDecoder(r.Body).Decode(&asked); r.URL.Path != "/credits/consume" || r.Header.Get("Content-Type") != "application/json" || asked["credit_id"] != "soon" || asked["redeem_request_id"] != "req-7" {
 			t.Errorf("%s got %v", r.URL.Path, asked)
 		}
 		_, _ = io.WriteString(w, `{"code":"reset","windows_reset":1}`)
