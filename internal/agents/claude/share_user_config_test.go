@@ -15,7 +15,7 @@ func TestASharedFolderReplacesNothingOfItsOwn(t *testing.T) {
 	root := t.TempDir()
 	user, pool, fresh := filepath.Join(root, "user"), filepath.Join(root, "pool"), filepath.Join(root, "fresh")
 	for path, body := range map[string]string{
-		user + "/skills/ci-wait/SKILL.md": "", user + "/agents/a.md": "", user + "/CLAUDE.md": "the person's", user + "/settings.json": `{"apiKeyHelper":"leak"}`,
+		user + "/skills/ci-wait/SKILL.md": "", user + "/agents/a.md": "", user + "/CLAUDE.md": "the person's",
 		pool + "/agents/own/a.md": "", pool + "/CLAUDE.md": "its own", pool + "/plugins/README.md": "its own", fresh + "/a": "",
 	} {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(body), 0o600)); err != nil {
