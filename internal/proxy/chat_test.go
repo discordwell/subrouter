@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/session"
@@ -180,6 +182,13 @@ func TestEveryDaemonSaysWhatAChatTookOfEachAccount(t *testing.T) {
 	p.b.back.Close()
 	if got := took(p.a); got[askedChat] != "ann at a: 1000 in, 42 out, 1.0 turns' price; b unread" || got[other] != "b unread" {
 		t.Errorf("with the box gone: %q and %q", got[askedChat], got[other])
+	}
+	// A box from before 2026-12-29 takes the question for another one, and says nothing of it.
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, whoseAnswer{}) }))
+	defer older.Close()
+	p.a.server.PeerSet.Take(config.Settings{Boxes: []config.Box{{Name: "older", Address: older.URL, Token: "a-token"}}})
+	if got := took(p.a); !strings.HasSuffix(got[askedChat], "; older unread") {
+		t.Errorf("with a box of an older build: %q", got[askedChat])
 	}
 }
 

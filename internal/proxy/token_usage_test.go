@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/ledger"
+	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/tailnet"
 	"github.com/discordwell/subrouter/internal/tokencount"
 	"github.com/discordwell/subrouter/selectacct"
@@ -474,15 +477,16 @@ func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
 			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	}))
 	defer upstream.Close()
-	recorder := NewTokenUsageRecorder("", nil)
+	recorder, chats := NewTokenUsageRecorder("", nil), newSessionStore(t)
 	subrouter := newProxyTestServer(t, Server{
-		ClaudeUpstream: mustParseURL(t, upstream.URL), Sessions: newSessionStore(t), MaxBodyBytes: 1 << 20, TokenUsage: recorder,
+		ClaudeUpstream: mustParseURL(t, upstream.URL), Sessions: chats, MaxBodyBytes: 1 << 20, TokenUsage: recorder,
 		Accounts: []accounts.Account{{ID: "claude-a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}},
 	}.Handler())
 	for i, turn := range []struct{ model, agent, usage string }{
 		{"claude-opus-5-5", "", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5000},"output_tokens":20}`},
 		{"claude-opus-5-5", "agent-1", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0},"output_tokens":20,"speed":"fast"}`},
 		{"claude-sonnet-5-5", "", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"output_tokens":20}`},
+		{"claude-of-tomorrow", "", `{"input_tokens":7000,"output_tokens":20}`},
 	} {
 		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages",
 			strings.NewReader(`{"model":"`+turn.model+`","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
@@ -513,6 +517,22 @@ func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
 		row := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.Model == want.model })
 		if row.Requests != 1 || row.CacheWrite5mInputTokens != want.written5m || row.CacheWrite1hInputTokens != want.hourly || !maps.Equal(row.CacheRebuilds, want.rebuilds) {
 			t.Errorf("row = %+v, want %+v", row, want)
+		}
+	}
+	// `sr sessions` has it all on the chat, at the prices by which sr stats adds up these rows, and says how much has none.
+	price := func(model string, tokens ledger.Tokens) float64 {
+		price, _, _ := models.PriceOn(model, time.Now().UTC().Format(time.DateOnly))
+		return tokens.Cost(price).Total
+	}
+	took := price("claude-opus-5-5", ledger.Tokens{New: 10, Read: 100, Write1h: 5000, Output: 20}) + price("claude-opus-5-5:fast", ledger.Tokens{New: 10, Read: 100, Write5m: 3000, Output: 20}) +
+		price("claude-sonnet-5-5", ledger.Tokens{New: 10, Read: 100, WriteUnsplit: 5000, Output: 20})
+	for _, chat := range chats.All() {
+		if chat.SessionID != "session-117" {
+			if len(chat.Spent) > 0 {
+				t.Errorf("%s has %+v of its own", chat.SessionID, chat.Spent)
+			}
+		} else if len(chat.Spent) != 1 || chat.Spent[0].InputTokens != 5110+3110+5110+7000 || chat.Spent[0].Unpriced != 7020 || math.Abs(chat.Spent[0].CostUSD-took) > 1e-9 {
+			t.Errorf("the chat took %+v, want $%f of it", chat.Spent, took)
 		}
 	}
 }

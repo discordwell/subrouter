@@ -318,7 +318,7 @@ func untilActed(report proxy.SettingsReport) proxy.SettingsReport {
 
 // claimsByFlag is said until config.json decides: a reset that is used is gone, and who once wrote the flag may not know that it counts.
 func claimsByFlag(program string) string {
-	return fmt.Sprintf("Saved resets are used by themselves here, since the service starts with --reset-credit-autospend spend and config.json does not have claim_resets. To keep it so: `%[1]s config set claim_resets true`. To turn it off: `%[1]s config set claim_resets false`.", program)
+	return fmt.Sprintf("This daemon uses saved resets by itself, since its service starts with --reset-credit-autospend spend and config.json does not say claim_resets. To keep it so: `%[1]s config set claim_resets true`. To turn it off: `%[1]s config set claim_resets false`.", program)
 }
 
 const tokenGone = "config.json has no token any more, and that counts at once: every program on this machine gets turns without a token."
