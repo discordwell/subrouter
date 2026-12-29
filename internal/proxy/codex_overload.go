@@ -24,42 +24,30 @@ import (
 // lives on its account, and a switch re-bills the whole conversation, so the
 // switch is gated (Enabled, and the size cap below).
 //
-// A nil or disabled config still retries capacity failures on the session's
-// own account (the stay ladder, codex_capacity_retry.go; upstream #389);
-// Enabled adds the account failover, the capacity marks and the websocket
-// reroute. Before the 389/373 port a disabled config meant nothing here ran.
+// Without it a capacity failure is still tried again on the session's own account
+// (codex_capacity_retry.go). serve always turns it on (the owner, 2026-09-28: "ship it
+// on"); the rest is for tests.
 type CodexOverloadFailoverConfig struct {
-	// Enabled turns on switching accounts on capacity failures.
+	// Enabled turns on the capacity marks and switching accounts.
 	Enabled bool
-	// RetryBudget overrides the wall-time budget, same-account or failover
-	// ladder alike. Zero means 4m for the first and 10s for the second.
-	RetryBudget time.Duration
-	// FailoverMaxInput caps, in estimated input tokens, the conversation the
-	// failover may move. A
-	// larger one keeps its account and takes the same-account ladder, as if
-	// the failover were off: no switch, no capacity mark, no websocket
-	// reroute, and marks other sessions left on its account do not evict it.
-	// A switch would re-bill its whole cached prefix. Zero means 32k.
-	// Upstream c9303d3 (#454/#457), codex_overload_size.go.
-	FailoverMaxInput int64
 
-	// Test seams for the jittered gaps (codex_capacity_retry.go); nil uses
-	// the real jitter. sameAccountGap also replaces every stay-ladder gap.
+	// budget takes the place of codexCapacityBudget, sameAccountGap of every gap on
+	// the same account, and switchGap of the one before the next account.
+	budget         time.Duration
 	sameAccountGap func() time.Duration
 	switchGap      func() time.Duration
-	// stayRetryLimit, when positive, bounds the same-account ladder by count
-	// so tests can assert exact attempt counts; production has no count
-	// bound, only the wall-clock cap and cancellation.
+	// stayRetryLimit bounds the tries of a chat that keeps its account, which only
+	// time and its client end otherwise.
 	stayRetryLimit int
 }
 
 const (
-	// codexOverloadMaxAccounts bounds how many further accounts one request may try.
+	// codexOverloadMaxAccounts is how many further accounts one request may try.
 	codexOverloadMaxAccounts = 3
 	// codexOverloadMarkTTL is how long a capacity mark lasts on the (model, tier)
-	// pool that failed when the upstream sent no retry hint. The mark ranks the
-	// account last for that pool and, repeated, releases its sticky sessions
-	// (selectacct/capacity.go). Short: overload is a probability, not a state.
+	// pool that failed when the provider named no time. The mark ranks the account
+	// last for that pool and, repeated, releases its sticky sessions
+	// (selectacct/capacity.go). Short: overload is a probability and not a state.
 	codexOverloadMarkTTL = 2 * time.Minute
 	// codexCapacityTargetedRetryBudget bounds a targeted turn's same-account
 	// ladder: a third of remotePoolResponseHeaderTimeout, the failover
@@ -279,15 +267,12 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 	// start lives in the request's shared attempt state (upstream #486's
 	// capacityRetryStart; its persist-after-fallback re-entry is not ported).
 	started := a.capacityRetryStart(t.clock())
-	// The failover ladder's ~10s budget (#382), from the first attempt.
-	deadline := started.Add(config.failoverBudget())
-	// The same-account ladder (failover off, or kept) has its own budget.
-	stayBudget := t.server.codexStayBudget()
+	budget := t.server.codexCapacityBudget(!failover)
 	if t.targeted {
 		// Under the decider's header timeout: see the field.
-		stayBudget = min(stayBudget, codexCapacityTargetedRetryBudget)
+		budget = min(budget, codexCapacityTargetedRetryBudget)
 	}
-	stayDeadline := started.Add(stayBudget)
+	deadline := started.Add(budget)
 	// releaseHeld ends this request's count in the held-in-overload gauge;
 	// set on its first same-account retry.
 	var releaseHeld func()
@@ -437,7 +422,7 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 				})
 			}
 		} else {
-			plan, planned = t.planStayRetry(accountID, reason, &stayRetries, stayDeadline)
+			plan, planned = t.planStayRetry(accountID, reason, &stayRetries, deadline)
 			if planned && releaseHeld == nil {
 				releaseHeld = t.server.enterOverloadHold()
 			}
@@ -452,9 +437,6 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 			t.server.labelCodexCapacityExhausted(ctx, response, t.poolModel, t.serviceTier)
 			return response, nil
 		}
-		// A switch is the plan's choice; the retarget below for an account
-		// the layer below already moved to is still the same account.
-		switching := plan.next != nil
 		if plan.next == nil && accountID != addressed.ID {
 			// "Same account" is the account that answered, not the one this
 			// layer addressed: replaying the old request would send it back
@@ -494,11 +476,6 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 		}
 		previous := accountID
 		attemptReq = nextReq
-		if switching {
-			t.server.codexCapacityCounters.add(codexCapacityCounterAccountSwitch)
-		} else {
-			t.server.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
-		}
 		if plan.next != nil {
 			accountID = plan.next.ID
 			tried[accountID] = struct{}{}
@@ -528,10 +505,10 @@ func (t codexOverloadFailoverTransport) sleepContext(ctx context.Context, d time
 	return sleepUnlessDone(ctx, d)
 }
 
-// planStayRetry is the default ladder while the failover is off (or the
-// conversation is size-kept): retries on the same account, ramping up to the
-// steady interval, until the next wait would end past the wall-clock deadline
-// or the client leaves. It does not draw from the request's shared attempt budget, which is sized for
+// planStayRetry is the ladder of a conversation that keeps its account:
+// retries there, ramping up to the steady interval, until the next wait would
+// end past the wall-clock deadline or the client leaves. It does
+// not draw from the request's shared attempt budget, which is sized for
 // account failover inside the pool stack below and would otherwise cut the
 // ladder to a few quick tries.
 func (t codexOverloadFailoverTransport) planStayRetry(accountID, reason string, retries *int, deadline time.Time) (codexCapacityAttemptPlan, bool) {
@@ -651,7 +628,6 @@ func (s *Server) markAccountOverloadedReason(accountID, model, tier, reason stri
 		return 0
 	}
 	failures := s.SchedulerRef.MarkCapacityReasonUntil(accounts.ProviderCodex, accountID, model, tier, reason, time.Now().Add(ttl))
-	s.codexCapacityCounters.add(codexCapacityCounterMark)
 	if s.Logger != nil {
 		s.Logger.Warn("codex account marked at capacity for this model pool", "account", accountID,
 			"pool", selectacct.CapacityPoolKey(model, tier), "failures", failures, "reason", reason, "ttl", ttl.String())
@@ -718,19 +694,9 @@ func (s Server) codexOverloadWebSocketReroute(agentType, sessionID, accountID, m
 	if !s.codexOverloadRerouteCounts.allow(key, codexOverloadMaxWebSocketReroutes) {
 		return false
 	}
-	failures := s.markAccountOverloadedReason(accountID, model, tier, codexCapacityReason(body, "websocket"),
+	s.markAccountOverloadedReason(accountID, model, tier, codexCapacityReason(body, "websocket"),
 		codexCapacityMarkTTL(codexRetryHintJSON(body)))
 	s.codexOverloadRerouteCounts.noteCapacityModel(key, model)
-	// Upstream #620 counts every reroute as an account switch: with #599's
-	// per-session ban its reconnect left the account. Here the mark only
-	// ranks until CapacityStickyEvictFailures in a row (PATCHES §27), so a
-	// first failure's reconnect is a retry on the same account, as the HTTP
-	// ladder counts its stays.
-	if failures >= selectacct.CapacityStickyEvictFailures {
-		s.codexCapacityCounters.add(codexCapacityCounterAccountSwitch)
-	} else {
-		s.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
-	}
 	if s.Logger != nil {
 		s.Logger.Warn("codex websocket turn hit a capacity error; closing 1012 so the session reconnects",
 			"agent", agentType, "session", sessionID, "account", accountID)

@@ -56,8 +56,6 @@ type upstreamAttempt struct {
 	reserved *admissionLease
 	// region is where the request's physical attempts went (codex_regions.go).
 	region codexRegionAttemptState
-	// capacityFailures counts this request's capacity-failed attempts.
-	capacityFailures int
 }
 
 // reserve hands lease to the next physical attempt on its account,
@@ -352,10 +350,8 @@ type upstreamLayers struct {
 	codexEgress    *codexEgressFallbackTransport
 	azureCodex     *azureCodexFallbackTransport
 	// codexRegional sends each physical attempt out of the region the
-	// request's region state picks. codexOutcome asks the handler to record
-	// what the client got, outside every retry layer.
+	// request's region state picks.
 	codexRegional bool
-	codexOutcome  bool
 }
 
 // build composes the layers around base, innermost first. The order is the

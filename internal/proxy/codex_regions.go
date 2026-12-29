@@ -22,61 +22,20 @@ import (
 // Slots: 0 is local, i+1 is egress proxy i.
 
 const (
-	codexRegionLocalSlot  = 0
-	codexRegionLocalName  = "local"
-	codexRegionCooldown   = time.Minute
-	codexRegionMaxSamples = 512
+	codexRegionLocalSlot = 0
+	codexRegionLocalName = "local"
+	codexRegionCooldown  = time.Minute
 )
-
-type codexRegionSample struct {
-	at     time.Time
-	failed bool
-}
 
 type codexRegionState struct {
 	lastFailure time.Time
 	lastSuccess time.Time
-	failures    uint64
-	successes   uint64
-	samples     []codexRegionSample // ring, newest at next-1
-	next        int
-}
-
-func (st *codexRegionState) add(at time.Time, failed bool) {
-	if failed {
-		st.failures++
-		st.lastFailure = at
-	} else {
-		st.successes++
-		st.lastSuccess = at
-	}
-	sample := codexRegionSample{at: at, failed: failed}
-	if len(st.samples) < codexRegionMaxSamples {
-		st.samples = append(st.samples, sample)
-		return
-	}
-	st.samples[st.next] = sample
-	st.next = (st.next + 1) % codexRegionMaxSamples
 }
 
 // cooling is a capacity failure inside the cooldown with no success since.
 func (st *codexRegionState) cooling(now time.Time) bool {
 	return st != nil && !st.lastFailure.IsZero() && now.Sub(st.lastFailure) < codexRegionCooldown &&
 		!st.lastSuccess.After(st.lastFailure)
-}
-
-func (st *codexRegionState) window(now time.Time, d time.Duration) (failures, successes int) {
-	for _, sample := range st.samples {
-		if now.Sub(sample.at) > d {
-			continue
-		}
-		if sample.failed {
-			failures++
-		} else {
-			successes++
-		}
-	}
-	return failures, successes
 }
 
 // codexRegionHealth is shared by every copy of a Server. Nil-safe: a nil
@@ -131,7 +90,11 @@ func (h *codexRegionHealth) note(model string, slot int, failed bool) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.stateLocked(model, slot).add(h.now(), failed)
+	if state := h.stateLocked(model, slot); failed {
+		state.lastFailure = h.now()
+	} else {
+		state.lastSuccess = h.now()
+	}
 }
 
 func (h *codexRegionHealth) coolingLocked(model string, slot int, now time.Time) bool {
@@ -224,9 +187,7 @@ type codexRegionAttemptState struct {
 	// rotate says the last attempt failed in a way its region owns (capacity
 	// or an unreachable proxy), so the next one leaves from elsewhere.
 	rotate bool
-	// lastCapacity says the last attempt was a capacity failure.
-	lastCapacity bool
-	tried        map[int]struct{}
+	tried  map[int]struct{}
 }
 
 // errCodexRegionsFaulted answers a request whose test fault blocks every
@@ -273,36 +234,14 @@ func (a *upstreamAttempt) nextCodexRegion(ctx context.Context) int {
 	}
 	slot := order[0]
 	st.tried[slot] = struct{}{}
-	st.last, st.rotate, st.lastCapacity = slot, false, false
+	st.last, st.rotate = slot, false
 	return slot
 }
 
-func (a *upstreamAttempt) noteCodexRegionResult(slot int, rotate, capacity bool) {
+func (a *upstreamAttempt) noteCodexRegionResult(slot int, rotate bool) {
 	a.mu.Lock()
-	a.region.last, a.region.rotate, a.region.lastCapacity = slot, rotate, capacity
-	if capacity {
-		a.capacityFailures++
-	}
+	a.region.last, a.region.rotate = slot, rotate
 	a.mu.Unlock()
-}
-
-func (a *upstreamAttempt) lastCodexAttemptCapacity() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.region.lastCapacity
-}
-
-func (a *upstreamAttempt) codexCapacityFailures() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.capacityFailures
-}
-
-func (a *upstreamAttempt) lastCodexRegion() string {
-	a.mu.Lock()
-	slot := a.region.last
-	a.mu.Unlock()
-	return a.server.codexRegions.name(slot)
 }
 
 // codexRegionalTransport sends each physical Codex attempt out of the region
@@ -329,7 +268,6 @@ func (t codexRegionalTransport) RoundTrip(req *http.Request) (*http.Response, er
 	if slot != codexRegionLocalSlot && slot-1 < len(s.codexEgressTransports) {
 		transport = s.codexEgressTransports[slot-1]
 	}
-	region := s.codexRegions.name(slot)
 	response, err := inflightAttemptTransport{base: transport, attempt: a}.RoundTrip(req)
 	if err != nil {
 		// A dead proxy is the region's fault; a client that went away, or an
@@ -337,65 +275,23 @@ func (t codexRegionalTransport) RoundTrip(req *http.Request) (*http.Response, er
 		rotate := slot != codexRegionLocalSlot && req.Context().Err() == nil && !errors.Is(err, errAdmissionPaused)
 		if rotate {
 			s.codexRegions.note(a.poolModel, slot, true)
-			s.recordCodexCapacityEvent(CodexCapacityEvent{
-				Transport: "http", Region: region, Account: a.current().ID, Model: a.poolModel,
-				Reason: "egress_unreachable", Agent: a.agent, Session: a.session, Outcome: codexCapacityOutcomeAttempt,
-			})
 		}
-		a.noteCodexRegionResult(slot, rotate, false)
+		a.noteCodexRegionResult(slot, rotate)
 		return response, err
 	}
-	failed, reason, replaced := codexOverloadFailure(response)
+	failed, _, replaced := codexOverloadFailure(response)
 	s.codexRegions.note(a.poolModel, slot, failed)
-	a.noteCodexRegionResult(slot, failed, failed)
-	if failed {
-		s.recordCodexCapacityEvent(CodexCapacityEvent{
-			Transport: "http", Region: region, Account: a.current().ID, Model: a.poolModel,
-			Reason: reason, Agent: a.agent, Session: a.session, Outcome: codexCapacityOutcomeAttempt,
-		})
-	}
+	a.noteCodexRegionResult(slot, failed)
 	if replaced.Header == nil {
 		replaced.Header = make(http.Header)
 	}
-	replaced.Header.Set(codexRegionHeader, region)
+	replaced.Header.Set(codexRegionHeader, s.codexRegions.name(slot))
 	return replaced, nil
 }
 
 // codexRegionHeader names the region that answered, on HTTP responses and
 // websocket upgrades.
 const codexRegionHeader = "X-Subrouter-Region"
-
-// codexCapacityOutcomeTransport is the outermost Codex layer: it sees what the
-// client gets. It does not peek: the region transport below recorded whether
-// the last physical attempt was a capacity failure. A request that hit
-// capacity and still served is absorbed; one whose last attempt was a
-// capacity failure reached the client; any other error after a capacity
-// failure is failed_other.
-type codexCapacityOutcomeTransport struct {
-	base    http.RoundTripper
-	attempt *upstreamAttempt
-}
-
-func (t codexCapacityOutcomeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	response, err := t.base.RoundTrip(req)
-	a := t.attempt
-	failures := a.codexCapacityFailures()
-	if failures == 0 || req.Context().Err() != nil {
-		return response, err
-	}
-	outcome := codexCapacityOutcomeFailedOther
-	switch {
-	case err == nil && response != nil && a.lastCodexAttemptCapacity():
-		outcome = codexCapacityOutcomeClientVisible
-	case err == nil && response != nil && codexSuccessStatus(response.StatusCode):
-		outcome = codexCapacityOutcomeAbsorbed
-	}
-	a.server.recordCodexCapacityEvent(CodexCapacityEvent{
-		Transport: "http", Region: a.lastCodexRegion(), Account: a.current().ID, Model: a.poolModel,
-		Agent: a.agent, Session: a.session, Outcome: outcome, Attempts: failures,
-	})
-	return response, err
-}
 
 // Fault injection for live tests. Off unless the operator sets
 // SUBROUTER_CODEX_FAULT_INJECTION=1, and then honored only from loopback.
