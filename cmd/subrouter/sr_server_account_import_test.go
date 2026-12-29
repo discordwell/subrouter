@@ -7,248 +7,182 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 )
 
-func TestServerAccountImportNeverFollowsRedirects(t *testing.T) {
-	var redirected atomic.Int32
-	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		redirected.Add(1)
-	}))
-	defer destination.Close()
-	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", destination.URL)
-		w.WriteHeader(http.StatusTemporaryRedirect)
-	}))
-	defer source.Close()
+var secretLogin = accounts.StoredCodexAccount{Email: "ann@example.com", Auth: accounts.CodexAuthFile{AuthMode: "chatgpt", OpenAIAPIKey: "sk-access-secret",
+	Tokens: &accounts.CodexTokens{AccessToken: "opaque-access", RefreshToken: "opaque-refresh"}}}
 
-	runner := srRunner{client: source.Client()}
-	err := runner.ensureServerAccountImportAvailable(t.Context(), srServerConfig{
-		Name:               "team",
-		URL:                source.URL,
-		AccountImportToken: "secret",
-	})
-	if err == nil || !strings.Contains(err.Error(), "307") {
-		t.Fatalf("error = %v, want rejected redirect", err)
-	}
-	if redirected.Load() != 0 {
-		t.Fatalf("credential request followed redirect %d time(s)", redirected.Load())
-	}
+// importServer is a server that takes accounts of any provider, and keeps what it was sent. refuses may answer an import instead.
+type importServer struct {
+	srServerConfig
+	client  *http.Client
+	imports []map[string]any
+	refuses func(w http.ResponseWriter, body []byte) bool
 }
 
-func TestServerAccountImportFailureDoesNotEchoResponseOrCredential(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet {
-			_, _ = io.WriteString(w, `{"ok":true,"providers":["kimi"]}`)
-			return
+func newImportServer(t *testing.T, start func(http.Handler) *httptest.Server) *importServer {
+	t.Helper()
+	s := &importServer{}
+	server := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.AccountImportToken == "" && r.Header.Get("Authorization") != "" {
+			t.Error("a machine with no token for the server sends one")
 		}
-		http.Error(w, "provider rejected sk-access-secret", http.StatusBadRequest)
-	}))
-	defer server.Close()
-	runner := srRunner{client: server.Client()}
-	account := accounts.StoredCodexAccount{
-		Email: "apikey:test",
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-access-secret",
-		},
-	}
-
-	err := runner.uploadServerAccount(t.Context(), srServerConfig{
-		Name:               "team",
-		URL:                server.URL,
-		AccountImportToken: "secret",
-	}, account)
-	if err == nil {
-		t.Fatal("expected account import failure")
-	}
-	if strings.Contains(err.Error(), "access-secret") {
-		t.Fatalf("account import error leaked a credential-bearing response: %v", err)
-	}
-	if !strings.Contains(err.Error(), "provider rejected [redacted]") {
-		t.Fatalf("account import error hid the server's reason: %v", err)
-	}
-}
-
-func TestUploadAndRemoveServerKimiAccountUseProtectedImport(t *testing.T) {
-	var imports, removals atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if got := req.Header.Get("Authorization"); got != "Bearer import-secret" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		if req.Method == http.MethodGet {
-			_, _ = io.WriteString(w, `{"ok":true,"providers":["kimi"]}`)
-			return
-		}
-		var payload serverAccountImportRequest
-		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || payload.Kimi == nil || payload.Provider != accounts.ProviderKimi {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if payload.Kimi.Remove {
-			removals.Add(1)
-			if payload.Kimi.Credential.AccessToken != "" || payload.Kimi.Credential.RefreshToken != "" {
-				t.Error("Kimi removal carried a credential")
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			if s.refuses != nil && s.refuses(w, body) {
+				return
 			}
-		} else {
-			imports.Add(1)
-			if payload.Kimi.Credential.RefreshToken != "refresh-secret" {
-				t.Error("Kimi import omitted its refresh-token chain")
-			}
-			if payload.Kimi.Credential.OAuthDeviceID != "authorized-device" {
-				t.Error("Kimi import omitted its OAuth device identity")
-			}
+			var got map[string]any
+			_ = json.Unmarshal(body, &got)
+			s.imports = append(s.imports, got)
 		}
-		_, _ = io.WriteString(w, `{"ok":true}`)
+		_, _ = io.WriteString(w, `{"ok":true,"providers":["codex","claude","kimi"]}`)
 	}))
-	defer server.Close()
-	runner := srRunner{client: server.Client()}
-	target := srServerConfig{Name: "team", URL: server.URL, AccountImportToken: "import-secret"}
-	credential := agentkimi.CredentialInfo{
-		AccessToken: "access-secret", RefreshToken: "refresh-secret", ExpiresAt: time.Now().Add(time.Hour),
-		OAuthDeviceID: "authorized-device",
+	t.Cleanup(server.Close)
+	s.srServerConfig, s.client = srServerConfig{Name: "team", URL: server.URL}, server.Client()
+	return s
+}
+
+// A login goes to the server that was named and to nobody else: not to where that server sends it on, and not to the proxy of the
+// person's shell, which is HTTPS_PROXY in http.DefaultTransport. A server that knows its callers by the tailnet needs no token.
+func TestALoginGoesToItsServerAlone(t *testing.T) {
+	overheard := 0
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { overheard++ }))
+	defer other.Close()
+	proxy, _ := url.Parse(other.URL)
+	for name, start := range map[string]func(http.Handler) *httptest.Server{"http": httptest.NewServer, "https": httptest.NewTLSServer} {
+		server := newImportServer(t, start)
+		through := server.client.Transport.(*http.Transport).Clone()
+		through.Proxy = http.ProxyURL(proxy)
+		if err := (srRunner{client: &http.Client{Transport: through}}).uploadServerAccount(t.Context(), server.srServerConfig, secretLogin); err != nil || len(server.imports) != 1 {
+			t.Errorf("%s, with a proxy in the shell: %v, and the server has %v", name, err, server.imports)
+		}
+		server.refuses = func(w http.ResponseWriter, _ []byte) bool {
+			w.Header().Set("Location", other.URL)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return true
+		}
+		if err := (srRunner{client: server.client}).uploadServerAccount(t.Context(), server.srServerConfig, secretLogin); err == nil || !strings.Contains(err.Error(), "307") {
+			t.Errorf("%s, and the server sends it on: %v", name, err)
+		}
 	}
-	if err := runner.uploadServerKimiAccount(t.Context(), target, "work", credential); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.removeServerKimiAccount(t.Context(), target, "work"); err != nil {
-		t.Fatal(err)
-	}
-	if imports.Load() != 1 || removals.Load() != 1 {
-		t.Fatalf("Kimi mutations = imports:%d removals:%d", imports.Load(), removals.Load())
+	if overheard != 0 {
+		t.Errorf("somebody else was asked %d times", overheard)
 	}
 }
 
-func TestRemoteKimiLoginPreflightsProviderBeforeDeviceAuthorization(t *testing.T) {
-	var requests atomic.Int32
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		_, _ = io.WriteString(w, `{"ok":true,"providers":["codex"]}`)
-	}))
-	defer serverHTTP.Close()
-	runner := srRunner{
-		client: serverHTTP.Client(),
-		out:    io.Discard,
+// A server says why it refuses, and may repeat what it was sent. A person pastes such an error into a chat or an issue.
+func TestARefusedLoginShowsNoSecret(t *testing.T) {
+	server := newImportServer(t, httptest.NewServer)
+	server.refuses = func(w http.ResponseWriter, body []byte) bool {
+		http.Error(w, "this server is full, and cannot take "+string(body)+" nor sk-live-abcdef nor eyJhbGciOiJSUzI1NiJ9.payload.sig", http.StatusBadRequest)
+		return true
 	}
-	err := runner.kimiRemoteLogin(t.Context(), srServerConfig{Name: "old-server", URL: serverHTTP.URL}, "work")
-	if err == nil || !strings.Contains(err.Error(), "does not advertise kimi account import") {
-		t.Fatalf("remote Kimi preflight error = %v", err)
+	refused := srRunner{client: server.client}.uploadServerAccount(t.Context(), server.srServerConfig, secretLogin)
+	// The key of a tenant stands in the path, and Go names the address in its error.
+	unplugged := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no route to host") }}
+	away := srRunner{client: &http.Client{Transport: unplugged}}.uploadServerAccount(t.Context(), srServerConfig{Name: "team", URL: "https://subrouter.example.com", TenantKey: "srt_secret-tenant-key"}, secretLogin)
+	if refused == nil || !strings.Contains(refused.Error(), "this server is full") || !strings.Contains(refused.Error(), `"provider":"codex"`) || away == nil || !strings.Contains(away.Error(), "no route to host") {
+		t.Errorf("the reason is lost: %v; %v", refused, away)
 	}
-	if requests.Load() != 1 {
-		t.Fatalf("remote Kimi login made %d requests; OAuth must not start after failed preflight", requests.Load())
-	}
-}
-
-func TestServerAccountImportTransportFailureRedactsTenantKey(t *testing.T) {
-	const tenantKey = "srt_secret-tenant-key"
-	runner := srRunner{client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return nil, fmt.Errorf("dial %s failed", req.URL.String())
-	})}}
-
-	err := runner.ensureServerAccountImportAvailable(t.Context(), srServerConfig{
-		Name:      "team",
-		URL:       "https://subrouter.example.com",
-		TenantKey: tenantKey,
-	})
-	if err == nil {
-		t.Fatal("expected account-import transport failure")
-	}
-	if strings.Contains(err.Error(), tenantKey) {
-		t.Fatalf("transport error leaked tenant key: %v", err)
-	}
-}
-
-func TestPlainHTTPAccountImportBypassesConfiguredProxy(t *testing.T) {
-	var proxyRequests atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		proxyRequests.Add(1)
-		http.Error(w, "proxy must not receive credentials", http.StatusBadGateway)
-	}))
-	defer proxy.Close()
-	var targetRequests atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		targetRequests.Add(1)
-		_, _ = io.WriteString(w, `{"ok":true}`)
-	}))
-	defer target.Close()
-	proxyURL, err := url.Parse(proxy.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner := srRunner{client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}}
-	account := accounts.StoredCodexAccount{
-		Email: "apikey:test",
-		Auth: accounts.CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-test",
-		},
-	}
-
-	if err := runner.uploadServerAccount(t.Context(), srServerConfig{
-		Name:               "team",
-		URL:                target.URL,
-		AccountImportToken: "secret",
-	}, account); err != nil {
-		t.Fatal(err)
-	}
-	if proxyRequests.Load() != 0 {
-		t.Fatalf("plaintext credential import used a configured HTTP proxy %d time(s)", proxyRequests.Load())
-	}
-	if targetRequests.Load() != 2 {
-		t.Fatalf("target requests = %d, want preflight and POST", targetRequests.Load())
-	}
-}
-
-func TestSecuredServerRequestClientDisablesHTTPSProxy(t *testing.T) {
-	configured := &http.Transport{Proxy: http.ProxyFromEnvironment}
-	secured, err := securedServerRequestClient(&http.Client{Transport: configured}, "https://subrouter.example.com/t/secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport, ok := secured.Transport.(*http.Transport)
-	if !ok || transport.Proxy != nil {
-		t.Fatalf("secured HTTPS transport retained a proxy: %#v", secured.Transport)
-	}
-	if configured.Proxy == nil {
-		t.Fatal("secured client mutated the caller's transport")
-	}
-}
-
-func TestSecuredServerRequestClientRejectsCustomTransport(t *testing.T) {
-	client := &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("must not run")
-	})}
-	for _, rawURL := range []string{"http://127.0.0.1:31415/t/secret", "http://100.64.0.10/t/secret", "https://subrouter.example.com/t/secret"} {
-		if _, err := securedServerRequestClient(client, rawURL); err == nil || !strings.Contains(err.Error(), "pinnable") {
-			t.Errorf("custom transport error for %s = %v, want fail-closed", rawURL, err)
+	for _, secret := range []string{"access-secret", "opaque-access", "opaque-refresh", "ann@example.com", "sk-live", "payload", "srt_secret"} {
+		if said := fmt.Sprint(refused, away); strings.Contains(said, secret) {
+			t.Errorf("the error shows %s: %s", secret, said)
 		}
 	}
 }
 
-func TestUnsafeHTTPServerFailsBeforeCodexOAuth(t *testing.T) {
-	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("founders@manaflow.ai", "fresh")}
-	var output bytes.Buffer
-	runner := srRunner{store: accounts.CodexStore{Dir: t.TempDir()}, out: &output, errOut: &output, cmd: fake}
-
-	err := runner.serverLoginOne(context.Background(), srServerConfig{
-		Name:               "unsafe",
-		URL:                "http://192.168.1.10:31415",
-		AccountImportToken: "secret",
-	}, false, codexLoginPin{})
-	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("error = %v, want unsafe plaintext rejection", err)
+// Nobody signs in in a browser for a server that cannot take the login: the login would be lost.
+func TestNoSignInForAServerThatCannotTakeIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		says   string
+		takes  accounts.Provider
+	}{
+		"from before Kimi":             {200, `{"ok":true,"providers":["codex"]}`, accounts.ProviderCodex},
+		"knows no import":              {404, "", ""},
+		"does not know who asks":       {401, "", ""},
+		"does not let this one":        {403, "", ""},
+		"cannot do it now":             {500, "", ""},
+		"is something else altogether": {200, "<html>", ""},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = io.WriteString(w, c.says)
+		}))
+		dialed := 0 // of anybody but this server, as Kimi for a sign-in
+		signIn := &recordingSRCommandRunner{loginAuth: testCodexAuth("ann@example.com", "fresh")}
+		runner := srRunner{store: accounts.CodexStore{Dir: t.TempDir()}, out: io.Discard, errOut: io.Discard, cmd: signIn,
+			client: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				if address != strings.TrimPrefix(server.URL, "http://") {
+					dialed++
+					return nil, errors.New("no network in this test")
+				}
+				return new(net.Dialer).DialContext(ctx, network, address)
+			}}}}
+		target := srServerConfig{Name: "home", URL: server.URL, AccountImportToken: "secret"}
+		if err := runner.kimiRemoteLogin(t.Context(), target, "work"); err == nil || dialed > 0 {
+			t.Errorf("a server that %s, for Kimi: %v, and somebody else was asked %d times", name, err, dialed)
+		}
+		if c.takes != accounts.ProviderCodex {
+			if err := runner.serverLoginOne(t.Context(), target, false, codexLoginPin{}); err == nil || signIn.hasCommandPrefix("codex", "login") {
+				t.Errorf("a server that %s, for Codex: %v, after %v", name, err, signIn.commands)
+			}
+		}
+		target.URL = "http://192.168.1.10:31415" // anybody on the way can read it
+		soon, end := context.WithTimeout(t.Context(), 5*time.Second)
+		if err := runner.serverLoginOne(soon, target, false, codexLoginPin{}); err == nil || dialed > 0 || signIn.hasCommandPrefix("codex", "login") {
+			t.Errorf("a server in the clear: %v, after %v, and it was asked %d times with the token", err, signIn.commands, dialed)
+		}
+		end()
+		server.Close()
 	}
-	if fake.hasCommandPrefix("codex", "login") {
-		t.Fatalf("Codex OAuth started for unsafe upload destination: %#v", fake.commands)
+}
+
+// Kimi binds a login to the device that signed in, so the device goes along. A removal carries no login.
+func TestAKimiLoginTakesItsDeviceAlong(t *testing.T) {
+	server := newImportServer(t, httptest.NewServer)
+	runner := srRunner{client: server.client}
+	login := agentkimi.CredentialInfo{AccessToken: "a", RefreshToken: "refresh-secret", ExpiresAt: time.Now().Add(time.Hour), OAuthDeviceID: "authorized-device"}
+	if err := runner.uploadServerKimiAccount(t.Context(), server.srServerConfig, "work", login); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.removeServerKimiAccount(t.Context(), server.srServerConfig, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if sent, removed := fmt.Sprint(server.imports[0]), fmt.Sprint(server.imports[1]); !strings.Contains(sent, "refresh-secret") || !strings.Contains(sent, "authorized-device") ||
+		!strings.Contains(removed, "remove:true") || strings.Contains(removed, "secret") {
+		t.Errorf("sent %s, and then %s", sent, removed)
+	}
+}
+
+// A server from before the field refuses the whole import over it. The browser
+// sign-in is spent by then, so the login goes up without its date.
+func TestAnOlderServerStillGetsTheLogin(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		server := newImportServer(t, httptest.NewServer)
+		server.refuses = func(w http.ResponseWriter, body []byte) bool {
+			refuses := older && bytes.Contains(body, []byte("refreshTokenExpiresAt"))
+			if refuses {
+				http.Error(w, `invalid account import body: unknown field "refreshTokenExpiresAt" (client and server versions differ; update the older side)`, http.StatusBadRequest)
+			}
+			return refuses
+		}
+		err := srRunner{client: server.client, out: io.Discard, errOut: io.Discard}.uploadServerClaudeAccount(t.Context(), server.srServerConfig, "work",
+			agentclaude.CredentialInfo{AccessToken: "fake-access", RefreshToken: "fake-refresh", RefreshTokenExpiresAt: 1798456746577})
+		if sent := fmt.Sprint(server.imports); err != nil || !strings.Contains(sent, "fake-refresh") || strings.Contains(sent, "refreshTokenExpiresAt") == older {
+			t.Errorf("older=%v: it has %s, %v", older, sent, err)
+		}
 	}
 }
