@@ -1362,6 +1362,9 @@ func (s Server) proxyHandler() http.Handler {
 							!relayTurnOf(r.Context()).waitsForItsAccount()) {
 						response.Header.Set(relay.ReasonHeader, relay.ReasonAccountLimit)
 					}
+					if broughtByAFront(r) && response.StatusCode == http.StatusForbidden && claudeMessagesPath(r.URL.Path) {
+						response.Header.Set(relay.ReasonHeader, relay.ReasonRefused)
+					}
 				}
 			}
 			return nil

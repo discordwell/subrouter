@@ -73,6 +73,7 @@ var leftWords = map[string]string{
 	relay.LeftSilent:              "its box did not answer",
 	relay.ReasonNoAccount:         "its box had nothing left",
 	relay.ReasonAccountLimit:      "it was at its limit",
+	relay.ReasonRefused:           "the provider refused a turn there",
 	relay.ReasonLoginRefused:      "its login was refused",
 	relay.ReasonLoginUnusable:     "its login did not work",
 }

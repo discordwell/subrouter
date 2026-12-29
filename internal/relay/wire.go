@@ -79,6 +79,9 @@ const (
 	ReasonLoginRefused  = "login_refused"
 	ReasonLoginUnusable = "login_unusable"
 	ReasonAccountLimit  = "account_limit"
+	// ReasonRefused: the provider's 403, which may be about this request alone. Another box
+	// is asked, nobody waits for one, and if none serves it the client reads the first 403.
+	ReasonRefused = "request_refused"
 	// ReasonPaused: the account has met too many requests at once and rests.
 	ReasonPaused = "admission_paused"
 	// A box names the pool that an answer of a provider came from, and says when

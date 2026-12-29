@@ -825,9 +825,10 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// regardless of which request model happened to observe them.
 			exhaustionPool = ""
 		}
-		// stays: the refusal is about this request alone, or passes within the time
-		// that a turn waits for its account, and the chat has its cache here. So it
-		// stays, however the tries ran out (P8).
+		// stays: the refusal passes within the time that a turn waits for its account,
+		// and the chat has its cache here. So it stays, however the tries ran out (P8).
+		// After a plain 403 the front asks the other boxes, and the chat goes only to one
+		// that serves it (relay.ReasonRefused).
 		stays := claudeThirdPartyKeyOnly
 		if claudeCreditExhausted {
 			exhaustionPool = ""
@@ -840,8 +841,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// Only poison the score on genuine quota exhaustion; a transient
 			// "allowed"/"allowed_warning" 429 still fails over for this request.
 			exhausted = persistentAuthorizationDenial || claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel)
-			stays = stays || !exhausted && transientWait <= DefaultClientRetryAfterMax && relayTurnOf(req.Context()).waitsForItsAccount() &&
-				!t.commitFirstSuccess && firstLeave.Kind != switchForced && !t.placement.ranked()
+			stays = stays || !exhausted && (response.StatusCode == http.StatusForbidden ||
+				transientWait <= DefaultClientRetryAfterMax && relayTurnOf(req.Context()).waitsForItsAccount() &&
+					!t.commitFirstSuccess && firstLeave.Kind != switchForced && !t.placement.ranked())
 			if !exhausted {
 				t.opusSubstitute = nil // it does not say that no Fable is left
 			}

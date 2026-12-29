@@ -691,6 +691,32 @@ func TestTheClientReadsWhatABoxSaid(t *testing.T) {
 			t.Error("and the chat lives on", w.home("s"))
 		}
 	})
+	// The provider's own 403 to one request stands over what the others say, and waits for none of them.
+	forbids := func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set(ReasonHeader, ReasonRefused)
+		http.Error(rw, "not allowed", http.StatusForbidden)
+	}
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("a").says(forbids)
+		w.box("here").says(refuses(ReasonExhausted))
+		w.box("b").says(again("its account rests"))
+		if got := w.ask("s"); got.code != 403 || got.text != "not allowed" || got.took > 0 || w.home("s") != "a" {
+			t.Error("the provider allows no such request:", got, w.home("s"))
+		}
+		w.box("here").says(again("its account rests"))
+		if got := w.ask("new"); got.code != 403 || got.text != "not allowed" || got.took > 0 {
+			t.Error("the same for a new chat:", got)
+		}
+	})
+	inWorld(t, "a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("a").says(forbids)
+		w.box("b").says(unauthorized)
+		if got := w.ask("s"); got.code != 403 || got.text != "not allowed" {
+			t.Error("and b does not know this machine's token:", got)
+		}
+	})
 }
 
 // Once anything of a turn has left, its box may be running it, whatever failed

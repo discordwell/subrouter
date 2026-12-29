@@ -479,14 +479,14 @@ func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
 		}
 		t.whole = t.whole || again == NotAsNamed
 		return later, errors.New(again)
-	case status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests:
+	case status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests && reason != ReasonRefused:
 	case reason == ReasonDraining:
 		return later, errors.New(reason)
 	case t.key.pin != "":
 		if reason == ReasonNotHeld {
 			return refused, errors.New(reason)
 		}
-	case slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable, ReasonAccountLimit}, reason), reason == ReasonPaused && t.small:
+	case slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable, ReasonAccountLimit, ReasonRefused}, reason), reason == ReasonPaused && t.small:
 		return refused, errors.New(reason)
 	}
 	return answered, nil
@@ -531,7 +531,7 @@ func (t *turn) forClient(box *Box, header http.Header) {
 	header.Del(AgainInHeader)
 	header.Del(AgainOnlyHereHeader)
 	header.Del(WorkerHeader)
-	if header.Get(ReasonHeader) == ReasonAccountLimit {
+	if reason := header.Get(ReasonHeader); reason == ReasonAccountLimit || reason == ReasonRefused {
 		header.Del(ReasonHeader) // the answer is the provider's own
 	}
 	if box.Here != nil {
@@ -556,8 +556,12 @@ type refusal struct {
 
 const refusalMax = 64 << 10
 
+// stands: it is the provider's word on the request, which no box's own words replace.
+func (r *refusal) stands() bool { return r != nil && r.header.Get(ReasonHeader) == ReasonRefused }
+
 func (t *turn) keep(status int, header http.Header, body []byte) {
-	if t.kind != refused && t.kind != later || t.err == errTokenRefused || t.box.Here == nil && t.refusal != nil && t.refusal.box.Here != nil {
+	if t.kind != refused && t.kind != later || t.err == errTokenRefused || t.refusal.stands() ||
+		t.box.Here == nil && t.refusal != nil && t.refusal.box.Here != nil && header.Get(ReasonHeader) != ReasonRefused {
 		return
 	}
 	t.refusal = &refusal{t.box, status, header.Clone(), body}
@@ -639,7 +643,7 @@ func (t *turn) request(in *http.Request) *http.Request {
 	}
 	header.Set(ReachesHeader, strings.Join(reaches, ","))
 	header.Set(FrontHeader, "1")
-	if here := t.daemonHere(); here != nil && t.said[here].ending == unasked && t.moves < movesPerTurn {
+	if here := t.daemonHere(); here != nil && (t.said[here].ending == unasked || t.refusal.stands()) && t.moves < movesPerTurn {
 		header.Set(FrontHeader, FrontDecides)
 	}
 	if left != "" {
