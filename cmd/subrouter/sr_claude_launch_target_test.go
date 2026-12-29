@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -58,11 +60,36 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 						t.Errorf("the launch names a model: %s=%v, %v", name, value, doc["model"])
 					}
 				}
-				if address, _ := env["ANTHROPIC_BASE_URL"].(string); !sameEndpoint(address, local.URL) || env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Subrouter-Agent: claude" {
-					t.Fatalf("launched with %v, want the local daemon %s and the agent's name", env, local.URL)
+				headers := "X-Subrouter-Agent: claude"
+				if len(args) == 3 { // a name says where the chats begin, and pins nothing
+					headers += "\nX-Subrouter-Preferred-Account-ID: work"
+				}
+				if address, _ := env["ANTHROPIC_BASE_URL"].(string); !sameEndpoint(address, local.URL) || env["ANTHROPIC_CUSTOM_HEADERS"] != headers {
+					t.Fatalf("launched with %v, want the local daemon %s and %q", env, local.URL, headers)
 				}
 			})
 		}
+	}
+}
+
+// A folder whose account the pool does not have, as where the daemon is a service with accounts of its own: its chats begin in the
+// pool, and one line says so.
+func TestSRClaudeNamesAnAccountThatThePoolDoesNotHave(t *testing.T) {
+	sandboxHostConfig(t)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, map[string]string{proxy.BudgetPath: `{"accounts":[{"pool":"local","provider":"claude","id":"other","takes_chats":true}]}`, "/_subrouter/accounts": `[]`,
+			"/_subrouter/health": `{"ok":true}`}[r.URL.Path])
+	}))
+	defer daemon.Close()
+	launchTargetEnv(t, daemon.URL)
+	emptyClaudeProfile(t, claude.DefaultStore(), "work")
+	recorded, said := writeRecordingClaudeCLI(t), new(strings.Builder)
+	if err := (srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: said}).claude(t.Context(), []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
+	_, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json"))
+	if strings.Contains(fmt.Sprint(env["ANTHROPIC_CUSTOM_HEADERS"]), "Preferred") || strings.Count(said.String(), "\n") != 1 || !strings.Contains(said.String(), "no account work") {
+		t.Fatalf("launched with %v, and said %q", env, said)
 	}
 }
 

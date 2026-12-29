@@ -19,7 +19,7 @@ func withSRClientName(t *testing.T, name string) {
 // names it, and a relay keeps a tool's own name for the machine when it is one.
 func TestEveryLaunchNamesItsMachine(t *testing.T) {
 	withSRClientName(t, "leos-mbp")
-	settings, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "")
+	settings, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "", "")
 	if want := `X-Subrouter-Agent: claude\nX-Subrouter-Client: leos-mbp`; err != nil || !strings.Contains(string(settings), want) {
 		t.Errorf("Claude Code gets %s (%v)", settings, err)
 	}

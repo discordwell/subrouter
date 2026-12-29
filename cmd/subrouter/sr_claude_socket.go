@@ -93,7 +93,7 @@ func (r srRunner) claudeViaUnixSocket(ctx context.Context, args []string, socket
 	if !ensureLocalHealthy(ctx, fallbackHTTPClient(), local, defaultDaemonStarter(), r.errOut) {
 		return fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
 	}
-	configDir, launchArgs, err := r.claudeInvocation(args)
+	r, configDir, launchArgs, err := r.claudeInvocation(ctx, args, local)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func claudeSocketHealthy(ctx context.Context, socket string) bool {
 // launchSocketClaude is launchProxyClaude for socket mode, whose route has to
 // stand in the child's environment too.
 func (r srRunner) launchSocketClaude(ctx context.Context, args []string, socket, configDir string) error {
-	settingsBody, err := claudeSocketLaunchSettings(socket, configDir)
+	settingsBody, err := claudeSocketLaunchSettings(socket, configDir, r.beginsOn)
 	if err != nil {
 		return err
 	}
@@ -186,8 +186,8 @@ func claudeSocketRouting(socket string) map[string]string {
 	}
 }
 
-func claudeSocketLaunchSettings(socket, configDir string) ([]byte, error) {
+func claudeSocketLaunchSettings(socket, configDir, beginsOn string) ([]byte, error) {
 	env := claudeSocketRouting(socket)
-	env["ANTHROPIC_CUSTOM_HEADERS"] = "X-Subrouter-Agent: claude"
+	env["ANTHROPIC_CUSTOM_HEADERS"] = "X-Subrouter-Agent: claude" + claudeWishHeader(beginsOn)
 	return claudeLaunchSettingsJSON(configDir, env)
 }

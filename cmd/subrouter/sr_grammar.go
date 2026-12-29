@@ -275,10 +275,10 @@ func nextWords(before ...string) (next []string) {
 	return next
 }
 
-// claudeVerbTypo refuses `sr claude <word>` when no login has that name, before any launch starts the daemon, and Claude with the
-// word as its task: with the verb that it was likely meant to be, with what there is now for a word that is gone, or with the verbs
-// that there are. A verb in another case is refused whatever login has that name.
-func (r srRunner) claudeVerbTypo(args []string) error {
+// claudeVerbTypo refuses `sr claude <word>` when no login here or on a box has that name, before any launch starts the daemon, and
+// Claude with the word as its task: with the verb that it was likely meant to be, with what there is now for a word that is gone, or
+// with the verbs that there are. A verb in another case is refused whatever login has that name.
+func (r srRunner) claudeVerbTypo(ctx context.Context, args []string) error {
 	if len(args) == 0 || index["claude "+args[0]] != nil || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], " \t\r\n") {
 		return nil
 	}
@@ -294,6 +294,9 @@ func (r srRunner) claudeVerbTypo(args []string) error {
 		return nil
 	}
 	if _, near := commandNearMiss(word, nextWords("claude")); !near {
+		if boxClaudeAccount(ctx, word) != "" {
+			return nil
+		}
 		if old := index[lower]; old != nil && old.gone != "" {
 			return goneError(program+" claude "+word, old)
 		}

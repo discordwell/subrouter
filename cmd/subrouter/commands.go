@@ -116,7 +116,9 @@ sr <email> is the same as sr status <email>.`,
 			run: func(r srRunner, _ context.Context, args []string) error { return runRecoveryCommand(args, r.out) }},
 	}}, {"Agents on the pool", []command{
 		{words: "claude", args: "[<name>] [<claude's own words>...]", about: "Start Claude Code on the pool", marks: daily | launch,
-			more: `A name gives the chat the folder and the settings of that login, and pins no account.
+			more: `With a name Claude Code has the folder and the settings of that login, and its chats and their subagents begin on that account
+for as long as it takes chats. Once it has run out they go on in the pool like any chat, and stay where they went. The account may
+be one of a box: then the folder is that of sr claude. To have one account and no other: sr claude proxy --account <name>
 
 --unix-socket[=PATH]   go through the daemon's own socket (~/.subrouter/claude.sock) as Claude Code does without a proxy. It must come first
 
@@ -129,7 +131,7 @@ Claude's status line shows the account that serves the chat and its limits. SUBR
 
 These stand before Claude's own words. What follows -- is Claude's as it is.`,
 			run: says("proxy", srRunner.claude)},
-		{words: "claude run", args: "[<name>] [<claude's own words>...]", about: "Start Claude Code on the pool, with one login's folder and settings (the active one's)", marks: launch, run: says("run", srRunner.claude)},
+		{words: "claude run", args: "[<name>] [<claude's own words>...]", about: "Start Claude Code as sr claude does, also on an account whose name is a command of sr claude", marks: launch, run: says("run", srRunner.claude)},
 		{words: "claude proxy-scope", about: "Print which pool sr claude proxy would use, as one opaque word", run: says("proxy-scope", srRunner.claude)},
 		{words: "codex", args: "[<codex's own words>...]", about: "Start Codex on the pool", marks: daily | launch,
 			more: `--account [ACCOUNT]   only this account, with no other when it is spent. Without a name it asks which

@@ -228,6 +228,13 @@ func (m *Machine) browser(c *exec.Cmd) (int, error) {
 		return 0, err
 	case strings.HasPrefix(args, "--settings "):
 		m.lab.tape.line("  Claude Code starts with the login in %s", filepath.Base(home))
+		var settings struct{ Env map[string]string }
+		must(json.Unmarshal(must1(os.ReadFile(c.Args[2])), &settings))
+		m.sends = nil
+		for line := range strings.Lines(settings.Env["ANTHROPIC_CUSTOM_HEADERS"]) {
+			name, value, _ := strings.Cut(strings.TrimSpace(line), ": ")
+			m.sends = append(m.sends, name, value)
+		}
 		return 0, nil
 	default:
 		m.notes("claude %s, which the lab does not know", args)
@@ -245,6 +252,25 @@ func (m *Machine) browser(c *exec.Cmd) (int, error) {
 		return 0, nil
 	}
 	return 0, os.WriteFile(filepath.Join(home, ".credentials.json"), a.file("max"), 0o600)
+}
+
+// starts is somebody who starts Claude Code with sr. The chats of what comes back are those of that Claude Code: each of its
+// requests has the headers that sr gave it.
+func (m *Machine) starts(words ...string) func(name string, headers ...string) *Chat {
+	m.has("claude")
+	said, err := m.tries(words...)
+	m.lab.tape.line("$ sr %s, on %s: %s%s", strings.Join(words, " "), m.name, said, joined(failed(err)))
+	sends := m.sends
+	return func(name string, headers ...string) *Chat {
+		return m.chat(name, opus, slices.Concat(headers, sends)...)
+	}
+}
+
+func failed(err error) []string {
+	if err == nil {
+		return nil
+	}
+	return []string{err.Error()}
 }
 
 // breaks breaks the way from a machine to its boxes at one packet, and for so long after it. It counts the packets.

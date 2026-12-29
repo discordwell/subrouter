@@ -705,6 +705,53 @@ var oneMachine = []Scenario{
 		s.say("the last day of the week of a1 has begun")
 		c.turn()
 	}},
+	{"a-name-is-where-chats-begin", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(liked("harbor"), disliked("meadow"))
+		mac.starts("claude")("s0").turn()
+		chat := mac.starts("claude", "meadow", "-p", "hi")
+		first, second := chat("s1"), chat("s2")
+		first.turn()
+		second.turn()
+		helper := func(id string) *Chat { return chat("s1", "X-Claude-Code-Agent-Id", id) }
+		helper("agent-1").turn()
+		time.Sleep(2 * time.Hour)
+		s.say("after two hours the second one goes on, and meadow has room")
+		second.turn()
+		first.turn()
+		s.set("meadow", func(a *Account) { a.Week = 100 })
+		s.say("the week of meadow is used up")
+		first.turn()
+		helper("agent-2").turn()
+		s.set("meadow", func(a *Account) { a.Week, a.WeekRolls = 0, hours(168) })
+		time.Sleep(15 * time.Minute)
+		s.say("meadow has had a new week for a quarter of an hour")
+		first.turn()
+		chat("s3").turn()
+		time.Sleep(2 * time.Hour)
+		s.say("and two hours later")
+		first.turn()
+	}},
+	{"a-name-that-takes-no-chats", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac", "SUBROUTER_PIN_ONLY_ACCOUNTS=pinned", "SUBROUTER_RESERVED_ACCOUNTS=kept=0.5")
+		mac.up()
+		mac.hold(liked("harbor"), &Account{Name: "spent", Week: 100, WeekRolls: hours(50)}, &Account{Name: "short", Week: 40, Five: 100, FiveRolls: hours(2), WeekRolls: hours(150)},
+			&Account{Name: "kept", Week: 60, WeekRolls: hours(100), Keeps: 50}, &Account{Name: "barred", Week: 40, WeekRolls: hours(150), Barred: true},
+			&Account{Name: "pinned", Week: 40, WeekRolls: hours(150), PinnedOnly: true}, &Account{Name: "crowded", Week: 97, WeekRolls: hours(150)}, &Account{Name: "gone", Week: 40, WeekRolls: hours(150)})
+		must(os.Remove(filepath.Join(mac.profile("gone"), ".credentials.json")))
+		mac.settle()
+		busy, over := mac.chat("busy", opus), make(chan Answered)
+		busy.pin = "crowded"
+		s.set("crowded", func(a *Account) { a.Next = []Answer{{Slow: 3 * time.Minute}} })
+		go func() { over <- busy.turn() }()
+		time.Sleep(time.Minute)
+		s.say("a chat runs on crowded, which has 3%% of its week left and takes no second one. The login of gone is not in its folder any more")
+		for i, name := range []string{"spent", "short", "kept", "barred", "pinned", "crowded", "gone"} {
+			mac.starts("claude", name)(fmt.Sprintf("s%d", i)).turn()
+		}
+		<-over
+	}},
 	{"an-account-for-pins", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac", "SUBROUTER_PIN_ONLY_ACCOUNTS=a1")
 		mac.up()

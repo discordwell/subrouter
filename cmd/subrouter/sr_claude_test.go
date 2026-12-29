@@ -397,7 +397,7 @@ func TestProxyClaudeLaunchSettingsNeutralizeHostilePersistedRouting(t *testing.T
 		t.Fatal(err)
 	}
 
-	overrideBody, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", configDir, "")
+	overrideBody, err := proxyClaudeLaunchSettings("https://subrouter.example/v1", "route-token", configDir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,13 +475,13 @@ func TestProxyClaudeInvocation(t *testing.T) {
 		"work --verbose":              {true, "--verbose"},
 	} {
 		store := claude.Store{Dir: t.TempDir()}
-		folder, args, err := proxyClaudeInvocation(store, strings.Fields(line))
+		folder, args, _, err := proxyClaudeInvocation(store, strings.Fields(line), nil)
 		if want.named {
 			if err == nil {
 				t.Errorf("%s: a profile that is not there was started", line)
 			}
 			emptyClaudeProfile(t, store, "work")
-			folder, args, err = proxyClaudeInvocation(store, strings.Fields(line))
+			folder, args, _, err = proxyClaudeInvocation(store, strings.Fields(line), nil)
 		}
 		if err != nil || strings.Join(args, " ") != want.args || (folder == store.ClaudeConfigDir("work")) != want.named || (folder == "") == want.named {
 			t.Errorf("%s: folder %q, claude %q (%v), want %q", line, folder, args, err, want.args)

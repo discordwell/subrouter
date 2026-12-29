@@ -78,6 +78,8 @@ type srRunner struct {
 	detail bool
 	// launchID names a launch whose chat gets sr's status line (chatNote).
 	launchID string
+	// beginsOn is the account that this launch's chats begin on, "" for whichever the pool chooses (claudeWish).
+	beginsOn string
 	// cloudLoginPollInterval spaces cmux.com approval polls. Zero uses
 	// srCloudLoginPollInterval; tests shorten it.
 	cloudLoginPollInterval time.Duration

@@ -24,6 +24,7 @@ const (
 	silentBox             = "silent-box"
 	resetOnceNeverLapses  = "reset-once-never-lapses"
 	nothingSpentUnasked   = "nothing-spent-unasked"
+	beginsWhereNamed      = "begins-where-it-was-named"
 	haikuOnSpentWeek      = "haiku-on-spent-week"
 	weekSpentToTheEnd     = "week-spent-to-the-end"
 	pinServedOrRefused    = "pin-served-or-refused"

@@ -814,6 +814,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		} else {
 			passed = w.passedOver(c, server, able, began)
 		}
+		if named := w.begunElsewhere(c, server, able); named != "" {
+			promise, passed = beginsWhereNamed, named
+		}
 		w.mu.Unlock()
 		if passed != "" {
 			broke(promise, "it goes to %s, %s", a.By, passed)

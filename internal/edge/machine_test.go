@@ -85,6 +85,7 @@ type Machine struct {
 	full         atomic.Bool       // its disk has no room
 	tooMany      atomic.Value      // a folder: too many files are open whenever its program opens one in there
 	signing      string            // the account that somebody signs in to here
+	sends        []string          // the headers that sr told the last Claude Code to send with each request
 	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
 	tailnet      func() string     // how the tailnet treats its next connection: "", "slowly", "never" or "with an error"
 }
