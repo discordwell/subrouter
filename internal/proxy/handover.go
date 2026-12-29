@@ -702,8 +702,10 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	ask = slices.DeleteFunc(slices.Clone(ask), func(p *RemotePool) bool { return !p.handsTo(r.Context()) || !s.peerOpenTo(p, r) })
 	itsBox := func(h heardBox) bool {
 		// A box that has the subagent itself comes before the one with its chat. At the same
-		// moment the chat was given its place here and was answered there.
-		return h.Session != "" && (hereFor < 0 || h.Idle <= hereFor || slices.Index(sessions, h.Session) < len(sessions)-1)
+		// moment the chat was given its place here and was answered there. The box counted from
+		// when it answered and not from when it was asked: over a slow line, a chat that went on
+		// there a moment after it was here looked older there.
+		return h.Session != "" && (hereFor < 0 || h.Idle-h.took <= hereFor || slices.Index(sessions, h.Session) < len(sessions)-1)
 	}
 	began := time.Now()
 	heard := s.askBoxes(r.Context(), waitsUntil(r), ask, question, func() bool {
