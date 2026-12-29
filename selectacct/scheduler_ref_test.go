@@ -107,8 +107,8 @@ func TestWhatAPageSaysAfterARefusal(t *testing.T) {
 	}
 }
 
-// What holds an account back, and for which model. A page with room lifts a limit and nothing else: it says nothing of a model that
-// the plan does not have, or of an organization that lets nobody in. A refusal names a time only where a limit rolls then. A key has
+// What holds an account back, and for which model. A page with room and a saved reset lift a limit and nothing else: they say nothing of
+// a model that the plan does not have, or of an organization that lets nobody in. A refusal names a time only where a limit rolls then. A key has
 // no limits by model, and is held back by the same.
 func TestWhatHoldsAnAccountBack(t *testing.T) {
 	const claude, other = account.ProviderClaude, "claude-opus"
@@ -127,7 +127,7 @@ func TestWhatHoldsAnAccountBack(t *testing.T) {
 			ref.MarkAccountUnavailableUntil(claude, id, until)
 		}, true, true, false, false},
 	} {
-		synctest.Test(t, func(t *testing.T) {
+		held := func(t *testing.T, when string, lift func(ref *SchedulerRef)) {
 			ref := NewSchedulerRef(NewScheduler([]Score{seen("plan", 0.9, 0, time.Now())}))
 			until := time.Now().Add(time.Hour)
 			c.mark(ref, "plan", until)
@@ -148,10 +148,19 @@ func TestWhatHoldsAnAccountBack(t *testing.T) {
 				t.Errorf("%s: a refusal names %v (%v), want a time: %v", name, rolls, named, c.named && c.fable)
 			}
 			time.Sleep(time.Minute)
-			publishRefresh(t, ref, NewScheduler([]Score{seen("plan", 0.9, 0, time.Now()), seen("key", 0.9, 0, time.Now())}), true)
-			ask("and a page shows room", c.fable && !c.lifts, c.other && !c.lifts)
+			lift(ref)
+			ask(when, c.fable && !c.lifts, c.other && !c.lifts)
 			time.Sleep(time.Hour)
 			ask("an hour later", false, false)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			held(t, "and a page shows room", func(ref *SchedulerRef) {
+				publishRefresh(t, ref, NewScheduler([]Score{seen("plan", 0.9, 0, time.Now()), seen("key", 0.9, 0, time.Now())}), true)
+			})
+			held(t, "and a saved reset was used", func(ref *SchedulerRef) {
+				ref.ClearExhausted(claude, "plan")
+				ref.ClearExhausted(claude, "key")
+			})
 		})
 	}
 	// Spark has a limit of its own on a plan of Codex, and a key none at all.
