@@ -1,20 +1,30 @@
 package main
 
 import (
-	"flag"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-var updateStatusGolden = flag.Bool("update-status-golden", false, "rewrite testdata/sr_status_text.golden from the current renderer")
+const srStatusUsageFixture = "testdata/sr_status_usage_status.json"
 
-const (
-	srStatusUsageFixture = "testdata/sr_status_usage_status.json"
-	srStatusTextGolden   = "testdata/sr_status_text.golden"
-)
+// requireGolden holds what a command prints against a file of testdata. UPDATE_GOLDEN=1 writes that anew.
+func requireGolden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if os.Getenv("UPDATE_GOLDEN") != "" {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil || got != string(want) {
+		t.Errorf("%s: %v\n--- want\n%s\n--- got\n%s", name, err, want, got)
+	}
+}
 
 // runSRStatusAgainstFixture runs `sr <args>` on a machine without an account,
 // whose daemon has the recorded page of one box. The page is in the box's
@@ -42,27 +52,11 @@ func recordedBox(t *testing.T, path string) proxy.PeerUsageView {
 	return proxy.PeerUsageView{Name: "team", URL: "https://203.0.113.7:31416", Reachable: true, AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body}
 }
 
-// TestSRStatusTextMatchesGolden pins the human `sr status` table byte for
-// byte, so machine-readable output can be added without moving a column. The
-// golden is this fork's view (upstream merge 2026-11): the local section, then
-// the box's (unnumbered, as printBoxes renders it), the
-// Claude and Codex tables of PATCHES §113 (the plan in the title, Week, 5h,
-// Rolls, Resets and one Status cell), and the §36 repair hint.
+// The whole page of a person, with a box, an account that nobody can read, and an API key.
 func TestSRStatusTextMatchesGolden(t *testing.T) {
 	got, err := runSRStatusAgainstFixture(t, []string{"status"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *updateStatusGolden {
-		if err := os.WriteFile(srStatusTextGolden, []byte(got), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want, err := os.ReadFile(srStatusTextGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != string(want) {
-		t.Fatalf("sr status text changed.\n--- want\n%s\n--- got\n%s", want, got)
-	}
+	requireGolden(t, "sr_status_text.golden", got)
 }
