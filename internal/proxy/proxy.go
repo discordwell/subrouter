@@ -824,39 +824,24 @@ func (s Server) proxyHandler() http.Handler {
 			// A voice sideband joins an already-created call. Responses-only
 			// egress diversion and turn replay cannot recreate that call.
 			realtimeSocket := codexLivePath(r.URL.Path)
-			var azureDivert func(model string) bool
-			if !realtimeSocket && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
-				requestProvider == accounts.ProviderCodex && s.CodexEgress.configured() {
-				// The dial itself goes out of the session's region: its pinned
-				// egress, else a region that is not cooling for the model.
-				if plan := s.planCodexWebSocketRegions(r.Context(), sessionAgentType, sessionID, retryPoolModel); plan != nil {
-					r = r.WithContext(withCodexWebSocketRegionPlan(r.Context(), plan))
-				}
-				// The divert parameter is named for Azure but any capacity
-				// divert fits: egress first, since it is the same model on
-				// the same account, then Azure.
-				azureDivert = func(model string) bool {
-					if s.codexEgressWebSocketDivert(sessionAgentType, sessionID, model) {
-						return true
-					}
-					if s.AzureCodex.configured() {
-						return s.azureCodexWebSocketDivert(sessionAgentType, sessionID, model)
-					}
-					return false
-				}
-			}
-			if !realtimeSocket && azureDivert == nil && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil &&
-				requestProvider == accounts.ProviderCodex && s.AzureCodex.configured() {
-				key := azureCodexSessionKeyFor(sessionAgentType, sessionID)
-				if _, pinned := s.azureCodexSessions.lookup(key); pinned {
+			var divert func(model string) bool
+			if !realtimeSocket && !forcedAccountSelection && boundLease == nil && s.CredentialBroker == nil && requestProvider == accounts.ProviderCodex {
+				if _, atAzure := s.azureCodexSessions.lookup(azureCodexSessionKeyFor(sessionAgentType, sessionID)); atAzure && s.AzureCodex.configured() {
 					// 426 is the one refusal Codex answers by switching the
 					// session to the HTTP transport, where the sticky pin
 					// serves it from Azure. Any other status ends the turn.
 					http.Error(w, "codex session is pinned to the azure fallback; retry over https", http.StatusUpgradeRequired)
 					return
 				}
-				azureDivert = func(model string) bool {
-					return s.azureCodexWebSocketDivert(sessionAgentType, sessionID, model)
+				// The dial itself goes out of the session's region: its pinned
+				// egress, else a region that is not cooling for the model.
+				if plan := s.planCodexWebSocketRegions(r.Context(), sessionAgentType, sessionID, retryPoolModel); plan != nil {
+					r = r.WithContext(withCodexWebSocketRegionPlan(r.Context(), plan))
+				}
+				// An egress first, since it is the same model on the same
+				// account, then Azure. Each says no where it is not set up.
+				divert = func(model string) bool {
+					return s.codexEgressWebSocketDivert(sessionAgentType, sessionID, model) || s.azureCodexWebSocketDivert(sessionAgentType, sessionID, model)
 				}
 			}
 			var tried map[string]struct{}
@@ -865,7 +850,7 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			s.proxyWebSocket(w, r, socketUpgrade{account: account, lease: credentialLease, agent: sessionAgentType, session: sessionID, user: userEmail,
 				poolModel: requestPoolModel, model: retryPoolModel, moves: pendingSessionCommit, from: pendingSessionExpectedAccount, why: pendingSessionMoveReason,
-				tried: tried, divert: azureDivert})
+				tried: tried, divert: divert})
 			return
 		}
 		proxyRequest := r.Clone(r.Context())

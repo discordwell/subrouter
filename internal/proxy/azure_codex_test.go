@@ -16,11 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/gorilla/websocket"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -302,6 +304,30 @@ func TestWhoAnswersWhenThePoolFails(t *testing.T) {
 				t.Errorf("asked %v, want the pool %d times, and Azure: %v", keys(calls), row.asked, mayAsk)
 			}
 		})
+	}
+}
+
+// A chat that is at Azure is refused a socket by a 426, after which Codex asks over HTTPS and Azure answers from its cache.
+// With regional exits the socket opened at OpenAI, which cannot read what Azure has sealed (the review of 2026-12-29).
+func TestAChatAtAzureGetsNoSocketThroughAnExit(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	stage := newAzureStage(t, 1, func(w http.ResponseWriter, call azureCall, nth int) {
+		if down.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fromPool(w, call, nth)
+	}, fromAzure, func(s *Server) {
+		s.CodexEgress = &CodexEgressConfig{Proxies: []*url.URL{codexEgressTestProxy(t, "fra", new(atomic.Int32))}}
+	})
+	if _, got, _, _ := stage.turn(t, "/responses", azureTurn); !strings.Contains(got, "from Azure") {
+		t.Fatalf("%s, want Azure while OpenAI fails", got)
+	}
+	down.Store(false)
+	_, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(stage.url, "http")+"/responses", http.Header{"Session-Id": {"s"}})
+	if err == nil || response == nil || response.StatusCode != http.StatusUpgradeRequired {
+		t.Errorf("the chat's socket: %v, %v, want 426", response, err)
 	}
 }
 
