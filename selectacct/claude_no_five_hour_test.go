@@ -51,19 +51,3 @@ func TestClaudeWithNoFiveHourReadingSpendsTheLastOfItsWeek(t *testing.T) {
 		t.Fatalf("a Claude account with 4%% of its week left and no 5h reading refuses new sessions: %+v", early)
 	}
 }
-
-// Requests this daemon routes between usage readings debit an account's
-// headroom so load spreads before the next reading lands. With no 5h reading
-// there is no 5h window to debit: 50 requests on an account with most of its
-// week left must not read as its 5h window run dry.
-func TestClaudeWithNoFiveHourReadingTakesNewSessionsThroughLiveDebits(t *testing.T) {
-	now := time.Now()
-	busy := ScoreFromLimitWindowsAt("busy", 0, claudeWindowsWithoutFiveHour(5, 0, 3*24*60*60), now)
-	busy.Provider = account.ProviderClaude
-	scheduler := NewScheduler([]Score{busy}).
-		WithLiveDebits(map[string]int{ScoreKey(account.ProviderClaude, "busy"): 50})
-
-	if verdict := scheduler.NewSessionVerdict(account.ProviderClaude, "busy", now); !verdict.Eligible {
-		t.Fatalf("after 50 routed requests: verdict = %+v, want eligible", verdict)
-	}
-}

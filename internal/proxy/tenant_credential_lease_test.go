@@ -224,8 +224,8 @@ func TestTenantCredentialLeaseReportIsSessionLocal(t *testing.T) {
 		Provider: string(accounts.ProviderCodex), AgentType: "codex",
 		SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
 	}
-	picked, reservation, err := pickTenantCredentialLeaseAccount(t.Context(), store, server, []accounts.Account{accountA, accountB}, nil, sameSession)
-	reservation.Release()
+	picked, done, err := pickTenantCredentialLeaseAccount(store, server, []accounts.Account{accountA, accountB}, nil, sameSession)
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +235,8 @@ func TestTenantCredentialLeaseReportIsSessionLocal(t *testing.T) {
 
 	otherSession := sameSession
 	otherSession.SessionID = "session-b"
-	picked, reservation, err = pickTenantCredentialLeaseAccount(t.Context(), store, server, []accounts.Account{accountA, accountB}, nil, otherSession)
-	reservation.Release()
+	picked, done, err = pickTenantCredentialLeaseAccount(store, server, []accounts.Account{accountA, accountB}, nil, otherSession)
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,12 +399,12 @@ func TestTenantCredentialLeaseClaudeQuota403AndModelLessFailOver(t *testing.T) {
 	}, claudeA, tenantCredentialLeasePoolModel(accounts.ProviderClaude, "claude-sonnet-4"), now); !avoided {
 		t.Fatal("account-scoped Claude report did not block the same account across model pools")
 	}
-	picked, reservation, err := pickTenantCredentialLeaseAccount(t.Context(), store, server, []accounts.Account{claudeA, claudeB}, nil, tenantCredentialLeaseRequest{
+	picked, done, err := pickTenantCredentialLeaseAccount(store, server, []accounts.Account{claudeA, claudeB}, nil, tenantCredentialLeaseRequest{
 		Provider: string(accounts.ProviderClaude), AgentType: "claude",
 		SessionID: "claude-session", PreferAccountID: claudeA.ID,
 		Model: "claude-opus-4-8",
 	})
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,11 +425,11 @@ func TestTenantCredentialLeaseClaudeQuota403AndModelLessFailOver(t *testing.T) {
 	}, now); err != nil {
 		t.Fatalf("model-less report was not accepted: %v", err)
 	}
-	picked, reservation, err = pickTenantCredentialLeaseAccount(t.Context(), modelLessStore, modelLessServer, []accounts.Account{codexA, codexB}, nil, tenantCredentialLeaseRequest{
+	picked, done, err = pickTenantCredentialLeaseAccount(modelLessStore, modelLessServer, []accounts.Account{codexA, codexB}, nil, tenantCredentialLeaseRequest{
 		Provider: string(accounts.ProviderCodex), AgentType: "codex",
 		SessionID: "catalog-session", PreferAccountID: codexA.ID,
 	})
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,11 +458,11 @@ func TestTenantCredentialLeaseFiltersBeforePreferredAndSticky(t *testing.T) {
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	picked, reservation, err := pickTenantCredentialLeaseAccount(t.Context(), store, server, []accounts.Account{accountA, accountB}, nil, tenantCredentialLeaseRequest{
+	picked, done, err := pickTenantCredentialLeaseAccount(store, server, []accounts.Account{accountA, accountB}, nil, tenantCredentialLeaseRequest{
 		Provider: string(accounts.ProviderCodex), AgentType: "codex",
 		SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
 	})
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,11 +474,11 @@ func TestTenantCredentialLeaseFiltersBeforePreferredAndSticky(t *testing.T) {
 	server.SchedulerRef.MarkExhaustedUntil(
 		accounts.ProviderCodex, accountA.ID, "gpt-5", now.Add(time.Minute),
 	)
-	picked, reservation, err = pickTenantCredentialLeaseAccount(t.Context(), otherStore, server, []accounts.Account{accountA, accountB}, nil, tenantCredentialLeaseRequest{
+	picked, done, err = pickTenantCredentialLeaseAccount(otherStore, server, []accounts.Account{accountA, accountB}, nil, tenantCredentialLeaseRequest{
 		Provider: string(accounts.ProviderCodex), AgentType: "codex",
 		SessionID: "other-session", PreferAccountID: accountA.ID, Model: "gpt-5",
 	})
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,14 +601,13 @@ func TestTenantCredentialLeaseRetriesMeasuredZeroAfterExplicitCooldownExpires(t 
 		account.Provider, account.ID, "gpt-5", now.Add(-time.Second),
 	)
 
-	picked, reservation, err := pickTenantCredentialLeaseAccount(t.Context(),
-		newTenantCredentialLeaseStore(), server, []accounts.Account{account}, nil,
+	picked, done, err := pickTenantCredentialLeaseAccount(newTenantCredentialLeaseStore(), server, []accounts.Account{account}, nil,
 		tenantCredentialLeaseRequest{
 			Provider: string(account.Provider), AgentType: "codex",
 			SessionID: "session-a", PreferAccountID: account.ID, Model: "gpt-5",
 		},
 	)
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,14 +882,14 @@ func TestTenantCredentialLeaseRetryDeadlineAccumulatesAcrossRefreshAndScheduler(
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	_, _, reservation, err := selectTenantCredentialLeaseAccount(
+	_, _, done, err := selectTenantCredentialLeaseAccount(
 		context.Background(), store, server, accounts.ProviderCodex, "",
 		tenantCredentialLeaseRequest{
 			Provider: string(accounts.ProviderCodex), AgentType: "codex",
 			SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
 		},
 	)
-	reservation.Release()
+	done()
 	var allAvoided *tenantCredentialLeaseAllAvoidedError
 	if !errors.As(err, &allAvoided) {
 		t.Fatalf("error=%v, want all-avoided", err)
@@ -915,14 +914,14 @@ func TestTenantCredentialLeaseRetryDeadlineIncludesNewRefreshFailureMark(t *test
 	server.SchedulerRef.MarkExhaustedUntil(
 		accountB.Provider, accountB.ID, "gpt-5", now.Add(20*time.Minute),
 	)
-	_, _, reservation, err := selectTenantCredentialLeaseAccount(
+	_, _, done, err := selectTenantCredentialLeaseAccount(
 		context.Background(), newTenantCredentialLeaseStore(), server,
 		accounts.ProviderCodex, "", tenantCredentialLeaseRequest{
 			Provider: string(accounts.ProviderCodex), AgentType: "codex",
 			SessionID: "session-a", PreferAccountID: accountA.ID, Model: "gpt-5",
 		},
 	)
-	reservation.Release()
+	done()
 	var allAvoided *tenantCredentialLeaseAllAvoidedError
 	if !errors.As(err, &allAvoided) {
 		t.Fatalf("error=%v, want all-avoided", err)
@@ -1030,10 +1029,10 @@ func TestTenantCredentialLeaseAvoidanceExpiresAndCredentialRepairRecovers(t *tes
 		}
 		return account, nil
 	}
-	picked, _, reservation, err := selectTenantCredentialLeaseAccount(
+	picked, _, done, err := selectTenantCredentialLeaseAccount(
 		context.Background(), store, server, accounts.ProviderCodex, "", input,
 	)
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1045,11 +1044,11 @@ func TestTenantCredentialLeaseAvoidanceExpiresAndCredentialRepairRecovers(t *tes
 	if _, avoided := store.avoidanceUntil(input, old, poolModel, expiredNow); avoided {
 		t.Fatal("expired avoidance remained active")
 	}
-	picked, reservation, err = pickTenantCredentialLeaseAccount(t.Context(), store, server, server.Accounts, nil, tenantCredentialLeaseRequest{
+	picked, done, err = pickTenantCredentialLeaseAccount(store, server, server.Accounts, nil, tenantCredentialLeaseRequest{
 		Provider: string(accounts.ProviderCodex), AgentType: "codex",
 		SessionID: "session-a", PreferAccountID: old.ID, Model: "gpt-5",
 	})
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1688,8 +1687,8 @@ func TestQwenAnthropicLeaseSelectionUsesSharedTokenPlanScores(t *testing.T) {
 			if testCase.configure != nil {
 				testCase.configure(t, &copyServer, &input)
 			}
-			picked, reservation, err := pickTenantCredentialLeaseAccount(t.Context(), nil, &copyServer, available, nil, input)
-			reservation.Release()
+			picked, done, err := pickTenantCredentialLeaseAccount(newTenantCredentialLeaseStore(), &copyServer, available, nil, input)
+			done()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1800,11 +1799,11 @@ func TestTenantCredentialLeaseSessionCountsAreProviderScoped(t *testing.T) {
 	}
 	server.Sessions = sessions
 
-	picked, reservation, err := pickTenantCredentialLeaseAccount(t.Context(), nil, server, []accounts.Account{shared, other}, nil, tenantCredentialLeaseRequest{
+	picked, done, err := pickTenantCredentialLeaseAccount(newTenantCredentialLeaseStore(), server, []accounts.Account{shared, other}, nil, tenantCredentialLeaseRequest{
 		Provider: string(accounts.ProviderCodex), AgentType: "codex",
 		SessionID: "new-codex-session", Model: "gpt-5",
 	})
-	reservation.Release()
+	done()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -203,7 +203,7 @@ func promoteUsableClaudeStatus(statuses []AccountUsageStatus) {
 		usable := false
 		if status.AuthValid && status.Error == "" {
 			score := scoreFromUsageWindows(status.Provider, status.ID, status.Windows)
-			usable = scoreUsableForNewSession(score)
+			usable = score.UsableForNewSession()
 			if usable && (bestIdx == -1 || betterClaudeActiveCandidate(score, best)) {
 				bestIdx = i
 				best = score
@@ -237,13 +237,4 @@ func betterClaudeActiveCandidate(left, right selectacct.Score) bool {
 		return left.ShortResetAfterSeconds > right.ShortResetAfterSeconds
 	}
 	return left.AccountID < right.AccountID
-}
-
-// Defer to the router rather than keeping a private rule. This was
-// `Headroom >= 0.40 && ShortHeadroom >= 0.40`, which decided which Claude
-// profile got marked Active using a threshold the router had already stopped
-// applying -- so the account this reported as usable was routinely not the one
-// traffic went to.
-func scoreUsableForNewSession(score selectacct.Score) bool {
-	return score.UsableForNewSession()
 }

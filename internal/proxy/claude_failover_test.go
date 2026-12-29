@@ -143,9 +143,6 @@ func TestUsageLimitRetryTransportClaudeFailsOverOn429(t *testing.T) {
 	if stub.calls != 2 {
 		t.Fatalf("upstream calls = %d, want 2 (429 then retry)", stub.calls)
 	}
-	if got := server.SchedulerRef.LiveDebits()[selectacct.ScoreKey(accounts.ProviderClaude, "fresh@example.com")]; got != 1 {
-		t.Fatalf("fresh live debit = %d, want 1 via NoteRouted", got)
-	}
 	if !server.SchedulerRef.Get().Exhausted(accounts.ProviderClaude, "cooked@example.com") {
 		t.Fatal("429 should mark the cooked account exhausted")
 	}

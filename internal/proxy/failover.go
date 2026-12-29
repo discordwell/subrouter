@@ -324,30 +324,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			firstLeave = classifyAccountSwitch(evidence)
 		}
 	}
-	// noteRouted debits a replacement the request is readdressed to before
-	// any answer (PATCHES §26: every routed request debits its account), as
-	// the usage-limit failover below does. The pre-check, the admission
-	// spill and the admission-rejected failover used to send on accounts
-	// nothing had debited, so the account serving them read as unloaded.
-	noteRouted := func(id string) {
-		if t.server != nil && t.server.SchedulerRef != nil && id != "" {
-			t.server.SchedulerRef.NoteRouted(schedulerAccountProvider(t.provider), id)
-		}
-	}
-	// sentOn: accounts a physical attempt of this pass reached the upstream
-	// on, so a later admission rejection there does not give back the debit
-	// that attempt took.
-	sentOn := map[string]struct{}{}
-	// moveDebit moves the live debit when the request is readdressed before
-	// anything was sent on the account it leaves (PATCHES §58: an attempt the
-	// upstream never served gives its debit back), so the account that
-	// serves reads loaded and the one left behind does not.
-	moveDebit := func(from, to string) {
-		if _, sent := sentOn[from]; !sent && t.server != nil {
-			t.server.refundUnservedDebit(t.provider, from)
-		}
-		noteRouted(to)
-	}
 	// probeSent: the attempt in flight is the recovery probe, the turn's last
 	// resort. Whatever it answers is returned.
 	probeSent := false
@@ -391,7 +367,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					// cannot serve now: a forced leave (P8), like the answer
 					// that set it.
 					noteLeave(accountID, accountSwitchEvidence{Exhausted: true})
-					moveDebit(accountID, next.ID)
 					accountID = next.ID
 					accountCredential = next.CredentialIdentity()
 					tried[accountID] = struct{}{}
@@ -418,9 +393,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				return nil, replayErr
 			}
 			noteLeave(accountID, accountSwitchEvidence{ModelUnsupported: true})
-			// The subscription account answered this request in the pass
-			// before the replay: its debit stands; only the key takes one.
-			noteRouted(next.ID)
 			accountID = next.ID
 			accountCredential = next.CredentialIdentity()
 			tried[accountID] = struct{}{}
@@ -469,7 +441,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				if placedNow {
 					t.commitFirstSuccess, t.pendingMoveReason = true, accountMovePlacement
 				}
-				moveDebit(accountID, next.ID)
 				accountID = next.ID
 				accountCredential = next.CredentialIdentity()
 				tried[accountID] = struct{}{}
@@ -481,9 +452,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		// spill (PATCHES §117).
 		t.placement.servedLocally(addressed)
 		response, err := a.send(base, attemptReq, addressed)
-		if !admissionRejected(err) {
-			sentOn[accountID] = struct{}{}
-		}
 		response = tagRoutedResponseAccount(response, addressed)
 		response = tagFailoverLeave(response, firstLeave)
 		// The admission limiter turned this account away before any upstream
@@ -546,9 +514,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 							noteLeave(accountID, accountSwitchEvidence{UsageLimited: true})
 						}
 					}
-					// Nothing was sent on the rejected account: its debit
-					// comes back, and the replacement takes one.
-					moveDebit(accountID, next.ID)
 					accountID = next.ID
 					accountCredential = next.CredentialIdentity()
 					tried[accountID] = struct{}{}
@@ -676,9 +641,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 							accountCredential = next.CredentialIdentity()
 							markTrafficAccount(attemptReq.Context(), accountID)
 							tried[accountID] = struct{}{}
-							if t.server.SchedulerRef != nil {
-								t.server.SchedulerRef.NoteRouted(schedulerAccountProvider(t.provider), accountID)
-							}
 							quotaFailedOver = true
 							failoverReason = accountMoveCredential
 							attemptReq = nextReq
@@ -1057,9 +1019,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		markTrafficAccount(attemptReq.Context(), accountID)
 		claudeTransient429Retries = 0
 		tried[accountID] = struct{}{}
-		if t.server != nil && t.server.SchedulerRef != nil {
-			t.server.SchedulerRef.NoteRouted(schedulerAccountProvider(t.provider), accountID)
-		}
 		// replay rebuilt the upstream URL and auth for the replacement account.
 		attemptReq = nextReq
 		if t.logger != nil {

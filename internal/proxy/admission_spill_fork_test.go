@@ -97,8 +97,7 @@ func TestAdmissionSpillNeverLandsInTheOwnersHoldout(t *testing.T) {
 // an account serves (PATCHES §25: the pin then moves and stays). A spill off
 // selection's busy pick used to drop that move -- spilled requests never move
 // a session -- so the session stayed on the spent account and every later
-// turn re-picked. The account that served takes the move, and the live debit
-// follows the request there (§26), off the account it never reached.
+// turn re-picked. The account that served takes the move.
 func TestAdmissionSpillDuringAPendingMoveCommitsToTheServingAccount(t *testing.T) {
 	now := time.Now()
 	windows := map[string][]accounts.UsageWindow{
@@ -127,9 +126,5 @@ func TestAdmissionSpillDuringAPendingMoveCommitsToTheServingAccount(t *testing.T
 	}
 	if assignment, _ := f.store.Get("claude", sessionID); assignment.AccountID != served {
 		t.Fatalf("session pinned to %q after the spill served it on %q; the pending move off the spent pin was dropped", assignment.AccountID, served)
-	}
-	debits := f.server.SchedulerRef.LiveDebits()
-	if debits[selectacct.ScoreKey(accounts.ProviderClaude, served)] != 1 || debits[selectacct.ScoreKey(accounts.ProviderClaude, "best@example.com")] != 0 {
-		t.Fatalf("live debits = %v, want one on %s and none on the account the request never reached", debits, served)
 	}
 }

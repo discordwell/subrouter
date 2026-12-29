@@ -23,8 +23,7 @@ func knownAccountWideQuotaReset(score selectacct.Score, now time.Time) (time.Tim
 // when unmeasured and when spent. A live WeeklyResetAt says a binding weekly
 // window was measured (selectacct.scoreFromLimitWindows sets it only from
 // one, and it reads as no weekly information once elapsed), and
-// WeeklyRemaining is that reading without the Fable reservation or a live
-// debit.
+// WeeklyRemaining is that reading.
 func scoreWeeklyCooked(score selectacct.Score, now time.Time) bool {
 	return score.WeeklyResetAt.After(now) && score.WeeklyRemaining <= 0
 }

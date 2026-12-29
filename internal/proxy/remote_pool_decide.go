@@ -191,7 +191,7 @@ func (p crossPoolPlacement) winner() string {
 func (c crossPoolCandidate) String() string { return c.Peer.name() + "/" + c.Account }
 
 // placeHere is this daemon's own pick among its accounts, on the scheduler that selection
-// built for this request: ForModel narrowed, with live debits, session counts and reserves.
+// built for this request: ForModel narrowed, with session counts and reserves.
 func placeHere(scheduler selectacct.Scheduler, local []accounts.Account) (crossPoolPlacement, error) {
 	picked, err := scheduler.Pick(SchedulerAccounts(local))
 	if err != nil {
@@ -624,7 +624,7 @@ func (s Server) fableStageAcrossPeers(r *http.Request, agentType, sessionID, cli
 // this turn was on was FORCED off it (a spent window, a dead credential), so
 // where the turn goes is the ONE ranking over next -- local failover's
 // candidate, scored by the turn's scheduler exactly as selection scores it
-// (live debits, reserves) -- and what every box offers. next stays in every
+// (session counts, reserves) -- and what every box offers. next stays in every
 // recompute after a refusal (P6: any "nope" recomputes overall), so a refused
 // peer account hands the turn back to next rather than to a lower peer
 // account. false means local failover continues on next.

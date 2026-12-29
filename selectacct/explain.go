@@ -25,8 +25,8 @@ import (
 // it ahead of the next account down.
 type Explanation struct {
 	Account account.Account
-	// Score is the account's score as the comparator saw it -- after session
-	// spread, live debits and the optimistic default for unscored accounts.
+	// Score is the account's score as the comparator saw it, with the optimistic
+	// default for an unscored account.
 	Score Score
 	// Reason names the comparator clause that decided this account outranks
 	// the one below it. The last entry has no account below it and reports

@@ -82,14 +82,9 @@ func (s Server) updateSchedulerFromUsageStatusesAtScoreRevision(
 	if s.Sessions != nil {
 		scheduler = scheduler.WithSessionCounts(SchedulerSessionCounts(s.Sessions))
 	}
-	// Published as a republication, not as the scheduled refresh. This runs on
-	// every usage-status and pool.json read -- including a peer daemon's 10 s
-	// capacity probe on the public listener -- mostly from the 30 s sweep
-	// cache, and it does not clear the live debits. Through Set it stamped the
-	// refresh clock and cancelled any refresh in flight, so a reader faster
-	// than UsageScoreTTL starved refreshUsageScoresIfStale, the one thing that
-	// clears the debits, and our own accounts drifted below the new-session
-	// gate. See PublishWithoutRefreshForAccountGenerationAtScoreRevision.
+	// Published as a republication, not as the scheduled refresh: this runs on
+	// every usage-status and pool.json read, mostly from the 30 s sweep cache.
+	// See PublishWithoutRefreshForAccountGenerationAtScoreRevision.
 	s.SchedulerRef.PublishWithoutRefreshForAccountGenerationAtScoreRevision(scheduler, accountGeneration, scoreRevision)
 }
 

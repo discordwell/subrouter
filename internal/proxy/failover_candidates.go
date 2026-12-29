@@ -262,9 +262,6 @@ func (s Server) oauthRetryAccount(ctx context.Context, provider accounts.Provide
 // nothing left: oauthRecoveryProbeCandidate. A passing switch (switchTransient)
 // passes over an account that awaits its reset too: this turn would use the reset
 // up, for an account that is itself about to serve again. A forced one may take it.
-// Upstream's reservation variant (#644, oauthRetryCandidateWithReservation)
-// is not taken: a replacement is debited with NoteRouted when it is used, as
-// selection's pick is (PATCHES §26).
 func (s Server) oauthRetryCandidate(ctx context.Context, provider accounts.Provider, agentType, sessionID, userEmail, poolModel string, tried map[string]struct{}, oauthOnly, passing bool) (accounts.Account, error) {
 	return s.oauthCandidate(ctx, provider, poolModel, tried, oauthOnly, false, passing)
 }

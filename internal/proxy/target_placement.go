@@ -84,8 +84,8 @@ func targetAccountFromRequest(r *http.Request) string {
 // measured OAuth row of usage-status, and to each of the row's quota pools
 // (PATCHES §31, D1), with `usable` as the same in one word.
 //
-// Computed on the scheduler SELECTION builds (selectionSchedulerFrom: live
-// debits, parked and live session counts, the owner's reserves). `srq`, `sr` and
+// Computed on the scheduler SELECTION builds (selectionSchedulerFrom:
+// parked and live session counts, the owner's reserves). `srq`, `sr` and
 // claude-route read it, and no placement does.
 //
 // No machine term: the enforcing machine policy is judged per caller at request time

@@ -702,11 +702,10 @@ func TestQwenProtocolsShareSchedulerLiveLoadThroughHandler(t *testing.T) {
 		QwenAnthropicUpstream: mustParseURL(t, upstream.URL+"/apps/anthropic"), MaxBodyBytes: 1024,
 	}
 
-	// Route one Anthropic-protocol turn to the first key. Its live debit must be
-	// recorded against the Token Plan owner namespace, reducing 41% headroom to
-	// 39% and making the untouched key the deterministic next-session choice.
+	// Route one Anthropic-protocol turn to the first key. Its session counts
+	// against the Token Plan owner namespace, so the next one goes to the other key.
 	req := requestFromHere(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
-	req.Header.Set("X-Subrouter-Session", "anthropic-live-debit")
+	req.Header.Set("X-Subrouter-Session", "anthropic-session")
 	req.Header.Set("X-Subrouter-Account-ID", "qwen-token:a-busy")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)

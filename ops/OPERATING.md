@@ -144,7 +144,6 @@ A window that is absent means the daemon has no reading. It never means unspent,
 ### Meters that mislead
 
 - `ResetAfterSeconds: 0` on `5h` alone is normal. Nothing has been spent in that window. `5h` and `7d` both at zero means the account was never activated. Sign in on the provider's site and accept the terms.
-- `normalized.weekly_headroom` is not the week left. It is the measured week less this daemon's live debit since its last reading. Read the week from `windows`.
 - A new subscription inherits the account's running week. It can arrive with a day of week left and take new sessions first.
 - A Claude account carries an email in `/_subrouter/accounts` only when its profile is named after one. The profile name is the identity. Codex accounts carry their email.
 

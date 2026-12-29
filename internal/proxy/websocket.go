@@ -122,7 +122,6 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 			}
 			if pickErr == nil {
 				releaseInflight()
-				s.SchedulerRef.NoteRouted(schedulerAccountProvider(next.Provider), next.ID)
 				markTrafficAccount(r.Context(), next.ID)
 				if reason != "" {
 					if !pendingSessionCommit {

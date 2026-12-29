@@ -12,8 +12,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // A turn that fails for a reason that passes, with nothing yet for its client, is
@@ -168,19 +166,6 @@ func transientNetworkCause(err error) (cause string, neverSent, ok bool) {
 		return "connection_closed", false, true
 	}
 	return "", false, false
-}
-
-// refundUnservedDebit gives back the live debit (SchedulerRef.NoteRouted) of
-// an attempt the upstream never served: a DNS or dial failure, or a server
-// error. A held request makes many attempts, and each one used to debit its
-// account 2% of headroom until the next successful usage read -- which an
-// outage also prevents -- so a few minutes of holding would read a healthy
-// account as spent.
-func (s Server) refundUnservedDebit(provider accounts.Provider, accountID string) {
-	if s.SchedulerRef == nil || s.CredentialBroker != nil || accountID == "" {
-		return
-	}
-	s.SchedulerRef.RefundRouted(schedulerAccountProvider(provider), accountID)
 }
 
 // noteAnswered records that the session's account answered a turn here now: where

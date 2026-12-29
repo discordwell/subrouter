@@ -2,7 +2,6 @@ package selectacct
 
 import (
 	"errors"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,13 +69,11 @@ type Score struct {
 	// Unknown explicitly.
 	MissingModelSupport ModelSupport
 	// WeeklyHeadroom is what is left of the binding week for this score's
-	// traffic class, less the live debit where score() applies it. Set for any
-	// provider that publishes a week.
+	// traffic class. Set for any provider that publishes a week.
 	WeeklyHeadroom float64
-	// WeeklyRemaining is the account's MEASURED weekly budget left, with no live
-	// debit. The owner's holdout is a hard limit that evicts warm sessions, so it
-	// is judged on what was measured, never on an estimate. Zero means unmeasured
-	// and fails open.
+	// WeeklyRemaining is what is left of the ACCOUNT's week, whichever model's pool
+	// the score is of. The owner's holdout is judged on it. Zero means unmeasured and
+	// fails open.
 	WeeklyRemaining float64
 	// WeeklyResetAt is the wall-clock instant the binding weekly window rolls
 	// over. An absolute time, not a captured duration: scores are carried
@@ -127,10 +124,6 @@ type Score struct {
 	// quotaPool is set by the scheduler that reads the score: the pool of the
 	// turns it ranks for.
 	quotaPool string
-
-	// shortDebit is what ApplyLiveDebit took off ShortHeadroom. The gate adds it
-	// back to read the measured meter (gate). Unexported: no JSON or wire effect.
-	shortDebit float64
 
 	// accountWeeklyResetAt is the ACCOUNT's weekly roll on a model pool's
 	// score (inheritAccountFacts), whose own WeeklyResetAt may be a meter with
@@ -195,7 +188,6 @@ type Scheduler struct {
 	// in-flight work), distinct from sessionCounts (sessions parked on the
 	// account, which only grow).
 	liveSessionCounts map[string]int
-	liveDebits        map[string]int
 	// reserves is the weekly holdout per account, keyed the way the operator
 	// configured it: a bare account ID, a ScoreKey, or one of the account's
 	// aliases (its login email or label -- see accountAliases). Absent means
@@ -700,14 +692,13 @@ func (s Scheduler) LookupScore(provider account.Provider, accountID string) (Sco
 	return score, ok
 }
 
-// KnownScore returns the measured score (measuredScore: no live debit, with
-// the session counts and holdout the scheduler was built with) and whether a
-// usage refresh or an exhaustion mark produced one. An unknown account reads
-// as fully healthy, which status views must not mistake for measured quota
-// (upstream #600).
+// KnownScore returns the account's score with the session counts and holdout the
+// scheduler was built with, and whether a usage refresh or an exhaustion mark
+// produced one. An unknown account reads as fully healthy, which status views must
+// not mistake for measured quota (upstream #600).
 func (s Scheduler) KnownScore(provider account.Provider, accountID string) (Score, bool) {
 	_, ok := s.scores[ScoreKey(provider, accountID)]
-	return s.measuredScore(provider, accountID), ok
+	return s.score(provider, accountID), ok
 }
 
 func selectionTier(acct account.Account, score Score, now time.Time) int {
@@ -750,18 +741,6 @@ func (s Scheduler) ScoreFor(provider account.Provider, accountID string) Score {
 	return Score{AccountID: accountID, Provider: provider, Headroom: 1, ShortHeadroom: 1}
 }
 
-// WithLiveDebits attaches per-account routed-request counts accumulated since
-// the last usage refresh. score() debits LiveDebitPerRequest of headroom per
-// routed request, so between refreshes the scheduler sees its OWN traffic
-// draining the snapshot instead of herding every pick onto the same account.
-// Keys are ScoreKey(provider, accountID); a bare account ID is read as a
-// fallback, like WithSessionCounts.
-func (s Scheduler) WithLiveDebits(debits map[string]int) Scheduler {
-	next := s
-	next.liveDebits = debits
-	return next
-}
-
 // SessionSpreadWeight is how much one session CURRENTLY RUNNING on an account
 // discounts its ranking value: one session costs ~13%, two ~23%, four ~37%.
 const SessionSpreadWeight = 0.15
@@ -777,51 +756,9 @@ func (s Score) spreadAdjusted(value float64) float64 {
 	return value / (1 + SessionSpreadWeight*float64(s.LiveSessions))
 }
 
-// score is the scheduler's working view of an account: the measured score plus
-// the live debit for requests routed since the last usage refresh. Ranking and
-// new-session eligibility read this; anything that EVICTS work reads
-// measuredScore or a debit-free field (WeeklyRemaining) instead.
-func (s Scheduler) score(provider account.Provider, accountID string) Score {
-	return ApplyLiveDebit(s.measuredScore(provider, accountID), countFor(s.liveDebits, ScoreKey(provider, accountID), accountID))
-}
-
-// ApplyLiveDebit takes count routed requests' worth of LiveDebitPerRequest off
-// a score's headroom, short headroom and weekly headroom.
-//
-// A soft, self-correcting signal: it reorders picks and can push an account
-// below the new-session threshold, but never onto (or off of) the exhaustion
-// floor: routing our own optimism into an account is recoverable; falsely
-// marking it exhausted, or resurrecting a genuinely exhausted one, is not.
-func ApplyLiveDebit(score Score, count int) Score {
-	if count <= 0 {
-		return score
-	}
-	debit := LiveDebitPerRequest * float64(count)
-	short := score.ShortHeadroom
-	if score.Headroom > 0.01 {
-		score.Headroom = math.Max(0.01, score.Headroom-debit)
-	}
-	// A Claude account with no 5h reading holds ShortHeadroom at 1 because no
-	// 5h constraint was read (scoreFromLimitWindows), so there is no window for
-	// the debit to model, and debiting it would refuse the account at the floor
-	// after 48 requests between readings. The headroom and weekly debits still
-	// spread load across it.
-	if score.ShortHeadroom > 0.01 && !(score.Provider == account.ProviderClaude && score.ShortWindowSeconds <= 0) {
-		score.ShortHeadroom = math.Max(0.01, score.ShortHeadroom-debit)
-	}
-	if score.WeeklyHeadroom > 0.01 {
-		score.WeeklyHeadroom = math.Max(0.01, score.WeeklyHeadroom-debit)
-	}
-	score.shortDebit += short - score.ShortHeadroom
-	return score
-}
-
-// measuredScore is the score from the last usage refresh, with no live debit
-// applied, decorated with the per-account facts the scheduler was built with:
-// parked and live session counts and the owner's holdout. The debit is our own
-// optimism about requests already in flight, not evidence that an account is
-// empty, so decisions that evict work rather than merely reorder picks read
-// this instead of score().
+// score is the scheduler's working view of an account: the score from the last usage
+// refresh with the per-account facts the scheduler was built with, which are parked and
+// live session counts and the owner's holdout.
 //
 // Counts are keyed by ScoreKey(provider, id) -- the proxy's
 // SchedulerSessionCounts keys them that way so one email that is both a Codex
@@ -829,7 +766,7 @@ func ApplyLiveDebit(score Score, count int) Score {
 // as a fallback for callers that still key by ID. Reading only one spelling
 // silently zeroes the other's counts: no error, the ranking just stops seeing
 // sessions.
-func (s Scheduler) measuredScore(provider account.Provider, accountID string) Score {
+func (s Scheduler) score(provider account.Provider, accountID string) Score {
 	key := ScoreKey(provider, accountID)
 	score, ok := s.scores[key]
 	if !ok {
