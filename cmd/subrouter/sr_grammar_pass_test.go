@@ -342,11 +342,9 @@ func newGrammarMachine(t *testing.T, boxNames ...string) *grammarMachine {
 	var verified []string
 	m.verified = &verified
 	previous := verifyClaudeSetupToken
-	// Identity-typed since upstream #574. An empty OrganizationID keeps
-	// warnSetupTokenSharesOrganization off the network.
-	verifyClaudeSetupToken = func(_ context.Context, _ *http.Client, token string) (agentclaude.TokenIdentity, error) {
+	verifyClaudeSetupToken = func(_ context.Context, _ *http.Client, token string) error {
 		verified = append(verified, token)
-		return agentclaude.TokenIdentity{}, nil
+		return nil
 	}
 	t.Cleanup(func() { verifyClaudeSetupToken = previous })
 

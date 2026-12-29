@@ -2,12 +2,13 @@ package claude
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -171,48 +172,42 @@ func longLivedCredentialError(profileName string, credential *CredentialInfo, no
 	)
 }
 
-// TokenIdentity is what Anthropic's answer to the verification probe reveals
-// about the account a token bills against. A setup token carries only
-// user:inference, so the profile endpoint that would name the account is
-// closed to it; the response headers are the only identity available.
-type TokenIdentity struct {
-	// OrganizationID is the anthropic-organization-id response header.
-	OrganizationID string
-	// WeeklyResetAt is when the account-wide weekly limit resets, zero when
-	// the response did not say.
-	WeeklyResetAt time.Time
-}
+// ErrSetupTokenUnchecked is that Anthropic's answer says nothing about a token that somebody adds.
+var ErrSetupTokenUnchecked = errors.New("Anthropic did not say whether it takes the token")
 
-// VerifyAccessTokenIdentity sends the one-token Messages probe Claude Code itself
-// would send and reports ErrSetupTokenRejected on an authentication failure.
-// Any 2xx or quota response proves the token is accepted; the probe has the
-// Claude Code request shape because Anthropic answers a bare subscription
-// OAuth call with a headerless 429 regardless of the token.
-//
-// It also returns the identity the same probe response carries.
-func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessToken string) (TokenIdentity, error) {
+// VerifySetupToken asks, when somebody adds a setup token, whether Anthropic takes it, with a question of one token in Claude
+// Code's shape. It reports ErrSetupTokenRejected when the token is refused, and ErrSetupTokenUnchecked when the answer is about
+// something else: a 400 refuses the question, and a 429 that names no limit is a burst, whatever the token.
+func VerifySetupToken(ctx context.Context, client *http.Client, accessToken string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
-	res, _, err := askModel(ctx, client, accessToken, models.ForLogin)
+	res, body, err := askModel(ctx, client, accessToken, models.ForLogin)
 	if err != nil {
-		return TokenIdentity{}, err
+		return err
 	}
-	switch res.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return TokenIdentity{}, fmt.Errorf("%w: %s", ErrSetupTokenRejected, res.Status)
+	switch code := errorCode(body); {
+	case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden:
+		return fmt.Errorf("%w: %s", ErrSetupTokenRejected, res.Status)
+	case res.StatusCode >= 500:
+		return fmt.Errorf("Claude setup token verification failed: %s", res.Status)
+	case res.StatusCode >= 300 && !(res.StatusCode == http.StatusTooManyRequests && (hasUnifiedQuotaHeaders(res.Header) || code == "credits_required")):
+		return fmt.Errorf("%w: it answers %s", ErrSetupTokenUnchecked, cmp.Or(code, res.Status))
 	}
-	if res.StatusCode >= 500 {
-		return TokenIdentity{}, fmt.Errorf("Claude setup token verification failed: %s", res.Status)
+	return nil
+}
+
+// errorCode is the code that some of Anthropic's errors have beside their type.
+func errorCode(body []byte) string {
+	var refusal struct {
+		Error struct {
+			Details struct {
+				Code string `json:"error_code"`
+			} `json:"details"`
+		} `json:"error"`
 	}
-	identity := TokenIdentity{
-		OrganizationID: strings.TrimSpace(res.Header.Get("anthropic-organization-id")),
-	}
-	rawReset := strings.TrimSpace(res.Header.Get("anthropic-ratelimit-unified-7d-reset"))
-	if epoch, err := strconv.ParseInt(rawReset, 10, 64); err == nil && epoch > 0 {
-		identity.WeeklyResetAt = time.Unix(epoch, 0)
-	}
-	return identity, nil
+	_ = json.Unmarshal(body, &refusal)
+	return BoundedToken(refusal.Error.Details.Code)
 }
 
 // askModel puts the question to the model of a family that takes it.

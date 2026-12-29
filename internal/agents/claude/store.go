@@ -2366,17 +2366,7 @@ func Ask(ctx context.Context, client *http.Client, accessToken, family string) (
 		quotaHeaders: hasUnifiedQuotaHeaders(res.Header), Refused: modelGone(res.StatusCode),
 	}
 	if res.StatusCode == http.StatusTooManyRequests {
-		var rejection struct {
-			Error struct {
-				Type    string `json:"type"`
-				Details struct {
-					Code string `json:"error_code"`
-				} `json:"details"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(body, &rejection) == nil {
-			result.Refused = rejection.Error.Type == "rate_limit_error" && rejection.Error.Details.Code == "credits_required"
-		}
+		result.Refused = errorCode(body) == "credits_required"
 	}
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 		failure := NewProbeError(res.StatusCode, res.Status, res.Header, body)
