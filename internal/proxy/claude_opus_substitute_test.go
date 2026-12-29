@@ -540,7 +540,7 @@ func TestUsageLimitRetryTransportOpusSubstitutionRunsAtMostOnce(t *testing.T) {
 	stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response { return opusRejected429() }}
 	transport, req := opusFableRetryTransport(t, &server, stub, server.Logger)
 	calls := 0
-	transport.opusSubstitute = onceOpusSubstitute(func(reason string) (*http.Response, bool) {
+	transport.opusSubstitute = onceStage(func(reason string) (*http.Response, bool) {
 		calls++
 		return nil, false
 	})

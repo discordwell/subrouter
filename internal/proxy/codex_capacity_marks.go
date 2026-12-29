@@ -111,12 +111,12 @@ func codexRetryHintMap(event map[string]any, depth int) time.Duration {
 	return 0
 }
 
-// capacityMarkTTL is how long a capacity-failed account stays marked: the
-// upstream's hint clamped to [30s, 5m], else the configured TTL, either way
+// codexCapacityMarkTTL is how long a capacity-failed account stays marked: the
+// upstream's hint clamped to [30s, 5m], else codexOverloadMarkTTL, either way
 // jittered by +-20%.
-func (c *CodexOverloadFailoverConfig) capacityMarkTTL(hint time.Duration) time.Duration {
+func codexCapacityMarkTTL(hint time.Duration) time.Duration {
 	if hint <= 0 {
-		return codexJitter(c.markTTL(), codexCapacityMarkJitter)
+		return codexJitter(codexOverloadMarkTTL, codexCapacityMarkJitter)
 	}
 	ttl := codexJitter(hint, codexCapacityMarkJitter)
 	return min(max(ttl, codexCapacityMarkMinTTL), codexCapacityMarkMaxTTL)

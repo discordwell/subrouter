@@ -26,13 +26,10 @@ import (
 //
 //   - the stay ladder (failover off, or a conversation above the failover's
 //     size cap with it on): wait it out on the same account with jittered
-//     gaps of about 0.5s, 1s, 2s, 4s, 8s, then a steady ~9s (8-10s;
-//     CodexOverloadFailoverConfig.StayInterval, the ramp capped at it), for
-//     up to 4m of wall-clock time from the first attempt (StayMaxWait;
-//     unbounded with StayUnbounded), inside Codex
-//     CLI's 5-minute stream idle timeout. With an egress or Azure fallback
-//     configured the operator default is capped at ~10s so the fallback takes
-//     over sooner (the fork configures neither today). The account is not
+//     gaps of about 0.5s, 1s, 2s, 4s, 8s, then a steady ~9s (8-10s), for up to
+//     4m of wall-clock time from the first attempt, inside Codex CLI's 5-minute
+//     stream idle timeout. With an egress or Azure fallback configured it is
+//     ~10s, so the fallback takes over sooner. The account is not
 //     marked and the attempt budget is not drawn on: the ladder is bounded by
 //     time and cancellation only. Then the failure goes back to the client
 //     (or on to the egress and Azure fallbacks when configured).
@@ -48,71 +45,50 @@ import (
 // other sticky session there.
 //
 // Not ported: persist mode (SUBROUTER_CODEX_CAPACITY_RETRY=persist and the
-// X-Subrouter-Capacity-Retry header), the X-Subrouter-Retry header
-// (overload_retry.go says why), and the shedding tracker that shortens the
-// failover budget to ~3s while a pool sheds. Client cancellation ends either
-// ladder immediately.
+// X-Subrouter-Capacity-Retry header), the X-Subrouter-Retry header, which would
+// put every size-kept conversation's hold in the client's hands, and the
+// shedding tracker that shortens the failover budget to ~3s while a pool sheds.
+// Client cancellation ends either ladder immediately.
 const (
 	// codexCapacityDefaultRetryBudget bounds the failover ladder.
 	codexCapacityDefaultRetryBudget = 10 * time.Second
-	// codexCapacityFallbackStayRetryBudget caps the same-account ladder
-	// (codexCapacityDefaultStayMaxWait) when a regional egress or Azure
-	// fallback is configured: the operator set those up to take over from a
-	// shedding pool, so they get their turn sooner.
+	// codexCapacityStayMaxWait bounds the same-account ladder, so that the client
+	// gets a clean capacity error before its own stream idle timeout.
+	codexCapacityStayMaxWait = 4 * time.Minute
+	// codexCapacityFallbackStayRetryBudget bounds it when a regional egress or
+	// Azure fallback is configured: the operator set those up to take over from
+	// a shedding pool, so they get their turn sooner.
 	codexCapacityFallbackStayRetryBudget = 10 * time.Second
 	// codexCapacitySameAccountRetries is how many times the failover ladder
 	// retries on the account that just shed the request before moving on.
 	codexCapacitySameAccountRetries = 1
 	// codexCapacityStayFirstGap and codexCapacityStayMaxGap shape the ramp
-	// of the same-account ladder: the gap doubles from the first to the max
-	// (or the interval, when smaller), then holds at the interval.
+	// of the same-account ladder: the gap doubles from the first to the max,
+	// then holds at the interval.
 	codexCapacityStayFirstGap = 500 * time.Millisecond
 	codexCapacityStayMaxGap   = 8 * time.Second
+	codexCapacityStayInterval = 9 * time.Second
 )
 
-// stayPolicy is the same-account ladder's shape: the operator's StayInterval,
-// StayMaxWait and StayUnbounded. Upstream layers persist mode and the
-// client's X-Subrouter-Retry on top; the fork has neither, so its stay wait
-// is never "explicit" and a configured fallback always caps it
-// (codexStayBudget).
-func (c *CodexOverloadFailoverConfig) stayPolicy() overloadRetryPolicy {
-	if c == nil {
-		return overloadRetryPolicy{}
-	}
-	return overloadRetryPolicy{interval: c.StayInterval, maxWait: c.StayMaxWait, unbounded: c.StayUnbounded}
-}
-
-// retryBudget is the default ladder's time budget: the configured one, else
-// ~10s for the failover ladder and the operator's same-account cap (default
-// 4m) without it. Zero means unbounded (StayUnbounded).
-func (c *CodexOverloadFailoverConfig) retryBudget() time.Duration {
+// failoverBudget is the failover ladder's time budget.
+func (c *CodexOverloadFailoverConfig) failoverBudget() time.Duration {
 	if c != nil && c.RetryBudget > 0 {
 		return c.RetryBudget
 	}
-	if c.enabled() {
-		return codexCapacityDefaultRetryBudget
-	}
-	if c != nil && c.StayUnbounded {
-		return 0
-	}
-	if c != nil && c.StayMaxWait > 0 {
-		return c.StayMaxWait
-	}
-	return codexCapacityDefaultStayMaxWait
+	return codexCapacityDefaultRetryBudget
 }
 
 // stayDelay is the gap before same-account retry number retry (0-based) on
-// the stay ladder: 0.5s doubling to 8s (the ramp capped at interval),
-// jittered by +-20%, then interval jittered by +-10% (8-10s for the default
-// 9s), so a burst of shed requests does not come back in lockstep.
-func (c *CodexOverloadFailoverConfig) stayDelay(retry int, interval time.Duration) time.Duration {
+// the stay ladder: 0.5s doubling to 8s, jittered by +-20%, then 8-10s, so a
+// burst of shed requests does not come back in lockstep.
+func (c *CodexOverloadFailoverConfig) stayDelay(retry int) time.Duration {
 	if c != nil && c.sameAccountGap != nil {
 		return c.sameAccountGap()
 	}
 	if retry < 5 {
-		return codexJitter(min(codexCapacityStayFirstGap<<retry, codexCapacityStayMaxGap, interval), 0.2)
+		return codexJitter(min(codexCapacityStayFirstGap<<retry, codexCapacityStayMaxGap), 0.2)
 	}
-	return codexJitter(interval, 0.1)
+	return codexJitter(codexCapacityStayInterval, 0.1)
 }
 
 func (c *CodexOverloadFailoverConfig) sameAccountDelay() time.Duration {
@@ -154,44 +130,27 @@ func (s *Server) codexFallbackConfigured() bool {
 	return s.CodexEgress.configured() || s.AzureCodex.configured()
 }
 
-// codexCapacityRetryBudget is the operator's default budget: the configured
-// one, with the same-account ladder capped at ~10s when an egress or Azure
-// fallback is configured to take over after it. Zero means unbounded.
-func (s *Server) codexCapacityRetryBudget() time.Duration {
-	budget := s.CodexOverloadFailover.retryBudget()
-	if !s.CodexOverloadFailover.enabled() && s.codexFallbackConfigured() {
-		if budget <= 0 {
-			return codexCapacityFallbackStayRetryBudget
-		}
-		budget = min(budget, codexCapacityFallbackStayRetryBudget)
+// codexStayBudget is the same-account ladder's wall-clock budget: ~10s when an
+// egress or Azure fallback is configured to take over after it, else 4m.
+func (s *Server) codexStayBudget() time.Duration {
+	switch c := s.CodexOverloadFailover; {
+	case c != nil && c.RetryBudget > 0:
+		return c.RetryBudget
+	case s.codexFallbackConfigured():
+		return codexCapacityFallbackStayRetryBudget
 	}
-	return budget
+	return codexCapacityStayMaxWait
 }
 
-// codexDefaultRetryBudget is the failover ladder's budget for a request of
-// this (model, tier) pool. Upstream shrinks it to ~3s while the pool is
-// shedding (codexSheddingTracker); the fork has no tracker, so it is
-// codexCapacityRetryBudget for every pool.
-func (s *Server) codexDefaultRetryBudget(_, _ string) time.Duration {
-	return s.codexCapacityRetryBudget()
-}
-
-// codexStayBudget is the same-account ladder's wall-clock budget for a
-// request's stay policy, or unbounded. A configured fallback caps the
-// operator default at ~10s (upstream exempts an explicit persist or
-// X-Subrouter-Retry wait, neither of which the fork has).
-func (s *Server) codexStayBudget(policy overloadRetryPolicy) (time.Duration, bool) {
-	if c := s.CodexOverloadFailover; c != nil && c.RetryBudget > 0 {
-		return c.RetryBudget, false
+// enterOverloadHold counts a request that waits out an overload on its own
+// account, for /_subrouter/health, until the returned func is called.
+func (s *Server) enterOverloadHold() func() {
+	s.recoveryCounters.add("held", time.Now())
+	if s.overloadHeld == nil {
+		return func() {}
 	}
-	budget := policy.maxWaitOr(codexCapacityDefaultStayMaxWait)
-	if s.codexFallbackConfigured() {
-		if policy.unbounded {
-			return codexCapacityFallbackStayRetryBudget, false
-		}
-		return min(budget, codexCapacityFallbackStayRetryBudget), false
-	}
-	return budget, policy.unbounded
+	s.overloadHeld.Add(1)
+	return func() { s.overloadHeld.Add(-1) }
 }
 
 // Reconnect capacity model (fork plumbing, not upstream's):

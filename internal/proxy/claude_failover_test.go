@@ -727,7 +727,7 @@ func TestClaudeStreamOverloadedPeekTimeoutKeepsBytes(t *testing.T) {
 		_, _ = pw.Write([]byte(claudeSSEContent + claudeSSETail))
 		_ = pw.Close()
 	}()
-	if claudeStreamOverloaded(response) {
+	if claudeStreamRefusal(response) != "" {
 		t.Fatal("an undecided stream must not be classified as overloaded")
 	}
 	body, err := io.ReadAll(response.Body)

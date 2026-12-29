@@ -1024,7 +1024,7 @@ func (s Server) proxyHandler() http.Handler {
 				if opusSubstitutable && !opusSubstituted {
 					// !opusSubstituted: the handler already moved this request onto the
 					// Opus pool, so there is nothing left to substitute - the first of
-					// the two no-double-substitution guards (onceOpusSubstitute is the
+					// the two no-double-substitution guards (onceStage is the
 					// second). Session identity comes from handler scope, not
 					// proxyRequest: StripSubrouterHeaders already removed those headers.
 					// The Opus pick is a forced switch ranked across every pool, on
@@ -1038,7 +1038,7 @@ func (s Server) proxyHandler() http.Handler {
 								s.selectionSchedulerFrom(s.scheduler(), agentclaude.OpusFeature, ""), next,
 								sessionAgentType, sessionID, clientPath, clientQuery, "opus_substitute")
 						}
-						fablePeers = onceRemotePoolStage(func(reason string) (*http.Response, bool) {
+						fablePeers = onceStage(func(reason string) (*http.Response, bool) {
 							return s.fableStageAcrossPeers(proxyRequest, sessionAgentType, sessionID, clientPath, clientQuery, reason, turn)
 						})
 					}
@@ -1048,7 +1048,7 @@ func (s Server) proxyHandler() http.Handler {
 					if opusExpectedAccount == "" {
 						opusExpectedAccount = account.ID
 					}
-					opusSubstitute = onceOpusSubstitute(func(reason string) (*http.Response, bool) {
+					opusSubstitute = onceStage(func(reason string) (*http.Response, bool) {
 						if turn.mayHaveFable(r) {
 							const message = "a box that may have Fable left has not answered\n"
 							noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: fableUnheard, agent: sessionAgentType, session: sessionID})
@@ -1080,7 +1080,7 @@ func (s Server) proxyHandler() http.Handler {
 					// The same ranking and refusal loop as every other entry point,
 					// with local absent (it just burned through its accounts), and
 					// the same per-turn bound (PATCHES §31).
-					remotePool = onceRemotePoolStage(func(reason string) (*http.Response, bool) {
+					remotePool = onceStage(func(reason string) (*http.Response, bool) {
 						return s.remotePoolStageAcrossPeers(
 							proxyRequest, requestProvider, requestPoolModel, sessionAgentType, sessionID,
 							clientPath, clientQuery, reason, turn)

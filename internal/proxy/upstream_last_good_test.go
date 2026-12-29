@@ -111,9 +111,9 @@ func stickyTransport(t *testing.T, mem *lastGoodAddrs, fake *stickyNet, upstream
 	return transport
 }
 
-func stickyMemory(maxAge time.Duration) (*lastGoodAddrs, *syncBuffer) {
+func stickyMemory() (*lastGoodAddrs, *syncBuffer) {
 	logs := &syncBuffer{}
-	mem := newLastGoodAddrs(maxAge)
+	mem := &lastGoodAddrs{hosts: map[string]lastGoodAddr{}}
 	mem.logger = slog.New(slog.NewTextHandler(logs, nil))
 	return mem, logs
 }
@@ -142,7 +142,7 @@ func TestStickyDNSHandshakeVerifiesTheRealHostname(t *testing.T) {
 		names:  map[string]string{"api.anthropic.com": stickyTestIP},
 		routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()},
 	}
-	mem, logs := stickyMemory(time.Hour)
+	mem, logs := stickyMemory()
 	transport := stickyTransport(t, mem, fake, upstream)
 	if _, err := stickyGet(transport, "https://api.anthropic.com/v1/messages"); err == nil {
 		t.Fatal("a certificate for example.com was accepted for api.anthropic.com with DNS up")
@@ -180,7 +180,7 @@ func TestStickyDNSRemembersOnlyPubliclyRoutableAddresses(t *testing.T) {
 		{"169.254.169.254", false},
 		{"::ffff:172.16.0.1", false},
 	} {
-		mem := newLastGoodAddrs(time.Hour)
+		mem := &lastGoodAddrs{hosts: map[string]lastGoodAddr{}}
 		mem.remember("api.anthropic.com", &net.TCPAddr{IP: net.ParseIP(tc.ip), Port: 443})
 		if _, _, ok := mem.lookup("api.anthropic.com"); ok != tc.remember {
 			t.Errorf("%s remembered = %v, want %v", tc.ip, ok, tc.remember)
@@ -235,7 +235,7 @@ func TestStickyDNSServesATurnThroughTheDaemonWhileTheLookupFails(t *testing.T) {
 		names:  map[string]string{"example.com": stickyTestIP},
 		routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()},
 	}
-	mem, _ := stickyMemory(time.Hour)
+	mem, _ := stickyMemory()
 	logs := &syncBuffer{}
 	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {

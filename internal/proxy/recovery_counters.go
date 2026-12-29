@@ -3,95 +3,65 @@ package proxy
 import (
 	"sync"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// RecoveryCounters is the rolling one-hour view of capacity and retry recovery
-// activity. It is intentionally a small, in-memory operational signal.
+// RecoveryCounters is the last hour of Codex's capacity recovery: requests that
+// waited on their account, that an egress or Azure took over, and that failed.
 type RecoveryCounters struct {
-	RetriesHeld int64 `json:"retries_held"`
-	// PersistentRetries counts upstream's persist mode, which this fork does
-	// not run (PATCHES §27): kept on the wire for upstream's readers, never
-	// rendered here.
-	PersistentRetries    int64 `json:"persistent_retries"`
+	RetriesHeld          int64 `json:"retries_held"`
 	Retryable503Handoffs int64 `json:"retryable_503_handoffs"`
 	Exhausted            int64 `json:"exhausted"`
 }
 
+// recoveryCounterStore counts by minute.
 type recoveryCounterStore struct {
 	mu      sync.Mutex
-	buckets map[int64]map[string]RecoveryCounters
+	minutes map[int64]RecoveryCounters
 }
 
-func (s *recoveryCounterStore) add(provider accounts.Provider, kind string, now time.Time) {
-	if s == nil || provider == "" {
+func (s *recoveryCounterStore) add(kind string, now time.Time) {
+	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	minute := now.Unix() / 60
-	s.pruneLocked(minute)
-	if s.buckets == nil {
-		s.buckets = make(map[int64]map[string]RecoveryCounters)
-	}
-	if s.buckets[minute] == nil {
-		s.buckets[minute] = make(map[string]RecoveryCounters)
-	}
-	counters := s.buckets[minute]
-	c := counters[string(provider)]
+	minute := s.prune(now)
+	c := s.minutes[minute]
 	switch kind {
 	case "held":
 		c.RetriesHeld++
-	case "persistent":
-		c.PersistentRetries++
 	case "handoff_503":
 		c.Retryable503Handoffs++
 	case "exhausted":
 		c.Exhausted++
 	}
-	counters[string(provider)] = c
+	if s.minutes == nil {
+		s.minutes = map[int64]RecoveryCounters{}
+	}
+	s.minutes[minute] = c
 }
 
-func (s *recoveryCounterStore) snapshot(now time.Time) map[string]RecoveryCounters {
+func (s *recoveryCounterStore) snapshot(now time.Time) (sum RecoveryCounters) {
 	if s == nil {
-		return nil
+		return sum
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	minute := now.Unix() / 60
-	s.pruneLocked(minute)
-	// Only Codex is always listed: in this fork only the Codex capacity
-	// stay ladder, egress and Azure handoffs feed these counters. Upstream
-	// also pre-seeds a Claude row for its eight-minute Claude ladder, which
-	// is not ported (PATCHES §27: "a Claude counter would always read 0").
-	// Any provider that records an event still gets its row.
-	out := map[string]RecoveryCounters{
-		string(accounts.ProviderCodex): {},
+	s.prune(now)
+	for _, c := range s.minutes {
+		sum.RetriesHeld += c.RetriesHeld
+		sum.Retryable503Handoffs += c.Retryable503Handoffs
+		sum.Exhausted += c.Exhausted
 	}
-	for bucketMinute, counters := range s.buckets {
-		if bucketMinute < minute-59 {
-			continue
-		}
-		for provider, c := range counters {
-			out[provider] = RecoveryCounters{
-				RetriesHeld:          out[provider].RetriesHeld + c.RetriesHeld,
-				PersistentRetries:    out[provider].PersistentRetries + c.PersistentRetries,
-				Retryable503Handoffs: out[provider].Retryable503Handoffs + c.Retryable503Handoffs,
-				Exhausted:            out[provider].Exhausted + c.Exhausted,
-			}
-		}
-	}
-	return out
+	return sum
 }
 
-func (s *recoveryCounterStore) pruneLocked(currentMinute int64) {
-	if s.buckets == nil {
-		return
-	}
-	for minute := range s.buckets {
-		if minute < currentMinute-59 {
-			delete(s.buckets, minute)
+func (s *recoveryCounterStore) prune(now time.Time) (minute int64) {
+	minute = now.Unix() / 60
+	for old := range s.minutes {
+		if old < minute-59 {
+			delete(s.minutes, old)
 		}
 	}
+	return minute
 }

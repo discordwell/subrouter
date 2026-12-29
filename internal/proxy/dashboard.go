@@ -133,7 +133,7 @@ type dashboardData struct {
 	Analytics   transcript.Analytics
 	Enabled     bool
 	Build       buildversion.Info
-	Recovery    map[string]RecoveryCounters
+	Recovery    RecoveryCounters
 }
 
 var dashboardTemplate = template.Must(template.New("dashboard").Funcs(template.FuncMap{
@@ -215,7 +215,7 @@ var dashboardTemplate = template.Must(template.New("dashboard").Funcs(template.F
   <section class="panel">
     <h2>Deployment</h2>
     <div><strong>{{.Build.Version}}</strong> · commit <code>{{.Build.Commit}}</code> · built {{.Build.BuildDate}} · {{.Build.Mainline}}</div>
-    {{range $provider, $c := .Recovery}}<div class="muted">{{$provider}} recovery (1h): held {{$c.RetriesHeld}} · retryable-503 handoffs {{$c.Retryable503Handoffs}} · exhausted {{$c.Exhausted}}</div>{{end}}
+    {{with .Recovery}}<div class="muted">codex recovery (1h): held {{.RetriesHeld}} · retryable-503 handoffs {{.Retryable503Handoffs}} · exhausted {{.Exhausted}}</div>{{end}}
   </section>
   <section class="grid">
     <div class="panel">

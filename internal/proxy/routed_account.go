@@ -37,24 +37,6 @@ func tagRoutedAttemptError(err error, request *http.Request, account accounts.Ac
 	return &routedAttemptError{err: err, request: request, account: account}
 }
 
-// attemptAccountKey carries the account an outer failover layer switched a
-// request to, so usageLimitRetryTransport marks, retries and attributes
-// against that account instead of the one it was constructed with. Upstream
-// #371 (a794582).
-type attemptAccountKey struct{}
-
-func withAttemptAccount(ctx context.Context, account accounts.Account) context.Context {
-	return context.WithValue(ctx, attemptAccountKey{}, account)
-}
-
-func attemptAccount(ctx context.Context) (accounts.Account, bool) {
-	if ctx == nil {
-		return accounts.Account{}, false
-	}
-	account, ok := ctx.Value(attemptAccountKey{}).(accounts.Account)
-	return account, ok && account.ID != ""
-}
-
 func tagRoutedResponseAccount(response *http.Response, routed accounts.Account) *http.Response {
 	if response == nil {
 		return nil

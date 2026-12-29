@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
@@ -271,9 +272,9 @@ type Server struct {
 	// as the warm rule's one new exit (§20), and §58's hold is built on the
 	// short Claude overload retries.
 	CodexOverloadFailover *CodexOverloadFailoverConfig
-	// overloadHeld counts requests currently waiting out an overload on
-	// their own account, per provider.
-	overloadHeld     *overloadHeldGauge
+	// overloadHeld counts Codex requests currently waiting out an overload on
+	// their own account.
+	overloadHeld     *atomic.Int64
 	recoveryCounters *recoveryCounterStore
 	// codexCapacityCounters counts what the Codex capacity retry did
 	// (same-account retries, switches, exhaustion, marks) for traffic.
@@ -398,7 +399,7 @@ func (s Server) normalized() Server {
 		s.codexOverloadRerouteCounts = newCodexOverloadReroutes()
 	}
 	if s.overloadHeld == nil {
-		s.overloadHeld = newOverloadHeldGauge()
+		s.overloadHeld = new(atomic.Int64)
 	}
 	if s.recoveryCounters == nil {
 		s.recoveryCounters = &recoveryCounterStore{}

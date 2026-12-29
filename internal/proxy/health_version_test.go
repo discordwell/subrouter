@@ -5,28 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
-
-func TestHealthReportsRecoveryCounters(t *testing.T) {
-	store := &recoveryCounterStore{}
-	store.add(accounts.ProviderCodex, "persistent", time.Now())
-	server := Server{recoveryCounters: store}
-	var body struct {
-		Recovery map[string]RecoveryCounters `json:"recovery_counters"`
-	}
-	recorder := httptest.NewRecorder()
-	server.handleHealth(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil))
-	if err := json.NewDecoder(recorder.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
-	if body.Recovery[string(accounts.ProviderCodex)].PersistentRetries != 1 {
-		t.Fatalf("recovery counters = %+v", body.Recovery)
-	}
-}
 
 // A Claude Code status line script reads warm_idle_seconds to show
 // when a session goes unlinked, and falls back to 70 minutes when the key is

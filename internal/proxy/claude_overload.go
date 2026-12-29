@@ -20,15 +20,20 @@ const claudeSSEOverloadPeekMaxBytes = 64 << 10
 // event only loses the retry, never data.
 var claudeSSEOverloadPeekTimeout = 3 * time.Second
 
+// What a Claude stream can open with in place of an answer, as the error events name it.
+const (
+	claudeStreamOverloaded = "overloaded_error"
+	claudeStreamDenied     = "permission_error" // for the whole organization
+	claudeStreamNoCredit   = "credit_exhausted"
+)
+
 // claudeSSEPeek is the result of reading a Claude SSE stream up to its first
 // decisive event. The reading goroutine owns the body until done is closed.
 type claudeSSEPeek struct {
-	done       chan struct{}
-	body       io.ReadCloser
-	prefix     []byte
-	overloaded bool
-	denied     bool
-	credit     bool
+	done    chan struct{}
+	body    io.ReadCloser
+	prefix  []byte
+	refusal string
 }
 
 func (p *claudeSSEPeek) run() {
@@ -47,11 +52,8 @@ func (p *claudeSSEPeek) run() {
 				}
 				line := bytes.TrimRight(pending[:i], "\r")
 				pending = pending[i+1:]
-				decided, overloaded, denied, credit := claudeSSELineDecision(line)
-				if decided {
-					p.overloaded = overloaded
-					p.denied = denied
-					p.credit = credit
+				var decided bool
+				if decided, p.refusal = claudeSSELineDecision(line); decided {
 					return
 				}
 			}
@@ -66,10 +68,10 @@ func (p *claudeSSEPeek) run() {
 // nothing; an error event decides the stream (overloaded_error is retryable,
 // any other error passes through); every other data event is content or the
 // end of the message, after which nothing may be replayed.
-func claudeSSELineDecision(line []byte) (decided, overloaded, denied, credit bool) {
+func claudeSSELineDecision(line []byte) (decided bool, refusal string) {
 	data, ok := bytes.CutPrefix(line, []byte("data:"))
 	if !ok {
-		return false, false, false, false
+		return false, ""
 	}
 	var ev struct {
 		Type  string `json:"type"`
@@ -78,26 +80,33 @@ func claudeSSELineDecision(line []byte) (decided, overloaded, denied, credit boo
 		} `json:"error"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(data), &ev) != nil {
-		return false, false, false, false
+		return false, ""
 	}
 	switch ev.Type {
 	case "message_start", "ping", "":
-		return false, false, false, false
+		return false, ""
 	case "error":
 		body := bytes.TrimSpace(data)
-		return true, ev.Error.Type == "overloaded_error", persistentAuthorizationDenialJSON(body), claudeCreditExhaustedMessage(body)
+		switch {
+		case ev.Error.Type == "overloaded_error":
+			return true, claudeStreamOverloaded
+		case persistentAuthorizationDenialJSON(body):
+			return true, claudeStreamDenied
+		case claudeCreditExhaustedMessage(body):
+			return true, claudeStreamNoCredit
+		}
 	}
-	return true, false, false, false
+	return true, ""
 }
 
-// claudeStreamOverloaded reports whether a 2xx Claude SSE response carries an
-// overloaded_error before any content. It always leaves response.Body
-// readable from the first byte, so a non-overloaded (or undecided) stream is
-// forwarded exactly as upstream sent it.
-func claudeStreamOverloaded(response *http.Response) bool {
+// claudeStreamRefusal is what a 2xx Claude SSE response says before any content
+// in place of an answer, or "". It always leaves response.Body readable from the
+// first byte, so any other (or undecided) stream is forwarded exactly as upstream
+// sent it.
+func claudeStreamRefusal(response *http.Response) string {
 	if response == nil || response.Body == nil || response.StatusCode < 200 || response.StatusCode >= 300 ||
 		!strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
-		return false
+		return ""
 	}
 	peek := &claudeSSEPeek{done: make(chan struct{}), body: response.Body}
 	go peek.run()
@@ -105,37 +114,15 @@ func claudeStreamOverloaded(response *http.Response) bool {
 	defer timer.Stop()
 	select {
 	case <-peek.done:
-		response.Body = &claudeSSEPeekBody{ReadCloser: prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(peek.prefix), peek.body), Closer: peek.body}, denied: peek.denied, credit: peek.credit}
-		return peek.overloaded
+		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(peek.prefix), peek.body), Closer: peek.body}
+		return peek.refusal
 	case <-timer.C:
 		// Hand the stream over undecided. The reader waits for the peek
 		// goroutine to finish its in-flight read before replaying its bytes;
 		// closing the body unblocks that read.
 		response.Body = &claudeSSEDeferredBody{peek: peek}
-		return false
+		return ""
 	}
-}
-
-type claudeSSEPeekBody struct {
-	io.ReadCloser
-	denied bool
-	credit bool
-}
-
-func claudeStreamPersistentAuthorizationDenied(response *http.Response) bool {
-	if response == nil {
-		return false
-	}
-	peek, ok := response.Body.(*claudeSSEPeekBody)
-	return ok && peek.denied
-}
-
-func claudeStreamCreditExhausted(response *http.Response) bool {
-	if response == nil {
-		return false
-	}
-	peek, ok := response.Body.(*claudeSSEPeekBody)
-	return ok && peek.credit
 }
 
 // claudeSSEDeferredBody replays an undecided peek once its goroutine is done.

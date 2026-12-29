@@ -190,9 +190,7 @@ func (t codexEgressFallbackTransport) RoundTrip(req *http.Request) (*http.Respon
 	if !served {
 		return response, err
 	}
-	if t.server.recoveryCounters != nil {
-		t.server.recoveryCounters.add(accounts.ProviderCodex, "handoff_503", time.Now())
-	}
+	t.server.recoveryCounters.add("handoff_503", time.Now())
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
 	}
