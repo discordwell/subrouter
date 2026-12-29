@@ -155,27 +155,17 @@ order, and each runs only when the one before it found nothing:
    at the box with the best account for it.
 
    When this machine and a box are on one Tailscale tailnet, `near` in the
-   box's record makes Subrouter dial its Tailscale address first. A network
-   that refuses new connections while it is busy still passes traffic in a
-   Tailscale tunnel that is already up. Subrouter dials it on the port of the
-   box's address. The
-   URL, the `Host` header, and the certificate pin do not change.
-   A dial to the tailnet address fails when it cannot connect, or when the
-   listener there fails the TLS handshake or the pin. Subrouter then dials
-   the URL. If the URL answers, Subrouter dials the URL first for one
-   minute. During that minute, a dial to the URL that fails, or that does
-   not connect within 2 seconds, is followed by one dial to the tailnet
-   address. While this machine has no address in
-   `fd7a:115c:a1e0::/48`, Subrouter dials only the URL. Each change of route,
-   or of how the tailnet dial failed, logs one
-   `remote pool peer route changed` line. Its `failure` field is `connect`,
-   `handshake_timeout`, `pin_mismatch`, or `handshake`. If any entry is invalid,
-   Subrouter logs a warning and every peer dials its URL. An entry is
-   invalid when it is not `name=IP`, names no configured peer, repeats a
-   peer, gives an address outside `100.64.0.0/10` and
-   `fd7a:115c:a1e0::/48`, or gives an IP that another entry gives to a peer
-   on the same port. Peers on different ports can share one IP. Unset the
-   variable to turn this off.
+   box's record makes Subrouter dial its Tailscale address first, on the port
+   of the box's `address`. A network that refuses new connections while it is
+   busy still passes traffic in a Tailscale tunnel that is already up. The
+   `Host` header and the certificate pin do not change. When the dial to the
+   Tailscale address fails, at the connection, the TLS handshake or the pin,
+   or has not come through after 2 seconds, Subrouter dials `address` beside
+   it and takes the first that comes through. If that is `address`, it goes
+   first for one minute, and the Tailscale address is dialed beside it by the
+   same rule. While this machine has no address in
+   `fd7a:115c:a1e0::/48`, Subrouter dials only `address`, and a box whose
+   `address` is plain http on another machine gets nothing.
 3. **The Azure fallback** (opt-in; see [Azure fallback](#azure-fallback)).
    Azure has no WebSocket Responses surface, so a WebSocket session reaches it
    only after Codex moves to HTTPS.

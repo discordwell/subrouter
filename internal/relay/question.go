@@ -2,9 +2,12 @@ package relay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"time"
@@ -26,7 +29,7 @@ const (
 	askBeside = 700 * time.Millisecond
 )
 
-// Answer is what a box said to a question.
+// Answer is what a box said to a question, or a page of it.
 type Answer struct {
 	Status int
 	Header http.Header
@@ -115,16 +118,61 @@ func (f *Front) askTwice(ctx context.Context, b *Box, path string, question []by
 	}
 }
 
-// put is one try of a question. A process that leaves gives no answer: the one that has
-// taken over does, on a new connection.
+// Page is a page of the box, of max bytes at most. ctx is for how long the caller waits. The
+// read goes on without it, since to give one up closes the connection that it is on, and an
+// open one is what a turn passes on where a gateway refuses new ones (2026-11-19).
+func (b *Box) Page(ctx context.Context, path string, max int64) (*Answer, error) {
+	request, err := http.NewRequest(http.MethodGet, b.base.String()+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept-Encoding", "gzip") // plain, 300 kB did not come through a slow line (2026-12-22)
+	type said struct {
+		answer *Answer
+		err    error
+	}
+	come := make(chan said, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), AskFor)
+		defer cancel()
+		answer, err := b.try(ctx, b.transport, request, max)
+		come <- said{answer, err}
+	}()
+	select {
+	case page := <-come:
+		return page.answer, page.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Command sends the box a request over a connection of its own, which ends with it. Its answer
+// has all the time that it needs, since a claim takes minutes: ctx is the only limit.
+func (b *Box) Command(ctx context.Context, method, path string, header http.Header, body []byte) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, b.base.String()+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(request.Header, header)
+	request.Header.Set("Authorization", "Bearer "+b.token)
+	return b.fresh.RoundTrip(request)
+}
+
+// put is one try of a question.
 func (b *Box) put(ctx context.Context, over http.RoundTripper, path string, question []byte) (*Answer, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.base.String()+path, bytes.NewReader(question))
+	request, err := http.NewRequest(http.MethodPost, b.base.String()+path, bytes.NewReader(question))
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+b.token)
 	request.Header["Idempotency-Key"] = nil // net/http asks again by itself on a connection that was just closed
+	return b.try(ctx, over, request, answerMax)
+}
+
+// try sends a request once, and has its whole answer, of max bytes at most. A process that
+// leaves gives no answer: the one that has taken over does, on a new connection.
+func (b *Box) try(ctx context.Context, over http.RoundTripper, request *http.Request, max int64) (*Answer, error) {
+	request.Header.Set("Authorization", "Bearer "+b.token)
 	var conn *boxConn
 	request = request.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { conn, _ = got.Conn.(*boxConn) }}))
 	response, err := over.RoundTrip(request)
@@ -138,12 +186,20 @@ func (b *Box) put(ctx context.Context, over http.RoundTripper, path string, ques
 	if response.Header.Get(PackedHeader) != "" {
 		b.takesPacked(response.Header) // the next turn may come before a look has asked
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, answerMax))
-	if err == nil && response.StatusCode == http.StatusServiceUnavailable && response.Header.Get(ReasonHeader) == ReasonDraining {
-		err = errors.New(ReasonDraining)
+	var from io.Reader = response.Body
+	if response.Header.Get("Content-Encoding") == "gzip" {
+		if from, err = gzip.NewReader(from); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
+	body, err := io.ReadAll(io.LimitReader(from, max+1))
+	switch {
+	case err != nil:
 		return nil, err
+	case int64(len(body)) > max:
+		return nil, fmt.Errorf("its answer is longer than %d kB", max>>10)
+	case response.StatusCode == http.StatusServiceUnavailable && response.Header.Get(ReasonHeader) == ReasonDraining:
+		return nil, errors.New(ReasonDraining)
 	}
 	return &Answer{response.StatusCode, response.Header, body}, nil
 }

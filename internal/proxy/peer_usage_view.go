@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sync"
 	"time"
 
@@ -26,9 +25,7 @@ const PeersUsageStatusPath = "/_subrouter/peers/usage-status"
 // last read it. The CLI decodes this same type.
 type PeerUsageView struct {
 	Name string `json:"name"`
-	// URL is scheme and host only: the path of a peer URL can carry a tenant
-	// key, and nothing past the host is needed to say which box this is.
-	URL string `json:"url"`
+	URL  string `json:"url"`
 	// Reachable is whether THIS read reached the peer. False with Accounts set
 	// is the last good body, stamped with when it was measured (AsOf).
 	Reachable bool   `json:"reachable"`
@@ -183,7 +180,7 @@ func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {
 		URL:  (&url.URL{Scheme: p.URL.Scheme, Host: p.URL.Host}).String(),
 	}
 	view.Reachable = usage.Reachable
-	view.Error, view.FailingSince = peerViewError(usage.Err), usage.Failing.UTC()
+	view.Error, view.FailingSince = usage.Err, usage.Failing.UTC()
 	if len(usage.Body) == 0 {
 		return view
 	}
@@ -205,20 +202,4 @@ func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {
 		view.Accounts = json.RawMessage("[]")
 	}
 	return view
-}
-
-// peerRequestErrorPrefix is the `Get "<url>": ` net/http puts in front of a
-// failed request's cause. That URL is the peer's whole one, userinfo, tenant
-// path and query included: exactly what the url field leaves out.
-var peerRequestErrorPrefix = regexp.MustCompile(`^[A-Za-z]+ "(?:[^"\\]|\\.)*": `)
-
-// peerTenantPath is a tenant key in a path, should one survive in an error.
-var peerTenantPath = regexp.MustCompile(`/t/[^/?#\s"']+`)
-
-// peerViewError is a peer read's error with the peer's URL taken out. The
-// cause ("dial tcp 203.0.113.7:31416: i/o timeout", "peer returned 502 Bad
-// Gateway") is what the CLI prints; the url field already says which peer.
-func peerViewError(message string) string {
-	message = peerRequestErrorPrefix.ReplaceAllString(message, "")
-	return peerTenantPath.ReplaceAllString(message, "/t/[redacted]")
 }

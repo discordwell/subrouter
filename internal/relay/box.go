@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -37,8 +38,9 @@ const (
 	// A box asks for the body once it has decided, which may take it a wait on
 	// another box. Nothing leaves before that, for as long as a turn may wait.
 	askTimeout = DefaultWait
-	// The box closes a connection idle for 620 s. This side goes first.
-	idleTimeout = 10 * time.Minute
+	// IdleTimeout ends a connection that nobody uses. A box keeps one for longer
+	// (workerIdleTimeout in cmd/subrouter), so this side goes first.
+	IdleTimeout = 10 * time.Minute
 )
 
 // ThisMachine is the name of the daemon in the front's process. No box can have
@@ -80,9 +82,11 @@ type Box struct {
 // At is where a box is, and how it knows this machine.
 type At struct {
 	Name, Address, Pin, Token string
-	// Near is its tailnet address, host:port. The owner, 2026-11-19: "if I have
-	// Tailscale on, it should prefer Tailscale".
+	// Near is its tailnet IP, which is dialed on the port of Address. The owner,
+	// 2026-11-19: "if I have Tailscale on, it should prefer Tailscale".
 	Near string
+	// NearAlone goes there and nowhere else, for who asks whether that way works.
+	NearAlone bool
 	// OnTailnet is whether this machine is on the tailnet now, nil for never. Without
 	// it nothing goes to Near, nor by plain http to any other machine.
 	OnTailnet func() bool
@@ -110,9 +114,12 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 		return nil, fmt.Errorf("box %s: its certificate's fingerprint must be 64 hex characters (subrouter fingerprint prints it on the box)", base.Host)
 	}
 	base.Path = ""
-	b := &Box{Name: at.Name, Pin: pin, token: at.Token, base: base, near: at.Near, onTailnet: at.OnTailnet, refusal: at.Refusal}
+	b := &Box{Name: at.Name, Pin: pin, token: at.Token, base: base, onTailnet: at.OnTailnet, refusal: at.Refusal}
 	if b.refusal == nil {
 		b.refusal = &Refusal{}
+	}
+	if at.Near != "" {
+		b.near = net.JoinHostPort(at.Near, cmp.Or(base.Port(), map[string]string{"https": "443", "http": "80"}[base.Scheme]))
 	}
 	if b.onTailnet == nil {
 		b.onTailnet = func() bool { return false }
@@ -139,6 +146,11 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		return b.dial(ctx, network, address, config)
 	}
+	if at.NearAlone {
+		dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return b.connect(ctx, network, b.near, nearTimeout, config, true)
+		}
+	}
 	b.transport = &http.Transport{
 		DialContext:           dial,
 		DialTLSContext:        dial,
@@ -146,7 +158,7 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 		// One connection per turn (HTTP/1.1): on one that is shared, a lost
 		// packet of one turn's upload holds up every other turn.
 		MaxIdleConnsPerHost: 64,
-		IdleConnTimeout:     idleTimeout,
+		IdleConnTimeout:     IdleTimeout,
 		DisableCompression:  true,
 		WriteBufferSize:     64 << 10,
 	}

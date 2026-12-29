@@ -33,21 +33,10 @@ const (
 	// and let A -> B -> A recurse forever.
 	remotePoolHopHeader = "X-Pool-Hop"
 
-	// remotePoolDialTimeout bounds the way to a box, so that a dead one costs a bounded wait.
-	remotePoolDialTimeout = 2 * time.Second
-
-	// remotePoolResponseHeaderTimeout bounds the wait for the head of an answer: a warm
-	// connection whose other end is gone just stops receiving. A daemon of an older build
-	// that passes a turn on here waits as long, so what a turn does before its answer has
-	// to fit in it (forwardedGateWait).
+	// remotePoolResponseHeaderTimeout is how long a daemon of an older build that passes a
+	// turn on here waits for the head of its answer. So what such a turn does before its
+	// answer has to fit in it (forwardedGateWait).
 	remotePoolResponseHeaderTimeout = 30 * time.Second
-
-	// remotePoolMaxIdleConns is how many idle connections are kept for the next question.
-	remotePoolMaxIdleConns = 32
-
-	// remotePoolIdleConnTimeout closes a connection idle this long, just under the 620 s
-	// after which the box closes it (workerIdleTimeout in cmd/subrouter).
-	remotePoolIdleConnTimeout = 10 * time.Minute
 )
 
 // remotePoolTransientHeader marks a 502 whose cause was transient on the
@@ -98,8 +87,8 @@ type RemotePool struct {
 
 	// Fingerprint pins the peer's TLS certificate: lowercase hex SHA-256 over
 	// the DER leaf, the value CertificateFingerprint produces and the box logs
-	// at startup. Empty means "no pin", which is NOT "trust anything" -- see
-	// peerTLSConfig.
+	// at startup. Empty means "no pin", which is NOT "trust anything": the box then
+	// needs a certificate that an authority vouches for.
 	//
 	// Peers are self-signed by design (see internal/proxy/identity.go), so a pin
 	// is how a peer is identified at all. There is no CA to fall back on, which
@@ -110,49 +99,23 @@ type RemotePool struct {
 	// box's in config.json. Empty, the peer is named by URL.Host.
 	Name string
 
-	client      *http.Client
+	// near is its Tailscale IP, "" without one.
+	near        string
 	delegations remotePoolDelegations
 	admin       remotePoolAdminCache
 	decoded     decodedUsage
-	tailnet     *peerTailnet
 	front       frontBox
 	// refusal is what the peer says of this machine's token.
 	refusal relay.Refusal
 }
 
-// WithFingerprint pins the peer's certificate. Without a pin the dialer falls back to
-// ORDINARY CA VALIDATION, which refuses a self-signed peer outright, so forgetting it costs
-// a connection and never an unverified one.
+// WithFingerprint pins the peer's certificate.
 func (p *RemotePool) WithFingerprint(fingerprint string) *RemotePool {
-	if p == nil {
-		return nil
-	}
 	p.Fingerprint = strings.ToLower(strings.TrimSpace(fingerprint))
-	p.client.Transport.(*http.Transport).TLSClientConfig = p.peerTLSConfig(nil)
 	return p
 }
 
-// peerTLSConfig is the TLS policy for talking to this peer.
-func (p *RemotePool) peerTLSConfig(nextProtos []string) *tls.Config {
-	config := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: nextProtos}
-	if p.Fingerprint == "" {
-		// No pin configured: keep ordinary CA validation. This is the
-		// fail-closed direction -- a self-signed peer (which is what our boxes
-		// are) is REFUSED rather than accepted unverified.
-		return config
-	}
-	// With a pin, the pin IS the validation. InsecureSkipVerify disables name
-	// and chain checking, which is correct here -- the certificate is
-	// self-signed and carries no SANs -- but it is also exactly how this check
-	// becomes decorative, so the verifier below must never return nil without
-	// having compared something.
-	config.InsecureSkipVerify = true
-	config.VerifyPeerCertificate = pinnedCertificateVerifier(p.Fingerprint)
-	return config
-}
-
-// PinnedTLSConfig is the peer link's pinned TLS policy for another client of
-// a box's public listener (`sr`'s public admin path, PATCHES §43.2): the
+// PinnedTLSConfig is the TLS policy for a box whose certificate is pinned: the
 // certificate must hash to fingerprint (lowercase hex SHA-256 of the DER
 // leaf) and nothing else is checked. An empty or wrong pin refuses every
 // server, inside the handshake, before a byte of the request is written, so
@@ -191,11 +154,7 @@ func pinnedCertificateVerifier(want string) func([][]byte, [][]*x509.Certificate
 
 // Peer control-plane reads: the peer's raw admin JSON.
 const (
-	// remotePoolAdminTimeout bounds the WHOLE request, not just the dial.
-	//
-	// p.client has no total timeout, and its header timeout ends at the headers: a
-	// half-open tailnet connection that answers and then stalls its body would block the
-	// read for good, inside a handler of the daemon.
+	// remotePoolAdminTimeout is how long somebody who looks waits for a box.
 	remotePoolAdminTimeout = 3 * time.Second
 	// remotePoolBackgroundReadTimeout is the same bound on the read of a usage
 	// page. Whoever asks for the page waits for less, or not at all. Cut at 3 s a
@@ -272,35 +231,18 @@ func (c *remotePoolAdminCache) store(path string, body []byte, err error) {
 	c.entries[path] = remotePoolAdminEntry{body: body, at: now, tried: now}
 }
 
-// adminFetch reads an admin path from the peer. The client has no timeout of its
-// own, so ctx must bound the whole read, body included.
+// adminFetch reads an admin path from the peer, for as long as ctx.
 func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error) {
-	target := *p.URL
-	path, query, _ := strings.Cut(path, "?")
-	target.Path = strings.TrimSuffix(target.Path, "/") + path
-	target.RawQuery = strings.Trim(target.RawQuery+"&"+query, "&")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	page, err := p.forFront().Page(ctx, path, remotePoolAdminMaxBody)
 	if err != nil {
 		return nil, err
 	}
-	if p.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+p.Token)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if page.Status != http.StatusOK {
 		// Deliberately does not include the body: a peer's error page is not
 		// something to splice into this daemon's own output.
-		return nil, fmt.Errorf("peer returned %s", resp.Status)
+		return nil, fmt.Errorf("peer returned %d %s", page.Status, http.StatusText(page.Status))
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, remotePoolAdminMaxBody+1))
-	if len(body) > remotePoolAdminMaxBody {
-		return nil, fmt.Errorf("its answer is longer than %d MB", remotePoolAdminMaxBody>>20)
-	}
-	return body, err
+	return page.Body, nil
 }
 
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
@@ -452,29 +394,7 @@ func NewRemotePool(rawURL, token, allowFrom string) *RemotePool {
 		return nil
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
-	dial := (&net.Dialer{Timeout: remotePoolDialTimeout}).DialContext
-	if parsed.Scheme != "https" {
-		dial = inTheClear(dial)
-	}
-	return &RemotePool{
-		URL:       parsed,
-		Token:     strings.TrimSpace(token),
-		AllowFrom: parseAllowFrom(allowFrom),
-		client: &http.Client{
-			Transport: &http.Transport{
-				DialContext:           dial,
-				TLSHandshakeTimeout:   remotePoolDialTimeout,
-				ResponseHeaderTimeout: remotePoolResponseHeaderTimeout,
-				MaxIdleConns:          remotePoolMaxIdleConns,
-				MaxIdleConnsPerHost:   remotePoolMaxIdleConns,
-				IdleConnTimeout:       remotePoolIdleConnTimeout,
-			},
-			// Never follow a redirect into somewhere unintended.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}
+	return &RemotePool{URL: parsed, Token: strings.TrimSpace(token), AllowFrom: parseAllowFrom(allowFrom)}
 }
 
 func (p *RemotePool) name() string {

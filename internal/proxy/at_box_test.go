@@ -148,29 +148,33 @@ func TestACommandReachesABoxOnceByTheFirstWayThatTakesIt(t *testing.T) {
 	}
 }
 
-// A claim waits minutes for its provider, so nothing between here and the box may give up before whoever asked.
-func TestNothingCutsALongCommand(t *testing.T) {
-	link := commandLink(config.Box{Name: "one", Address: "https://203.0.113.5:31416", AdminToken: "srk_admin"}, nearThenAddress)
-	if wait := link.client.Transport.(*http.Transport).ResponseHeaderTimeout; wait != 0 || link.client.Timeout != 0 {
-		t.Errorf("a command is given up after %s or %s", wait, link.client.Timeout)
-	}
-}
-
-// A token and a login go to the box that is meant and to nobody else.
 // The page of names and usage is read with the token for turns, which a box takes at its public address whatever public_admin says.
+// It crosses packed, for whoever takes it so.
 func TestABoxsPageIsReadWithTheTokenForTurns(t *testing.T) {
 	onTailnetForTest(t, true)
-	box := newBox(t, func(http.ResponseWriter, *http.Request) {})
+	box := newBox(t, func(w http.ResponseWriter, r *http.Request) { writeLargeJSON(w, r, "a page") })
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = "control.sock uid=0 pid=7"
+		Server{Boxes: func() []config.Box { return []config.Box{box.record} }}.ControlHandler().ServeHTTP(w, r)
+	}))
+	defer control.Close()
 	for path, want := range map[string]string{"usage-status": "srk_peer", "accounts": "srk_admin"} {
-		commands(box.record)(http.MethodGet, AtPath+"one/_subrouter/"+path, "")
+		page, err := http.Get(control.URL + AtPath + "one/_subrouter/" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if said, _ := io.ReadAll(page.Body); string(said) != "\"a page\"\n" || !page.Uncompressed {
+			t.Errorf("%s: it says %q, and crossed packed: %v", path, said, page.Uncompressed)
+		}
+		_ = page.Body.Close()
 		if got := box.was(); !slices.Equal(got, []string{"near: GET /_subrouter/" + path + " Bearer " + want}) {
 			t.Errorf("%s: the box was asked %q", path, got)
 		}
 	}
 }
 
+// A token and a login go to the box that is meant and to nobody else, by either way.
 func TestACommandGoesToNobodyElse(t *testing.T) {
-	onTailnetForTest(t, false)
 	box := newBox(t, func(http.ResponseWriter, *http.Request) {})
 	changed := func(change func(*config.Box)) config.Box {
 		b := box.record
@@ -178,7 +182,7 @@ func TestACommandGoesToNobodyElse(t *testing.T) {
 		return b
 	}
 	login := `{"provider":"claude","claude":{"name":"a","credential":{}}}`
-	for name, c := range map[string]struct {
+	cases := map[string]struct {
 		box        config.Box
 		path, body string
 		code       int
@@ -196,24 +200,17 @@ func TestACommandGoesToNobodyElse(t *testing.T) {
 		"a turn behind a route":   {box.record, "one/_subrouter/%2e%2e/v1/messages", "", http.StatusNotFound, "only on the machine itself"},
 		"a page of the box's own": {box.record, "one" + ErrorEventsPath, "", http.StatusNotFound, "only on the machine itself"},
 		"plain http to anywhere":  {changed(func(b *config.Box) { b.Pin, b.Address, b.Near = "", "http://127.0.0.1.invalid:1", "" }), "one/_subrouter/accounts", "", http.StatusBadGateway, "does not answer"},
-	} {
-		w := commands(c.box)(http.MethodPost, AtPath+c.path, c.body)
-		if w.Code != c.code || !strings.Contains(w.Body.String(), c.says) || w.Header().Get(AtFailedHeader) != AtNotSent || strings.Contains(w.Body.String(), "srk_") {
-			t.Errorf("%s: %d %q %q, want %d with %q, and nothing sent", name, w.Code, w.Header().Get(AtFailedHeader), w.Body, c.code, c.says)
-		}
-		if asked := box.was(); len(asked) > 0 {
-			t.Errorf("%s: the box was asked %q", name, asked)
-		}
 	}
-	for at, want := range map[string]bool{"127.0.0.1:31415": true, "[::1]:31415": true, "100.64.0.9:31415": false, "192.168.1.5:31415": false, "203.0.113.5:31415": false} {
-		if got := goesInTheClear(t, at); got != want {
-			t.Errorf("plain http to %s, off the tailnet: %v, want %v", at, got, want)
-		}
-	}
-	onTailnetForTest(t, true)
-	for at, want := range map[string]bool{"100.64.0.9:31415": true, "192.168.1.5:31415": false, "203.0.113.5:31415": false} {
-		if got := goesInTheClear(t, at); got != want {
-			t.Errorf("plain http to %s, on the tailnet: %v, want %v", at, got, want)
+	for _, on := range []bool{false, true} {
+		onTailnetForTest(t, on)
+		for name, c := range cases {
+			w := commands(c.box)(http.MethodPost, AtPath+c.path, c.body)
+			if w.Code != c.code || !strings.Contains(w.Body.String(), c.says) || w.Header().Get(AtFailedHeader) != AtNotSent || strings.Contains(w.Body.String(), "srk_") {
+				t.Errorf("%s, on the tailnet %v: %d %q %q, want %d with %q, and nothing sent", name, on, w.Code, w.Header().Get(AtFailedHeader), w.Body, c.code, c.says)
+			}
+			if asked := box.was(); len(asked) > 0 {
+				t.Errorf("%s, on the tailnet %v: the box was asked %q", name, on, asked)
+			}
 		}
 	}
 }
@@ -233,29 +230,6 @@ func TestACommandStaysWithTheRecordThatItBeganWith(t *testing.T) {
 			t.Errorf("begun with %q: %d %q, and the box was asked %q", place, w.Code, w.Body, asked)
 		}
 	}
-}
-
-type connTo struct {
-	net.Conn
-	at string
-}
-
-func (c connTo) RemoteAddr() net.Addr { return addressText(c.at) }
-
-type addressText string
-
-func (addressText) Network() string  { return "tcp" }
-func (a addressText) String() string { return string(a) }
-
-func goesInTheClear(t *testing.T, at string) bool {
-	t.Helper()
-	here, there := net.Pipe()
-	defer there.Close()
-	conn, err := inTheClear(func(context.Context, string, string) (net.Conn, error) { return connTo{here, at}, nil })(t.Context(), "tcp", "a-name:31415")
-	if err == nil {
-		_ = conn.Close()
-	}
-	return err == nil
 }
 
 // Each way is asked by itself, so that a hole shows while the other way still works.

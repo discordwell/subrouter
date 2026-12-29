@@ -188,7 +188,7 @@ func (s Server) chatPlacesOf(p *RemotePool, r *http.Request, id string) (places 
 	defer cancel()
 	said, err := s.askPeer(ctx, p, whosePath, whoseQuestion{Sessions: []string{id}, Person: true})
 	if err != nil {
-		return nil, peerViewError(err.Error())
+		return nil, err.Error()
 	}
 	var answer whoseAnswer
 	if said.Status != http.StatusOK || json.Unmarshal(said.Body, &answer) != nil {

@@ -39,10 +39,7 @@ func (p *RemotePool) forFront() *relay.Box {
 			return
 		}
 		at := relay.At{Name: p.name(), Address: p.URL.String(), Pin: p.Fingerprint, Token: p.Token, Refusal: &p.refusal,
-			OnTailnet: func() bool { return thisHost.onTailnet() }}
-		if p.tailnet != nil {
-			at.Near, at.OnTailnet = p.tailnet.addr, p.tailnet.onTailnet
-		}
+			Near: p.near, OnTailnet: thisHost.onTailnet}
 		p.front.box, _ = relay.NewBox(at, PinnedTLSConfig)
 	})
 	return p.front.box
@@ -100,7 +97,7 @@ func (s Server) dialAProvider(ctx context.Context) error {
 			continue
 		}
 		var conn net.Conn
-		if conn, last = (&tls.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(at.Hostname(), peerPort(at))); last == nil {
+		if conn, last = (&tls.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(at.Hostname(), cmp.Or(at.Port(), "443"))); last == nil {
 			return conn.Close()
 		}
 	}

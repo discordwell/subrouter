@@ -150,7 +150,7 @@ func transientNetworkCause(err error) (cause string, neverSent, ok bool) {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		if errors.Is(err, peerHandshakeTimeout{}) || strings.Contains(err.Error(), "TLS handshake timeout") {
+		if strings.Contains(err.Error(), "TLS handshake timeout") {
 			return "tls_handshake_timeout", true, true
 		}
 		return "timeout", false, true

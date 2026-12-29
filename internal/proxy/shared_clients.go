@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -92,20 +91,9 @@ func (s Server) adoptClients(ctx context.Context) {
 func (s Server) adoptClientsOf(ctx context.Context, p *RemotePool) {
 	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
 	defer cancel()
-	at := *p.URL
-	at.Path = p.URL.Path + clientTokensPath
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, at.String(), nil)
-	if err != nil {
-		return
-	}
-	request.Header.Set("Authorization", "Bearer "+p.Token)
-	response, err := p.client.Do(request)
-	if err != nil {
-		return
-	}
-	defer response.Body.Close()
+	page, err := p.forFront().Page(ctx, clientTokensPath, clientTokensMax)
 	var clients []accesstoken.Token
-	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, clientTokensMax)).Decode(&clients) != nil {
+	if err != nil || page.Status != http.StatusOK || json.Unmarshal(page.Body, &clients) != nil {
 		return
 	}
 	added, revoked, clashing, err := s.SharedClients.Store.Adopt(clients)

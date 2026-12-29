@@ -1,9 +1,16 @@
 package relay
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -91,4 +98,110 @@ func TestAQuestionGivenUpClosesNoConnection(t *testing.T) {
 		}
 		w.livesOn("s", "a") // over a connection of before
 	})
+}
+
+// The daemon reads pages of a box over the connections that turns go on. A page crosses
+// packed, however long it is. One that somebody no longer waits for costs no turn its
+// connection: a gateway may refuse new ones just then (2026-11-19).
+func TestAPageOfABoxCostsNoTurnItsConnection(t *testing.T) {
+	inWorld(t, "a", func(w *world) {
+		w.livesOn("s", "a")
+		a, page := w.box("a"), strings.Repeat("[an account]", 100_000)
+		var packed atomic.Int64
+		a.says(func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/a/page" {
+				_, _ = io.WriteString(rw, "a")
+				return
+			}
+			var text bytes.Buffer
+			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				rw.Header().Set("Content-Encoding", "gzip")
+				zip := gzip.NewWriter(&text)
+				_, _ = io.WriteString(zip, page)
+				_ = zip.Close()
+				packed.Add(1)
+			}
+			_, _ = rw.Write(text.Bytes()[:100])
+			_ = http.NewResponseController(rw).Flush()
+			time.Sleep(10 * second) // a slow line
+			_, _ = rw.Write(text.Bytes()[100:])
+		})
+		read := func(patience time.Duration, max int) (string, error) {
+			ctx, cancel := context.WithTimeout(w.Context(), patience)
+			defer cancel()
+			answer, err := a.Page(ctx, "/a/page", int64(max))
+			if err != nil {
+				return "", err
+			}
+			return string(answer.Body), nil
+		}
+		if got, err := read(minute, len(page)); got != page || err != nil || packed.Load() != 1 {
+			t.Errorf("a page of %d bytes came as %d (%v), packed %d times", len(page), len(got), err, packed.Load())
+		}
+		if _, err := read(minute, len(page)-1); err == nil || !strings.Contains(err.Error(), "longer than") {
+			t.Error("a page that is too long:", err)
+		}
+		time.Sleep(rewarmAfter + second)
+		a.meets(syscall.ECONNREFUSED)
+		at, left := time.Now(), make(chan error)
+		for range warmConnections {
+			go func() { _, err := read(3*second, len(page)); left <- err }()
+		}
+		waited := 0
+		for range warmConnections {
+			switch err := <-left; {
+			case errors.Is(err, context.DeadlineExceeded) && time.Since(at) == 3*second:
+				waited++
+			case !errors.Is(err, syscall.ECONNREFUSED): // it found all open connections taken: there are four at most
+				t.Errorf("whoever waits for three seconds left after %v: %v", time.Since(at), err)
+			}
+		}
+		if waited == 0 {
+			t.Error("nobody found an open connection")
+		}
+		time.Sleep(10 * second)
+		w.wants("a turn after the pages that nobody waited for", w.ask("s"), "a", 0, 0)
+	})
+}
+
+// A claim takes minutes, and nothing between here and the box gives it up. Its connection
+// ends with it.
+func TestACommandHasTheTimeThatItsAnswerTakes(t *testing.T) {
+	inWorld(t, "a", func(w *world) {
+		a := w.box("a")
+		a.says(func(rw http.ResponseWriter, r *http.Request) {
+			time.Sleep(20 * minute)
+			_, _ = io.WriteString(rw, r.Method+r.URL.RequestURI()+r.Header.Get("Authorization")+r.Header.Get("Connection"))
+		})
+		answer, err := a.Command(w.Context(), http.MethodPost, "/claim?dry=1", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer answer.Body.Close()
+		if said, _ := io.ReadAll(answer.Body); string(said) != "POST/claim?dry=1Bearer tokclose" {
+			t.Errorf("the box got %q", said)
+		}
+	})
+}
+
+// config.json names an IP without a port.
+func TestANearAddressHasThePortOfTheAddress(t *testing.T) {
+	for _, c := range []struct{ address, near, want string }{
+		{"https://203.0.113.10:31416", "100.64.0.7", "100.64.0.7:31416"},
+		{"https://203.0.113.11", "fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]:443"},
+		{"http://127.0.0.1", "100.64.0.7", "100.64.0.7:80"},
+	} {
+		b, err := NewBox(At{Address: c.address, Near: c.near, OnTailnet: func() bool { return true }}, pinnedTo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dialed []string
+		b.dialTCP = func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = append(dialed, address)
+			return nil, syscall.ECONNREFUSED
+		}
+		if _, err := b.Page(t.Context(), "/", 1); err == nil || dialed[0] != c.want {
+			t.Errorf("%s with %s was dialed at %q, want %q first", c.address, c.near, dialed, c.want)
+		}
+	}
 }

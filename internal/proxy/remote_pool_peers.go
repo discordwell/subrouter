@@ -2,9 +2,7 @@ package proxy
 
 import (
 	"context"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
@@ -214,9 +212,6 @@ func BoxesForTurns(settings config.Settings) (boxes []config.Box) {
 // poolOf is the link to a box for turns: near first while this machine is on the tailnet, then its address.
 func poolOf(box config.Box) *RemotePool {
 	p := NewRemotePool(box.Address, string(box.Token), "").WithFingerprint(box.Pin).WithName(box.Name)
-	p.SharesClients = box.SharesClients
-	if near, err := netip.ParseAddrPort(net.JoinHostPort(box.Near, peerPort(p.URL))); err == nil {
-		p.dialTailnetFirst(near, thisHost.onTailnet)
-	}
+	p.SharesClients, p.near = box.SharesClients, box.Near
 	return p
 }

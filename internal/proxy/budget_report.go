@@ -319,7 +319,7 @@ func takesLast(entry BudgetedEntry) int {
 // cannot be read.
 func peerBudgets(name string, usage AdminSnapshot, scarce map[string]float64, now time.Time) (entries []BudgetedEntry, unread string) {
 	if len(usage.Body) == 0 {
-		return nil, cmp.Or(peerViewError(usage.Err), "no usage reading from it yet")
+		return nil, cmp.Or(usage.Err, "no usage reading from it yet")
 	}
 	var rows []remotePoolAccountUsage
 	if err := json.Unmarshal(usage.Body, &rows); err != nil {

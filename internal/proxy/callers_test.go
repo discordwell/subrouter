@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
@@ -492,13 +494,64 @@ func TestOneSecretForAllSharedTokensDoesWhatEachDoes(t *testing.T) {
 func onTailnetForTest(t *testing.T, up bool) {
 	t.Helper()
 	was := thisHost
-	thisHost = &hostTailnet{now: time.Now, interfaceAddrs: func() ([]net.Addr, error) {
+	thisHost = &hostTailnet{interfaces: func() ([]net.Addr, error) {
 		if !up {
 			return nil, nil
 		}
 		return []net.Addr{&net.IPNet{IP: net.ParseIP("fd7a:115c:a1e0::1"), Mask: net.CIDRMask(128, 128)}}, nil
 	}}
 	t.Cleanup(func() { thisHost = was })
+}
+
+// Other VPNs and mobile networks give out 100.64.0.0/10 too, and who may administer hangs on it.
+func TestOnlyATailscaleInterfaceIsTheTailnet(t *testing.T) {
+	for name, c := range map[string]struct {
+		has  []string
+		want bool
+	}{
+		"a Tailscale IPv6 address beside another one": {[]string{"203.0.113.20/24", "fd7a:115c:a1e0::9/128"}, true},
+		"a 100.64.0.0/10 address alone":               {[]string{"203.0.113.20/24", "100.64.0.7/32"}, false},
+		"an fd7a address that is not Tailscale's":     {[]string{"fd7a:115c:a1e1::7/128"}, false},
+	} {
+		host := &hostTailnet{interfaces: func() (all []net.Addr, err error) {
+			for _, cidr := range c.has {
+				ip, network, err := net.ParseCIDR(cidr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				all = append(all, &net.IPNet{IP: ip, Mask: network.Mask})
+			}
+			return all, nil
+		}}
+		if got := host.onTailnet(); got != c.want {
+			t.Errorf("%s: on the tailnet %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// Each write to a box asks whether this machine is on the tailnet. That must not cost a look at all interfaces for each piece of
+// an upload, and one look that fails must not cut the turns that run.
+func TestTheTailnetIsLookedAtNowAndThen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		looks, unreadable := 0, false
+		host := &hostTailnet{interfaces: func() ([]net.Addr, error) {
+			if looks++; unreadable {
+				return nil, errors.New("busy")
+			}
+			return []net.Addr{&net.IPNet{IP: net.ParseIP("fd7a:115c:a1e0::1"), Mask: net.CIDRMask(128, 128)}}, nil
+		}}
+		for range 1000 {
+			host.onTailnet()
+		}
+		if looks != 1 {
+			t.Errorf("a thousand writes at once looked %d times", looks)
+		}
+		unreadable = true
+		time.Sleep(time.Minute)
+		if !host.onTailnet() || looks != 2 {
+			t.Errorf("after a look that failed: on the tailnet %v, %d looks", host.onTailnet(), looks)
+		}
+	})
 }
 
 // With no proxy token set, a turn from this machine is served and one from any other machine is refused: until 2026-12-23 an

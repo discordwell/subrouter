@@ -7,8 +7,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // Where a caller stands. A token that is not configured must never read as "everybody": the shared tokens left the settings
@@ -155,10 +158,37 @@ func overTailnet(r *http.Request) bool {
 // tailscaleAddress is the IP of a host and port that Tailscale gives out, else no address.
 func tailscaleAddress(address string) netip.Addr {
 	at, err := netip.ParseAddrPort(address)
-	if ip := at.Addr().Unmap(); err == nil && (tailscaleIPv4.Contains(ip) || tailscaleIPv6.Contains(ip)) {
-		return ip.WithZone("")
+	if ip := at.Addr().Unmap().WithZone(""); err == nil && config.TailscaleAddress(ip.String()) {
+		return ip
 	}
 	return netip.Addr{}
+}
+
+// hostTailnet is whether a machine is on Tailscale. Each write of a turn asks, so the interfaces are looked at once a second.
+type hostTailnet struct {
+	interfaces func() ([]net.Addr, error)
+	mu         sync.Mutex
+	looked     time.Time
+	on         bool
+}
+
+var thisHost = &hostTailnet{interfaces: net.InterfaceAddrs}
+
+// onTailnet reports an address in fd7a:115c:a1e0::/48, which Tailscale alone gives out: 100.64.0.0/10 is that of other VPNs and
+// of mobile networks too. A look that fails changes nothing, or it would cut the turns that run.
+func (h *hostTailnet) onTailnet() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.looked.IsZero() || time.Since(h.looked) >= time.Second {
+		if addresses, err := h.interfaces(); err == nil {
+			h.on = slices.ContainsFunc(addresses, func(a net.Addr) bool {
+				at, _ := a.(*net.IPNet)
+				return at != nil && at.IP.To4() == nil && config.TailscaleAddress(at.IP.String())
+			})
+		}
+		h.looked = time.Now()
+	}
+	return h.on
 }
 
 // needsNoToken reports a caller whose turns are served without one.

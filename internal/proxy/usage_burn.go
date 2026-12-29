@@ -349,7 +349,7 @@ func readPeerBurn(name string, usage AdminSnapshot) usageBurnPeerRead {
 	if len(usage.Body) == 0 {
 		read.peer.Reason = "no usage reading from it yet"
 		if usage.Err != "" {
-			read.peer.Reason += ": " + peerViewError(usage.Err)
+			read.peer.Reason += ": " + usage.Err
 		}
 		return read
 	}
