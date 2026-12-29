@@ -101,7 +101,7 @@ sr <email> is the same as sr status <email>.`,
 		{words: "stats", args: "[<account>]", about: "What each account gave, what was used and lost and why, and its price at the API", marks: daily | loggedOut,
 			more: `--weeks N   how many weeks to look back (12)
 --json      print the figures as JSON`, run: srRunner.stats},
-		{words: "sessions", also: "whoami", about: "List the chats of the last day, each with the account that serves it", marks: daily,
+		{words: "sessions", also: "whoami", about: "List the chats of the last day, each with its account, its folder, and whether it runs, ended or crashed", marks: daily,
 			more: `--all    chats without a turn in the last day too
 --json   print it as JSON`, run: srRunner.sessions},
 		{words: "errors", also: "error", args: "[claude|codex]", about: "What the providers refused lately, and what every account had left then", marks: daily,

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,8 +27,8 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// What a chat shows of its account: the line under Claude Code's prompt, and what is said when the agent has ended. This machine's
-// daemon knows where each chat is and how its account stands, and sr asks it and keeps no record of its own.
+// What a chat shows of its account: the line under Claude Code's prompt, what is said when the agent has ended, and `sr sessions`.
+// This machine's daemon knows where each chat is and how its account stands, and sr asks it. Its own are only its launches (launchNote).
 
 const (
 	// sr puts these two into the agents that it starts: Claude Code's status line and Codex's notify hook. They work under any
@@ -53,12 +52,14 @@ const (
 	sessionUserStatusLineTimeout = 2 * time.Second
 )
 
-// chatNote is the one file of a launch: the chat in it, which only the agent's hooks know, and what the daemon last said of it. It
-// goes when the launch ends.
+// chatNote is what the hooks of a running agent write, and only they: the chat in it, which nobody else knows, and what the daemon
+// last said of it. It goes when the launch ends.
 type chatNote struct {
-	Chat string         `json:"chat"`
-	At   time.Time      `json:"at,omitzero"` // of the daemon's word; of the turn, for Codex
-	Line proxy.ChatLine `json:"line,omitzero"`
+	Chat string `json:"chat"`
+	// Chats is all that the agent had since it began, as after /clear.
+	Chats []string       `json:"chats,omitempty"`
+	At    time.Time      `json:"at,omitzero"` // of the daemon's word; of the turn, for Codex
+	Line  proxy.ChatLine `json:"line,omitzero"`
 	// NeedsAt is when the daemon last knew what only the person can do. Just after its start it does not.
 	NeedsAt time.Time `json:"needs_at,omitzero"`
 	// Daemon is SUBROUTER_LOCAL_BASE_URL of the launch. The agent gets no such variable, nor do its hooks.
@@ -69,25 +70,7 @@ func chatNoteFile(storeDir, launch string) string {
 	return filepath.Join(storeDir, "chat-notes", filepath.Base(launch)+".json")
 }
 
-// newLaunchID names a launch and begins its note, and clears away the notes that killed ones left behind.
-func newLaunchID(storeDir string) string {
-	old, _ := filepath.Glob(chatNoteFile(storeDir, "*"))
-	for _, path := range old {
-		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 7*24*time.Hour {
-			_ = os.Remove(path)
-		}
-	}
-	random := make([]byte, 8)
-	_, _ = rand.Read(random)
-	id := hex.EncodeToString(random)
-	if daemon := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); daemon != "" {
-		chatNote{Daemon: daemon}.write(chatNoteFile(storeDir, id))
-	}
-	return id
-}
-
-// sharedLaunchID stands for the launches of `sr codex` in one folder. They share one Codex daemon, whose hook knows the folder of a
-// turn and not the launch, so of two windows in one folder the last turn counts.
+// sharedLaunchID is how the ids of the launches of `sr codex` in one folder begin (sharedLaunch).
 func sharedLaunchID(dir string) string {
 	dir, _ = filepath.Abs(dir) // "" is the folder that this command runs in
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
@@ -101,6 +84,13 @@ func readChatNote(path string) (note chatNote) {
 	body, _ := os.ReadFile(path)
 	_ = json.Unmarshal(body, &note)
 	return note
+}
+
+// has notes that chat runs in the agent now.
+func (n *chatNote) has(chat string) {
+	if n.Chat = chat; chat != "" && !slices.Contains(n.Chats, chat) {
+		n.Chats = append(n.Chats, chat)
+	}
 }
 
 func (n chatNote) write(path string) {
@@ -128,7 +118,8 @@ func (r srRunner) chatLine(ctx context.Context, agent, chat string) (line proxy.
 func (r srRunner) chatNow(ctx context.Context, path, agent, chat string) chatNote {
 	note, now := readChatNote(path), time.Now()
 	if note.Chat != chat {
-		note = chatNote{Chat: chat, Line: proxy.ChatLine{Needs: note.Line.Needs}, NeedsAt: note.NeedsAt, Daemon: note.Daemon}
+		note.At, note.Line = time.Time{}, proxy.ChatLine{Needs: note.Line.Needs}
+		note.has(chat)
 	}
 	if now.Sub(note.At) < chatLineEvery {
 		return note
@@ -336,22 +327,23 @@ func runSessionNotify(args []string) error {
 		return nil
 	}
 	if hook.shared {
-		hook.note = chatNoteFile(hook.store, sharedLaunchID(payload.Cwd))
+		if launch := sharedLaunch(hook.store, payload.Cwd, payload.ThreadID); launch != "" {
+			hook.note = chatNoteFile(hook.store, launch)
+		}
 	}
 	if hook.note != "" {
-		chatNote{Chat: payload.ThreadID, At: time.Now()}.write(hook.note)
+		note := readChatNote(hook.note)
+		note.has(payload.ThreadID)
+		note.At = time.Now()
+		note.write(hook.note)
 	}
 	return nil
 }
 
-// sayChatEnded says, when an agent has ended, which account served its last chat since began and how to go on with it. Codex shows no
-// line of sr's while it runs, so what only the person can do is said here.
-func (r srRunner) sayChatEnded(out io.Writer, path, agent string, began time.Time, resume string) {
-	note := readChatNote(path)
-	_ = os.Remove(path)
-	if note.At.Before(began) {
-		note = chatNote{}
-	}
+// sayChatEnded says, when an agent has ended, which account served its last chat and how to go on with it. Codex shows no line of
+// sr's while it runs, so what only the person can do is said here.
+func (r srRunner) sayChatEnded(out io.Writer, launch *runningLaunch, ran error, resume string) {
+	agent, note := launch.Agent, launch.ended(ran)
 	if note.Chat == "" && agent != "codex" {
 		return
 	}
@@ -362,6 +354,8 @@ func (r srRunner) sayChatEnded(out io.Writer, path, agent string, began time.Tim
 	if note.Chat != "" {
 		served := ""
 		if line.Account != "" {
+			launch.Served = map[string][]chatAccount{note.Chat: {accountOf(line)}}
+			launch.write(launch.storeDir)
 			served = " served by " + chatPlaceName(line.Row, line.Account, line.On)
 			if line.From.Account != "" {
 				served += " since " + clockWords(line.Chosen.At, time.Now()) + ", before that by " + chatPlaceName(line.Before, line.From.Account, line.From.On)
@@ -566,7 +560,75 @@ func chatLastSeen(chat proxy.SessionView) time.Time {
 	return chat.UpdatedAt
 }
 
-// sessions is `sr sessions` and `sr whoami`: the chats that the daemon knows, the newest first, each with its account.
+// chatRow is a chat of `sr sessions`: the daemon's own row, what this machine knows of its launch, and both under the names that
+// upstream's sr gave them. Running is left out where nobody knows.
+type chatRow struct {
+	proxy.SessionView
+	Account   string `json:"account"`
+	Subagents int    `json:"subagents,omitempty"`
+	Session   struct {
+		Agent     string        `json:"agent"`
+		SessionID string        `json:"session_id"`
+		LaunchID  string        `json:"launch_id,omitempty"`
+		Server    string        `json:"server,omitempty"`
+		FirstSeen time.Time     `json:"first_seen,omitzero"`
+		LastSeen  time.Time     `json:"last_seen"`
+		Accounts  []chatAccount `json:"accounts,omitempty"`
+	} `json:"session"`
+	Running *bool       `json:"running,omitempty"`
+	Crashed bool        `json:"crashed,omitempty"`
+	Launch  *launchNote `json:"launch,omitempty"`
+}
+
+// launched adds what is known of the chat's last launch.
+func (c *chatRow) launched(at lookedAt) {
+	if at.ID != "" {
+		c.Launch, c.Session.LaunchID = &at.launchNote, at.ID
+	}
+	switch {
+	case c.Active || at.running:
+		c.Running = new(true)
+	case at.crashed || !at.EndedAt.IsZero() && !c.wentOn():
+		c.Running, c.Crashed = new(false), at.crashed
+	}
+}
+
+// wentOn reports a turn after the end of the launch: something else than sr goes on with the chat.
+func (c *chatRow) wentOn() bool {
+	return c.Launch != nil && !c.Launch.EndedAt.IsZero() && c.Session.LastSeen.Sub(c.Launch.EndedAt) > time.Minute
+}
+
+// launchWords is the chat's launch for a person.
+func (c *chatRow) launchWords(now time.Time) string {
+	launch := c.Launch
+	if launch == nil {
+		return ""
+	}
+	where := "began " + clockWords(launch.StartedAt, now) + " in " + homeAsTilde(launch.Cwd)
+	switch {
+	case c.Running != nil && *c.Running && launch.EndedAt.IsZero():
+		return fmt.Sprintf("running (pid %d), %s", launch.PID, where)
+	case c.Crashed:
+		return fmt.Sprintf("%s, and its launcher (pid %d) went without cleaning up (crashed?)", where, launch.PID)
+	case launch.EndedAt.IsZero():
+		return where + ", and its end is not known"
+	case c.wentOn() || c.Active:
+		return where + ", ended " + clockWords(launch.EndedAt, now) + ", and has gone on without sr since"
+	}
+	return "ended " + clockWords(launch.EndedAt, now) + ", " + where
+}
+
+func homeAsTilde(path string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if rest, inside := strings.CutPrefix(path, home); inside && (rest == "" || os.IsPathSeparator(rest[0])) {
+			return "~" + rest
+		}
+	}
+	return path
+}
+
+// sessions is `sr sessions` and `sr whoami`: the chats that the daemon knows and those of the launches of this machine, the newest
+// first, each with its account.
 func (r srRunner) sessions(ctx context.Context, args []string) error {
 	flags := optionsOf("sessions")
 	all := flags.Bool("all", false, "")
@@ -578,44 +640,74 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	launches := map[[2]string]lookedAt{}
 	if !elsewhere {
-		server = localDaemon()
+		server, launches = localDaemon(), launchesByChat(r.store.StoreDir())
 	}
 	known, err := r.serverChats(ctx, server, nil)
-	if err != nil {
+	silent := err != nil && !elsewhere && nothingListens(err)
+	if err != nil && !silent {
 		return r.silentHere(server, err)
-	}
-	type named struct {
-		proxy.SessionView
-		Account   string `json:"account"`
-		Subagents int    `json:"subagents,omitempty"`
 	}
 	subagents, now := map[string]int{}, time.Now()
 	for _, chat := range known {
 		subagents[chat.ParentSessionID]++
 	}
-	chats, names := []named{}, r.accountNames(ctx, server)
+	var names map[[2]string]string
+	if !silent {
+		names = r.accountNames(ctx, server)
+	}
+	chats := []chatRow{}
+	add := func(row chatRow, at lookedAt) {
+		row.Session.Agent, row.Session.SessionID, row.Session.Server = row.AgentType, row.SessionID, server.Name
+		row.Session.FirstSeen, row.Session.LastSeen = row.CreatedAt, chatLastSeen(row.SessionView)
+		row.launched(at)
+		if *all || row.Running != nil && *row.Running || now.Sub(row.Session.LastSeen) <= 24*time.Hour {
+			chats = append(chats, row)
+		}
+	}
 	for _, chat := range known {
-		if chat.ParentSessionID != "" || !*all && !chat.Active && now.Sub(chatLastSeen(chat)) > 24*time.Hour {
+		key := [2]string{chat.AgentType, chat.SessionID}
+		at := launches[key]
+		delete(launches, key)
+		if chat.ParentSessionID != "" {
 			continue
 		}
 		account := cmp.Or(chat.ServedAccount, chat.AccountID)
-		chats = append(chats, named{chat, cmp.Or(names[[2]string{chat.ServedPeer, account}], account, "no account yet"), subagents[chat.SessionID]})
+		row := chatRow{SessionView: chat, Account: cmp.Or(names[[2]string{chat.ServedPeer, account}], account, "no account yet"), Subagents: subagents[chat.SessionID]}
+		if account != "" {
+			row.Session.Accounts = []chatAccount{{Account: account, Label: row.Account, From: chat.Chosen.At, To: chatLastSeen(chat)}}
+		}
+		add(row, at)
 	}
-	slices.SortStableFunc(chats, func(a, b named) int { return chatLastSeen(b.SessionView).Compare(chatLastSeen(a.SessionView)) })
+	for key, at := range launches { // the daemon has forgotten these, or is not asked
+		row := chatRow{Account: "account not known"}
+		row.AgentType, row.SessionID, row.CreatedAt, row.UpdatedAt = key[0], key[1], at.StartedAt, cmp.Or(at.EndedAt, at.StartedAt)
+		if served := at.Served[key[1]]; len(served) > 0 {
+			row.Session.Accounts, row.Account = served, served[len(served)-1].Label
+		}
+		add(row, at)
+	}
+	slices.SortStableFunc(chats, func(a, b chatRow) int {
+		return cmp.Or(b.Session.LastSeen.Compare(a.Session.LastSeen), cmp.Compare(a.SessionID, b.SessionID))
+	})
+	if silent {
+		fmt.Fprintf(r.errOut, "%s\nThese are only the chats of the launches of this machine, as each launch left them.\n", r.silentHere(server, err))
+	}
 	if *jsonOutput {
 		encoder := json.NewEncoder(r.out)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(chats)
 	}
 	if len(chats) == 0 {
-		fmt.Fprintln(r.out, "The daemon knows of no chat with a turn in the last day. --all shows the older ones that it knows.")
+		fmt.Fprintln(r.out, "No chat with a turn in the last day is known. --all shows the older ones.")
 		return nil
 	}
+	unlaunched := false
 	for _, chat := range chats {
 		seen, on := "now", ""
 		if !chat.Active {
-			seen = formatAgo(now.Sub(chatLastSeen(chat.SessionView)))
+			seen = formatAgo(now.Sub(chat.Session.LastSeen))
 		}
 		if chat.ServedPeer != "" {
 			on = " on " + chat.ServedPeer
@@ -624,6 +716,13 @@ func (r srRunner) sessions(ctx context.Context, args []string) error {
 			on += ", with " + counted(chat.Subagents, "subagent")
 		}
 		fmt.Fprintf(r.out, "%-6s  %-36s  %-8s  %s%s\n", chat.AgentType, chat.SessionID, seen, chat.Account, on)
+		if words := chat.launchWords(now); words != "" {
+			fmt.Fprintf(r.out, "        %s\n", words)
+		}
+		unlaunched = unlaunched || chat.Launch == nil
+	}
+	if unlaunched {
+		fmt.Fprintf(r.out, "Folder, process, begin and end are known only of what %s started on this machine.\n", r.programOrSubrouter())
 	}
 	fmt.Fprintf(r.out, "Why one is there: %[1]s status <chat>. To go on with one: %[1]s claude proxy --resume <chat>, or %[1]s codex resume <chat>.\n", r.programOrSubrouter())
 	return nil

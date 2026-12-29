@@ -357,7 +357,7 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 	} {
 		commands := [][]string{{"status"}, {"status", "--json"}, {"status", "work"}, {}}
 		if tc.own == nil {
-			commands = append(commands, []string{"plot"}, []string{"sessions"}, []string{"reset"}, []string{"reset", "--gto"})
+			commands = append(commands, []string{"plot"}, []string{"reset"}, []string{"reset", "--gto"})
 		}
 		for _, args := range commands {
 			t.Run(tc.name+": sr "+strings.Join(args, " "), func(t *testing.T) {

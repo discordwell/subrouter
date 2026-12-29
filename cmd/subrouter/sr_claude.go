@@ -252,7 +252,7 @@ func (r srRunner) claudeProxyLaunch(ctx context.Context, args []string) error {
 	if hosted {
 		return r.launchProxyClaude(ctx, args, address, proxyToken, configDir, accountID)
 	}
-	r.launchID = newLaunchID(r.store.StoreDir())
+	r.launch = launchNote{ID: newLaunchID(), Agent: "claude", Server: "local", Pinned: accountID != "", AccountID: accountID, Resumes: claudeResumeSessionID(args)}
 	// The relay keeps the durable token and the choice of the account, and Claude
 	// gets only its short-lived word. It drops every X-Subrouter-Session that the
 	// client sends and sets its own, so the caller's session key has to be its.
@@ -602,7 +602,7 @@ func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configD
 	if sources, chosen := claudeArgsSettingSources(args); chosen {
 		chainSources = &sources
 	}
-	settingsBody, err = withClaudeSessionStatusLine(settingsBody, r.launchID, r.store.StoreDir(), chainSources)
+	settingsBody, err = withClaudeSessionStatusLine(settingsBody, r.launch.ID, r.store.StoreDir(), chainSources)
 	if err != nil {
 		return err
 	}
@@ -639,11 +639,12 @@ func (r srRunner) launchPooledClaude(ctx context.Context, args []string, configD
 		// (upstream #485).
 		cmd.Env = upsertEnv(cmd.Env, "CLAUDE_CODE_REMOTE_MEMORY_DIR", memoryRoot)
 	}
-	began := time.Now()
-	runErr := cmd.Run()
-	if r.launchID != "" {
-		r.sayChatEnded(r.errOut, chatNoteFile(r.store.StoreDir(), r.launchID), "claude", began, r.programOrSubrouter()+" claude proxy --resume")
+	if r.launch.ID == "" {
+		return cmd.Run()
 	}
+	running := r.launch.begin(r.store.StoreDir())
+	runErr := cmd.Run()
+	r.sayChatEnded(r.errOut, running, runErr, r.programOrSubrouter()+" claude proxy --resume")
 	return runErr
 }
 
