@@ -70,9 +70,10 @@ func secretsIn(words []string) (secrets []string) {
 // installation is how install goes about it.
 type installation struct {
 	start, dryRun bool
-	overNames     bool      // sr and cx are replaced though they are another tool's
-	out, errOut   io.Writer // of the command
-	warnOfNames   bool      // sr or cx of another tool is left alone and said, where else the install is refused
+	overNames     bool              // sr and cx are replaced though they are another tool's
+	names         map[string]string // where sr and cx go, "" for one that is not wanted. One that is not in it lies where it usually does
+	out, errOut   io.Writer         // of the command
+	warnOfNames   bool              // sr or cx of another tool is left alone and said, where else the install is refused
 }
 
 // install puts the program and its service in their places. It asks for all that could refuse it before it writes anything: a service
@@ -116,7 +117,13 @@ func install(s service, how installation) error {
 	fmt.Fprintf(how.out, "Installed %s\n", s.program())
 	if runtime.GOOS != "windows" {
 		for _, name := range []string{"sr", "cx"} {
-			path := filepath.Join(filepath.Dir(s.program()), name)
+			path, said := how.names[name]
+			if !said {
+				path = filepath.Join(namesFolder(s), name)
+			}
+			if path == "" {
+				continue
+			}
 			switch err := installName(s.program(), path, how.overNames); {
 			case errors.Is(err, errForeignName) && how.warnOfNames:
 				fmt.Fprintf(how.out, "warning: %s is another tool's, and stays. Call this one %s\n", path, s.program())
@@ -148,6 +155,19 @@ func install(s service, how installation) error {
 	return nil
 }
 
+// namesFolder is where sr and cx go: beside the program, and for a person where their shell looks, wherever the program is.
+func namesFolder(s service) string {
+	switch s := s.(type) {
+	case *launchd:
+		return filepath.Join(s.home, "bin")
+	case *systemd:
+		if s.server == nil {
+			return filepath.Join(s.home, ".local", "bin")
+		}
+	}
+	return filepath.Dir(s.program())
+}
+
 // isAsInstalled reports a service whose files this program would write the same.
 func isAsInstalled(s service) bool {
 	files, err := s.files()
@@ -163,31 +183,94 @@ func installDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
+	return installPersons(s, args)
+}
+
+// onAMac is the options that only launchd's service has, and what holds on another system.
+var onAMac = map[string]string{
+	"label":             "the service is called subrouter",
+	"log-dir":           "the log lies in the journal, and sr daemon logs shows it",
+	"working-directory": "the daemon runs in your home folder",
+	"path":              "the service says its own PATH, and systemctl --user edit subrouter adds one",
+}
+
+func installPersons(s service, args []string) error {
 	flags := flag.NewFlagSet("install-daemon", flag.ContinueOnError)
+	program := flags.String("install-path", s.program(), "where the program goes")
 	transcripts := flags.String("transcripts", "", "folder for transcripts, which nobody keeps by default")
 	interval := flags.Duration("sr-switch-interval", defaultSRSwitchInterval, "how often the accounts' limits are read; 0 is never")
+	flags.DurationVar(interval, "cx-switch-interval", defaultSRSwitchInterval, "the older name of --sr-switch-interval")
 	how := installFlags(flags)
-	if agent, ok := s.(*launchd); ok {
+	names := map[string]*string{}
+	wanted := map[string]*bool{}
+	for _, name := range []string{"sr", "cx"} {
+		wanted[name] = flags.Bool("install-"+name+"-shim", true, "install "+name+", a link to the program")
+		names[name] = flags.String(name+"-shim-path", filepath.Join(namesFolder(s), name), "where "+name+" goes")
+	}
+	agent, mac := s.(*launchd)
+	if mac {
+		_, logs, folder, path := agent.as()
 		flags.StringVar(&agent.label, "label", agent.label, "launchd label")
+		flags.String("log-dir", logs, "folder of the daemon's log")
+		flags.String("working-directory", folder, "folder that the daemon runs in")
+		flags.String("path", path, "PATH of the daemon")
+	} else {
+		for name := range onAMac {
+			flags.String(name, "", "on a Mac alone")
+		}
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	words := map[string]string{}
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "transcripts" {
+	words, bin := map[string]string{}, ""
+	var elsewhere error
+	flags.Visit(func(f *flag.Flag) { // what nobody typed stays as the last install left it
+		if here := onAMac[f.Name]; here != "" && !mac {
+			elsewhere = fmt.Errorf("--%s is for a Mac. Here %s. Nothing was changed", f.Name, here)
+			return
+		}
+		switch f.Name {
+		case "transcripts":
 			words[f.Name] = *transcripts
-		} else if f.Name == "sr-switch-interval" {
-			words[f.Name] = interval.String()
+		case "sr-switch-interval", "cx-switch-interval":
+			words["sr-switch-interval"] = interval.String()
+		case "install-path":
+			bin = absolute(*program)
+		case "log-dir":
+			agent.logFolder = absolute(f.Value.String())
+		case "working-directory":
+			agent.folder = absolute(f.Value.String())
+		case "path":
+			agent.path = f.Value.String()
 		}
 	})
+	if elsewhere != nil {
+		return askedWrongly(elsewhere)
+	}
+	how.names = map[string]string{}
+	for name, path := range names {
+		if *wanted[name] {
+			how.names[name] = absolute(*path)
+		} else {
+			how.names[name] = ""
+		}
+	}
 	switch s := s.(type) {
 	case *launchd:
-		s.words = words
+		s.words, s.bin = words, bin
 	case *systemd:
-		s.words = words
+		s.words, s.bin = words, bin
+	case *windowsTask:
+		s.bin = bin
 	}
 	return install(s, *how)
+}
+
+func absolute(path string) string {
+	if full, err := filepath.Abs(path); err == nil && path != "" {
+		return full
+	}
+	return path
 }
 
 func installFlags(flags *flag.FlagSet) *installation {
@@ -332,6 +415,9 @@ func installName(program, name string, over bool) error {
 	}
 	if info, err := os.Lstat(name); err == nil && info.IsDir() {
 		return fmt.Errorf("refusing to replace %s: it is a directory", name)
+	}
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return err
 	}
 	link := fmt.Sprintf("%s.tmp-%d", name, os.Getpid())
 	_ = os.Remove(link)

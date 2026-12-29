@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 const defaultSystemdServiceName = "subrouter"
@@ -32,6 +33,7 @@ type systemd struct {
 	home   string
 	state  string
 	words  map[string]string // what serve is told, beside what the unit says already
+	bin    string            // where a person's program goes, "" for where it is
 	server *serverUnit       // nil for a person's
 	runner taskRunner
 }
@@ -40,8 +42,9 @@ type systemd struct {
 type serverUnit struct {
 	User, Group, program                         string
 	addr, sessions, transcripts, interval, extra string
-	addrGiven                                    bool // on this command line, and so what config.json shall say
-	moves                                        bool // to another address than the one that systemd has open
+	addrGiven                                    bool     // on this command line, and so what config.json shall say
+	moves                                        bool     // to another address than the one that systemd has open
+	legacy                                       []string // services from before Subrouter had its name, which make way for this one
 }
 
 // systemdEtcDir is /etc, and in a test a folder of its own.
@@ -155,7 +158,18 @@ func (s *systemd) program() string {
 	if s.server != nil {
 		return s.server.program
 	}
-	return filepath.Join(s.home, ".local", "bin", "subrouter")
+	return cmp.Or(s.bin, flagsIn(systemdWords(s.says("ExecStart")))["worker-bin"], filepath.Join(s.home, ".local", "bin", "subrouter"))
+}
+
+// says is the value of a line of the unit, "" for one that it has not.
+func (s *systemd) says(key string) (value string) {
+	body, _ := os.ReadFile(s.unit())
+	for _, line := range unitLines(string(body)) {
+		if its, is := strings.CutPrefix(line.text, key+"="); is {
+			value = its
+		}
+	}
+	return value
 }
 
 func (s *systemd) describe() string {
@@ -408,6 +422,9 @@ func (s *systemd) prepare() error {
 		return os.MkdirAll(s.state, 0o700) // systemd starts no unit whose folder is not there
 	}
 	u := s.server
+	for _, name := range u.legacy {
+		_ = s.systemctl("disable", "--now", name) // which fails where there is none
+	}
 	u.moves = !slices.Equal(s.socketOpens(), []string{u.addr})
 	if s.runner.Run("getent", "group", u.Group) != nil {
 		if err := s.runner.Run("groupadd", "--system", u.Group); err != nil {
@@ -426,6 +443,16 @@ func (s *systemd) prepare() error {
 	for _, folder := range folders {
 		if err := os.MkdirAll(folder, 0o750); err != nil {
 			return err
+		}
+	}
+	for _, name := range u.legacy {
+		old := filepath.Join(filepath.Dir(systemdServiceHome), name)
+		if old == s.home || !sameFile(old, old) {
+			continue
+		}
+		if err := errors.Join(s.runner.Run("cp", "-a", "-n", old+"/.", s.home+"/"), storepath.MigrateCodexDir(filepath.Join(s.home, "codex"), filepath.Join(s.home, ".codex-accounts")),
+			s.runner.Run("chown", "-R", u.User+":"+u.Group, s.home)); err != nil {
+			return fmt.Errorf("take over the accounts of %s from %s: %w", name, old, err)
 		}
 	}
 	if err := s.runner.Run("chown", append([]string{u.User + ":" + u.Group}, folders...)...); err != nil {
@@ -609,6 +636,10 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 	flags.StringVar(&u.sessions, "sessions", filepath.Join(s.home, "sessions.json"), "which account each chat has")
 	flags.StringVar(&u.transcripts, "transcripts", "", "folder for transcripts, which nobody keeps by default")
 	flags.StringVar(&u.interval, "sr-switch-interval", "10m", "how often the accounts' limits are read; 0 is never")
+	flags.StringVar(&u.interval, "cx-switch-interval", "10m", "the older name of --sr-switch-interval")
+	names := flags.Bool("install-aliases", true, "install sr and cx, links to the program, beside it")
+	replace := flags.Bool("replace-legacy", true, "end a service called switchboard or gateway, as Subrouter was before it had its name, and take over its accounts and its extra words. "+
+		"Without this word that is done only where its environment file shows that it is one")
 	flags.StringVar(&u.extra, "extra-args", "", "more words for subrouter serve")
 	how := installFlags(flags)
 	if err := flags.Parse(args); err != nil {
@@ -620,6 +651,10 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	s.state, u.addrGiven = s.home, given["addr"]
+	given["sr-switch-interval"] = given["sr-switch-interval"] || given["cx-switch-interval"]
+	if !*names {
+		how.names = map[string]string{"sr": "", "cx": ""}
+	}
 	if given["user"] && !given["group"] {
 		u.Group = u.User
 	}
@@ -637,6 +672,17 @@ func parseInstallOf(service string, args []string) (*systemd, *installation, err
 	}
 	if settings, _, _, err := config.Load(s.home); err == nil && config.Exists(s.home) && !given["addr"] {
 		u.addr = settings.Listen
+	}
+	for _, name := range []string{"switchboard", "gateway"} {
+		key := strings.ToUpper(name) + "_EXTRA_ARGS"
+		body, _ := os.ReadFile(systemdDefaultPath(name))
+		is := slices.ContainsFunc(strings.Split(string(body), "\n"), func(line string) bool { return systemdEnvironmentKey(line) == key })
+		if *replace && (is || given["replace-legacy"]) {
+			u.legacy = append(u.legacy, name)
+			if u.extra == "" && !given["extra-args"] {
+				u.extra = readDefaultValue(systemdDefaultPath(name), key)
+			}
+		}
 	}
 	return s, how, nil
 }

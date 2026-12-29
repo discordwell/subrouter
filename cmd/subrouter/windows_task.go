@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -25,11 +26,14 @@ const defaultWindowsTaskName = `\Subrouter\Daemon`
 // windowsTask is a person's daemon on Windows. All of it lies under LOCALAPPDATA, which no domain takes along to another machine.
 type windowsTask struct {
 	folder string
+	bin    string // where this install puts the program, "" for the usual place
 	runner taskRunner
 }
 
-func (s *windowsTask) describe() string  { return "scheduled task " + defaultWindowsTaskName }
-func (s *windowsTask) program() string   { return filepath.Join(s.folder, "bin", "subrouter.exe") }
+func (s *windowsTask) describe() string { return "scheduled task " + defaultWindowsTaskName }
+func (s *windowsTask) program() string {
+	return cmp.Or(s.bin, filepath.Join(s.folder, "bin", "subrouter.exe"))
+}
 func (s *windowsTask) places() oldPlaces { return oldPlaces{stateDir: storepath.StateDir()} }
 func (s *windowsTask) refusal() error    { return nil }
 

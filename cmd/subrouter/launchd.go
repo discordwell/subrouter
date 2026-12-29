@@ -26,6 +26,8 @@ type launchd struct {
 	label, home string
 	words       map[string]string // what serve is told, beside what the plist says already
 	runner      taskRunner
+	// What this install is told: the program, the folder of its log, the one that it runs in, and its PATH. "" is as before.
+	bin, logFolder, folder, path string
 }
 
 func launchAgentPath(home, label string) string {
@@ -33,7 +35,7 @@ func launchAgentPath(home, label string) string {
 }
 
 func (s *launchd) plist() string    { return launchAgentPath(s.home, s.label) }
-func (s *launchd) program() string  { return filepath.Join(s.home, "bin", "subrouter") }
+func (s *launchd) program() string  { program, _, _, _ := s.as(); return program }
 func (s *launchd) describe() string { return s.label }
 func (s *launchd) domain() string   { return fmt.Sprintf("gui/%d", os.Getuid()) }
 
@@ -87,6 +89,28 @@ func readPlist(path string) (words []string, env map[string]string, err error) {
 	return words, env, nil
 }
 
+// as is the program, the folder of its log, the folder that it runs in and its PATH: what this install is told, else what the last one
+// was told, by its plist, else the usual.
+func (s *launchd) as() (program, logs, folder, path string) {
+	var plist plistNode
+	if body, err := os.ReadFile(s.plist()); err == nil && xml.Unmarshal(body, &plist) == nil && len(plist.Nodes) == 1 {
+		says := plist.Nodes[0]
+		words, _, _ := readPlist(s.plist())
+		if len(words) > 1 && words[1] == "supervise" && flagsIn(words)["worker-bin"] == words[0] { // as an install writes it
+			program, path = words[0], says.value("EnvironmentVariables").value("PATH").Text
+			if log := says.value("StandardErrorPath").Text; log != "" {
+				logs = filepath.Dir(log)
+			}
+			if at := says.value("WorkingDirectory").Text; sameFile(at, at) { // launchd starts nothing in a folder that is gone
+				folder = at
+			}
+		}
+	}
+	program = cmp.Or(s.bin, program, filepath.Join(s.home, "bin", "subrouter"))
+	usual := strings.Join([]string{filepath.Dir(program), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":")
+	return program, cmp.Or(s.logFolder, logs, filepath.Join(s.home, "Library", "Logs")), cmp.Or(s.folder, folder, s.home), cmp.Or(s.path, path, usual)
+}
+
 // places are its own, or through a supervisor those of its worker-config.json too.
 func (s *launchd) places() oldPlaces {
 	words, env, err := readPlist(s.plist())
@@ -127,17 +151,18 @@ func (s *launchd) files() ([]serviceFile, error) {
 	if added["SUBROUTER_TRANSCRIPT_AZURE_URL"] != "" && !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "--transcripts") }) {
 		return nil, fmt.Errorf("SUBROUTER_TRANSCRIPT_AZURE_URL in %s sends transcripts to Azure, and serve ends at its start without a folder for them. Pass --transcripts, or take that name out", s.plist())
 	}
-	state, logs := cmp.Or(added["SUBROUTER_STATE_DIR"], filepath.Join(s.home, ".subrouter")), filepath.Join(s.home, "Library", "Logs")
+	state := cmp.Or(added["SUBROUTER_STATE_DIR"], filepath.Join(s.home, ".subrouter"))
+	program, logs, folder, path := s.as()
 	entry := func(name, value string) string {
 		return "\t\t<key>" + xmlEscape(name) + "</key>\n\t\t<string>" + xmlEscape(value) + "</string>\n"
 	}
-	env := entry("HOME", s.home) + entry("PATH", strings.Join([]string{filepath.Dir(s.program()), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":"))
+	env := entry("HOME", s.home) + entry("PATH", path)
 	for _, name := range slices.Sorted(maps.Keys(added)) {
 		one := entry(name, added[name])
 		env, kept[one] = env+one, name
 	}
 	line := ""
-	for _, word := range append([]string{s.program(), "supervise", "--control-socket", filepath.Join(state, "supervisor.sock"), "--worker-bin", s.program(), "--"}, words...) {
+	for _, word := range append([]string{program, "supervise", "--control-socket", filepath.Join(state, "supervisor.sock"), "--worker-bin", program, "--"}, words...) {
 		line += "\t\t<string>" + xmlEscape(word) + "</string>\n"
 	}
 	// launchd cuts whatever a job still does ExitTimeOut seconds after it told it to end, and after five where nobody says.
@@ -164,7 +189,7 @@ func (s *launchd) files() ([]serviceFile, error) {
 	<key>StandardOutPath</key>
 	<string>` + xmlEscape(filepath.Join(logs, "subrouter.log")) + `</string>
 	<key>WorkingDirectory</key>
-	<string>` + xmlEscape(s.home) + `</string>
+	<string>` + xmlEscape(folder) + `</string>
 </dict>
 </plist>
 `}}, nil
@@ -180,7 +205,8 @@ func xmlEscape(value string) string {
 }
 
 func (s *launchd) prepare() error {
-	return os.MkdirAll(filepath.Join(s.home, "Library", "Logs"), 0o755)
+	_, logs, _, _ := s.as()
+	return os.MkdirAll(logs, 0o755)
 }
 
 // refusal is asked before launchd is asked for anything (PATCHES §47): `launchctl managername` has to answer Aqua, the desktop login
@@ -255,7 +281,7 @@ func (s *launchd) remove() error {
 }
 
 func (s *launchd) logs(ctx context.Context) *exec.Cmd {
-	logs := filepath.Join(s.home, "Library", "Logs")
+	_, logs, _, _ := s.as()
 	return exec.CommandContext(ctx, "tail", "-n", "100", "-F", filepath.Join(logs, "subrouter.log"), filepath.Join(logs, "subrouter.err.log"))
 }
 

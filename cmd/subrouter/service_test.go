@@ -249,6 +249,45 @@ func TestAnInstallLeavesAnotherToolsNamesAlone(t *testing.T) {
 	}
 }
 
+// Upstream's options for whoever has a machine of another shape: the program, its two names, its log, its folder and its PATH go where
+// they are told, and the next install without a word about them leaves all that where it is.
+func TestAPersonsInstallGoesWhereItIsTold(t *testing.T) {
+	useTempSystemdEtc(t)
+	linux := personsSystemd(t.TempDir())
+	linux.runner = &recordingRunner{}
+	for name, s := range map[string]service{"a Mac": aMac(t), "a person's Linux": linux} {
+		at := t.TempDir()
+		program, sr := filepath.Join(at, "opt", "subrouter"), filepath.Join(at, "names", "sr")
+		line := []string{"--start=false", "--install-path", program, "--sr-shim-path", sr, "--install-cx-shim=false", "--cx-switch-interval", "7m"}
+		want := []string{program, "--sr-switch-interval", "7m0s"}
+		if _, mac := s.(*launchd); mac {
+			line = append(line, "--log-dir", filepath.Join(at, "logs"), "--working-directory", at, "--path", "/a/bin:/b/bin")
+			want = append(want, filepath.Join(at, "logs", "subrouter.err.log"), "<string>"+at+"</string>", "<string>/a/bin:/b/bin</string>")
+		}
+		if err := installPersons(s, line); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		switch s := s.(type) { // the next command knows only what is on the disk
+		case *launchd:
+			*s = launchd{label: s.label, home: s.home, runner: s.runner}
+		case *systemd:
+			*s = systemd{name: s.name, home: s.home, state: s.state, runner: s.runner}
+		}
+		body := bodyOf(t, s)
+		for _, word := range want {
+			if !strings.Contains(body, word) {
+				t.Errorf("%s: the next install goes on without %s:\n%s", name, word, body)
+			}
+		}
+		if target, err := os.Readlink(sr); target != program || !sameFile(sr, program) {
+			t.Errorf("%s: sr leads to %q (%v), want %s", name, target, err, program)
+		}
+		if _, err := os.Lstat(filepath.Join(namesFolder(s), "cx")); err == nil {
+			t.Errorf("%s: cx is there, which nobody wanted", name)
+		}
+	}
+}
+
 // A server's install without a word about them keeps the address, the interval, the sessions and what somebody added: a box that only a
 // tailnet reaches once became one that everybody reaches. An address for others needs an administrator's token first.
 func TestAServersInstallKeepsWhatItWasTold(t *testing.T) {

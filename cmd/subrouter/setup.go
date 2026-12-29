@@ -45,6 +45,7 @@ var setupStdin = func() io.Reader {
 type setupOptions struct {
 	only                                  string // the one client that a person named
 	planOnly, yes, noConfig, noBackground bool
+	noInstall, noLogin                    bool
 	storage                               string
 }
 
@@ -62,6 +63,8 @@ func parseSetup(args []string) (o setupOptions, err error) {
 	flags.BoolVar(&o.yes, "yes", false, "")
 	flags.BoolVar(&o.noConfig, "no-config", false, "")
 	flags.BoolVar(&o.noBackground, "no-background", false, "")
+	flags.BoolVar(&o.noInstall, "no-install", false, "")
+	flags.BoolVar(&o.noLogin, "no-login", false, "")
 	flags.StringVar(&o.storage, "storage", "", "")
 	err = parseFlagsNoPositionals(flags, words)
 	return o, err
@@ -169,7 +172,9 @@ func (s *setup) look(ctx context.Context) error {
 		return err
 	}
 	if s.o.storage != "" && source != cloud.EffectiveCredentialSource() {
-		s.keepLoginsAt(path, cloud, source)
+		if err := s.keepLoginsAt(path, cloud, source); err != nil {
+			return err
+		}
 	}
 	if err := s.lookAtDaemon(ctx); err != nil {
 		return err
@@ -181,16 +186,23 @@ func (s *setup) look(ctx context.Context) error {
 }
 
 // keepLoginsAt moves the logins' place, only when it was asked for by name: a login that was uploaded cannot be called back.
-func (s *setup) keepLoginsAt(path string, cloud broker.Config, source broker.CredentialSource) {
-	if source != broker.CredentialSourceHosted {
+func (s *setup) keepLoginsAt(path string, cloud broker.Config, source broker.CredentialSource) error {
+	save := func(context.Context) error {
+		cloud.CredentialSource = source
+		return saveCredentialSource(path, cloud)
+	}
+	switch {
+	case source != broker.CredentialSourceHosted:
 		if without, err := cloudModeConfig(); err == nil && without.CredentialSource == source {
-			return // so it is without a file
+			return nil // so it is without a file
 		}
-		s.add("keep logins on this computer alone", func(context.Context) error {
-			cloud.CredentialSource = source
-			return saveCredentialSource(path, cloud)
-		})
-		return
+		s.add("keep logins on this computer alone", save)
+		return nil
+	case cloud.HostedReady():
+		s.add("keep logins at cmux.com from now on, where you are signed in, and have it answer in their place", save)
+		return nil
+	case s.o.noLogin:
+		return fmt.Errorf("--storage hosted needs a login at cmux.com, and --no-login leaves that to you: %s login. Nothing was changed", s.word())
 	}
 	s.add("sign in to cmux.com, which keeps the logins from then on and answers in their place", func(ctx context.Context) error {
 		if s.person == nil {
@@ -198,6 +210,7 @@ func (s *setup) keepLoginsAt(path string, cloud broker.Config, source broker.Cre
 		}
 		return s.r.cloudLogin(ctx, nil)
 	})
+	return nil
 }
 
 func (s *setup) add(says string, do func(context.Context) error) {
@@ -217,7 +230,7 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 	service, noService := thisService()
 	installed := noService == nil && service.installed()
 	switch {
-	case answers && (s.o.noBackground || installed && asServer(service) != nil):
+	case answers && (s.o.noBackground || s.o.noInstall || installed && asServer(service) != nil):
 		return nil // whoever keeps it running
 	case ours && (!installed || isAsInstalled(service)):
 		return nil
@@ -225,6 +238,18 @@ func (s *setup) lookAtDaemon(ctx context.Context) error {
 		return fmt.Errorf("another Subrouter answers at %s, and no service of yours runs it. End it, or give this one a port of its own: %s config set listen 127.0.0.1:31500. Nothing was changed", listen, s.r.programOrSubrouter())
 	case !answers && !installed && tcpAnswers(listen):
 		return fmt.Errorf("another program has the address %s. Give Subrouter one of its own: %s config set listen 127.0.0.1:31500, and then run this again. Nothing was changed", listen, s.r.programOrSubrouter())
+	}
+	if s.o.noInstall && !s.o.noBackground {
+		if !installed {
+			return fmt.Errorf("no Subrouter runs here in the background, and --no-install puts none in place. Without that word setup installs one, and with --no-background one runs in this terminal. Nothing was changed")
+		}
+		s.add("start "+service.describe()+" as it is installed", func(ctx context.Context) error {
+			if err := service.start(); err != nil {
+				return fmt.Errorf("start %s: %w", service.describe(), err)
+			}
+			return s.answers(ctx, "")
+		})
+		return nil
 	}
 	why := errors.New("as you asked")
 	if !s.o.noBackground {
@@ -314,12 +339,12 @@ func (s *setup) word() string {
 	if path, err := exec.LookPath("sr"); err == nil && isSubrouterBinary(symlinkTarget(path)) {
 		return "sr"
 	}
-	programs := []string{own}
+	folders := []string{filepath.Dir(own)}
 	if service, err := personsService(); err == nil {
-		programs = append(programs, service.program())
+		folders = append(folders, namesFolder(service))
 	}
-	for _, program := range programs {
-		if sr := filepath.Join(filepath.Dir(program), "sr"); isSubrouterBinary(symlinkTarget(sr)) {
+	for _, folder := range folders {
+		if sr := filepath.Join(folder, "sr"); isSubrouterBinary(symlinkTarget(sr)) {
 			return sr
 		}
 	}
