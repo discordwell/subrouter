@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -401,24 +403,35 @@ func TestAClaimByHandMeansWhatSomebodySaw(t *testing.T) {
 			}
 		}
 	}
-	t.Run("while the daemon claims", func(t *testing.T) {
-		f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(100, 59*time.Minute)})
-		hold := make(chan struct{})
-		f.hold = hold
-		setAutoResetClock(d.server, later(0))
-		d.server.autoResetPass(context.Background())
-		waitClaiming(t, f)
-		answer := make(chan ClaudeResetResponse)
-		go func() { answer <- d.byHand(saw(100, 2)) }()
-		time.Sleep(50 * time.Millisecond)
-		close(hold)
-		refused(t, f, <-answer, 1, "the week read 100% used and reads 0% now", "it held 2 of its resets and holds 1 now", "by the daemon itself")
-		settle(t, d.server)
-		f.hold = nil
-		if again := d.byHand(saw(0, 1)); again.Result != "reset" || f.profiles["held"].used != 2 {
-			t.Fatalf("asked again: %+v, %d used", again, f.profiles["held"].used)
-		}
-	})
+	for _, when := range besideTheDaemons {
+		t.Run(when, func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(100, 59*time.Minute)})
+			setAutoResetClock(d.server, later(0))
+			var response ClaudeResetResponse
+			byHand := func() { response = d.byHand(saw(100, 2)) }
+			switch when {
+			case whileItIsOut:
+				hold := make(chan struct{})
+				f.hold = hold
+				d.server.autoResetPass(context.Background())
+				waitClaiming(t, f)
+				meanwhile(t, byHand, func() { close(hold) })
+				settle(t, d.server)
+				f.hold = nil
+			case beforeItsEndIsOnRecord:
+				onRecord := daemonClaims(d.server, accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, "seven_day", "week_reset_0")
+				byHand()
+				onRecord()
+			case afterIt:
+				d.passAt(0)
+				byHand()
+			}
+			refused(t, f, response, 1, "the week read 100% used and reads 0% now", "it held 2 of its resets and holds 1 now", "by the daemon itself")
+			if again := d.byHand(saw(0, 1)); again.Result != "reset" || f.profiles["held"].used != 2 {
+				t.Fatalf("asked again: %+v, %d used", again, f.profiles["held"].used)
+			}
+		})
+	}
 	t.Run("the week rolled while he thought about it", func(t *testing.T) {
 		f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": twoResets(60, 90*time.Hour)})
 		f.set("held", func(p *claudeClaimProfile) { p.week = 0 })
@@ -438,33 +451,95 @@ func TestAClaimByHandMeansWhatSomebodySaw(t *testing.T) {
 			t.Fatalf("%+v, want the claim made", response)
 		}
 	})
-	t.Run("Codex", func(t *testing.T) {
-		f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
-		row := func(used float64, left int) *SeenReset {
-			return &SeenReset{Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: used, LimitWindowSeconds: 604800}}, Left: &left}
-		}
-		f.pinSession("conversation", heldCodex)
-		hold := make(chan struct{})
-		f.consumeHold = hold
-		posted := make(chan struct{})
-		go func() { defer close(posted); f.post("conversation") }()
-		<-f.consuming
-		answer := make(chan RateLimitResetResult)
-		go func() { answer <- f.byHand(row(100, 2)) }()
-		time.Sleep(50 * time.Millisecond)
-		f.mu.Lock()
-		f.consumeHold = nil
-		f.mu.Unlock()
-		close(hold)
-		if result := <-answer; result.Reset || !strings.Contains(result.Error, "the week read 100% used and reads 0% now") || !strings.Contains(result.Error, "by the daemon itself") {
-			t.Fatalf("by hand: %+v, want nothing redeemed", result)
-		}
-		<-posted
-		f.wantConsumes("the daemon's own", 1)
-		if again := f.byHand(row(0, 1)); !again.Reset {
-			t.Fatalf("asked again: %+v", again)
-		}
+	for _, when := range besideTheDaemons {
+		t.Run("Codex, "+when, func(t *testing.T) {
+			f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
+			row := func(used float64, left int) *SeenReset {
+				return &SeenReset{Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: used, LimitWindowSeconds: 604800}}, Left: &left}
+			}
+			f.pinSession("conversation", heldCodex)
+			var result RateLimitResetResult
+			byHand := func() { result = f.byHand(row(100, 2)) }
+			switch when {
+			case whileItIsOut:
+				hold, posted := make(chan struct{}), make(chan struct{})
+				f.consumeHold = hold
+				go func() { defer close(posted); f.post("conversation") }()
+				<-f.consuming
+				meanwhile(t, byHand, func() {
+					f.mu.Lock()
+					f.consumeHold = nil
+					f.mu.Unlock()
+					close(hold)
+				})
+				<-posted
+			case beforeItsEndIsOnRecord:
+				account, _, err := f.server.AccountRef.ResolvedAccount(t.Context(), heldCodex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				onRecord := daemonClaims(f.server, account, codexRateLimitsResetType, "credit-0")
+				byHand()
+				onRecord()
+			case afterIt:
+				f.post("conversation")
+				byHand()
+			}
+			if result.Reset || !strings.Contains(result.Error, "the week read 100% used and reads 0% now") || !strings.Contains(result.Error, "by the daemon itself") {
+				t.Fatalf("by hand: %+v, want nothing redeemed", result)
+			}
+			f.wantConsumes("the daemon's own", 1)
+			if again := f.byHand(row(0, 1)); !again.Reset {
+				t.Fatalf("asked again: %+v", again)
+			}
+		})
+	}
+}
+
+// besideTheDaemons are the moments at which somebody can ask by hand beside a claim of
+// the daemon's own that he does not know of. He is told the same at each. Before its end
+// was on record he was told that its answer had got lost (2026-12-29).
+var besideTheDaemons = []string{whileItIsOut, beforeItsEndIsOnRecord, afterIt}
+
+const (
+	whileItIsOut           = "while the daemon claims"
+	beforeItsEndIsOnRecord = "before the end of the daemon's claim is on record"
+	afterIt                = "after the daemon's claim"
+)
+
+// meanwhile has byHand wait for the claim that runs, and then lets that go on.
+func meanwhile(t *testing.T, byHand, goOn func()) {
+	t.Helper()
+	answered := make(chan struct{})
+	go func() { defer close(answered); byHand() }()
+	waitFor(t, "him to wait for the daemon's claim", func() bool {
+		stacks := make([]byte, 4<<20)
+		return bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("lockResetClaim"))
 	})
+	goOn()
+	<-answered
+}
+
+// daemonClaims is the daemon's own claim (runAutoResetClaim) up to where its end goes on
+// record, which onRecord does.
+func daemonClaims(s Server, account accounts.Account, kind, reset string) (onRecord func()) {
+	memory, key := s.AccountRef.sharedAutoResets(), autoResetKey(account)
+	f := autoResetFacts{moment: autoResetAtTheWall, now: memory.clock()}
+	claim := &autoResetClaim{deadline: time.Now().Add(time.Minute), done: make(chan struct{}),
+		latch: autoResetLatch{Provider: account.Provider, Account: account.ID, Kind: kind, Reset: reset, Meters: []autoResetMeter{autoResetWeek}, StartedAt: f.now}}
+	memory.mu.Lock()
+	memory.running[key], memory.latches[key] = claim, claim.latch
+	memory.mu.Unlock()
+	run := s.autoResetClaimCodex
+	if account.Provider == accounts.ProviderClaude {
+		run = func(account accounts.Account, claim *autoResetClaim, f autoResetFacts) (autoResetClaimResult, []accounts.UsageWindow, resetReadAfter) {
+			return s.autoResetClaimClaude(account, claim, reset, f)
+		}
+	}
+	result, _, _ := run(account, claim, f)
+	return func() {
+		s.finishAutoResetClaim(key, claim, AutoResetDecision{Provider: account.Provider, Account: account.ID}, result)
+	}
 }
 
 // The daemon's own claim lost its answer, and somebody asks by hand; and the other
