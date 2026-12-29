@@ -81,6 +81,11 @@ func (a *askedAnthropic) RoundTrip(r *http.Request) (*http.Response, error) {
 	refuse := func(status int, body string) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Status: fmt.Sprint(status, " ", http.StatusText(status)), Header: http.Header{"Retry-After": {"1800"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
+	if strings.Contains(string(sent), `"claude-fable-5-`) || strings.Contains(string(sent), `"claude-sonnet-5-`) {
+		// The question names Claude Code 2.1.199, and to that Anthropic refuses each model that came later. Until 2026-12-29 each look
+		// of a new worker sent two such.
+		return refuse(400, `{"type":"error","error":{"type":"invalid_request_error","message":"a newer version of Claude Code is required"}}`)
+	}
 	switch says {
 	case "broken":
 		return refuse(500, `{"error":{"type":"api_error"}}`)
@@ -166,7 +171,7 @@ func TestWhatIsAskedAndKnownOfAnAccount(t *testing.T) {
 		{"its plan has no Fable", setup("not in the plan", "5h 10, 7d 10"), []any{look{"page fable sonnet", "5h 10, 7d 10, fable 100", "opus"}}, false},
 		{"nor any week left", setup("not in the plan", "5h 10, 7d 100"), []any{look{"page fable sonnet", "5h 10, 7d 100, fable 100", ""}}, false},
 		{"nor a word of the rest", setup("not in the plan", "throttled"), []any{look{"page fable sonnet", "", ""}}, false},
-		{"no Fable is served any more", setup("no such model", "5h 10, 7d 10"), []any{look{"page" + strings.Repeat(" fable", len(models.Versions(models.Fable))) + " sonnet", "5h 10, 7d 10, fable 100", "opus"}}, false},
+		{"no Fable is served any more", setup("no such model", "5h 10, 7d 10"), []any{look{"page fable sonnet", "5h 10, 7d 10, fable 100", "opus"}}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
