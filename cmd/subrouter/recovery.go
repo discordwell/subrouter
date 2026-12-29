@@ -222,7 +222,7 @@ func trimRecoveryText(s string) string {
 func findRecoveryTasks(id string) []recoveryTask {
 	out := []recoveryTask{}
 	for _, root := range recoveryTaskRoots() {
-		for _, pat := range []string{filepath.Join(root, "tasks", "*.output"), filepath.Join(root, "*", "tasks", "*.output"), filepath.Join(root, "*", "*", "tasks", "*.output"), filepath.Join(root, "*", "*", id, "tasks", "*.output"), filepath.Join(root, "claude-*", "*", id, "tasks", "*.output")} {
+		for _, pat := range []string{filepath.Join(root, "tasks", "*.output"), filepath.Join(root, "*", "tasks", "*.output"), filepath.Join(root, "*", "*", "tasks", "*.output"), filepath.Join(root, "*", "*", id, "tasks", "*.output")} {
 			ms, _ := filepath.Glob(pat)
 			for _, p := range ms {
 				b, e := os.ReadFile(p)
