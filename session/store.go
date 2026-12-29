@@ -99,7 +99,8 @@ func (a Assignment) Warm(now time.Time) map[string]Served {
 	return warm
 }
 
-// Chosen is where a session was sent, for a person who asks. It decides nothing.
+// Chosen is where a session was sent, for a person who asks, and for a daemon that has
+// forgotten in a restart which box it gave the session to.
 type Chosen struct {
 	Place
 	At time.Time `json:"since,omitzero"`
