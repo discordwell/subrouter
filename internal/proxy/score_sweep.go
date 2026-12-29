@@ -97,7 +97,12 @@ func (s Server) updateSchedulerFromUsageStatusesAtScoreRevision(
 // the retired codex-shaped sweep in cmd/subrouter fetched every account's
 // usage from the Codex endpoint, so Claude accounts 401'd on every sweep and
 // scored zero forever, leaving the scheduler blind.
+//
+// Nobody waits for it, so it lasts as long as the pages of all accounts take, up to
+// usageScoreRefreshTimeout. A caller that somebody waits for passes ScoreSweepTimeout in ctx.
 func (s Server) ScoreOAuthAccounts(ctx context.Context, available []accounts.Account) ([]selectacct.Score, int) {
+	ctx, cancel := context.WithTimeout(ctx, usageScoreRefreshTimeout)
+	defer cancel()
 	if s.ScoreAccounts != nil {
 		return s.ScoreAccounts(ctx, available)
 	}
@@ -145,12 +150,10 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 	if client == nil {
 		client = &http.Client{Timeout: defaultUsageFetchTimeout}
 	}
-	// Keep one wall-clock budget for the entire pool. A per-account deadline
-	// after semaphore acquisition would make a sweep grow by five seconds per
-	// batch. Accounts that do not acquire a slot preserve their scheduler seed,
-	// so a saturated upstream cannot erase prior routing evidence.
-	sweepCtx, cancelSweep := context.WithTimeout(ctx, scoreSweepTimeout)
-	defer cancelSweep()
+	// ctx has one deadline for the entire pool. A per-account one after semaphore
+	// acquisition would make a sweep grow with each batch. Accounts that do not
+	// acquire a slot preserve their scheduler seed, so a saturated upstream cannot
+	// erase prior routing evidence.
 	// Score accounts in parallel without allowing an unbounded number of
 	// refresh/usage pairs to occupy transports and provider endpoints.
 	scored := 0
@@ -188,7 +191,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 		}
 		// Renewing the login of a revoked token would give it a new
 		// fingerprint and silently return it to routing.
-		account, refusal, resting := s.AccountRef.restingLogin(sweepCtx, account)
+		account, refusal, resting := s.AccountRef.restingLogin(ctx, account)
 		if resting {
 			if s.Logger != nil {
 				s.Logger.Debug("skipping account whose login does not work", "account", account.ID, "kind", refusal.Kind, "error", refusal.cause)
@@ -200,10 +203,10 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 		go func(account accounts.Account) {
 			defer wg.Done()
 			defer window.release()
-			if !acquireOrderedFetchSlot(sweepCtx, turn) {
+			if !acquireOrderedFetchSlot(ctx, turn) {
 				return
 			}
-			refreshCtx := accounts.WithCodexRefreshReason(sweepCtx, "proxy.score-accounts")
+			refreshCtx := accounts.WithCodexRefreshReason(ctx, "proxy.score-accounts")
 			refreshed, err := s.refreshAccount(refreshCtx, account)
 			s.AccountRef.noteCredResult(account, err)
 			if err != nil {
@@ -233,7 +236,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				return
 			}
 			if livenessOnly {
-				s.AccountRef.probeClaudeLiveness(sweepCtx, client, refreshed)
+				s.AccountRef.probeClaudeLiveness(ctx, client, refreshed)
 				return
 			}
 			var windows []accounts.UsageWindow
@@ -242,13 +245,13 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 			if reverifyClaudeQuota {
 				// The probe's reading is as old as its start (PATCHES §29).
 				measuredAt = time.Now()
-				windows, err = s.AccountRef.askClaudeLimits(sweepCtx, client, refreshed, models.WithOwnLimit())
+				windows, err = s.AccountRef.askClaudeLimits(ctx, client, refreshed, models.WithOwnLimit())
 				fresh = err == nil && hasAccountWindows(windows)
 				if err == nil && !fresh {
 					return
 				}
 			} else {
-				read := s.AccountRef.readUsageWindowsCached(sweepCtx, client, refreshed)
+				read := s.AccountRef.readUsageWindowsCached(ctx, client, refreshed)
 				windows, fresh, measuredAt, err = read.windows, read.fresh, read.measuredAt, read.err
 			}
 			if err != nil {
@@ -291,13 +294,12 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 	return scores, scored
 }
 
-// usageScoreRefreshTimeout bounds one whole score-refresh sweep (every OAuth
-// account's token refresh plus usage fetch, serially). The sweep runs detached
-// from the triggering request's context, so this deadline is the only thing
-// keeping a wedged upstream from holding the refresh claim -- and, on a
-// never-scored scheduler, that request's account selection -- open
+// usageScoreRefreshTimeout bounds one whole score-refresh sweep that nobody waits
+// for: accountFetchBatchesPerSweep batches of pages that take usagePageTimeout each.
+// The sweep runs detached from the triggering request's context, so this deadline is
+// the only thing keeping a wedged upstream from holding the refresh claim open
 // indefinitely.
-const usageScoreRefreshTimeout = 60 * time.Second
+const usageScoreRefreshTimeout = accountFetchBatchesPerSweep * usagePageTimeout
 
 func setZeroScore(scores []selectacct.Score, scoreByID map[string]int, provider accounts.Provider, accountID string) {
 	if idx, ok := scoreByID[selectacct.ScoreKey(provider, accountID)]; ok {
@@ -319,7 +321,7 @@ func (s Server) refreshUsageScoresIfStale(ctx context.Context) {
 	if !ok {
 		return
 	}
-	s.runClaimedUsageScoreRefresh(ctx, allAccounts, accountGeneration)
+	s.runClaimedUsageScoreRefresh(ctx, ScoreSweepTimeout, allAccounts, accountGeneration)
 }
 
 // refreshUsageScoresForRequest is the request path's refresh (selection, the
@@ -377,7 +379,7 @@ func (s Server) refreshUsageScoresForRequest(ctx context.Context) {
 				s.Logger.Error("background usage score refresh panicked", "panic", fmt.Sprint(recovered))
 			}
 		}()
-		s.runClaimedUsageScoreRefresh(detached, allAccounts, accountGeneration)
+		s.runClaimedUsageScoreRefresh(detached, usageScoreRefreshTimeout, allAccounts, accountGeneration)
 	}
 	if s.startBackgroundScoreRefresh != nil {
 		s.startBackgroundScoreRefresh(run)
@@ -409,7 +411,7 @@ func (s Server) claimUsageScoreRefresh(ctx context.Context) ([]accounts.Account,
 	return allAccounts, accountGeneration, true
 }
 
-func (s Server) runClaimedUsageScoreRefresh(ctx context.Context, allAccounts []accounts.Account, accountGeneration uint64) {
+func (s Server) runClaimedUsageScoreRefresh(ctx context.Context, atMost time.Duration, allAccounts []accounts.Account, accountGeneration uint64) {
 	// The Begin claim set refreshing=true, and nothing else can clear it: a
 	// panic anywhere below (swallowed by net/http's per-request recover)
 	// would leave every future BeginRefresh returning false, freezing usage
@@ -434,7 +436,7 @@ func (s Server) runClaimedUsageScoreRefresh(ctx context.Context, allAccounts []a
 	// scores for another full TTL — repeatedly, under load, which pinned
 	// exhausted accounts as exhausted long after their windows reset. Detach
 	// from the caller's cancellation and bound the refresh on its own clock.
-	scoreCtx, cancelScore := context.WithTimeout(context.WithoutCancel(ctx), usageScoreRefreshTimeout)
+	scoreCtx, cancelScore := context.WithTimeout(context.WithoutCancel(ctx), atMost)
 	defer cancelScore()
 	scores, scored := scoreAccounts(scoreCtx, availableAccounts)
 	if scored == 0 {

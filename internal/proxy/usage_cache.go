@@ -322,7 +322,7 @@ func usageWindowsCredentialKey(account accounts.Account) string {
 func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.Client, account accounts.Account, cacheKey string) ([]accounts.UsageWindow, bool, time.Time, error) {
 	credentialKey := usageWindowsCredentialKey(account)
 	r.usageWindowsMu.Lock()
-	epoch := r.usageWindowsEpoch
+	epoch := r.usageEpochLocked(cacheKey)
 	flightKey := cacheKey + "\x00" + credentialKey + "\x00" + strconv.FormatUint(epoch, 10)
 	failureKey := usageWindowsFailureKey(cacheKey)
 	flight, joined := r.usageWindowsFlights[flightKey]
@@ -373,7 +373,7 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 					// The reading is as old as the fetch's start, not its
 					// end (PATCHES §29).
 					flight.fetchedAt = flight.started
-					if flight.epoch == r.usageWindowsEpoch && latest {
+					if flight.epoch == r.usageEpochLocked(cacheKey) && latest {
 						if r.usageWindows == nil {
 							r.usageWindows = map[string]usageWindowsEntry{}
 						}
@@ -386,7 +386,7 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 						delete(r.usageWindowsFailures, failureKey)
 						clearPersistedFailure = true
 					}
-				} else if usageWindowsIsThrottle(flight.err) && flight.epoch == r.usageWindowsEpoch && latest {
+				} else if usageWindowsIsThrottle(flight.err) && flight.epoch == r.usageEpochLocked(cacheKey) && latest {
 					var throttle *agentclaude.UsageThrottleError
 					if errors.As(flight.err, &throttle) && len(throttle.Windows) > 0 {
 						flight.fetchedAt = flight.started
@@ -454,10 +454,20 @@ func (r *AccountRef) forgetUsageWindows(account accounts.Account) {
 	delete(r.usageWindows, key)
 	// A fetch already in flight started before whatever made this read stale
 	// (a claimed reset): the next read must not join it, and it must not
-	// publish over that read. Advancing the epoch gives the next read a
-	// flight of its own and keeps the old flight's answer out of the cache.
-	r.usageWindowsEpoch++
+	// publish over that read. Advancing the epoch of this account gives the next
+	// read a flight of its own and keeps the old flight's answer out of the cache.
+	// The reads of the other accounts that are under way stand.
+	if r.usageWindowsForgotten == nil {
+		r.usageWindowsForgotten = map[string]uint64{}
+	}
+	r.usageWindowsForgotten[key]++
 	r.usageWindowsMu.Unlock()
+}
+
+// usageEpochLocked says which reads of the account with key are not outdated: those that
+// began under it. The caller holds usageWindowsMu.
+func (r *AccountRef) usageEpochLocked(key string) uint64 {
+	return r.usageWindowsEpoch + r.usageWindowsForgotten[key]
 }
 
 func cloneResetInfo(info *accounts.ComplimentaryResetInfo) *accounts.ComplimentaryResetInfo {

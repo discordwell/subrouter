@@ -7,6 +7,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // serveScores is the first sweep over the accounts' limits, and the one that repeats it.
@@ -88,8 +89,13 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 						return nil
 					},
 					SchedulerRef: w.schedulerRef,
-					FetchScores:  fetchScores,
-					Store:        w.sharedScoreStore,
+					FetchScores: func(ctx context.Context, available []accounts.Account) ([]selectacct.Score, int) {
+						// The worker is ready only after it, and an update waits for that.
+						ctx, cancel := context.WithTimeout(ctx, proxy.ScoreSweepTimeout)
+						defer cancel()
+						return fetchScores(ctx, available)
+					},
+					Store: w.sharedScoreStore,
 				}); err != nil && activeGenerationCtx.Err() == nil {
 					slog.Warn("startup Codex usage scores unavailable; serving on what the last worker knew", "error", err)
 				}

@@ -679,8 +679,9 @@ var claims = []Scenario{
 			m.leaves()
 		}
 	}},
-	{"a-short-pool-finds-all-its-accounts-empty", virtual, func(s *Stage) { s.shortPool(13, 0) }},
-	{"a-short-pool-is-empty-and-two-usage-pages-fail", virtual, func(s *Stage) { s.shortPool(4, 2) }},
+	{"a-short-pool-finds-all-its-accounts-empty", virtual, func(s *Stage) { s.shortPool(13, 0, 0) }},
+	{"a-short-pool-is-empty-and-two-usage-pages-fail", virtual, func(s *Stage) { s.shortPool(4, 2, 0) }},
+	{"a-short-pool-is-empty-and-its-usage-pages-take-six-seconds", virtual, func(s *Stage) { s.shortPool(13, 0, 6*time.Second) }},
 	{"empty-accounts-hold-resets-and-nobody-looks", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
@@ -690,15 +691,16 @@ var claims = []Scenario{
 
 // shortPool has accounts with three busy chats each, which burn more than their weeks hold, run out between two turns. The
 // daemon learns it from the usage pages, and then the pages of the first failing ones answer no more. Such a pool needs every
-// week that it can get: the resets of all others are used in the same minute, and no chat is refused for want of them.
-func (s *Stage) shortPool(n, failing int) {
+// week that it can get: the resets of all others are used in the same minute, and no chat is refused for want of them. It is
+// known to be short by its history alone, so each account has to be read again and again however long its page takes.
+func (s *Stage) shortPool(n, failing int, takes time.Duration) {
 	m := s.lab.machine("mac")
 	m.up()
 	s.burn, s.five = 1, 5
 	var all []*Account
 	var chats []*Chat
 	for i := range n {
-		a := &Account{Name: fmt.Sprintf("a%02d", i), Week: 30, WeekRolls: hours(100 + float64(i)), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", i), 500)}}
+		a := &Account{Name: fmt.Sprintf("a%02d", i), Week: 30, WeekRolls: hours(100 + float64(i)), SlowUsage: takes, Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", i), 500)}}
 		all = append(all, a)
 		for k := range 3 {
 			chat := m.chat(fmt.Sprintf("s%d-%d", i, k), opus)
@@ -746,16 +748,19 @@ func (s *Stage) shortPool(n, failing int) {
 			time.Sleep(2 * time.Minute)
 		}
 	})
-	soon := 0
+	soon, within, words := 0, time.Minute, "in the first minute"
+	if takes > 0 {
+		within, words = 2*time.Minute, "in the first two minutes"
+	}
 	for _, a := range all {
-		if c := a.Resets[0].Claimed; len(c) == 1 && c[0].Sub(empty) < time.Minute {
+		if c := a.Resets[0].Claimed; len(c) == 1 && c[0].Sub(empty) < within {
 			soon++
 		}
 	}
 	if soon != n-failing || refused.Load() > 0 {
-		s.judge.broke(resetOnceNeverLapses, "%d accounts of a short pool are empty: %d resets are used in the first minute, and %d turns are refused", n, soon, refused.Load())
+		s.judge.broke(resetOnceNeverLapses, "%d accounts of a short pool are empty: %d resets are used %s, and %d turns are refused", n, soon, words, refused.Load())
 	}
-	s.say("%d accounts of a short pool are empty, and the usage pages of %d fail: %d resets used in the first minute, %d of %d turns refused", n, failing, soon, refused.Load(), 5*len(chats))
+	s.say("%d accounts of a short pool are empty, and the usage pages of %d fail: %d resets used %s, %d of %d turns refused", n, failing, soon, words, refused.Load(), 5*len(chats))
 }
 
 // knowsTheResetOf asks the daemon, as a status line does, whether it knows the reset of an account: 1 or 0.

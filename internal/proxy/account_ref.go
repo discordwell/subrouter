@@ -75,6 +75,7 @@ type AccountRef struct {
 	// already read from the store, so the read happens once per credential.
 	claudeUsageScopeChecked map[string]struct{}
 	usageWindowsEpoch       uint64
+	usageWindowsForgotten   map[string]uint64 // how often each account's readings were forgotten (forgetUsageWindows)
 
 	// Saved-reset claims (PATCHES §46): one claim at a time per account of either
 	// provider (resetClaimLocks, guarded by claudeResetMu).

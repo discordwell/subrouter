@@ -287,6 +287,8 @@ func (s Server) finishAccountReload(ctx context.Context, loaded []accounts.Accou
 	if scoreAccounts == nil {
 		scoreAccounts = s.scoreAccounts
 	}
+	ctx, cancel := context.WithTimeout(ctx, ScoreSweepTimeout) // somebody added an account and waits
+	defer cancel()
 	scores, scored := scoreAccounts(ctx, loaded)
 	if scored == 0 {
 		if s.Logger != nil {

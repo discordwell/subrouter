@@ -536,7 +536,7 @@ this process's own write is remembered. Any non-answer, failed write, delete or 
 `CreatedAt`. A token inside the 60 s refresh window or with no recorded expiry, a forced refresh,
 and a rotation in flight (`keychainRotationStarted`) never reuse, and reuse never feeds an exchange. A profile with a
 `.credentials.json` or a rescue is read every time (every profile on the box). The 5 s budget
-(`scoreSweepTimeout`) is unchanged.
+(`ScoreSweepTimeout`) is unchanged.
 
 §34.3 A warm turn sent to the peer after a no-verdict refresh logged `account=""`,
 `local_known=false`. The decision line now names the account with a new `local_cause` key, plus
