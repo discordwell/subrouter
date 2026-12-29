@@ -252,6 +252,17 @@ var boxes = []Scenario{
 		a := mac.chat("s1", opus).turn()
 		s.say("answered by %s after %d tenths of a second", a.By, a.Took.Round(100*time.Millisecond)/(100*time.Millisecond))
 	}},
+	{"the-lid-opens-after-hours-and-the-box-has-room-again", virtual, func(s *Stage) {
+		// While the laptop sleeps nobody has the box read its accounts. What it knew then refuses a chat for longer than is true, so
+		// it reads them before it says no (found on 2026-12-29 in world 12 of two-boxes).
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{{Name: "b1", Week: 10, WeekRolls: hours(20), Five: 60, FiveRolls: hours(3)}})
+		s.say("60%% of the box's five hours went in the first two, so a new chat stays off it")
+		mac.chat("s1", opus).turn()
+		mac.lid(2 * time.Hour)
+		time.Sleep(5 * time.Second) // the laptop has a network again, and has not read the box's page yet
+		s.say("the lid was closed for two hours, and nobody used the box. What is left there is enough for its last hour")
+		mac.chat("s2", opus).turn()
+	}},
 	{"a-box-that-takes-and-never-answers", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		c := mac.chat("s1", opus)
