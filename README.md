@@ -786,11 +786,13 @@ different rule: such a turn may move to another Codex account
 [docs/codex.md](docs/codex.md#selected-model-is-at-capacity).
 
 A new session goes to the account whose budget is lost first: when its week
-rolls, or when its saved reset expires (`ops/PATCHES.md` §146). A Claude or
-Codex account takes 16 live sessions as a rule, fewer on a smaller plan, and as
-many as finish its week by the roll once 16 would not, up to 64 (§156). A
-session is live while one of its requests is admitted and in flight; a request
-that waits in the admission queue does not count. An idle account with
+rolls, or when its saved reset expires (`ops/PATCHES.md` §146). Accounts whose
+weeks end in the same half of their last day share the new sessions by what each
+has left, so fewer sessions have to move when one is spent. A Claude or Codex
+account takes 16 live sessions as a rule, fewer on a smaller plan, and as many
+as finish its week by the roll once 16 would not, up to 64 (§156). A session is
+live while one of its requests is admitted and in flight; a request that waits
+in the admission queue does not count. An idle account with
 a full week is not kept for its last day: two days from its roll it takes its
 number already (§110). A session on an account stays when its number falls.
 `srq pool --why` prints the order and the reason for each account.

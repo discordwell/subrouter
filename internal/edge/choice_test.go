@@ -225,7 +225,8 @@ func (w *World) overrun(a *Account, at time.Time, comes string, wished bool) str
 }
 
 // sooner is whether an account surely loses its week before another one, by when it rolls and by the last moment to begin with
-// it: a whole week takes a day to spend, since five hours hold only a part of it.
+// it: a whole week takes a day to spend, since five hours hold only a part of it. Of weeks that end in the same half of the last
+// day none is sooner.
 func (w *World) sooner(a, got *Account, at time.Time) bool {
 	mine, theirs := w.toldBy(a, at), w.toldBy(got, at)
 	if len(mine) == 0 || len(theirs) == 0 {
@@ -236,7 +237,8 @@ func (w *World) sooner(a, got *Account, at time.Time) bool {
 			begin := func(t Told, takes float64) float64 {
 				return t.weekRolls.Sub(at).Hours() - takes*float64(100-t.week)/100
 			}
-			if y.weekRolls.Before(at) || x.weekRolls.Before(at) || x.weekRolls.Sub(at).Hours()+3 > y.weekRolls.Sub(at).Hours() || begin(x, 20)+3 > begin(y, 34) {
+			later := begin(y, 34) - begin(x, 20)
+			if y.weekRolls.Before(at) || x.weekRolls.Before(at) || y.weekRolls.Sub(x.weekRolls) < 3*time.Hour || later < 3 || later < 12 && begin(y, 34) < 25 {
 				return false
 			}
 		}
