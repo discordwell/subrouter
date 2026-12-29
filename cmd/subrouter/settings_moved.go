@@ -264,7 +264,24 @@ func (o oldPlaces) begin() (b begun, err error) {
 		body, _ := json.MarshalIndent(b, "", "  ")
 		_ = fsutil.WriteFileAtomic(filepath.Join(o.stateDir, begunFile), append(body, '\n'), 0o600)
 	}
+	b.Left = append(b.Left, upstreamsUpdaters()...) // no setting, so it is said here and by sr doctor, and not kept for a week
 	return b, err
+}
+
+// upstreamsUpdaters says of each job that upstream's scripts left here to bring its releases, a Mac's daily one and a server's timer, how
+// a person stops it. This program ends none by itself.
+func upstreamsUpdaters() (said []string) {
+	const agent, timer = "ai.manaflow.subrouter-cli-autoupdate", "subrouter-autoupdate.timer"
+	home, _ := os.UserHomeDir()
+	for _, job := range [][3]string{
+		{agent, launchAgentPath(home, agent), "launchctl bootout gui/$(id -u)/" + agent + "; rm ~/Library/LaunchAgents/" + agent + ".plist"},
+		{timer, filepath.Join(systemdEtcDir, "systemd", "system", "timers.target.wants", timer), "sudo systemctl disable --now " + timer},
+	} {
+		if exists(job[1]) {
+			said = append(said, fmt.Sprintf("Upstream's updater runs here (%s), and puts upstream's program in the place of this one once there is a newer release of that. To stop it: %s", job[0], job[2]))
+		}
+	}
+	return said
 }
 
 // take puts one of them into settings, or into the rows. An error says no value, since that may be a token.

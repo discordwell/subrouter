@@ -278,6 +278,9 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 	default:
 		checks = append(checks, doctorCheck{"ok", "daemon installed", controller.describe()})
 	}
+	for _, line := range upstreamsUpdaters() {
+		checks = append(checks, doctorCheck{"warn", "updates", line})
+	}
 
 	localOK := serverHealthy(ctx, client, local)
 	if localOK {

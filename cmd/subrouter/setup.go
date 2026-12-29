@@ -98,7 +98,7 @@ func (r srRunner) setup(ctx context.Context, args []string) error {
 	if runtime.GOOS != "windows" && os.Geteuid() == 0 && os.Getenv("SUDO_USER") != "" {
 		return errors.New("run it as yourself, without sudo: the daemon and the settings that it is for are yours. For a server of its own: sudo sr install-systemd")
 	}
-	s := &setup{r: r, o: o}
+	s := &setup{r: r, o: o, notes: upstreamsUpdaters()}
 	if !o.yes {
 		s.person = setupStdin()
 	}

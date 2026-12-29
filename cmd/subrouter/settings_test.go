@@ -460,6 +460,57 @@ func TestAFirstFileHasWhatTheServiceSays(t *testing.T) {
 	}
 }
 
+// 2026-12-29: whoever came from upstream with its updater, a Mac's daily job or a server's timer, got upstream's program back with its
+// next release. Setup, doctor and the takeover of the settings from before each say how it is stopped, until it is, and end none.
+func TestUpstreamsUpdaterIsSaid(t *testing.T) {
+	for stop, job := range map[string]func(home string) string{
+		"launchctl bootout gui/$(id -u)/ai.manaflow.subrouter-cli-autoupdate; rm ~/Library/LaunchAgents/ai.manaflow.subrouter-cli-autoupdate.plist": func(home string) string {
+			return filepath.Join(home, "Library", "LaunchAgents", "ai.manaflow.subrouter-cli-autoupdate.plist")
+		},
+		"sudo systemctl disable --now subrouter-autoupdate.timer": func(string) string {
+			return filepath.Join(systemdEtcDir, "systemd", "system", "timers.target.wants", "subrouter-autoupdate.timer")
+		},
+	} {
+		daemonSays(t, proxy.SettingsReport{}, true, nil)
+		etc, service := systemdEtcDir, systemdServiceHome
+		t.Cleanup(func() { systemdEtcDir, systemdServiceHome = etc, service })
+		home := sandboxHostConfig(t)
+		systemdEtcDir, systemdServiceHome = t.TempDir(), filepath.Join(home, "state")
+		t.Setenv("SUBROUTER_STATE_DIR", systemdServiceHome)
+		t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1/v1")
+		putFile(t, job(home), "made up")
+		doors := map[string]func(out io.Writer) error{
+			"sr doctor": func(out io.Writer) error {
+				_ = runDoctorWith(t.Context(), &fakeController{present: true}, nil, emptyStore(t), out) // it finds other things too
+				return nil
+			},
+			"sr setup": func(out io.Writer) error {
+				listenSomewhere(t, home)
+				return srRunner{program: "sr", in: strings.NewReader(""), out: out, errOut: out}.run(t.Context(), []string{"setup", "--plan", "--no-config", "--no-background"})
+			},
+			"the takeover": func(out io.Writer) error {
+				putFile(t, filepath.Join(systemdEtcDir, "default", "subrouter"), "SUBROUTER_IDENTITY_ACCOUNT=me\n")
+				systemdServiceHome = t.TempDir() // one with no config.json yet
+				return placesIn(systemdServiceHome).beginTelling(out)
+			},
+		}
+		for _, there := range []bool{true, false} {
+			for door, open := range doors {
+				var out strings.Builder
+				if err := open(&out); err != nil {
+					t.Errorf("%s: %v", door, err)
+				}
+				if strings.Contains(out.String(), "To stop it: "+stop+"\n") != there {
+					t.Errorf("%s, with the updater there: %v, says\n%s\nwant of it: %s", door, there, out.String(), stop)
+				}
+			}
+			if err := os.Remove(job(home)); there && err != nil {
+				t.Errorf("one of them took the job away: %v", err)
+			}
+		}
+	}
+}
+
 // A command that cannot read what the service says begins no file: with one there, the daemon would never look at its own settings again.
 func TestNoFileIsBegunBesideAServiceThatCannotBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
