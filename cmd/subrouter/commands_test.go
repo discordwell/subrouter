@@ -275,10 +275,13 @@ func TestAWordThatIsGoneIsRefusedByName(t *testing.T) {
 		"server use home": "SUBROUTER_SERVER=<box>", "remote use local": "SUBROUTER_SERVER=<box>", "server sync home --yes": "sr claude move",
 		"server install home": "install-systemd", "shove work": "sr claude move", "rename a b": "sr claude rename",
 		"claude shove work": "sr claude move", "codex shove work": "sr claude move", "codex -m o3 host": "sr box",
+		// Options of a service that did what nothing does now.
+		"install-systemd --admin-token secret": "token mint",
+		"install-daemon --addr 0.0.0.0:31415":  "sr config set listen",
 	} {
 		m := newGrammarMachine(t)
 		_, err := m.run("sr", strings.Fields(line)...)
-		if err == nil || !strings.Contains(err.Error(), "is gone") || !strings.Contains(err.Error(), now) || commandExit(io.Discard, "", err) != 2 {
+		if err == nil || !strings.Contains(err.Error(), "is gone") || !strings.Contains(err.Error(), now) || strings.Contains(err.Error(), "secret") || commandExit(io.Discard, "", err) != 2 {
 			t.Errorf("sr %s: %v", line, err)
 		}
 		if ran := m.codexInvocations(); len(ran) > 0 || m.claudeInvocations() != "" {
