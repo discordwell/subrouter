@@ -36,10 +36,10 @@ func run() error {
 		out      = flag.String("out", "", "the folder for the planted program, the journals and the answer")
 		part     = flag.String("part", "1/1", "which part of the faults to play here, such as 3/8")
 		minutes  = flag.Float64("minutes", 0, "stop planting after this long. The same command goes on later")
-		most     = flag.Int("faults", 0, "stop after this many faults, 0 for all")
+		number   = flag.Int("faults", 0, "stop after this many faults, 0 for all")
 		workers  = flag.Int("workers", 6, "how many boxes run at a time")
 		net      = flag.Float64("net", 16, "seconds of stories for a fault that a test sees. One that no test sees gets a quarter. The first eight stories see nine tenths of what the net sees at all")
-		least    = flag.Int("least", 20, "how many faults a test must have met before it can be called needless")
+		most     = flag.Float64("risk", 0.1, "call a test needless when the chance is below this that a fault still to be played makes it needed")
 		answer   = flag.Bool("answer", false, "play nothing: weigh what the journals in the folder say, from all parts")
 		without  = flag.String("without", "", "with -answer: a file of tests, one on a line. Prints the faults that nobody sees any more when they go")
 		show     = flag.String("show", "", "print one fault as a patch, by its name in faults.tsv")
@@ -94,9 +94,9 @@ func run() error {
 		if *minutes > 0 {
 			until = time.Now().Add(time.Duration(*minutes * float64(time.Minute)))
 		}
-		if err := l.plant(name, k, of, until, *most, *net); err != nil {
+		if err := l.plant(name, k, of, until, *number, *net); err != nil {
 			return err
 		}
 	}
-	return l.answer(*least, *without)
+	return l.answer(*most, *without)
 }
