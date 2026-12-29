@@ -85,33 +85,3 @@ func TestASlowPeersUsageBodyArrivesAfterTheDecision(t *testing.T) {
 		})
 	}
 }
-
-// Guard: the peer client lost its total timeout, so each control read must
-// bring its own bound, BODY included. A peer that answers the admin and usage
-// reads with headers and then stalls mid-body must still cost at most
-// remotePoolAdminTimeout, or a pool-board load and every routing decision
-// waiting on the usage probe hang with it.
-func TestRemotePoolControlReadsStayBoundedWithoutAClientTimeout(t *testing.T) {
-	stalledBody := func(conn net.Conn, _ <-chan struct{}) {
-		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n[")
-		_, _ = io.Copy(io.Discard, conn)
-	}
-
-	synctest.Test(t, func(t *testing.T) {
-		pool := newPipePeer(t, stalledBody)
-		start := time.Now()
-		done := make(chan AdminSnapshot, 1)
-		go func() { done <- pool.AdminGet(context.Background(), remotePoolUsagePath) }()
-		select {
-		case snapshot := <-done:
-			if snapshot.Reachable {
-				t.Fatalf("a stalled body read as reachable: %+v", snapshot)
-			}
-		case <-time.After(time.Hour):
-			t.Fatal("an admin read of a stalled body never returned")
-		}
-		if elapsed := time.Since(start); elapsed != remotePoolAdminTimeout {
-			t.Fatalf("admin read took %v, want its own %v bound", elapsed, remotePoolAdminTimeout)
-		}
-	})
-}

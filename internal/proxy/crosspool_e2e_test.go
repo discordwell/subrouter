@@ -458,7 +458,7 @@ func newE2ELaptop(t *testing.T, usage map[string]string, peer *RemotePool) *e2eL
 // It also primes the peer's scheduler (its sweep feeds it).
 func e2ePrime(t *testing.T, pool *RemotePool) {
 	t.Helper()
-	if snapshot := pool.AdminGet(context.Background(), remotePoolUsagePath); len(snapshot.Body) == 0 {
+	if snapshot := pool.usageForDecision(time.Now().Add(5 * time.Second)); len(snapshot.Body) == 0 {
 		t.Fatalf("calibration: the peer's usage body is empty (%s)", snapshot.Err)
 	}
 }

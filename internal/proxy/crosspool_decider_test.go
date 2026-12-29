@@ -662,7 +662,7 @@ func TestHeldWarmTurnBelowFloorStaysOnItsAccount(t *testing.T) {
 	laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
 	holdOn(t, box.pool, heldSession, "acct-a")
 	box.pins[heldSession] = "acct-a"
-	box.pool.AdminGet(context.Background(), remotePoolUsagePath)
+	box.pool.usageForDecision(time.Now().Add(5 * time.Second))
 	if v := box.scheduler().NewSessionVerdict(accounts.ProviderClaude, "acct-a", time.Now()); v.Eligible || v.Evicted {
 		t.Fatalf("calibration: acct-a must be below the floor without being evicted: %+v", v)
 	}

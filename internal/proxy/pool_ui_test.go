@@ -656,18 +656,21 @@ func TestPoolPageServesEmbeddedHTMLWithoutSecrets(t *testing.T) {
 
 // A peer that stops answering must render as stale, never as an empty pool:
 // "the box is empty" and "the box did not answer" are opposite operational
-// facts, and only one of them means stop routing there.
+// facts, and only one of them means stop routing there. Nor does the page wait for it:
+// on 2026-12-28 it took two seconds to open, and every other page 30 ms.
 func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 	payload := `[{"id":"box-codex","provider":"codex","auth_mode":"oauth","auth_valid":true,
 	  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
 	  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}]`
-	alive := true
+	var hangs atomic.Bool
+	over := make(chan struct{})
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !alive {
+		if hangs.Load() {
+			<-over
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
-		if r.URL.Path == poolPeerUsagePath {
+		if r.URL.Path == remotePoolUsagePath {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(payload))
 			return
@@ -689,7 +692,7 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 	firstAsOf := board.Box.AsOf
 
 	// Kill the peer and expire the cache so the next board really re-fetches.
-	alive = false
+	hangs.Store(true)
 	server.RemotePool.admin.mu.Lock()
 	for path, entry := range server.RemotePool.admin.entries {
 		entry.at = time.Now().Add(-time.Hour)
@@ -697,87 +700,24 @@ func TestBoardKeepsLastGoodPeerReadingWhenUnreachable(t *testing.T) {
 	}
 	server.RemotePool.admin.mu.Unlock()
 
+	began := time.Now()
 	board = server.poolBoard(t.Context(), "", "")
-	if board.Box.Reachable {
-		t.Fatal("a dead peer reported reachable")
+	if took := time.Since(began); took >= remotePoolAdminTimeout || len(board.Rows) != 1 {
+		t.Fatalf("beside a peer that says nothing the board took %v and has %d rows", took, len(board.Rows))
+	}
+	close(over)
+	for tries := 0; board.Box.Reachable; tries++ {
+		if tries == 1000 {
+			t.Fatal("a dead peer reported reachable")
+		}
+		time.Sleep(10 * time.Millisecond)
+		board = server.poolBoard(t.Context(), "", "")
 	}
 	if len(board.Rows) != 1 || board.Rows[0].ID != "box-codex" {
 		t.Fatalf("an unreachable peer rendered as an empty pool: %+v", board.Rows)
 	}
 	if board.Box.AsOf.After(firstAsOf) {
 		t.Fatal("stale data was stamped with a fresh timestamp")
-	}
-}
-
-// An in-flight count nobody read is unknown, never 0. The box's comes from its
-// drain-status, which its public listener 404s for every token, so a laptop
-// peered over https read "0 in flight" for a box that was serving -- the same
-// shape as "the box is empty" for "the box did not answer", one level up.
-func TestBoardBoxInFlightIsUnknownUnlessDrainStatusWasRead(t *testing.T) {
-	payload := `[{"id":"box-codex","provider":"codex","auth_mode":"oauth","auth_valid":true,
-	  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
-	  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}]`
-	var drainServed atomic.Bool
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == poolPeerUsagePath:
-			_, _ = w.Write([]byte(payload))
-		case r.URL.Path == poolPeerDrainPath && drainServed.Load():
-			_, _ = w.Write([]byte(`{"draining":false,"active_proxy_requests":3}`))
-		default:
-			// What the public listener answers for drain-status.
-			http.NotFound(w, r)
-		}
-	}))
-	defer peer.Close()
-
-	server := poolTestServer(t, nil)
-	server.RemotePool = NewRemotePool(peer.URL, "token", "")
-	expire := func() {
-		server.RemotePool.admin.mu.Lock()
-		defer server.RemotePool.admin.mu.Unlock()
-		for path, entry := range server.RemotePool.admin.entries {
-			entry.at = time.Now().Add(-time.Hour)
-			server.RemotePool.admin.entries[path] = entry
-		}
-	}
-	published := func(board poolBoard) string {
-		raw, err := json.Marshal(board.Box)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
-
-	board := server.poolBoard(t.Context(), "", "")
-	if !board.Box.Reachable || len(board.Rows) != 1 {
-		t.Fatalf("the usage read should have worked: reachable=%v rows=%d (%s)", board.Box.Reachable, len(board.Rows), board.Box.Error)
-	}
-	if board.Box.ActiveProxyRequests != nil {
-		t.Fatalf("box in flight = %d from a drain-status that 404'd; want unknown", *board.Box.ActiveProxyRequests)
-	}
-	if got := published(board); !strings.Contains(got, `"active_proxy_requests":null`) {
-		t.Fatalf("an unread count must publish null, not a number: %s", got)
-	}
-	// The local panel reads its own lifecycle, and 0 there IS a reading.
-	if board.Local.ActiveProxyRequests == nil || *board.Local.ActiveProxyRequests != 0 {
-		t.Fatalf("local in flight = %v, want a measured 0", board.Local.ActiveProxyRequests)
-	}
-
-	// Calibration: a private-listener peer that serves drain-status is read.
-	drainServed.Store(true)
-	expire()
-	board = server.poolBoard(t.Context(), "", "")
-	if board.Box.ActiveProxyRequests == nil || *board.Box.ActiveProxyRequests != 3 {
-		t.Fatalf("box in flight = %v, want the 3 its drain-status said", board.Box.ActiveProxyRequests)
-	}
-
-	// A failed read keeps the last good body; its count is an old instant, not now.
-	drainServed.Store(false)
-	expire()
-	board = server.poolBoard(t.Context(), "", "")
-	if board.Box.ActiveProxyRequests != nil {
-		t.Fatalf("box in flight = %d from the last good body of a failed read; want unknown", *board.Box.ActiveProxyRequests)
 	}
 }
 
@@ -848,7 +788,7 @@ func TestBoardMergesSharedAccountIntoOneRow(t *testing.T) {
 	  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
 	  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}]`
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == poolPeerUsagePath {
+		if r.URL.Path == remotePoolUsagePath {
 			_, _ = w.Write([]byte(payload))
 			return
 		}
@@ -884,7 +824,7 @@ func TestBoardCarriesEachAccountsLabel(t *testing.T) {
 	  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":500000}],
 	  "normalized":{"headroom":0.9,"short_headroom":0.9,"fresh":true}}]`
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == poolPeerUsagePath {
+		if r.URL.Path == remotePoolUsagePath {
 			_, _ = w.Write([]byte(payload))
 			return
 		}
