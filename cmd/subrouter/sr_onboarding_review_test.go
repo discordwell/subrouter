@@ -88,7 +88,7 @@ func TestACommandThatFailsKeepsTheRenewedLogin(t *testing.T) {
 }
 
 // A logout renews its session to end it, since the token that is stored may have run out. The login goes from this machine once the
-// session is over, and stays, in its newest form, while that is not known.
+// session is over, and with it the team's key from Codex's settings. It stays, in its newest form, while that is not known.
 func TestWhatALogoutLeavesHere(t *testing.T) {
 	const renewed = `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`
 	for _, row := range []struct {
@@ -125,7 +125,14 @@ func TestWhatALogoutLeavesHere(t *testing.T) {
 			}))
 			defer server.Close()
 			runner, output := hostedAt(t, server.URL)
-			err := runner.cloudLogout(t.Context())
+			codex, err := writeCodexConfigForServer(hostedServer(signedInAs(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = runner.cloudLogout(t.Context())
+			if there := strings.Contains(readFile(t, codex), hostedTestKey); there != (row.left != "") {
+				t.Errorf("Codex still goes to hosted storage: %t", there)
+			}
 			said := output.String()
 			if err != nil {
 				said += err.Error()
