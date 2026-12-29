@@ -81,7 +81,7 @@ SUBROUTER_AZURE_CODEX_MODELS="gpt-6*"          # which models may go there; with
 
 `https://api.openai.com/v1` with an OpenAI key works in the same way. A request that the provider refuses because of what it says is not sent there. Nor is one that met a refusal which passes, or that could not leave this machine: it waits. What a box has of this serves only the chats that the box itself places. `SUBROUTER_AZURE_CODEX_DEPLOYMENTS="<model>=<deployment>"` is for a deployment with another name than its model, and `SUBROUTER_AZURE_CODEX_CONFIG_FILE` names a file with several resources.
 
-`sr az` shows what is set. `sr az test gpt-6.2-sol` sends one request to Azure only, and `sr az codex` starts Codex there. `sr oai codex` starts it on the OpenAI key. `SUBROUTER_AZURE_CODEX_DISABLED=1` turns all of it off.
+`sr az` shows what is set. `sr az test gpt-6.2-sol` sends one request to Azure only, and `sr az codex` starts Codex there. `sr oai codex` starts it on an OpenAI key that is set here, and not on one of `sr add-key`. `SUBROUTER_AZURE_CODEX_DISABLED=1` turns all of it off.
 
 **Claude.** `serve --bedrock --bedrock-region us-east-1` opens Bedrock with the AWS login of the daemon's user. `sr claude-aws` starts Claude Code there. A Fable request goes there when no plan of any machine has Fable left, before Opus stands in. Set `--bedrock-gateway-token` too on a machine that others can reach.
 

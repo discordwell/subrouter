@@ -4,7 +4,7 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 
 ## 0.3.0, December 2026
 
-**Coming from 0.2.0 or from upstream?** Run the install line, then `sr setup`, or `sudo sr install-systemd` on a server. Your accounts, chats, addresses and tokens come along. [What is taken over, and what you have to do](docs/upgrades.md).
+**Coming from 0.2.0 or from upstream?** Run the install line, and then the command that it prints at its end. Your accounts, chats, addresses and tokens come along. [What is taken over, and what you have to do](docs/upgrades.md).
 
 ### Setting it up
 

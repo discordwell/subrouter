@@ -9,14 +9,13 @@
 ```toml
 model_provider = "subrouter"
 [model_providers.subrouter]
-base_url = "http://127.0.0.1:31415/v1"
-experimental_bearer_token = "subrouter"
+base_url = "http://127.0.0.1:<port>/<secret>/v1"   # leads to the daemon for as long as Codex runs
+env_key = "SUBROUTER_CODEX_DUMMY_API_KEY"
 wire_api = "responses"
 supports_websockets = true
 ```
 
-- `sr codex`, `sr codex resume` and `sr codex fork` put it into a Codex home of their own, `~/.subrouter/codex-home`, so that Codex can use one warm server for them. Its `config.toml` is made anew at each start from yours. What Codex saves there itself, such as `/model`, stays until you change the same setting in your own file. Everything else there is a link to your own home, so sessions, skills and plugins are shared.
-- A start with settings of its own (`-m`, `-c`, `--profile`, `exec`, a certain account) hands the provider over as `-c` flags.
+- It hands that over as `-c` flags, at every start. Codex runs in your own home, so sessions, settings, skills and plugins are the same.
 - It does not need your own Codex login. One that has ended stops nothing.
 - Go on with a chat of the pool by `sr codex resume`, and not by `codex resume`, unless `sr setup` has sent plain Codex to the pool too.
 - Do not set a dummy `OPENAI_API_KEY`.
@@ -25,7 +24,7 @@ It never changes the model that you ask for. The daemon takes `/v1/responses` an
 
 ## Commands for the accounts
 
-`sr list` can also be typed as `sr codex list`, and so can each of these. After `sr codex`, such a word is a command for the pool and never a prompt. Put `--` before it to send it to Codex: `sr codex -- list`. A word that is one letter off gets `Did you mean`, and nothing runs.
+`sr list` can also be typed as `sr codex list`, and so can each of these but `sr g`. After `sr codex`, such a word is a command for the pool and never a prompt. Put `--` before it to send it to Codex: `sr codex -- list`. A word that is one letter off gets `Did you mean`, and nothing runs.
 
 | Command | What it does |
 |---|---|
@@ -63,7 +62,7 @@ A login that two programs hold ends for one of them ([why](logins.md#one-login-o
 "Selected model is at capacity" means that OpenAI has no room for one model just then. Subrouter tries again for you, as long as no part of the answer has reached Codex:
 
 - It asks the same account once more after a quarter to three quarters of a second. Then it tries up to three others, for about 10 seconds in all.
-- A chat of more than about 32,000 tokens stays on its account, for its cache. It is asked again after growing pauses, up to every 9 seconds, for up to 4 minutes, or for about 10 seconds where an exit in another region or Azure is set up.
+- A chat of more than about 32,000 tokens stays on its account, for its cache. It is asked again after growing pauses, up to every 9 seconds, for up to 4 minutes, or for about 10 seconds where an exit in another region is set up or Azure may be used.
 - On a WebSocket the turn is sent again behind the open socket, for as long. A turn that names an earlier response is closed for a new start (code 1012), because OpenAI forgets that response when the turn fails.
 - With `SUBROUTER_CODEX_EGRESS_PROXIES` in the daemon's environment, a list of HTTP CONNECT proxies in other regions with commas between them, the turn then goes out again through one of those, on the same account. [deploy/fly-egress](../deploy/fly-egress/README.md) sets such exits up.
 - An account that had no room comes after the others for a few minutes. Its chats stay, unless it fails twice in a row. This never counts as a spent limit. `overload_retry_held` in `/_subrouter/health` says how many requests wait for room.
@@ -104,7 +103,7 @@ Start or fork a new chat, which is placed anew. Or pin one start with `SUBROUTER
 | `SUBROUTER_CODEX_ACCOUNT_ID` | the one account for this start. For an API key its name |
 | `SUBROUTER_CODEX_USER_EMAIL` | who is working, for the figures. Nobody checks it |
 | `SUBROUTER_CODEX_BASE_URL` | another address than this machine's daemon |
-| `SUBROUTER_CODEX_SERVER`, `SUBROUTER_SERVER` | the box that one command for accounts is for. A start refuses them |
+| `SUBROUTER_CODEX_SERVER`, `SUBROUTER_SERVER` | the box that one command for accounts is for. `sr codex` refuses the first and ignores the second |
 | `SUBROUTER_CODEX_BIN` | the Codex program, if it is not `codex` |
 
 ## Try it with a real Codex

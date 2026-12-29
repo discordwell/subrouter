@@ -16,7 +16,7 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 **Claude Code over a socket waits as long as the daemon is away.** It has no other way. Over the ordinary address it gives up after some tries, or never with `CLAUDE_CODE_RETRY_WATCHDOG=1`. That is Claude Code's own doing.
 
-**A folder that you trust inside `sr claude proxy` is asked for again elsewhere.** Trust it once in plain `claude`, and every pooled start knows it. (`cmd/subrouter/claude_proxy_trust.go`)
+**`sr claude` knows neither your skills, commands and output styles nor the folders that you trust.** It runs in the folder of an account, and asks once in each. Plain `claude` after `sr setup` has them, and `sr claude proxy` takes them from it. (`ShareUserConfigDir` in `internal/agents/claude/store.go`)
 
 **A Codex chat can hear once of its limit though another account has room.** That is rare. Send the message again. (`served-while-anyone-can` in `internal/edge/testdata/known-breaks`)
 

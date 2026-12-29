@@ -85,12 +85,12 @@ A chat that moves loses its cache, and an error can end an agent's work. So Subr
 
 | What happens | What Subrouter does |
 |---|---|
-| Your network is gone, or the provider does not answer (500, 502, 503, 504) | It holds the request and tries again after 1, 2, 4 and then up to 30 seconds, for 8 minutes. Then the agent gets an error that it tries again |
+| Your network is gone, or the provider does not answer (500, 502, 503, 504) | It holds the request and tries again after 1, 2, 4 and then up to 30 seconds, for 8 minutes. Then the agent gets an error that it tries again. On Codex's socket it holds nothing, and Codex tries again by itself |
 | Name lookups fail | It uses the last address that worked, for up to a week |
 | The provider is overloaded (529) | Two more tries on the same account. Then the agent gets the 529 and tries again |
 | "Too many requests", for a moment | The chat keeps its account and waits for up to a minute |
 | A limit is spent, or a login is refused | Another account answers, and the chat stays there |
-| Claude refuses a request with a 403 that says nothing of the account | The next box is asked, and the chat goes there only if that one answers |
+| Claude refuses a request with a 403 that says nothing of the account | Another account answers this one request, and the chat keeps its own. If all here refuse, the next box is asked, and the chat goes there only if that one answers |
 | All accounts are spent | The agent gets a 503 that says when the first one is back. No answer tells an agent to wait for longer than a minute, so it notices when there is room |
 
 If the connection to the provider breaks before an answer begins, Subrouter sends the request again. In rare cases the provider has then run it twice. On the way to another of your machines it asks that machine first. An answer that breaks off in the middle reaches the agent as broken, and never as a whole one.
@@ -109,7 +109,7 @@ With Claude Code, set `CLAUDE_CODE_RETRY_WATCHDOG=1` if your machine sleeps or l
 | `sr version` | which build this is |
 | `sr help`, `sr help all`, `sr <command> --help` | the commands of every day, all of them, one with its options |
 
-In the log, an `ERROR` line with `do=` waits for you, and says what to do. A `WARN` line says that something is worse than it should be and that the daemon copes.
+In the log, an `ERROR` line with `do=` says what you have to do, if anything. A `WARN` line says that something is worse than it should be and that the daemon copes.
 
 `http://127.0.0.1:31415/_subrouter/pool` shows the accounts as a page in the browser. [Routes and headers](http.md) lists what a program can read.
 
@@ -117,7 +117,7 @@ In the log, an `ERROR` line with `do=` waits for you, and says what to do. A `WA
 
 ## Settings
 
-All settings are in one file, `config.json` in the folder. `sr config` prints each with its value, and `sr config set <key> <value>` changes one. Most count in the running daemon within two seconds, also when you change the file by hand, and nobody is cut. The addresses, the token, `tailscale_access`, the socket, `identity` and `claude_code_version` wait for the next start of the daemon, and it prints the command for one that cuts nobody. A key that is not known and a value that is wrong are named in `sr status`, and the last good value counts.
+All settings are in one file, `config.json` in the folder. `sr config` prints each with its value, and `sr config set <key> <value>` changes one. Most count in the running daemon within two seconds, also when you change the file by hand, and nobody is cut. The addresses, `public_admin`, the token, `tailscale_access`, the socket, `identity` and `claude_code_version` wait for the next start of the daemon, and it prints the command for one that cuts nobody. A key that is not known and a value that is wrong are named in `sr status`, and the last good value counts.
 
 | Key | Without it | What it does |
 |---|---|---|
@@ -141,7 +141,7 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `accounts.<name>.turns` | `turns_per_account` | the same number for one account |
 | `claude_socket`, `identity` | none | for [Claude Code over a socket](clients.md#claude-code-over-a-socket) |
 | `status_line` | `sr claude proxy` alone | which chats of Claude Code have [their account below the prompt](clients.md#the-account-below-the-prompt): `on`, each that `sr claude` starts, `off`, none |
-| `claude_code_version` | built in | the version that requests about saved resets name |
+| `claude_code_version` | built in | the version that readings of Claude's limits and requests about saved resets name |
 | `log_level` | `info` | `debug`, `info`, `warn` or `error` |
 
 What a few [other providers](providers.md) and [hosting](hosting.md) need is not in the file, but in variables and in the start of the service.
@@ -171,7 +171,7 @@ All of it but what goes to AWS and to Qwen's console stands word for word, with 
 | `codex-capacity-events.jsonl` | when OpenAI had no room, and what became of the request, 16 MB at most |
 | `claude-credential-deaths.jsonl` | which Claude login ended, and when |
 
-No prompt and no answer is stored there, unless you turn on [saved chats](transcripts.md) or start agents with `sr agent`, which keeps their answers under `agents/`. A box keeps the last long requests in memory for up to an hour, in no file and no log, so that a chat that pauses need not be sent again.
+The daemon stores no prompt and no answer there, unless you turn on [saved chats](transcripts.md) or start agents with `sr agent`, which keeps their answers under `agents/`. Claude Code itself keeps what you type in the folder in which it runs, and for `sr claude` that lies there too. A box keeps the last long requests in memory for up to an hour, in no file and no log, so that a chat that pauses need not be sent again.
 
 ## When it does not work
 
