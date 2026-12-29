@@ -38,7 +38,8 @@ func (p *RemotePool) forFront() *relay.Box {
 		if p.URL == nil {
 			return
 		}
-		at := relay.At{Name: p.name(), Address: p.URL.String(), Pin: p.Fingerprint, Token: p.Token, Refusal: &p.refusal}
+		at := relay.At{Name: p.name(), Address: p.URL.String(), Pin: p.Fingerprint, Token: p.Token, Refusal: &p.refusal,
+			OnTailnet: func() bool { return thisHost.onTailnet() }}
 		if p.tailnet != nil {
 			at.Near, at.OnTailnet = p.tailnet.addr, p.tailnet.onTailnet
 		}
