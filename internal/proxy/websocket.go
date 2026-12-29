@@ -175,6 +175,7 @@ func (s Server) openSocket(w http.ResponseWriter, r *http.Request, up *socketUpg
 		return &openedSocket{conn: conn, response: response, url: at.String(), host: at.Host, headers: headers, region: region, plan: plan, ends: ends}, false
 	}
 	ends()
+	progressOf(r.Context()).isLetDown()
 	status, answered := http.StatusBadGateway, http.Header(nil)
 	if response != nil {
 		status, answered = response.StatusCode, response.Header
@@ -227,6 +228,7 @@ func (s Server) openSocket(w http.ResponseWriter, r *http.Request, up *socketUpg
 		// Codex ends a turn whose 429 names no time.
 		w.Header().Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(r, ceilSeconds(time.Until(s.pauseEnds(account.Provider, up.poolModel, "", time.Now())))), 10))
 	}
+	markUpstreamResponse(r.Context(), response != nil)
 	http.Error(w, err.Error(), status)
 	return nil, false
 }
@@ -292,7 +294,7 @@ func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socke
 
 	turns := &webSocketModelState{
 		model:    up.model,
-		turns:    webSocketTurnGate{lifecycle: s.Lifecycle},
+		turns:    newWebSocketTurnGate(s, r),
 		realtime: codexLivePath(r.URL.Path),
 	}
 	defer turns.ends()
@@ -332,10 +334,12 @@ func (s Server) carryOpenSocket(w http.ResponseWriter, r *http.Request, up socke
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		carried.toProvider()
+		turns.turns.endedBy(true, nil)
 		link.close()
 	})
 	wg.Go(func() {
 		carried.toClient()
+		turns.turns.endedBy(false, nil)
 		_ = clientConn.Close()
 	})
 	wg.Wait()

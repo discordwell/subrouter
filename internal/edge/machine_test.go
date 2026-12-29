@@ -908,6 +908,25 @@ func (m *Machine) keepsNoBody() {
 	}
 }
 
+// blamesNobodyButOthers: whatever befell the turns here, the daemon does not count it as its own doing. A supervisor takes a new build
+// back for what that says of itself (proxy.Judge), so a story or a world in which it does is one that undoes a good update.
+func (m *Machine) blamesNobodyButOthers() {
+	var page struct {
+		Callers []struct {
+			Path  string
+			Turns map[string]int
+		}
+	}
+	if code, body := m.call("GET", "/_subrouter/config", nil); code != 200 || json.Unmarshal(body, &page) != nil {
+		return
+	}
+	for _, c := range page.Callers {
+		if c.Turns["refused"]+c.Turns["late"]+c.Turns["broken"] > 0 {
+			m.lab.judge.broke(updateWithoutAGap, "%s says of itself that it failed turns of a caller at %s: %v", m.name, c.Path, c.Turns)
+		}
+	}
+}
+
 // close ends every worker and the providers. What still runs in the bubble after it is a leak of the program's.
 func (l *Lab) close() error {
 	var errs []error
@@ -915,6 +934,7 @@ func (l *Lab) close() error {
 		if m.worker != nil {
 			if !m.relays {
 				m.keepsNoBody()
+				m.blamesNobodyButOthers()
 			}
 			errs = append(errs, m.down())
 		}

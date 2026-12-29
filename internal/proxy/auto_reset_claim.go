@@ -449,6 +449,7 @@ func (s Server) autoResetWaitBeforeSend(ctx context.Context, provider accounts.P
 	if claim != nil && claim.early {
 		return
 	}
+	defer progressOf(ctx).errand()()
 	claim.waitFor(ctx, s.Lifecycle)
 }
 

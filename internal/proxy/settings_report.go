@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 
 	"github.com/discordwell/subrouter/internal/config"
 )
@@ -35,6 +37,10 @@ type SettingsReport struct {
 	PID      int    `json:"pid,omitempty"`
 	Version  string `json:"version,omitempty"`
 	Accounts *int   `json:"accounts,omitempty"`
+	// What a new build is judged by, against the build before: the accounts whose login works, and what became of its callers' turns
+	// (Judge). Both are null where the build does not say it.
+	Logins  []string `json:"logins"`
+	Callers []Caller `json:"callers"`
 }
 
 // word is the report for the health body, which the public address serves too: that something is wrong, and not what.
@@ -54,8 +60,19 @@ func (s Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report := s.Settings()
-	accounts := len(s.accountListContext(r.Context()))
-	report.Accounts = &accounts
+	accounts := s.accountListContext(r.Context())
+	count := len(accounts)
+	report.Accounts, report.Callers, report.Logins = &count, s.Traffic.Callers(), []string{}
+	for _, account := range accounts {
+		if _, refused := s.logins().of(account); refused {
+			continue
+		}
+		name := string(account.Provider) + " " + cmp.Or(account.Label, account.ID)
+		if slices.Contains(report.Logins, name) { // one address with two plans
+			name = string(account.Provider) + " " + account.ID
+		}
+		report.Logins = append(report.Logins, name)
+	}
 	if r.URL.Query().Get("ways") != "" && s.Boxes != nil && s.ways != nil {
 		report.Ways = s.ways.look(r.Context(), s.Boxes())
 	}

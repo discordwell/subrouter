@@ -348,6 +348,7 @@ func (s Server) refreshUsageScoresForRequest(ctx context.Context) {
 		return
 	}
 	if !s.SchedulerRef.Scored() {
+		defer progressOf(ctx).errand()()
 		s.refreshUsageScoresIfStale(ctx)
 		return
 	}

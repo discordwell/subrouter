@@ -542,6 +542,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			if !a.consume() {
 				return response, nil
 			}
+			progressOf(req.Context()).isLetDown() // also by an answer that began with 200
 			wait := providerOverloadBackoff(response.Header, overloadRetries)
 			overloadRetries++
 			if t.logger != nil {
@@ -746,6 +747,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 			return response, nil
 		}
+		progressOf(req.Context()).isLetDown() // also by an answer that began with 200
 		exhaustionPool := t.poolModel
 		if t.provider == accounts.ProviderCodex && usageLimited {
 			// Codex usage_limit_reached exhausts the subscription account, not

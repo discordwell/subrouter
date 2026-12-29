@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,7 @@ type TrafficStats struct {
 	// clientAborts counts proxy-generated 5xx written after the client had
 	// already gone; they are in no response class.
 	clientAborts atomic.Uint64
+	turns        turnBook
 }
 
 // NewTrafficStats returns counters whose rate window starts at now.
@@ -140,6 +142,30 @@ type trafficRecord struct {
 	// websocketUpgraded records a completed handshake written directly to the
 	// hijacked connection, bypassing ResponseWriter.WriteHeader.
 	websocketUpgraded atomic.Bool
+	stats             *TrafficStats
+
+	// What a trial goes by (trial.go): whose request it is, since when, how long the daemon itself has kept it, whether a box's answer
+	// goes to the client as it is, and what was noted when the answer began.
+	caller   Caller
+	came     time.Time
+	progress *requestProgress
+	passedOn atomic.Bool
+	begun    outcome
+	open     bool // that is not counted yet (Caller.badly)
+	carried  bool // it is a socket, and its gate counts what becomes of each turn on it
+}
+
+// trafficRecordOf is nil for a request that nobody counts.
+func trafficRecordOf(ctx context.Context) *trafficRecord {
+	record, _ := ctx.Value(trafficRecordKey{}).(*trafficRecord)
+	return record
+}
+
+// markTrafficPassedOn says that the answer is a box's.
+func markTrafficPassedOn(ctx context.Context) {
+	if record, ok := ctx.Value(trafficRecordKey{}).(*trafficRecord); ok {
+		record.passedOn.Store(true)
+	}
 }
 
 // markUpstreamResponse records that the response about to be written carries
@@ -156,6 +182,7 @@ func markUpstreamResponse(ctx context.Context, upstream bool) {
 func markWebSocketUpgraded(ctx context.Context) {
 	if record, ok := ctx.Value(trafficRecordKey{}).(*trafficRecord); ok {
 		record.websocketUpgraded.Store(true)
+		record.stats.turns.forget(record)
 	}
 }
 
@@ -175,8 +202,9 @@ func (t *TrafficStats) trafficCounted(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		record := &trafficRecord{}
+		r, record := newTrafficRecord(t, r)
 		t.requests.Add(1)
+		t.turns.asked(record)
 		writer := &trafficResponseWriter{ResponseWriter: w}
 		defer func() {
 			recovered := recover()
@@ -194,16 +222,22 @@ func (t *TrafficStats) trafficCounted(next http.Handler) http.Handler {
 			switch {
 			case status >= 500 && !writer.upstream && errors.Is(r.Context().Err(), context.Canceled):
 				// The client hung up first; the proxy's error went nowhere.
+				t.turns.begins(record, 0, nil)
 				t.clientAborts.Add(1)
 			default:
+				t.turns.begins(record, status, writer.Header())
 				t.observe(status, writer.upstream)
+				t.turns.ends(record, record.ending(recovered != nil, r.Context().Err() != nil))
 			}
 			if recovered != nil {
 				panic(recovered)
 			}
 		}()
 		writer.record = record
-		next.ServeHTTP(writer, r.WithContext(context.WithValue(r.Context(), trafficRecordKey{}, record)))
+		// Whatever the daemon asks for a request, of whomever: a login's renewal too.
+		ctx := httptrace.WithClientTrace(context.WithValue(r.Context(), trafficRecordKey{}, record), &httptrace.ClientTrace{
+			GetConn: func(string) { record.progress.asks(true) }, GotFirstResponseByte: func() { record.progress.asks(false) }})
+		next.ServeHTTP(writer, r.WithContext(ctx))
 	})
 }
 
@@ -220,8 +254,7 @@ type trafficResponseWriter struct {
 
 func (w *trafficResponseWriter) WriteHeader(status int) {
 	if w.status == 0 && (status >= 200 || status == http.StatusSwitchingProtocols) {
-		w.status = status
-		w.upstream = w.record != nil && w.record.upstream.Load()
+		w.begins(status)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -230,8 +263,15 @@ func (w *trafficResponseWriter) WriteHeader(status int) {
 // flushes before calling WriteHeader.
 func (w *trafficResponseWriter) markImplicitOK() {
 	if w.status == 0 {
-		w.status = http.StatusOK
-		w.upstream = w.record != nil && w.record.upstream.Load()
+		w.begins(http.StatusOK)
+	}
+}
+
+func (w *trafficResponseWriter) begins(status int) {
+	w.status = status
+	w.upstream = w.record != nil && w.record.upstream.Load()
+	if w.record != nil && (status < 500 || w.upstream) { // whether the router's own 5xx reached anybody is known at the end
+		w.record.stats.turns.begins(w.record, status, w.Header())
 	}
 }
 

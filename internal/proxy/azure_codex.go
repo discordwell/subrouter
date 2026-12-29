@@ -607,7 +607,7 @@ func (s Server) azureCodexRoundTrip(
 			retryReq.ContentLength = int64(len(body))
 			req = retryReq
 		}
-		response, err := transport.RoundTrip(req)
+		response, err := watched(ctx, transport).RoundTrip(req)
 		if err == nil {
 			return response, nil
 		}

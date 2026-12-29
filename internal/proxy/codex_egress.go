@@ -184,6 +184,7 @@ func (t codexEgressFallbackTransport) RoundTrip(req *http.Request) (*http.Respon
 			return response, nil
 		}
 		reason = why
+		progressOf(req.Context()).isLetDown()
 	}
 	start := azureCodexEndpointIndex(t.sessionKey, len(transports))
 	fallback, fallbackErr, served, _ := t.tryEgress(req, addressed, start, false, budget, reason)

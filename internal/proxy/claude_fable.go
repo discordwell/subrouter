@@ -196,7 +196,7 @@ func (s Server) claudeFableAPIKeyResponse(r *http.Request, body []byte) (*http.R
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return transport.RoundTrip(outReq)
+	return watched(outReq.Context(), transport).RoundTrip(outReq)
 }
 
 // stripClaudeUnsupportedFields removes request fields the Anthropic Messages API

@@ -186,8 +186,9 @@ func brokeUnderTheTurn(response *http.Response, err error) bool {
 	return transient && !neverSent
 }
 
-// sleepUnlessDone waits d, returning false if the request ended first.
+// sleepUnlessDone waits d before the next try, returning false if the request ended first.
 func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
+	progressOf(ctx).at(phaseHeld, "")
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {

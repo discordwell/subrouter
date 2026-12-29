@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,7 +72,8 @@ func newLoginDoors(t *testing.T) *loginDoors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.server = Server{ClaudeUpstream: mustURL(t, anthropic.URL), Sessions: sessions, UsageScoreTTL: time.Hour, MaxBodyBytes: 1 << 20, IdentityAccountID: "a", IdentityPinRequired: true}
+	d.server = Server{ClaudeUpstream: mustURL(t, anthropic.URL), Sessions: sessions, UsageScoreTTL: time.Hour, MaxBodyBytes: 1 << 20, IdentityAccountID: "a", IdentityPinRequired: true,
+		Settings: func() SettingsReport { return SettingsReport{} }}
 	d.start()
 	return d
 }
@@ -125,12 +127,18 @@ func (d *loginDoors) says() map[string]bool {
 	if _, page := d.asks(http.MethodGet, PeersUsageStatusPath, http.Header{}); json.Unmarshal([]byte(page), &peers) != nil {
 		d.t.Fatalf("the needs are %s", page)
 	}
+	var settings SettingsReport
+	control := httptest.NewRecorder() // of a command on this machine
+	if d.server.ControlHandler().ServeHTTP(control, httptest.NewRequest(http.MethodGet, SettingsPath, nil)); json.Unmarshal(control.Body.Bytes(), &settings) != nil {
+		d.t.Fatalf("the settings are %s", control.Body)
+	}
 	needed := false
 	for _, need := range peers.Needs {
 		needed = needed || need.Kind == "login" && need.About == "a"
 	}
 	return map[string]bool{
 		"a turn on it": pinned.StatusCode == http.StatusOK,
+		"a trial":      slices.Contains(settings.Logins, "claude a"), // of a new build, which has to go when it loses one (LostSince)
 		"the choice":   fresh.Header.Get(subrouterAccountHeader) == "a",
 		"the page":     row.AuthValid && row.RevokedSince.IsZero() && row.LoginUnusable == "" && row.Error == "",
 		"the needs":    !needed,
@@ -159,7 +167,7 @@ func (d *loginDoors) signsIn() {
 }
 
 // Whoever asks whether a login works gets one answer: a turn on it, the choice for a new chat, the page that sr status shows,
-// the line that calls a person, and health. Six records said it before 2026-12-29, and each door asked others of them.
+// the line that calls a person, the supervisor that judges a new build, and health. Six records said it before 2026-12-29, and each door asked others of them.
 func TestEveryDoorSaysTheSameOfALogin(t *testing.T) {
 	refused := func(status int, body string) func() (int, string) {
 		return func() (int, string) { return status, body }

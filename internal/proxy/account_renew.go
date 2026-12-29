@@ -180,6 +180,7 @@ func (s Server) refreshAccount(ctx context.Context, account accounts.Account) (a
 	if s.AccountRef == nil {
 		return account, nil
 	}
+	defer progressOf(ctx).errand()()
 	return s.AccountRef.refreshIn(ctx, s.Lifecycle, account)
 }
 

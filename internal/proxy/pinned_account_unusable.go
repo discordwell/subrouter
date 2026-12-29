@@ -189,6 +189,7 @@ func pinnedAccountHints(provider accounts.Provider, accountID string, cause erro
 // writePinnedAccountUnusable answers a pinned request whose account cannot
 // serve with a non-retryable 403 in the provider's error shape.
 func writePinnedAccountUnusable(w http.ResponseWriter, r *http.Request, provider accounts.Provider, accountID string, cause error) {
+	progressOf(r.Context()).isLetDown() // by the provider, which takes that login no more
 	readd, repin := pinnedAccountHints(provider, accountID, cause)
 	reason := "its credential needs re-login (refresh token invalid or expired); " + readd
 	if !refusedByProvider(cause) {

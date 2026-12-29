@@ -365,6 +365,14 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 		f.attemptHere(w, in, t)
 		return
 	}
+	if f.Asks != nil {
+		f.Asks(in, box.Name)
+		defer func() {
+			if t.kind != answered && t.kind != elsewhere {
+				f.held(t)
+			}
+		}()
+	}
 	// A stopped box may take a connection and never answer. A new chat could then go
 	// nowhere else, once its body has left. So it looks first, which costs each chat
 	// one round trip once. A chat that lives there goes at once: it would wait for

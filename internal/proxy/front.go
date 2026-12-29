@@ -42,7 +42,13 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 	s.ActiveSessions = cmp.Or(s.ActiveSessions, s.AccountRef.sharedActiveSessions())
 	f.Socket = s.carrySocket
 	f.Moved = func(in *http.Request, bytes int) { progressOf(in.Context()).moved(bytes, nil) }
+	f.Asks = func(in *http.Request, box string) { progressOf(in.Context()).at(phasePeer, box) }
+	f.Held = func(in *http.Request) {
+		progressOf(in.Context()).isLetDown()
+		progressOf(in.Context()).at(phaseHeld, "")
+	}
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
+		markTrafficPassedOn(in.Context())
 		noteExchangeServed(in.Context(), exchangeServed{route: "peer", peer: box, peerAcct: header.Get(subrouterAccountHeader)})
 		progressOf(in.Context()).at(phasePeer, box)
 		header.Set(subrouterPoolHeader, "remote")
@@ -358,6 +364,7 @@ func (s Server) carrySocket(w http.ResponseWriter, r *http.Request, box string, 
 	if err != nil {
 		return // Upgrade has answered
 	}
+	markWebSocketUpgraded(r.Context())
 	defer client.Close()
 	defer used()
 	client.SetReadLimit(maxWebSocketMessageBytes)
@@ -373,7 +380,7 @@ func (s Server) carrySocket(w http.ResponseWriter, r *http.Request, box string, 
 func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket.Conn, agentType, sessionID string, used func()) {
 	// What a refusal means for the account is decided at the box that has it (socketRelay). Here it would mark
 	// an account of this daemon. Only where a chat may go from there is this daemon's to say.
-	turns := &webSocketTurnGate{lifecycle: s.Lifecycle}
+	turns := newWebSocketTurnGate(s, r)
 	defer turns.releaseAll()
 	countTurns := providerForRequest(agentType, r.URL.Path) == accounts.ProviderCodex && !codexLivePath(r.URL.Path)
 	if countTurns {
@@ -390,7 +397,7 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 	relay := func(direction string, src, dst *websocket.Conn) {
 		side := s.webSocketSide(r.Context(), agentType, sessionID, direction)
 		for {
-			endFinishedTurn := func() {}
+			var over func()
 			err := side.carry(src, func(m *webSocketMessage) error {
 				if direction == "upstream_to_client" {
 					turns.noteUpstream()
@@ -421,11 +428,23 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 				}
 				began = began || codexStreamVisibleOutput(e.body)
 				if e.ends() {
-					began, endFinishedTurn = false, turns.finish()
+					began, over = false, turns.finish(e.became())
 				}
 				return nil
-			}, func(write func(*websocket.Conn) error) error { return write(dst) })
-			endFinishedTurn()
+			}, func(write func(*websocket.Conn) error) error {
+				if direction == "client_to_upstream" {
+					turns.passesOn()
+				}
+				return write(dst)
+			})
+			if err != nil {
+				turns.endedBy(direction == "client_to_upstream", err)
+			}
+			if over != nil {
+				over()
+			} else if err == nil && direction == "upstream_to_client" {
+				turns.answered()
+			}
 			if errors.Is(err, errWebSocketTurnRefused) {
 				closeWebSocketWithServiceRestart(src, "subrouter is restarting; reconnect")
 				return
@@ -441,11 +460,13 @@ func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket
 	go func() {
 		defer wg.Done()
 		relay("client_to_upstream", clientConn, peerConn)
+		turns.endedBy(true, nil)
 		_ = peerConn.Close()
 	}()
 	go func() {
 		defer wg.Done()
 		relay("upstream_to_client", peerConn, clientConn)
+		turns.endedBy(false, nil)
 		_ = clientConn.Close()
 	}()
 	wg.Wait()
