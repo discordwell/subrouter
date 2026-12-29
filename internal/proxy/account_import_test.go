@@ -16,12 +16,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	"github.com/discordwell/subrouter/internal/providers"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // A login of Codex that is sent to a box is renewed there, so that nobody else can spend it, lies there for its owner alone, and serves at
@@ -452,6 +454,29 @@ func TestAccountImportCannotBeOverwrittenByConcurrentReload(t *testing.T) {
 	if all := ref.All(); status != http.StatusOK || !slices.ContainsFunc(all, func(a accounts.Account) bool { return a.Email == "apikey:imported" }) {
 		t.Fatalf("the import answered %d, and the daemon has %+v", status, all)
 	}
+}
+
+// Whoever adds an account waits until it serves, and not for the usage page of some provider that does not come.
+func TestAddingAnAccountWaitsForNoUsagePage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := accounts.CodexStore{Dir: t.TempDir()}
+		if err := store.SaveStored(proxyStoredOAuthAccount("ann@example.com", "ann", time.Now().Add(time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+		asked := false
+		ref := NewAccountRef(store, nil, &http.Client{Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			asked = true
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})})
+		ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
+		began := time.Now()
+		got := serveProtectedAccountImport(Server{AccountRef: ref, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), AdminToken: "secret"}.Handler(), keyImport("apikey:new", "sk-new"))
+		if waited := time.Since(began); got.Code != http.StatusOK || !asked || waited > ScoreSweepTimeout {
+			t.Errorf("%d %s after %s, and the page was asked for: %v", got.Code, got.Body, waited, asked)
+		}
+		time.Sleep(3 * time.Minute) // longer than the front of a test lives
+	})
 }
 
 // During an update two workers serve from one folder. What one takes the other serves, and shows, without being told. One that starts while
