@@ -23,11 +23,12 @@ func TestWhoIsLetInByTheTailnet(t *testing.T) {
 	}{
 		{person, nil, nil, "laptop.example.ts.net (alice@example.com)"},
 		{person, alice, nil, "laptop.example.ts.net (alice@example.com)"},
+		{person, alice, ci, "laptop.example.ts.net (alice@example.com)"}, // one of the two lists is enough
 		{person, bob, dev, ""},
 		{person, bob, nil, ""},
 		{person, nil, ci, ""},
 		{tagged, nil, dev, "box.example.ts.net (tag:dev)"},
-		{tagged, nil, []string{"tag:dev"}, "box.example.ts.net (tag:dev)"},
+		{tagged, alice, []string{"tag:dev"}, "box.example.ts.net (tag:dev)"},
 		{tagged, alice, ci, ""},
 		{"", nil, nil, ""},
 		{"not json", nil, nil, ""},
