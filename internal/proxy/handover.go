@@ -81,7 +81,8 @@ type relayTurn struct {
 	came time.Time
 	// putOff is since when its account puts it off, zero if it does not (relay.PutOffHeader).
 	putOff time.Time
-	// heard is what the boxes have said about it, for heardModel (crossPoolRanking.hear).
+	// heard is what the boxes have said about it, for heardModel (crossPoolRanking.hear), and
+	// waited how long that took.
 	heard      []heardBox
 	heardModel string
 	waited     time.Duration
@@ -740,9 +741,9 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		writeResponse(w, goTo(r, p.forFront().Pin, reason, h.Account))
 		return true
 	}
-	turn.waited = time.Since(began)
+	turn.heardModel, turn.waited = model, time.Since(began)
 	if !knows && !side {
-		turn.heard, turn.heardModel = heard, model
+		turn.heard = heard
 	}
 	return false
 }

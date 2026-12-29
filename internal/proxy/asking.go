@@ -30,8 +30,8 @@ import (
 // with a full week. So a box that is only slow is waited for:
 //
 //   - A turn with a place that has room, here or on a box that has answered, waits lateBox
-//     for the others in all, however often it has to choose. Nine in ten of the 157 were
-//     through by then.
+//     for the others in all, however often it has to choose for one model. Nine in ten of
+//     the 157 were through by then.
 //     The box that is chosen has twice as long to take the chat.
 //   - A turn without one waits until each box has answered or is silent. The front says
 //     which is silent: a look has not found it (relay.Front.Ask). Most silences last
@@ -146,8 +146,8 @@ func (s Server) askBox(ctx context.Context, p *RemotePool, question offerQuestio
 }
 
 // askBoxes asks the peers at once what they offer the turn. waited is how long the turn has
-// waited for boxes before, room whether this daemon has a place with room itself, and enough,
-// if given, ends the wait at an answer.
+// waited for boxes before, for the same model, room whether this daemon has a place with room
+// itself, and enough, if given, ends the wait at an answer.
 func (s Server) askBoxes(ctx context.Context, waited time.Duration, until time.Time, peers []*RemotePool, question offerQuestion, room func() bool, enough func(heardBox) bool) []heardBox {
 	heard := make([]heardBox, len(peers))
 	for i, p := range peers {
@@ -227,13 +227,13 @@ func (c *crossPoolRanking) hear(room func() bool) {
 		if agent == "" {
 			agent, sessionID = agentOfTurn(r), session.ExtractID(r, c.server.MaxBodyBytes)
 		}
-		defer func(began time.Time) { c.turn.waited += time.Since(began) }(time.Now())
+		defer func(began time.Time) { c.turn.waited[model] += time.Since(began) }(time.Now())
 		question := c.server.questionFor(r, agent, sessionID, model, nil)
 		if c.turn.released && !c.turn.failedBefore() {
 			question.Served = sessionID
 		}
 		current := slices.DeleteFunc(slices.Clone(known), func(h heardBox) bool { return h.old })
-		for _, h := range c.server.askBoxes(r.Context(), c.turn.waited, waitsUntil(r), ask, question, func() bool {
+		for _, h := range c.server.askBoxes(r.Context(), c.turn.waited[model], waitsUntil(r), ask, question, func() bool {
 			return slices.ContainsFunc(c.offered(current), func(place crossPoolCandidate) bool { return place.Offer.room() }) || room()
 		}, nil) {
 			switch i := of(h.peer); {
