@@ -30,7 +30,7 @@ A command goes to another machine only when it names one (`--server <box>`, or `
 
 The API resolves Stack membership and permissions on every request. `subrouter:use` can list accounts and lease access credentials. `subrouter:manage_accounts` can upload, repair, and delete credentials.
 
-The local daemon binds only to loopback and asks this machine's own programs for the `token` of `config.json`, which `sr setup` makes and `sr` gives them. This prevents another operating-system user on a shared Linux host from spending team credentials through the loopback port. Health and readiness probes remain unauthenticated. Cloud mode fails closed if login, team selection, or the local daemon is unavailable. It never silently routes through a legacy shared host or a local personal credential store.
+The local daemon binds only to loopback. On a Linux host that several people share, any of them can spend team credentials through that port, until `config.json` has a `token` (`sr config set token --from <file>`). The daemon then asks this machine's own programs for it, and `sr` gives it to them. Health and readiness probes remain unauthenticated. Cloud mode fails closed if login, team selection, or the local daemon is unavailable. It never silently routes through a legacy shared host or a local personal credential store.
 
 ## Begin
 
