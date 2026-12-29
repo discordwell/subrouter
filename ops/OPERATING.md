@@ -57,11 +57,14 @@ While the daemon keeps an account out after a refused turn, a spent meter stands
 sr claude addr alpha: its login ends between 2026-12-30 and 2027-01-02 (and 3 more)
 ```
 
-There are three:
+There are four:
 
 - A saved reset may go unused: in its last day when no daemon claims it by itself, in its last 20 minutes when one should have. With `--expiring` the command uses a reset that ends within a day, or none, so the line does no harm when it is typed twice or too late. Anthropic lets you use only the reset that it names next. When that is another one, the line comes without a command and says so.
 - Every account of Claude, or of Codex, has under 5% of its week left, or its owner keeps what is left. A single account says so in its own row.
-- A login no longer works, or ends within five days of its date. The line names the one that ends first, and last one that stopped working over five days ago. It counts every login that is due within eleven.
+- A login no longer works, or ends within five days of its date. The line names the one that ends first, and last one that stopped working over five days ago. It counts every login that is due within eleven. Kimi, Grok and the key of a Qwen Token Plan are named too.
+- A box does not answer any more.
+
+What was heard of a login that does not work stands in one record: a turn, the choice for a new chat, `sr status`, these lines and health say the same of it. It lasts until somebody signs in anew, in whichever way, or until the provider takes the same login again. A refresh token that the provider refused is not sent again.
 
 A line stands while it is true and goes when it is done. Nothing else is told this way: what the daemon can wait out or go around, it does.
 
