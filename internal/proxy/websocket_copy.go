@@ -296,41 +296,33 @@ func (c *socketRelay) next() (string, error) {
 }
 
 // pausing is a turn that came while its account took no more for a moment. That spends nothing and moves
-// nobody (the owner, 2026-09-28): the turn waits the pause out, with its cache. Only one that would wait for
-// longer than socketWaits is lent to another account here, where its next socket opens (proxyWebSocket).
+// nobody (the owner, 2026-09-28): the turn waits the pause out, with its cache. One that would wait for longer
+// than socketWaits goes on at another account that is free: there its next socket opens (proxyWebSocket).
 func (c *socketRelay) pausing(e codexEvent) error {
 	named, began := e.pause(), c.turns.hasForwardedOutput()
 	pause := max(named, time.Second<<min(c.tries, 6))
 	pause += rand.N(pause/8 + 1) // those that were refused together do not come back together
 	waits := !began && time.Since(c.turns.turnSent())+pause < socketWaits
-	lent := false
-	if !began && !waits && c.mayMove && c.livesHere() {
-		_, err := c.oauthRetryCandidate(c.r.Context(), c.account.Provider, c.agent, c.session, c.user, c.model(), map[string]struct{}{c.account.ID: {}}, true, true)
-		lent = err == nil
+	elsewhere := false
+	if !began && c.mayMove && c.CredentialBroker == nil && !waits {
+		_, err := c.freeForSocket(c.r, socketUpgrade{account: c.account, agent: c.agent, session: c.session, user: c.user,
+			poolModel: c.model(), tried: map[string]struct{}{}})
+		elsewhere = err == nil
 	}
-	if lent {
+	if elsewhere {
 		pause = max(pause, 2*socketWaits) // or the next socket would open here again
 	}
 	c.admissionGate().pauseWithRecovery(admissionKeyFor(accounts.ProviderCodex, c.account.ID, c.model()), time.Now().Add(pause), false)
 	// Nobody has recorded yet how OpenAI says on a socket that an account pauses, nor whether it says for how long.
-	c.warn("codex rate limit on a socket", "event", e.kind, "named", named, "waits", waits, "lent", lent)
+	c.warn("codex rate limit on a socket", "event", e.kind, "named", named, "waits", waits, "elsewhere", elsewhere)
 	switch {
+	case elsewhere:
+		return reopen(websocket.CloseTryAgainLater, "the account pauses; reconnecting with another one")
 	case waits:
 		return sendAgain{after: pause}
-	case lent:
-		return reopen(websocket.CloseTryAgainLater, "the account pauses; reconnecting with another one for this turn")
 	}
 	c.refused(http.StatusTooManyRequests)
 	return nil
-}
-
-// livesHere is whether the socket is on the chat's own account, and not on one that it is lent to.
-func (c *socketRelay) livesHere() bool {
-	if c.CredentialBroker != nil || c.Sessions == nil {
-		return false
-	}
-	chat, known := c.Sessions.Get(c.agent, c.session)
-	return known && chat.AccountID == c.account.ID
 }
 
 // noRoom is a turn that failed at the provider, most often since the model had no room.
