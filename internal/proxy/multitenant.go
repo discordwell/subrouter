@@ -6,9 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,9 +57,8 @@ type MultiTenant struct {
 	sites map[string]*tenantSite
 
 	resumeDelete sync.Once
-	deleting     sync.Mutex // one tenant at a time
 	deletionMu   sync.Mutex
-	deletions    map[string]bool // the tenants that finishDeletions is after, nil while it does not run
+	deletions    map[string]bool // the tenants that deleteInTime is after
 }
 
 // Handler wraps the legacy single-tenant handler with tenant routing and the
@@ -71,8 +68,15 @@ func (m *MultiTenant) Handler(fallback http.Handler) http.Handler {
 		if m.Registry == nil {
 			return
 		}
-		if left, err := m.Registry.PendingDeletionIDs(); err != nil || len(left) > 0 {
-			m.deleteInTime(left...)
+		goOn := func() (bool, error) {
+			left, err := m.Registry.PendingDeletionIDs()
+			for _, id := range left {
+				m.deleteInTime(id)
+			}
+			return err == nil, err
+		}
+		if done, _ := goOn(); !done {
+			go m.untilDeleted(goOn)
 		}
 	})
 	commands := m.commands(m.Base, fallback)
@@ -645,10 +649,9 @@ func (m *MultiTenant) handleStackTenantDelete(w http.ResponseWriter, r *http.Req
 	}
 }
 
-// deleteTenant takes a tenant's keys at once, and deletes what it had unless a turn of it still runs.
+// deleteTenant takes a tenant's keys at once, and deletes what it had unless a turn of it still runs. What holds up one tenant
+// holds up no other.
 func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
-	m.deleting.Lock()
-	defer m.deleting.Unlock()
 	existed, err = m.Registry.RetireExternal(id)
 	if err != nil {
 		return existed, false, err
@@ -688,56 +691,46 @@ func (m *MultiTenant) deleteTenant(id string) (existed, gone bool, err error) {
 	return existed || had, true, nil
 }
 
-// deleteInTime sees to it that these tenants go, and any that the registry has as retired.
-func (m *MultiTenant) deleteInTime(ids ...string) {
+// deleteInTime sees to it that a tenant goes.
+func (m *MultiTenant) deleteInTime(id string) {
 	m.deletionMu.Lock()
 	defer m.deletionMu.Unlock()
-	runs := m.deletions != nil
-	if !runs {
+	if m.deletions[id] {
+		return
+	}
+	if m.deletions == nil {
 		m.deletions = map[string]bool{}
 	}
-	for _, id := range ids {
-		m.deletions[id] = true
-	}
-	if !runs {
-		go m.finishDeletions()
-	}
+	m.deletions[id] = true
+	go func() {
+		m.untilDeleted(func() (bool, error) {
+			_, gone, err := m.deleteTenant(id)
+			return gone, err
+		}, "tenant", id)
+		m.deletionMu.Lock()
+		defer m.deletionMu.Unlock()
+		delete(m.deletions, id)
+	}()
 }
 
-func (m *MultiTenant) finishDeletions() {
-	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
-		retired, err := m.Registry.PendingDeletionIDs()
-		m.deletionMu.Lock()
-		for _, id := range retired {
-			m.deletions[id] = true
-		}
-		all := slices.Sorted(maps.Keys(m.deletions))
-		m.deletionMu.Unlock()
-		for _, id := range all {
-			_, gone, failed := m.deleteTenant(id)
-			if failed != nil {
-				err = errors.Join(err, fmt.Errorf("%s: %w", id, failed))
-			}
-			if gone {
-				m.deletionMu.Lock()
-				delete(m.deletions, id)
-				m.deletionMu.Unlock()
-			}
-		}
-		if err != nil && m.Base.Logger != nil {
-			m.Base.Logger.Error("a tenant is not deleted yet", "error", err)
-		}
-		m.deletionMu.Lock()
-		if err == nil && len(m.deletions) == 0 {
-			m.deletions = nil
-			m.deletionMu.Unlock()
+// untilDeleted tries again until try is done or this worker leaves: within seconds while there is only something to wait for, and
+// ever more seldom while it fails.
+func (m *MultiTenant) untilDeleted(try func() (done bool, err error), about ...any) {
+	wait := 100 * time.Millisecond
+	for {
+		done, err := try()
+		if done || m.Base.Lifecycle != nil && m.Base.Lifecycle.Draining() {
 			return
 		}
-		m.deletionMu.Unlock()
-		if m.Base.Lifecycle != nil && m.Base.Lifecycle.Draining() {
-			return
+		longest := 5 * time.Second
+		if err != nil {
+			longest = 5 * time.Minute
+			if m.Base.Logger != nil {
+				m.Base.Logger.Error("a tenant is not deleted yet", append(about, "error", err)...)
+			}
 		}
 		time.Sleep(wait)
+		wait = min(2*wait, longest)
 	}
 }
 
