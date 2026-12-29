@@ -17,7 +17,7 @@ If a provider speaks as OpenAI does and you only want to use it yourself, you ne
    | `Also` | people type other names for it |
    | `Models` | its bare model names all begin alike: `"glm-"` |
    | `Slash` | its models are called `vendor/model` |
-   | `KeyPage` | `/models` does not open for a good key alone |
+   | `KeyPage` | `/models` does not open for a good key alone. With `NotAsked` the daemon asks nothing, and a key shows by its turns whether it is good, as at Gemini |
    | `Doors` | it has two protocols, or another address for somebody who signed in (`Login`), or speaks Anthropic's messages (`Speaks: Messages`) |
    | `Prepare` | it wants a header beside `Authorization: Bearer` |
    | `Read` | step 3 shows that an answer means something else there |
@@ -63,6 +63,7 @@ When no key is left, the client gets the provider's own answer.
 | Kimi, by login (`sr kimi login NAME`) | the same | sign-in, a slow renewal, a full disk, a login that ended | the same |
 | Grok, by key | `/grok/v1` | yes | memory: 403 |
 | Grok, by login (`sr add grok`) | the same | as Kimi's. One login at a time, and on this machine only | not shown |
+| Gemini, by key | `/gemini/v1` | yes | its page on errors: 402 for spent credit. Its words for a refused key and a day's limit are from Google's forum |
 | Qwen Coding Plan | `/qwen/v1` | yes | its page on errors: 429 with `insufficient_quota` or "allocated quota exceeded" |
 | Qwen Token Plan | `/qwen-token/v1`, `/qwen-anthropic/v1/messages` | yes, both | the same |
 | One that you declare | `/NAME/v1` | yes | 402, or the usual words |

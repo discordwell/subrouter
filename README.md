@@ -910,6 +910,7 @@ vendor's own program is started.
 | `/fireworks` | Fireworks AI | `https://api.fireworks.ai/inference/v1` |
 | `/opencode-zen` | OpenCode Zen | `https://opencode.ai/zen/v1` |
 | `/grok` | xAI Grok | `https://api.x.ai/v1` |
+| `/gemini` | Gemini, by API key | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `/qwen` | Model Studio Coding Plan | `https://coding-intl.dashscope.aliyuncs.com/v1` |
 | `/qwen-token` | Model Studio Token Plan | `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` |
 | `/qwen-anthropic` | Token Plan, Anthropic protocol | `https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic` |
@@ -925,6 +926,10 @@ sr add-key --provider qwen-token
 
 A Grok subscription is added with `sr add grok`, and serves `/grok` beside the
 keys.
+
+Gemini takes an API key alone. The logins of Antigravity and the Gemini CLI stay
+out, because Google's terms forbid using them in other software and an account
+can be barred for it.
 
 Aliases are accepted where a provider is named: `glm` for Z.AI, `xai` for Grok,
 `dashscope` for the Coding Plan, `tokenplan` for the Token Plan, `together-ai`

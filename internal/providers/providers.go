@@ -24,7 +24,7 @@ type Provider struct {
 	Models  string   // how its bare model names begin: "glm-"
 	Slash   bool     // its models are called vendor/model, so the word before the slash names no provider
 	Pays    string   // how it charges, as sr status says it
-	KeyPage string   // the page, behind its address, that opens for a good key alone. "": /models
+	KeyPage string   // the page, behind its address, that opens for a good key alone. "": /models. NotAsked: a key shows by its turns whether it is good
 	Doors   []Door
 
 	// Prepare adds what the provider wants beside the login, which is on the request as Bearer. nil: nothing.
@@ -32,6 +32,9 @@ type Provider struct {
 	// Read says what an answer means. nil: Common.
 	Read func(Answer) Reading
 }
+
+// NotAsked is the KeyPage of a provider to which the daemon sends nothing but its clients' turns.
+const NotAsked = "-"
 
 // Door is an address at this machine and where it leads.
 type Door struct {
@@ -81,10 +84,10 @@ func (d Door) Address(set Set, login bool) *url.URL {
 	return set[d.Setting(login)]
 }
 
-var versioned = regexp.MustCompile(`/v[0-9]+/?$`)
+var versioned = regexp.MustCompile(`/v[0-9]+(beta/openai)?/?$`)
 
 // Behind is what a client asked for behind the door. Every client sends /v1, and it is dropped where the
-// provider's address ends in a version of its own, which at Z.AI is /v4.
+// provider's address ends in a version of its own, which at Z.AI is /v4 and at Google /v1beta/openai.
 func (d Door) Behind(path string, address *url.URL) string {
 	rest := path
 	if after, ok := strings.CutPrefix(path, "/"+d.Path); ok && (after == "" || after[0] == '/') {
@@ -257,7 +260,7 @@ func MayDeclare(name string) bool {
 
 // reserved are names of Claude and Codex, and the first parts of addresses that are something else here.
 var reserved = map[string]bool{
-	"apikey": true, "codex": true, "openai": true, "openai-codex": true, "claude": true, "anthropic": true, "gemini": true, "bedrock": true, "antigravity": true,
+	"apikey": true, "codex": true, "openai": true, "openai-codex": true, "claude": true, "anthropic": true, "bedrock": true, "antigravity": true,
 	"internal": true, "_subrouter": true, "t": true, "v1": true, "backend-api": true, "messages": true, "responses": true, "chat": true, "completions": true,
 	"embeddings": true, "models": true, "alpha": true, "ps": true, "plugins": true,
 }

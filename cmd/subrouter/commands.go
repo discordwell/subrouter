@@ -477,7 +477,7 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: "rollback", gone: "sr update previous"},
 		{words: "install-launchd", gone: "sr install-daemon, and sr config set listen <address> for one that others reach"},
 		{words: "front", also: "listener-transfer", gone: "sr supervise, which holds the sockets, and sr relay on a machine without accounts"},
-		{words: "gemini", also: "agy|antigravity", gone: "sr naked agy: the pool holds no Google login"},
+		{words: "gemini", also: "agy|antigravity", gone: "sr naked gemini or sr naked agy, on your own login. The pool takes an API key: sr add-key --provider gemini"},
 		{words: "chatgpt", also: "anthropic", gone: "sr codex and sr claude"},
 	}}}
 	for i := range table {

@@ -290,6 +290,7 @@ Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client 
 - `sr claude` starts on this machine's pool and asks nothing, also where a box is known. `sr claude <name>` begins its chats on that login while it takes chats, and they go on in the pool when it has run out.
 - Each chat that `sr claude` starts has a line below the prompt, under your own status line: its account, and what is left of it. Only those of `sr claude proxy` had one. `SUBROUTER_CLAUDE_STATUSLINE=0` leaves it out.
 - `sr naked claude` runs on your own login, also where your shell or `settings.json` leads Claude Code to Subrouter.
+- Gemini comes in by an API key: `sr add-key --provider gemini`. `sr agy` and its route took the login of Antigravity from the Keychain. They stay out, since Google's terms forbid using that login in other software, and an account can be barred for it. `sr naked agy` and `sr naked gemini` start those programs on your own login.
 
 ## Coming from upstream's program
 
