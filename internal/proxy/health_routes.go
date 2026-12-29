@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/relay"
@@ -95,7 +96,9 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 // accountImport is what requireAccountImportAuth can say yes to at the door where r came. A host whose settings name no token takes
 // no login over the network, and nothing else would say so.
 func (s Server) accountImport(r *http.Request) string {
-	named := s.AccessTokens.HasAdmin()
+	named := s.AccessTokens.HasOne(func(t accesstoken.Token) bool {
+		return t.Role == accesstoken.RoleAdmin && !(s.publicSurface && t.IsShared()) || t.Role == accesstoken.RoleImport && !s.publicSurface
+	})
 	takes := named || s.control || s.tenantAccountImportAuthorized || s.TailnetAuth != nil || strings.TrimSpace(s.AdminToken+s.AccountImportToken) != ""
 	if s.publicSurface {
 		takes = named && (s.PublicAdmin || overTailnet(r))
