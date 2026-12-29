@@ -55,7 +55,7 @@ var full = fixture{
 		"User":{"1":{"LoginName":"tailquill@plantedmail.net","DisplayName":"Quilla Fernhart"}}}`,
 	email:         "gitquill@plantedmail.net",
 	login:         "quillsmith",
-	privateValues: "# a former employer\nFernwood Analytics\nÉmilie Zorbrecht\nŁukasz\nİlkay\n",
+	privateValues: "# a former employer\nJos\xe9, as an old editor saves him, costs the others nothing\nFernwood Analytics\nÉmilie Zorbrecht\nŁukasz\nİlkay\n",
 	legacyMap:     "label\tHollowmere\tplaceholder-org\n",
 }
 
