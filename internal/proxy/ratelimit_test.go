@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // Whoever reaches the public listener could spend the pooled accounts as fast as he can open connections. It refuses such a flood when
@@ -49,9 +51,12 @@ func TestThePublicListenerRefusesAFloodWhenAsked(t *testing.T) {
 		if row.private {
 			listener = server.Handler()
 		}
+		comesAgain := true
 		isRefused := func(i int) bool { // liveness needs no token, so the limiter alone decides
 			from, headers := row.caller(i)
-			return roleRequest(listener, http.MethodGet, "/_subrouter/health", from, headers).Code == http.StatusTooManyRequests
+			w := roleRequest(listener, http.MethodGet, "/_subrouter/health", from, headers)
+			comesAgain = comesAgain && (w.Code != http.StatusTooManyRequests || w.Header().Get(relay.AgainHeader) != "")
+			return w.Code == http.StatusTooManyRequests
 		}
 		refused := false
 		for i := range int(publicRateBurst) + 50 {
@@ -62,6 +67,9 @@ func TestThePublicListenerRefusesAFloodWhenAsked(t *testing.T) {
 		}
 		if !row.refuses {
 			continue
+		}
+		if !comesAgain {
+			t.Errorf("%s: the front of another machine is not told to wait and bring the turn again, so its agent reads the refusal", row.name)
 		}
 		// Nobody has asked him for a token yet, so what he sends is not written down.
 		if said := logs.String(); !strings.Contains(said, "public rate limit") || strings.Contains(said, "/_subrouter/health") || strings.Contains(said, "Bearer") {
