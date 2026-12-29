@@ -54,7 +54,7 @@ func (s *Stage) daemon(name string, env ...string) Daemon {
 	must(os.WriteFile(filepath.Join(p.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
 	p.log = must1(os.Create(filepath.Join(p.home, "log")))
 	p.env = append([]string{"HOME=" + p.home, "TMPDIR=" + p.home, "PATH=/usr/bin:/bin", "TZ=UTC", "TERM=dumb", "NO_COLOR=1", "HTTPS_PROXY=" + s.proxy, "SSL_CERT_FILE=" + s.ca, "GODEBUG=x509usefallbackroots=1",
-		"EDGE_SECURITY=" + filepath.Join(os.Getenv("EDGE_WORK"), "security"), "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_LOCAL_BASE_URL=" + p.doorURL + "/v1", "SUBROUTER_BUDGET_ROUTING=1", "SUBROUTER_AUTO_RESET=1"}, env...)
+		"EDGE_SECURITY=" + filepath.Join(workFolder, "security"), "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_LOCAL_BASE_URL=" + p.doorURL + "/v1", "SUBROUTER_BUDGET_ROUTING=1", "SUBROUTER_AUTO_RESET=1"}, env...)
 	p.args = []string{"serve", "--addr", strings.TrimPrefix(p.doorURL, "http://"), "--sessions", filepath.Join(p.home, ".subrouter/sessions.json"), "--shutdown-timeout", "20s"}
 	given := map[string]string{}
 	for _, kv := range p.env {
@@ -118,7 +118,7 @@ func scenario(name string) Scenario {
 
 func TestScenarios(t *testing.T) {
 	update := flag.Lookup("update").Value.String() == "true"
-	for _, s := range scenarios {
+	for n, s := range scenarios {
 		for _, runner := range []string{real, virtual} {
 			if runs := s.playedAs(); runs != both && runs != runner || *kind != "" && *kind != s.name {
 				continue
@@ -129,10 +129,11 @@ func TestScenarios(t *testing.T) {
 				}
 				t.Parallel()
 				p, err := Played{}, error(nil)
+				dir := filepath.Join(workFolder, fmt.Sprintf("%c%d", runner[0], n)) // short, for the sockets in it: see roomForSockets
 				if runner == virtual {
-					p, err = playInItsOwnProcess(s.name, 1, filepath.Join(os.Getenv("EDGE_WORK"), "v", s.name))
+					p, err = playInItsOwnProcess(s.name, 1, dir)
 				} else {
-					p = playForReal(t, s)
+					p = playForReal(t, s, dir)
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -159,10 +160,9 @@ func TestScenarios(t *testing.T) {
 
 var realRuns = make(chan bool, 4)
 
-func playForReal(t *testing.T, s Scenario) (p Played) {
+func playForReal(t *testing.T, s Scenario, dir string) (p Played) {
 	realRuns <- true
 	defer func() { <-realRuns }()
-	dir := filepath.Join(os.Getenv("EDGE_WORK"), "r", s.name)
 	must(os.MkdirAll(dir, 0o700))
 	ca := newAuthority(filepath.Join(dir, "ca.pem"))
 	w := newWorld()

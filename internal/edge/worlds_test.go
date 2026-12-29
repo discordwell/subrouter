@@ -671,7 +671,7 @@ func TestWorlds(t *testing.T) {
 				all.Go(func() {
 					free <- true
 					defer func() { <-free }()
-					dir := filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s%d", k.name, n))
+					dir := filepath.Join(workFolder, fmt.Sprintf("%s%d", k.name, n))
 					var err error
 					if played[n], err = playInItsOwnProcess(k.name, n, dir); err != nil {
 						t.Errorf("world %d could not be played: %v", n, err)
@@ -725,7 +725,7 @@ func TestASeedIsAWorld(t *testing.T) {
 			var plays [2]Played
 			for i := range plays {
 				var err error
-				if plays[i], err = playInItsOwnProcess(k.name, 2, filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s2%c", k.name, 'x'+i))); err != nil {
+				if plays[i], err = playInItsOwnProcess(k.name, 2, filepath.Join(workFolder, fmt.Sprintf("%s2%c", k.name, 'x'+i))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -749,7 +749,7 @@ func TestASeedIsAWorld(t *testing.T) {
 func partsAt(kind string, number int) (string, error) {
 	var steps [2][]string
 	for i := range steps {
-		dir := filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s%d-%d", kind, number, i))
+		dir := filepath.Join(workFolder, fmt.Sprintf("%s%d-%d", kind, number, i))
 		defer os.RemoveAll(dir)
 		if _, err := playInItsOwnProcess(kind, number, dir, "-steps"); err != nil {
 			return "", err
@@ -785,7 +785,7 @@ func playInItsOwnProcess(kind string, number int, dir string, more ...string) (P
 	if *old {
 		c.Args = append(c.Args, "-old")
 	}
-	c.Env = append(os.Environ(), "GOCOVERDIR="+filepath.Join(os.Getenv("EDGE_WORK"), "cover"), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
+	c.Env = append(os.Environ(), "GOCOVERDIR="+filepath.Join(workFolder, "cover"), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Args = append(c.Args, "-test.cpuprofile="+dir+".cpu")
 	}
