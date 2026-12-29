@@ -281,7 +281,9 @@ func (s Server) answersFronts(next http.Handler) http.Handler {
 		}
 		if s.Lifecycle != nil && !countedByItsFront(r) {
 			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
-			progressOf(r.Context()).reportsHome()
+			if r.Header.Get(relay.TookHeader) != "" {
+				progressOf(r.Context()).reportsHome()
+			}
 		}
 		attempt := &holdAttempt{}
 		defer progressOf(r.Context()).at(phaseHeld, "") // if this was no answer, the front waits or goes elsewhere

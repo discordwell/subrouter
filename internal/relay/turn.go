@@ -646,6 +646,7 @@ func (t *turn) request(in *http.Request) *http.Request {
 		header.Set("Authorization", "Bearer "+t.box.token)
 	}
 	header.Set(ReachesHeader, strings.Join(reaches, ","))
+	header.Set(TookHeader, "1")
 	header.Set(FrontHeader, "1")
 	if here := t.daemonHere(); here != nil && (t.said[here].ending == unasked || t.refusal.stands()) && t.moves < movesPerTurn {
 		header.Set(FrontHeader, FrontDecides)

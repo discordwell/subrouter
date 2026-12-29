@@ -41,8 +41,9 @@ const (
 	// PutOffHeader on a turn: for how long its account has put it off by now (ReasonPaused),
 	// a Go duration. After a minute its box lets the chat go where there is room.
 	PutOffHeader = "X-Subrouter-Put-Off"
-	// TookHeader on an answer is for what the turn waited at the box until its first byte
-	// (proxy.requestProgress), for the front's line in the log.
+	// TookHeader on an answer says for what the turn waited at the box until its first byte
+	// (proxy.requestProgress), for the front's line in the log. On a turn it asks for that: a
+	// front that does not would pass the answer's on to its client.
 	TookHeader = "X-Subrouter-Took"
 	// NotAsNamed is one: the body was not the one that its list names.
 	NotAsNamed = "not_as_named"
