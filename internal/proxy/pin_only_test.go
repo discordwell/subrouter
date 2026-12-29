@@ -63,7 +63,7 @@ func freshAndSpare() map[string]*autoResetProfile {
 // leaves the account, and with no other account a new chat is refused rather
 // than placed there.
 func TestAPinOnlyAccountTakesNoNewSessionAndServesItsPin(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	d := newAutoResetClaude(t, freshAndSpare())
 	listPinOnly(d.server, pinOnlyID)
 	if answer := d.turn("pinned", opusModel, pinOnlyID); !strings.Contains(answer.body, "msg_"+pinOnlyID) {
@@ -83,7 +83,7 @@ func TestAPinOnlyAccountTakesNoNewSessionAndServesItsPin(t *testing.T) {
 // moved to the best other account, never the listed one, and with no other
 // account it is not moved there either.
 func TestAForcedMoveNeverLandsOnAPinOnlyAccount(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	walled := func(other bool) *autoResetClaude {
 		profiles := map[string]*autoResetProfile{
 			pinOnlyID: {week: 5, fable: 5, roll: 60 * time.Hour},
@@ -130,7 +130,7 @@ func newSessionVerdictOf(t *testing.T, row map[string]json.RawMessage) selectacc
 // not even a chat that has to leave its own account, and the pool page reads
 // the mark in pool.json.
 func TestPeersSeeAPinOnlyAccountIneligible(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	box := newAutoResetClaude(t, freshAndSpare())
 	listPinOnly(box.server, pinOnlyID)
 	usage, board := usageRows(t, box.server), poolRowsOf(t, box.server)
@@ -162,7 +162,7 @@ func latchFiles(t *testing.T, stateDir string) []string {
 // Fable wall on a listed account with a saved Fable reset get the provider's own
 // refusal and nothing is claimed. Unlisted, the claim runs.
 func TestARealModePinnedTurnAtAPinOnlyWallClaimsAndHoldsNothing(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	for _, listed := range []bool{false, true} {
 		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
 			pinOnlyID: {week: 50, fable: 95, grants: []bool{true}}, "spare": {week: 40, fable: 10},
@@ -304,7 +304,7 @@ func (d *autoResetClaude) askWith(session string, header http.Header) (int, stri
 // 1. A caller's preference is softer than a pin: a new session that prefers
 // a listed account starts on the scheduler's pick instead.
 func TestAPreferenceForAPinOnlyAccountIsNotHonoured(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	for _, listed := range []bool{false, true} {
 		d := newAutoResetClaude(t, map[string]*autoResetProfile{
 			pinOnlyID: {week: 60, fable: 10},
@@ -327,7 +327,7 @@ func TestAPreferenceForAPinOnlyAccountIsNotHonoured(t *testing.T) {
 // 3. An admission spill (one request of a saturated account, sent to the
 // least loaded free account) never lands on a listed account.
 func TestASpillNeverLandsOnAPinOnlyAccount(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	for _, listed := range []bool{false, true} {
 		d := newAutoResetClaude(t, map[string]*autoResetProfile{
 			"busy":    {week: 40, fable: 10},

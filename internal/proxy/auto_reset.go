@@ -59,9 +59,8 @@ func (m AutoResetMode) String() string {
 // under 1% (claim_under) left on the meter the reset gives back -- the week for a full
 // Claude reset or a Codex credit, the Fable meter for a Fable reset. The
 // owner keeps this condition on until they turn it off themselves, "once we're
-// more confident" (serve passes it, setRules). Since their
-// ruling of 2026-12-21 a reset about to expire does not need it
-// (autoResetBeforeExpiry).
+// more confident". Since their ruling of 2026-12-21 a reset about to expire
+// does not need it (autoResetBeforeExpiry).
 func autoResetNearEmptyLeft() float64 { return config.InForce().ClaimUnder }
 
 const (
@@ -85,34 +84,16 @@ const (
 
 const autoResetWouldClaimMessage = "auto reset: would claim the next saved reset"
 
-type autoResetSetting struct {
-	mode      AutoResetMode
-	nearEmpty bool
-}
+var autoResetMode atomic.Int64
 
-var autoResetConfig atomic.Pointer[autoResetSetting]
+// SetAutoReset sets the mode for the process.
+func SetAutoReset(mode AutoResetMode) { autoResetMode.Store(int64(mode)) }
 
-// SetAutoReset sets the mode and the owner's under-1-percent condition for
-// the process.
-func SetAutoReset(mode AutoResetMode, nearEmpty bool) {
-	autoResetConfig.Store(&autoResetSetting{mode: mode, nearEmpty: nearEmpty})
-}
-
-// AutoReset reports the mode and whether the under-1-percent condition is on.
-// Never set, it is off with the condition on.
-func AutoReset() (AutoResetMode, bool) {
-	setting := autoResetConfig.Load()
-	if setting == nil {
-		return AutoResetOff, true
-	}
-	return setting.mode, setting.nearEmpty
-}
+// AutoReset is the mode, off when it was never set.
+func AutoReset() AutoResetMode { return AutoResetMode(autoResetMode.Load()) }
 
 // autoResetOn reports a mode other than off: only then is a wall looked for.
-func autoResetOn() bool {
-	mode, _ := AutoReset()
-	return mode != AutoResetOff
-}
+func autoResetOn() bool { return AutoReset() != AutoResetOff }
 
 // autoResetWorthOn is the rule of PATCHES §94.2: on, a claim
 // is made only when §94's rule finds it worth making; off, §93.1's rule
@@ -344,12 +325,11 @@ type autoResetFacts struct {
 	// demand is a request at the wall or a warm session on the account.
 	// poolAsks lets the pool's need stand for one (§157), which §94.2's facts
 	// decide.
-	demand    bool
-	poolAsks  bool
-	next      autoResetNext
-	readings  map[autoResetMeter]autoResetReading
-	nearEmpty bool
-	now       time.Time
+	demand   bool
+	poolAsks bool
+	next     autoResetNext
+	readings map[autoResetMeter]autoResetReading
+	now      time.Time
 	// worth is what §94.2's rule reads; nil decides by §93.1's rule alone
 	// (AutoResetWorth).
 	worth *autoResetWorth
@@ -402,8 +382,8 @@ const resetValueFloor = 0.25
 // this daemon holds (only such an account ever has a moment): claim when a
 // moment has come, its credential is alive, there is demand on it or the pool
 // may ask for it (§157), its next reset is one this daemon knows and can claim
-// now, and -- while the owner's condition is on -- the meter that reset gives
-// back has under 1% left. With §94.2's facts it then claims only when the claim
+// now, and the meter that reset gives back has under 1% left (the owner's
+// condition). With §94.2's facts it then claims only when the claim
 // is worth making (decideWorth). It returns the verdict with its reason; the
 // caller fills in who, when and the turn.
 func decideAutoReset(f autoResetFacts) AutoResetDecision {
@@ -435,7 +415,7 @@ func decideAutoReset(f autoResetFacts) AutoResetDecision {
 	}
 	moment := autoResetMomentWords(f)
 	next := "the next reset is " + f.next.kind.words() + ", which gives back " + meter.words()
-	if f.nearEmpty && (!known || left >= autoResetNearEmptyLeft()) {
+	if !known || left >= autoResetNearEmptyLeft() {
 		d.Verdict = AutoResetRefusedByCondition
 		if known {
 			why = fmt.Sprintf("%s has %.1f%% left", meter.words(), left*100)
@@ -922,7 +902,7 @@ const resetPeerRefreshAge = 5 * time.Minute
 // reading moment (§93.1), then for a reset about to expire (§142), and last
 // notes what the pool needs. With the mode off it does nothing.
 func (s Server) autoResetPass(ctx context.Context) {
-	if mode, _ := AutoReset(); mode == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
+	if AutoReset() == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
 		return
 	}
 	s.refreshStaleResetPeers()
@@ -963,7 +943,7 @@ func (s Server) noteResetNeeds() {
 // (stillSpent), is due for a look (looksNow), and the account's next reset can be
 // claimed now.
 func (s Server) autoResetReadings(ctx context.Context) {
-	if mode, _ := AutoReset(); mode == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
+	if AutoReset() == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
 		return
 	}
 	memory, rows := s.AccountRef.sharedAutoResets(), s.autoResetRows()
@@ -1022,11 +1002,9 @@ func autoResetSpentMeter(provider accounts.Provider, readings map[autoResetMeter
 // claim reads the account's credit list once to name the credit a claim
 // would spend: the available one that expires soonest.
 func (s Server) considerAutoReset(ctx context.Context, account accounts.Account, row *AccountUsageStatus, f autoResetFacts, turn string) (AutoResetDecision, autoResetFacts) {
-	mode, nearEmpty := AutoReset()
 	memory := s.AccountRef.sharedAutoResets()
 	provider := accountProviderOrCodex(account)
 	f.now = memory.clock()
-	f.nearEmpty = nearEmpty
 	f.deadCredential = s.autoResetDeadCredential(account)
 	f.readings = autoResetReadingsOf(row)
 	f.next = s.autoResetNextFor(account, row, f.moment, f.now)
@@ -1044,7 +1022,7 @@ func (s Server) considerAutoReset(ctx context.Context, account accounts.Account,
 		f.worth = s.autoResetWorthFor(account, f)
 		d = decideAutoReset(f)
 	}
-	d.At, d.Account, d.Provider, d.Mode, d.Turn = f.now, account.ID, provider, mode.String(), turn
+	d.At, d.Account, d.Provider, d.Mode, d.Turn = f.now, account.ID, provider, AutoReset().String(), turn
 	d.Label = autoResetLabel(row, cmp.Or(account.Label, account.ID))
 	return d, f
 }
@@ -1096,7 +1074,7 @@ func (p resetPool) worth(provider string, spec accounts.ResetKindSpec, f autoRes
 // the account's last automatic claim is not settled. It returns the claim
 // that runs, or nil.
 func (s Server) actOnAutoReset(account accounts.Account, f autoResetFacts, d AutoResetDecision) *autoResetClaim {
-	if mode, _ := AutoReset(); mode == AutoResetReal && d.Verdict == AutoResetWouldClaim {
+	if AutoReset() == AutoResetReal && d.Verdict == AutoResetWouldClaim {
 		claim, why := s.startAutoResetClaim(account, f, d)
 		if claim != nil {
 			return claim
@@ -1345,8 +1323,7 @@ func (s Server) autoResetCodexCredit(ctx context.Context, account accounts.Accou
 	if !asks {
 		return next
 	}
-	mode, _ := AutoReset()
-	over := s.claimWaits(mode != AutoResetReal, account, "")
+	over := s.claimWaits(AutoReset() != AutoResetReal, account, "")
 	if _, _, err := s.listCodexCredits(ctx, account); err != nil {
 		over(err.Error())
 		return autoResetNext{none: "the account's reset credits could not be listed: " + err.Error()}

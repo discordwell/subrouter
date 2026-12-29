@@ -394,7 +394,7 @@ func TestTheBoardLetsGoOfABoxThatIsOffTheList(t *testing.T) {
 
 // A move that would not hold is refused, and one that holds is made: the next turn is on the account that the board was asked for.
 func TestTheBoardMovesAChatOnlyWhereItStays(t *testing.T) {
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	d := newAutoResetClaude(t, map[string]*autoResetProfile{pinOnlyID: {week: 5, fable: 5}, "spare": {week: 40, fable: 10}, "third": {week: 60, fable: 60}, "kept": {week: 97, fable: 10, roll: 160 * time.Hour}})
 	listPinOnly(d.server, pinOnlyID)
 	d.server.AccountReserves = func() map[string]float64 { return map[string]float64{"kept": 0.2} }

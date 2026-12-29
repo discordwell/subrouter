@@ -33,11 +33,11 @@ func TestAResetWaitsForARollWithinADay(t *testing.T) {
 		"for Fable, with a fiftieth of the week left":     {with(fable, func(w *worthFixture) { w.week = 0.02 }), AutoResetWouldClaim},
 		"for Fable, and nobody has read the week":         {with(fable, func(w *worthFixture) { w.weekUnread = true }), AutoResetWouldClaim},
 	} {
-		if got := decideAutoReset(c.facts(true)); got.Verdict != c.want {
+		if got := decideAutoReset(c.facts()); got.Verdict != c.want {
 			t.Errorf("%s: %s, want %s: %s", name, got.Verdict, c.want, got.Reason)
 		}
 	}
-	unread := windowOpen(week).facts(true)
+	unread := windowOpen(week).facts()
 	if unread.worth.roll = (time.Time{}); decideAutoReset(unread).Verdict != AutoResetNoClaim {
 		t.Error("a reset is used, and nobody knows when the week rolls")
 	}
@@ -48,7 +48,7 @@ func TestAResetWaitsForARollWithinADay(t *testing.T) {
 // a turn that waited goes on elsewhere.
 func TestThePageBeforeAClaimDecidesAgain(t *testing.T) {
 	setAutoResetWorthForTest(t, true)
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	for name, claims := range map[string]func(t *testing.T, roll time.Duration) int{
 		"Claude, on a reading": func(t *testing.T, roll time.Duration) int { return claudeClaimsWithARollIn(t, roll, false) },
 		"Claude, by a turn":    func(t *testing.T, roll time.Duration) int { return claudeClaimsWithARollIn(t, roll, true) },

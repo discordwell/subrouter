@@ -105,7 +105,7 @@ func TestFailoverResponseIsNotBlamedOnTheSessionsAccount(t *testing.T) {
 // The owner, 2026-12-23: "It shouldn't switch immediately if it was going to do a reset." The week of the chat's account reads
 // as spent, its saved reset is used at the next refusal, and a pause of a moment comes first. Until 2026-12-28 the chat left for good.
 func TestAPauseLeavesAChatWhoseResetIsNext(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
 		"held":  {week: 100, fable: 20, grants: []bool{false}, ends: time.Now().Add(48 * time.Hour), roll: 72 * time.Hour},
 		"spare": {week: 40, fable: 10},

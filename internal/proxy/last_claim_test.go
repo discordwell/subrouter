@@ -226,7 +226,7 @@ func TestTheDaemonGoesOnAfterAClaimByHand(t *testing.T) {
 
 // Two resets that Anthropic gave out together end at the same moment, and are two all the same.
 func TestTwoResetsThatEndTogetherAreBothUsed(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false, false}}})
 	d := f.daemon(t, "")
 	for n, chat := range []string{"first", "second"} {

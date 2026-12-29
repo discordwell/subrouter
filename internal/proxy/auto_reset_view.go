@@ -15,7 +15,7 @@ type AutoResetStatus struct {
 	// real.
 	Mode string `json:"mode"`
 	// NearEmpty is the owner's under-1-percent condition
-	// (autoResetNearEmptyLeft).
+	// (autoResetNearEmptyLeft), which always holds.
 	NearEmpty bool `json:"near_empty"`
 	// Worth is whether §94.2's rule decides.
 	Worth bool `json:"worth"`
@@ -33,8 +33,7 @@ func (row AccountUsageStatus) claims() bool {
 // autoResetHealth is the mode, the condition and §94.2's rule, for the
 // health route.
 func autoResetHealth() map[string]any {
-	mode, nearEmpty := AutoReset()
-	return map[string]any{"mode": mode.String(), "near_empty": nearEmpty, "worth": AutoResetWorth()}
+	return map[string]any{"mode": AutoReset().String(), "near_empty": true, "worth": AutoResetWorth()}
 }
 
 // withAutoResets fills AutoReset on each row of an account this daemon holds
@@ -50,8 +49,7 @@ func (s Server) withAutoResets(statuses []AccountUsageStatus) []AccountUsageStat
 			own[autoResetKey(account)] = true
 		}
 	}
-	mode, nearEmpty := AutoReset()
-	worth := AutoResetWorth()
+	mode, worth := AutoReset(), AutoResetWorth()
 	memory := s.AccountRef.sharedAutoResets()
 	memory.mu.Lock()
 	defer memory.mu.Unlock()
@@ -61,7 +59,7 @@ func (s Server) withAutoResets(statuses []AccountUsageStatus) []AccountUsageStat
 		if out[i].AuthMode != accounts.AuthModeOAuth || !own[key] {
 			continue
 		}
-		status := &AutoResetStatus{Mode: mode.String(), NearEmpty: nearEmpty, Worth: worth, Claiming: memory.running[key] != nil}
+		status := &AutoResetStatus{Mode: mode.String(), NearEmpty: true, Worth: worth, Claiming: memory.running[key] != nil}
 		if last, ok := memory.last[key]; ok {
 			if wait := memory.waits[key]; wait != nil {
 				last.Reason += "; a claim waits for a page of its provider since " + rfc3339(wait.since)

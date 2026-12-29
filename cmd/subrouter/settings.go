@@ -109,8 +109,7 @@ func (w *worker) apply(settings config.Settings) {
 	if w.claimsResets(settings) {
 		mode = proxy.AutoResetReal
 	}
-	// Always under claim_under: the owner's ruling of 2026-11-23, at autoResetNearEmptyLeft.
-	proxy.SetAutoReset(mode, true)
+	proxy.SetAutoReset(mode)
 	proxy.SetSelfStartWeek(settings.StartCodexWeeks)
 	w.server.Lifecycle.LimitMemory(memoryLimit(settings.Memory))
 	w.server.PeerSet.Take(settings)

@@ -59,7 +59,7 @@ func (d *ResetDesk) Observe(all []DeskAccount, now time.Time) { d.pool(all, now)
 // does: whatever is left when the reset is about to expire, and otherwise at a
 // limit, under the owner's 1% condition.
 func (d *ResetDesk) Decide(all []DeskAccount, a DeskAccount, demand bool, now time.Time) AutoResetDecision {
-	f := autoResetFacts{moment: autoResetOnAReading, demand: demand, poolAsks: true, nearEmpty: true, now: now,
+	f := autoResetFacts{moment: autoResetOnAReading, demand: demand, poolAsks: true, now: now,
 		readings: autoResetReadingsIn(a.Provider, a.Windows, a.ReadAt)}
 	next, held := a.nextReset()
 	if held {

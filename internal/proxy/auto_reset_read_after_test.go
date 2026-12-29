@@ -94,7 +94,7 @@ func TestATurnGoesOnAfterAClaimThoughNobodyCanReadTheWeek(t *testing.T) {
 		{words: "the week is spent all the same", page: pageRefuses, stuck: true, served: "held 429, " + moved, used: 100},
 	} {
 		t.Run(c.words, func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetReal, true)
+			setAutoResetForTest(t, AutoResetReal)
 			f := newClaudeClaimFake(t, heldWeek())
 			f.hold = make(chan struct{})
 			plain := f.daemon(t, "")
@@ -150,7 +150,7 @@ func (r codexReadAfter) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // The same for Codex, where the refusal of a turn may hold its account off until the week rolls.
 func TestACodexTurnGoesOnAfterARedeemThoughNobodyCanReadTheWeek(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")}, spareCodex: {used: 30}})
 	f.server.AccountRef.client = &http.Client{Transport: codexReadAfter{f: f, account: heldCodex}}
 	f.consumeHold = make(chan struct{})

@@ -32,7 +32,7 @@ func autoResetRows(t *testing.T, server Server) map[string]*AutoResetStatus {
 // which rule. Nothing was decided for an account that met no limit, or where resets are not used.
 func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 	for _, mode := range []AutoResetMode{AutoResetReal, AutoResetOff} {
-		setAutoResetForTest(t, mode, true)
+		setAutoResetForTest(t, mode)
 		setAutoResetWorthForTest(t, true)
 		f := newClaudeClaimFake(t, heldWeek())
 		f.hold = make(chan struct{})
@@ -66,7 +66,7 @@ func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 // A new installation claims nothing by itself (claim_resets). Until 2026-12-28 its status promised a claim all the same.
 func TestNobodyIsPromisedAClaimWhereClaimsAreOff(t *testing.T) {
 	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetReal} {
-		setAutoResetForTest(t, mode, true)
+		setAutoResetForTest(t, mode)
 		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
 			"held": {week: 100, fable: 20, grants: []bool{false}, ends: time.Now().Add(48 * time.Hour), roll: 72 * time.Hour},
 		})

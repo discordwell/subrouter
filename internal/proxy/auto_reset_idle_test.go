@@ -38,7 +38,7 @@ func TestOnlyAClaimThatCanStillEndHoldsBackTheNext(t *testing.T) {
 		{"nobody works there, and a claim ended without having gone out", other, autoResetLatch{Finished: true}, time.Minute, true, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetReal, true)
+			setAutoResetForTest(t, AutoResetReal)
 			setAutoResetWorthForTest(t, true)
 			f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}, usableEarly: true}, "other": {week: 100}})
 			d := f.daemon(t, t.TempDir())

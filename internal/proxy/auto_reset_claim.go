@@ -621,8 +621,8 @@ func (s Server) finishAutoResetClaim(key string, claim *autoResetClaim, d AutoRe
 // request_id that may have landed, and reads the account again after a
 // reset. At a reading moment it reads the account live first (§94.2), as the
 // Codex claim does: the meter the moment found must still read at least 99.5%
-// used, so a week that rolled since the reading is not claimed on, and while
-// the owner's condition is on the reset's meter must have under 1% left. At
+// used, so a week that rolled since the reading is not claimed on, and the
+// reset's meter must have under 1% left (the owner's condition). At
 // the wall the refusal is the evidence, and nothing more is read. At either
 // moment §103's gate is judged again on the read the claim goes by, just
 // before it sends (holdBeforeSend). Before the reset expires it reads live too,
@@ -653,7 +653,7 @@ func (s Server) autoResetClaimClaude(account accounts.Account, running *autoRese
 				return fmt.Errorf("the live reading before the claim no longer says %s is at least 99.5%% used", f.readingMeter.words())
 			}
 			meter := f.next.kind.meter()
-			if left, read := live[meter]; f.nearEmpty && (!read || left.left >= autoResetNearEmptyLeft()) {
+			if left, read := live[meter]; !read || left.left >= autoResetNearEmptyLeft() {
 				return fmt.Errorf("refused by claim_under on the live reading of %s before the claim", meter.words())
 			}
 		}
@@ -690,9 +690,8 @@ func (s Server) autoResetClaimClaude(account accounts.Account, running *autoRese
 // lifted there (anytime). The last check sees the exact credit and the live
 // reading: a credit of a kind this daemon does not know is never redeemed;
 // at a reading moment the live week must still read at least 99.5% used,
-// whatever the owner's condition, since nothing else stops a redeem of a
-// week that rolled; while the condition is on the live week must have under
-// 1% left; and §103's gate must pass on the live reading (holdBeforeSend).
+// whatever claim_under says; it must have under 1% left (the owner's
+// condition); and §103's gate must pass on the live reading (holdBeforeSend).
 // Before the credit expires (§142) checkBeforeExpiry stands for all three.
 func (s Server) autoResetClaimCodex(account accounts.Account, running *autoResetClaim, f autoResetFacts) (autoResetClaimResult, []accounts.UsageWindow, resetReadAfter) {
 	ctx, cancel := context.WithTimeout(context.Background(), CodexRedeemBudget)
@@ -715,7 +714,7 @@ func (s Server) autoResetClaimCodex(account accounts.Account, running *autoReset
 		if f.moment == autoResetOnAReading && (!read || (1-week.left)*100 < autoResetReadingUsed) {
 			return errors.New("the live reading before the consume no longer says the week is at least 99.5% used")
 		}
-		if f.nearEmpty && (!read || week.left >= autoResetNearEmptyLeft()) {
+		if !read || week.left >= autoResetNearEmptyLeft() {
 			return errors.New("refused by claim_under on the live reading before the consume")
 		}
 		if credit.ID != f.next.id && f.worth != nil {
@@ -827,7 +826,7 @@ func (s Server) loadAutoResetLatch(key string) (autoResetLatch, bool) {
 // forwarded. Nothing of it has reached the client: the retry transport
 // answers only once it is done.
 func (t usageLimitRetryTransport) autoResetWaitsInPlace(req *http.Request) bool {
-	if mode, _ := AutoReset(); mode != AutoResetReal || t.server == nil || t.peerForwarded {
+	if AutoReset() != AutoResetReal || t.server == nil || t.peerForwarded {
 		return false
 	}
 	return t.server.AccountRef != nil && t.server.CredentialBroker == nil && !t.server.Lifecycle.Draining() && req.Context().Err() == nil

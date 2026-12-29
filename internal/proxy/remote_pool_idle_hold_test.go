@@ -38,7 +38,7 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 	defer box.Close()
 	defer close(over)
 	held, key := heldSessionServer(t, box.URL)
-	setAutoResetForTest(t, AutoResetOff, true)
+	setAutoResetForTest(t, AutoResetOff)
 	server, logs := newClaudeClaimFake(t, heldWeek()).daemon(t, "").server, &logRecords{}
 	server.PeerSet, server.Logger, server.Lifecycle = held.PeerSet, slog.New(logs), NewLifecycle()
 

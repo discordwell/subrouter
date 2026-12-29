@@ -445,7 +445,7 @@ func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
 		"the other has room, read before that": {burns: quiet, spare: 60, model: opusModel, reading: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetReal, true)
+			setAutoResetForTest(t, AutoResetReal)
 			setAutoResetWorthForTest(t, true)
 			profiles := map[string]*claudeClaimProfile{"held": {week: 95, grants: []bool{false}}}
 			if c.spare > 0 {
@@ -481,7 +481,7 @@ func TestAResetIsUsedWhenNobodyHasAnythingLeft(t *testing.T) {
 // a pass: it goes on to the account that got its week back. The story
 // accounts-that-run-out-in-the-same-second has the turns alone.
 func TestOneResetIsUsedForAPoolThatRanOut(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	setAutoResetWorthForTest(t, true)
 	profiles := map[string]*claudeClaimProfile{}
 	for i := range 4 {
@@ -524,7 +524,7 @@ func TestOneResetIsUsedForAPoolThatRanOut(t *testing.T) {
 
 // The setting is of the whole process, and a saved reset is the tenant's own: a tenant's turn at the wall uses none up.
 func TestTheOperatorsSettingClaimsNoResetOfATenant(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	profiles := heldWeek()
 	delete(profiles, "spare")
 	f := newClaudeClaimFake(t, profiles)
@@ -860,7 +860,7 @@ func heldCodexCredits(ids ...string) []accounts.RateLimitResetCredit {
 // opened the usage page yet. It knows the Codex resets from those readings all the same,
 // and uses one at the limit.
 func TestACodexResetIsKnownBeforeAnybodyLooks(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit")}})
 	ref := f.server.AccountRef
 	ref.InvalidateUsageStatusCache()
@@ -882,7 +882,7 @@ func TestACodexResetIsKnownBeforeAnybodyLooks(t *testing.T) {
 // account with the new week was passed over for six days or until a later reading.
 func TestACodexChatStaysThoughThePageStillShowsTheOldWeek(t *testing.T) {
 	for _, lost := range []bool{false, true} {
-		setAutoResetForTest(t, AutoResetReal, true)
+		setAutoResetForTest(t, AutoResetReal)
 		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
 			heldCodex:  {used: 90, credits: heldCodexCredits("credit")},
 			spareCodex: {used: 30},
@@ -989,7 +989,7 @@ func codexAtLimit(t *testing.T, change func(*codexClaimFake)) atLimit {
 // Whatever becomes of a claim, the chat that met the limit goes on elsewhere, no other claim follows at the next limit, and the
 // account serves again once its week is back. The story what-a-claim-is-answered plays more of them at night.
 func TestAClaimThatFailsCostsNoTurnAndNoOtherReset(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	setAutoResetWaitForTest(t, 300*time.Millisecond, time.Minute)
 	noResetWaits(t)
 	says := func(status int, body string) func(*claudeClaimFake) {
@@ -1037,7 +1037,7 @@ func TestAClaimThatFailsCostsNoTurnAndNoOtherReset(t *testing.T) {
 // time that OpenAI names, or a while, as the same request, and the turn stays. So does somebody's own. A sweep of all accounts
 // goes on to the next one.
 func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	for after, times := range map[string]int{"20": 1, "": 2} {
 		for _, who := range []string{"a turn", "somebody", "a sweep"} {
 			waits := noResetWaits(t)
@@ -1067,7 +1067,7 @@ func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
 // last_claim_test.go leaves "never twice at a limit" to this test: the ten minutes, the claim of which
 // nobody knows, and the reading that frees the next one. Others notice it only by the way.
 func TestNoSecondClaimInsideTenMinutesOrBeforeAReadingShowsTheMeterBack(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	want := func(d atLimit, when string, in time.Duration, by string, asked int) {
 		t.Helper()
 		d.later(in)
@@ -1105,7 +1105,7 @@ func inTime(t *testing.T, answers <-chan claudeAnswer) claudeAnswer {
 // While a claim runs, the turns of its account wait, one that was refused beside the first and those that come later, and are
 // served there. When the daemon leaves it lets them go, and it starts no claim any more.
 func TestTurnsWaitForTheClaimOnTheirAccount(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newClaudeClaimFake(t, heldWeek())
 	f.hold, f.gateFirst = make(chan struct{}), make(chan struct{})
 	d := f.daemon(t, "")
@@ -1167,7 +1167,7 @@ func TestTurnsWaitForTheClaimOnTheirAccount(t *testing.T) {
 // The next worker takes no part of what the last one did for new. A claim that is on its way, or of which nobody heard, or whose
 // record is torn, is not made again, and a worker that leaves writes down none that it does not make.
 func TestANewWorkerDoesNotRepeatAClaim(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newClaudeClaimFake(t, heldWeek())
 	f.hold = make(chan struct{})
 	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
@@ -1217,7 +1217,7 @@ func TestANewWorkerDoesNotRepeatAClaim(t *testing.T) {
 // Codex closes its socket when it waits for long, so a turn there goes on elsewhere at once, and the reset is used all the same.
 // The daemon that forwarded a turn soon takes a silent box for a dead one (PATCHES §171.5), so that one waits only for a quick claim.
 func TestTurnsThatCannotWaitLong(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 90, credits: heldCodexCredits("credit")}, spareCodex: {used: 30}})
 	f.pinSession("socket", heldCodex)
 	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
@@ -1276,7 +1276,7 @@ func TestTurnsThatCannotWaitLong(t *testing.T) {
 // A reading says that the week is as good as spent, and somebody works there. OpenAI is asked once more before the claim, and by
 // then a part of the week may be back.
 func TestAClaimOnAReadingGoesByTheNextOne(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetForTest(t, AutoResetReal)
 	for used, want := range map[float64]int{99.6: 1, 95: 0} {
 		f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 99.6, credits: heldCodexCredits("credit")}})
 		f.pinSession("warm", heldCodex)
