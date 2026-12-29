@@ -182,8 +182,8 @@ func (l *lab) learn(all []control) {
 // controls runs each test by itself twice with nothing planted: how long it takes, what it comes by, and whether it
 // wobbles. The net, which always plays the same, plays once so, and then with a few shifts, which must not matter to it.
 func (l *lab) controls(part string) error {
-	file := l.in("controls-" + part + ".jsonl")
-	j, err := open(file)
+	file := l.in("controls-*.jsonl") // those of another machine will do
+	j, err := open(l.in("controls-" + part + ".jsonl"))
 	if err != nil {
 		return err
 	}
@@ -315,12 +315,11 @@ const (
 // that each gets half of the time. The even one has a fault of each function before it has a second one of any. The keen
 // one begins with those that decide the most for the least time: few tests meet them, and no story.
 func (l *lab) plant(part string, k, of int, until time.Time, most int, netSeconds float64) error {
-	file := l.in("rounds-" + part + ".jsonl")
-	j, err := open(file)
+	j, err := open(l.in("rounds-" + part + ".jsonl"))
 	if err != nil {
 		return err
 	}
-	had, err := rows[round](file)
+	had, err := rows[round](l.in("rounds-*.jsonl"))
 	if err != nil {
 		return err
 	}
