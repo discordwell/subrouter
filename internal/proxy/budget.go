@@ -215,11 +215,12 @@ func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []A
 	}
 	most, burn := s.admissionGate().mostSessions(now), s.sessionBurnOf(rows, now)
 	on, _, _ := s.runningOn(now)
+	hours := s.SchedulerRef.SessionHours()
 	for i, row := range out {
 		if row.Provider == accounts.ProviderClaude {
 			out[i].SessionCap, out[i].SessionBurn = most(row.ID), burn(row)
 			if n := on[row.ID]; n[0]+n[1] > 0 {
-				out[i].SessionHours = (n[0]*chatHours + n[1]*s.SchedulerRef.SubagentHours()) / (n[0] + n[1])
+				out[i].SessionHours = (n[0]*hours[0] + n[1]*hours[1]) / (n[0] + n[1])
 			}
 		}
 	}

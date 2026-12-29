@@ -40,8 +40,8 @@ func (s Server) samplePace(now time.Time) {
 	ref.ObserveLiveSessions(s.admission.admittedSessionCounts(), now)
 	if s.ActiveSessions != nil {
 		ref.NoteAgents(s.ActiveSessions.agents())
-		_, subagents, ages := s.runningOn(now)
-		ref.NoteAges(subagents, ages)
+		_, running, ages := s.runningOn(now)
+		ref.NoteAges(running, ages)
 	}
 	s.admission.logRisenCaps(now)
 	if s.AccountRef != nil {

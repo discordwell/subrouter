@@ -36,6 +36,8 @@ type sessionBurnFile struct {
 	// (SchedulerRef.AgentCounts). A build from before 2026-12-25 leaves them out.
 	Agents map[accounts.Provider]float64 `json:"agents,omitempty"`
 	Counts int                           `json:"agent_counts,omitempty"`
+	// Ages is how long chats and subagents last (SchedulerRef.Ages). A build from before 2026-12-29 leaves it out.
+	Ages [2]budget.Burned `json:"ages,omitzero"`
 }
 
 // RestoreSessionBurn starts from the burn a daemon before this one measured. A
@@ -51,6 +53,7 @@ func (s Server) RestoreSessionBurn(now time.Time) {
 	}
 	s.SchedulerRef.RestoreBurned(saved.Accounts, saved.At)
 	s.SchedulerRef.NotePoolBurn(saved.Pool, saved.PoolAt)
+	s.SchedulerRef.RestoreAges(saved.Ages)
 	if now.Sub(saved.At) < agentsKept {
 		s.SchedulerRef.RestoreAgents(saved.Agents, saved.Counts)
 	}
@@ -71,7 +74,7 @@ func (s Server) keepSessionBurn(rows []AccountUsageStatus, now time.Time) error 
 	if s.SessionBurnFile == "" || len(burned) == 0 && at.IsZero() && counts == 0 {
 		return nil
 	}
-	return writeFileAtomic(s.SessionBurnFile, sessionBurnFile{At: now, Accounts: burned, Pool: burn, PoolAt: at, Agents: agents, Counts: counts})
+	return writeFileAtomic(s.SessionBurnFile, sessionBurnFile{At: now, Accounts: burned, Pool: burn, PoolAt: at, Agents: agents, Counts: counts, Ages: s.SchedulerRef.Ages()})
 }
 
 // poolBurned is what all the Claude accounts of rows spent, in weeks of the
@@ -106,13 +109,14 @@ func (s Server) sessionBurnOf(rows []AccountUsageStatus, now time.Time) func(Acc
 	return func(row AccountUsageStatus) float64 { return accountBurned(row, burned).PerSession(assumed) }
 }
 
-// chatHours is how long a running chat is taken to go on. Nobody knows, and it may be
-// to the end of an account's last day, where this is needed (budget.Account.Most).
-const chatHours = 12
+// longestAge is the most that one session counts for in how long running ones go on: a
+// chat that has been open for a week says no more than that of an account's last day.
+const longestAge = 12 * time.Hour
 
-// runningOn is how many chats and subagents run on each Claude account, by its ID,
-// and how many subagents there are and how old they are together.
-func (s Server) runningOn(now time.Time) (on map[string][2]float64, subagents float64, ages time.Duration) {
+// runningOn is how many chats and subagents run on each Claude account, by its ID, and
+// how many of each kind there are and how old they are together. A program's single
+// question is a chat here.
+func (s Server) runningOn(now time.Time) (on map[string][2]float64, running [2]float64, ages [2]time.Duration) {
 	on = map[string][2]float64{}
 	for key := range s.ActiveSessions.ActiveKeys() {
 		agent, id, _ := strings.Cut(key, ":")
@@ -120,13 +124,12 @@ func (s Server) runningOn(now time.Time) (on map[string][2]float64, subagents fl
 		if !ok || agent != "claude" {
 			continue
 		}
-		n := on[held.AccountID]
+		n, kind := on[held.AccountID], 0
 		if strings.Contains(id, subagentSessionInfix) {
-			n[1], subagents, ages = n[1]+1, subagents+1, ages+now.Sub(held.CreatedAt)
-		} else {
-			n[0]++
+			kind = 1
 		}
+		n[kind], running[kind], ages[kind] = n[kind]+1, running[kind]+1, ages[kind]+min(now.Sub(held.CreatedAt), longestAge)
 		on[held.AccountID] = n
 	}
-	return on, subagents, ages
+	return on, running, ages
 }

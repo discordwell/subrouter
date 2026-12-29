@@ -3,6 +3,7 @@ package proxy
 import (
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // The provider answers "too many requests" while more than 35 sessions run. The
@@ -190,5 +192,37 @@ func TestSubagentsStayWhereTheyBeganOnAnAccountsLastDay(t *testing.T) {
 	}
 	if there == 0 {
 		t.Error("no subagent works on the account that loses its week first")
+	}
+}
+
+// On 2026-12-29 an account with 92% left and 15 hours to go took 18 sessions, for each chat counted as one that goes on for twelve hours.
+// Of 560 that had just run there one had, and half were three minutes old. So a chat counts for as long as this daemon's chats last, and a
+// machine whose chats do go on for long keeps to the usual number.
+func TestAnAccountsLastDayGoesByHowLongItsChatsLast(t *testing.T) {
+	takes := func(age time.Duration) int {
+		box := newTargetBox(t)
+		box.server.SchedulerRef.NotePoolBurn(0.0055, time.Now())
+		for i := range 20 {
+			id := fmt.Sprint("chat-", i)
+			box.pin(t, id, "roomy")
+			defer box.active.Begin("claude", id)()
+		}
+		box.server.SessionBurnFile = filepath.Join(t.TempDir(), "session-burn.json")
+		for range 4 * 120 {
+			box.server.samplePace(time.Now().Add(age))
+		}
+		// The next worker goes on from what this one measured.
+		box.server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+		box.server.RestoreSessionBurn(time.Now().Add(age))
+		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 8, oneWeek, 15*time.Hour))
+		row.ID = "roomy"
+		row = box.server.withSessionFigures([]AccountUsageStatus{row}, budgetNow)[0]
+		row.SessionCap = 0 // the gate has tests of its own
+		return budgetAccount(row, "", budgetNow).Most("", budgetNow)
+	}
+	short, long, open := takes(10*time.Minute), takes(12*time.Hour), takes(7*24*time.Hour)
+	if short < 40 || short > budget.MostSessions || long > budget.UsualSessions+2 || open != long {
+		t.Errorf("it takes %d sessions that last ten minutes, %d that last twelve hours and %d that have been open for a week, want 40 or more, about %d, and as many",
+			short, long, open, budget.UsualSessions)
 	}
 }
