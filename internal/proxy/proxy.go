@@ -1340,21 +1340,26 @@ func (s Server) proxyHandler() http.Handler {
 					s.answerLoginRefused(r, response, responseAccount, others, requestPoolModel)
 				}
 				// The turn that meets a pause waits it out, and so does one that meets
-				// a spent account while another pauses. A 429 without a time can be
-				// about the request alone: that one is the client's to read.
+				// a spent account while another pauses. A 429 without a time comes again
+				// after the front's own pauses. After a minute it can be about the request
+				// alone: then it is the client's to read.
 				if response.StatusCode == http.StatusTooManyRequests {
 					body := peekResponseBodyPrefix(response)
 					spent := claudeResponseRejectedForPool(response.Header, requestPoolModel) || usageLimitJSON(body) || codexAccountRefusalJSON(body)
 					if response.Header.Get("Retry-After") != "" || spent && pinnedID == "" {
 						s.notePause(r, requestProvider, holdMark{agent: sessionAgentType, session: sessionID, account: responseAccount.ID},
 							s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))
+					} else if !spent && poolModelTurnRequest(requestProvider, r) && relayTurnOf(r.Context()).waitsForItsAccount() {
+						noteHoldable(r.Context(), holdMark{status: response.StatusCode, reason: admissionReasonPaused,
+							agent: sessionAgentType, session: sessionID, account: responseAccount.ID})
 					}
 				}
 				if !forcedAccountSelection {
 					// Another account may serve in a minute, but never a pin's.
 					s.capProviderWait(r, response)
 					if broughtByAFront(r) && response.StatusCode == http.StatusTooManyRequests &&
-						(claudeResponseRejectedForPool(response.Header, requestPoolModel) || usageLimitJSON(peekResponseBodyPrefix(response))) {
+						(claudeResponseRejectedForPool(response.Header, requestPoolModel) || usageLimitJSON(peekResponseBodyPrefix(response)) ||
+							!relayTurnOf(r.Context()).waitsForItsAccount()) {
 						response.Header.Set(relay.ReasonHeader, relay.ReasonAccountLimit)
 					}
 				}

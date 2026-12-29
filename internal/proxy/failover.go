@@ -840,8 +840,11 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			// Only poison the score on genuine quota exhaustion; a transient
 			// "allowed"/"allowed_warning" 429 still fails over for this request.
 			exhausted = persistentAuthorizationDenial || claudeAccountExhaustedByResponseForPool(response.StatusCode, response.Header, t.poolModel)
-			stays = stays || !exhausted && transientWait <= DefaultClientRetryAfterMax &&
+			stays = stays || !exhausted && transientWait <= DefaultClientRetryAfterMax && relayTurnOf(req.Context()).waitsForItsAccount() &&
 				!t.commitFirstSuccess && firstLeave.Kind != switchForced && !t.placement.ranked()
+			if !exhausted {
+				t.opusSubstitute = nil // it does not say that no Fable is left
+			}
 			if exhausted && claudeRejectionIsExplicitlyAccountWide(response.StatusCode, response.Header) {
 				// Account-wide Claude windows apply across every model pool. The
 				// direct retry path sees the headers before passive response

@@ -15,7 +15,7 @@
 408. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 408 timeout_error: The provider says no: timeout_error, at once. Asked: a 2, b 0. Then a a
 429 without a word of why. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 429 rate_limit_error: Too many requests at once, at once. Asked: a 3, b 1. Then a a
+    From everybody for two minutes: 429 rate_limit_error: Too many requests at once, after more than 1m. Asked: a over 3, b over 3. Then a a
 429, wait for five seconds. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
 429, wait for eight minutes. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b

@@ -117,7 +117,7 @@ HTTP, 403, a web page. Once: 403 "<html><head><title>Just a moment...</title></h
 HTTP, 429, too many requests. Once: 200 hello from b, at once. Asked: a 1, b 1. Then a a
   provider renews a-HTTP-all7
   provider renews b-HTTP-all7
-    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., at once. Asked: a 1, b 1. Then a a
+    From everybody for two minutes: 429 rate_limit_exceeded: Rate limit reached for requests. Please try again in Ns., after more than 1m. Asked: a over 3, b over 3. Then a a
   provider renews a-socket-one7
   provider renews b-socket-one7
 socket, 429, too many requests. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
