@@ -96,17 +96,13 @@ func TestRemoteClaudeUsagePlanRoundTripAndFallback(t *testing.T) {
 }
 
 func TestServerControlTransportErrorRedactsEmbeddedTenantKey(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	client := server.Client()
-	baseURL := server.URL
-	server.Close()
-	runner := srRunner{client: client}
+	runner := srRunner{client: &http.Client{}}
 	credential := "srt_embedded_path_secret"
 	_, err := runner.fetchServerAccounts(t.Context(), srServerConfig{
-		Name: "legacy", URL: baseURL + "/t/" + credential,
+		Name: "legacy", URL: deadServerURL + "/t/" + credential,
 	})
 	if err == nil {
-		t.Fatal("closed server request unexpectedly succeeded")
+		t.Fatal("a request to a server that is not there unexpectedly succeeded")
 	}
 	if strings.Contains(err.Error(), credential) || !strings.Contains(err.Error(), "/t/[redacted]") {
 		t.Fatalf("control transport error exposed tenant path: %v", err)

@@ -1114,13 +1114,13 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 			"old":  func(w http.ResponseWriter, req *http.Request) { http.NotFound(w, req) },
 		} {
 			store := resetMachine(t, nil)
-			local := httptest.NewServer(handler)
-			if handler == nil {
-				local.Close()
-			} else {
+			daemon := deadServerURL
+			if handler != nil {
+				local := httptest.NewServer(handler)
 				t.Cleanup(local.Close)
+				daemon = local.URL
 			}
-			t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
+			t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon+"/v1")
 			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 			box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 			boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})

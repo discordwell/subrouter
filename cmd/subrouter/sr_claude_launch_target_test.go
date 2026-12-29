@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,14 +24,9 @@ func launchTargetEnv(t *testing.T, local string) {
 func noopStarter() daemonStarter { return func() error { return nil } }
 
 // deadServerURL is an address nothing listens on, standing in for an
-// unreachable host.
-func deadServerURL(t *testing.T) string {
-	t.Helper()
-	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	url := dead.URL
-	dead.Close()
-	return url
-}
+// unreachable host. The port of a listener that was closed is not one: the
+// system may give it to the next listener.
+const deadServerURL = "http://127.0.0.1:1"
 
 // Upstream narrowed claudeLaunchesAgent to bare and `proxy` (f39439a). That
 // merges without a conflict and sends `sr claude --flag` and `sr claude <name>`

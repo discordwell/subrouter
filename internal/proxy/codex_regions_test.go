@@ -460,11 +460,8 @@ func TestCodexRegionsSessionReturnsHomeAfterCooldown(t *testing.T) {
 func TestCodexRegionsRegionRetryRedialSkipsDeadEgress(t *testing.T) {
 	local := newRegionPool(t, "local", always(true))
 	tyo := newRegionPool(t, "tyo", always(false))
-	dead := httptest.NewServer(http.NotFoundHandler())
-	deadURL, _ := url.Parse(dead.URL)
-	dead.Close()
 	var tyoCalls atomic.Int32
-	server := codexEgressServer(t, local.url, []*url.URL{deadURL, regionProxy(t, "tyo", tyo.url, &tyoCalls)}, 1)
+	server := codexEgressServer(t, local.url, []*url.URL{mustURL(t, "http://127.0.0.1:1"), regionProxy(t, "tyo", tyo.url, &tyoCalls)}, 1)
 	server.CodexCapacityEventsPath = filepath.Join(t.TempDir(), "events.jsonl")
 	server.codexWebSocketTurnRetryDelay = noTurnRetryDelay
 	proxy := newProxyTestServer(t, server.Handler())

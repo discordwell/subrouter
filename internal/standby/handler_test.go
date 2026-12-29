@@ -511,14 +511,8 @@ func TestRetryAfterFromABoxIsKeptWithinAMinute(t *testing.T) {
 // A box that cannot be dialled is skipped, and the next box gets
 // the whole request.
 func TestADialFailureTriesTheNextBox(t *testing.T) {
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadAddress := closed.Addr().String()
-	_ = closed.Close()
 	_, deadPin := selfSignedCertificate(t)
-	dead, err := standby.NewBox("dead", "https://"+deadAddress, "srk_dead_token", deadPin)
+	dead, err := standby.NewBox("dead", "https://127.0.0.1:1", "srk_dead_token", deadPin)
 	if err != nil {
 		t.Fatal(err)
 	}
