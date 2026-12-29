@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,74 +15,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/session"
 )
-
-// emailFromTestJWT extracts the embedded email from a test "alg:none" JWT so a
-// fake transport can serve different accounts from the same bearer token set.
-func emailFromTestJWT(bearer string) string {
-	token := strings.TrimPrefix(bearer, "Bearer ")
-	parts := strings.Split(token, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Profile struct {
-			Email string `json:"email"`
-		} `json:"https://api.openai.com/profile"`
-	}
-	_ = json.Unmarshal(payload, &claims)
-	return claims.Profile.Email
-}
-
-// whamResponder returns a fake RoundTrip that serves the wham usage, credits,
-// and consume endpoints based on request path. consumeCounter is incremented
-// when the consume endpoint is hit, and usage responses adapt post-consume.
-func whamResponder(t *testing.T, consumeCounter *int, cookedBeforeReset bool) proxyRoundTripFunc {
-	t.Helper()
-	return proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		header := make(http.Header)
-		header.Set("Content-Type", "application/json")
-		var body []byte
-		switch req.URL.Path {
-		case "/backend-api/wham/usage":
-			consumed := *consumeCounter > 0
-			used := 100
-			limitReached := cookedBeforeReset
-			resetAfter := 250000
-			if consumed {
-				used = 0
-				limitReached = false
-				resetAfter = 604800
-			}
-			body, _ = json.Marshal(map[string]any{
-				"plan_type": "pro",
-				"rate_limit": map[string]any{
-					"limit_reached": limitReached,
-					"secondary_window": map[string]any{
-						"used_percent":         used,
-						"limit_window_seconds": 604800,
-						"reset_after_seconds":  resetAfter,
-					},
-				},
-				"rate_limit_reset_credits": map[string]any{"available_count": 2 - *consumeCounter},
-			})
-		case "/backend-api/wham/rate-limit-reset-credits":
-			body = []byte(`{"credits":[{"id":"RateLimitResetCredit_test","reset_type":"codex_rate_limits","status":"available"}]}`)
-		case "/backend-api/wham/rate-limit-reset-credits/consume":
-			if req.Method != http.MethodPost {
-				return &http.Response{StatusCode: http.StatusMethodNotAllowed, Header: header, Body: io.NopCloser(nil), Request: req}, nil
-			}
-			*consumeCounter++
-			body = []byte(`{"code":"reset","credit":{"id":"RateLimitResetCredit_test","status":"redeemed"}}`)
-		default:
-			return &http.Response{StatusCode: http.StatusNotFound, Header: header, Body: io.NopCloser(nil), Request: req}, nil
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
-	})
-}
 
 // storedPoolAccounts resolves saved accounts the way the daemon does at
 // startup, so the Server under test routes over the same pool shape.

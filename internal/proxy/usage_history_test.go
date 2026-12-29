@@ -159,7 +159,7 @@ func TestAClaimIsRecordedWithWhatItGaveBack(t *testing.T) {
 	claude := record(d.server.AccountRef, func() { d.measure(); d.byHand() })
 	c := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, credits: heldCodexCredits("credit")}})
 	codex := record(c.server.AccountRef, func() { c.measure(); c.byHand(nil) })
-	if before, after := used(claude.Before), used(claude.After); claude.Provider != "claude" || claude.Kind != "week" || claude.Account != "held" ||
+	if before, after := used(claude.Before), used(claude.After); claude.Provider != "claude" || claude.Kind != "week" || claude.Account != "held" || claude.Result != "reset" ||
 		!maps.Equal(before, map[string]float64{usageMeterWeek: 1, "fable": 0.8}) || !maps.Equal(after, map[string]float64{usageMeterWeek: 0, "fable": 0}) {
 		t.Errorf("Claude's is %+v", claude)
 	}

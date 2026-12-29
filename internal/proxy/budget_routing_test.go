@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,78 +24,25 @@ func twoWeeks(now time.Time) map[string]string {
 	}
 }
 
-// A chat stays on its account until that cannot serve it. Then it goes on where
-// a new chat would go, to b, which loses its week first. The rules say a.
-func TestAChatGoesOnWhereBudgetIsLostFirst(t *testing.T) {
-	for name, stop := range map[string]func(*Server, *e2eUpstream){
-		"its account has run out": func(_ *Server, upstream *e2eUpstream) {
-			upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-				if account == "first" {
-					e2eRejected(w)
-				}
-				return account == "first"
-			})
-		},
-		"its account's login has ended": func(server *Server, _ *e2eUpstream) {
+// A chat stays on its account until its login has ended. Then it goes on where a new chat would go, to b, which loses its week
+// first, and not to a, which has more left. The story the-chats-of-a-spent-account-go-on-where-there-is-room has it for a limit.
+func TestAChatWhoseLoginEndedGoesOnWhereBudgetIsLostFirst(t *testing.T) {
+	usage := twoWeeks(time.Now())
+	usage["first"] = e2eUsage(time.Now(), 5, 3*time.Hour, 70, 10*time.Hour)
+	server, _, _, _ := e2eMeasuredServer(t, usage)
+	e2eMeasure(t, server)
+	for turn, want := range []string{"first", "first", "b", "b"} {
+		if turn == 2 {
 			server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 				if account.ID == "first" {
 					return account, errors.New("invalid_grant")
 				}
 				return account, nil
 			}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			usage := twoWeeks(time.Now())
-			usage["first"] = e2eUsage(time.Now(), 5, 3*time.Hour, 70, 10*time.Hour)
-			server, _, upstream, _ := e2eMeasuredServer(t, usage)
-			e2eMeasure(t, server)
-			for turn, want := range []string{"first", "first", "b", "b"} {
-				if turn == 2 {
-					stop(&server, upstream)
-				}
-				if got := e2eTurn(t, server.Handler(), "chat", nil); got.Status != http.StatusOK || got.ServedBy != want {
-					t.Errorf("turn %d: %d from %q, want %s", turn+1, got.Status, got.ServedBy, want)
-				}
-			}
-		})
-	}
-}
-
-// Eight chats lose their account at one instant. s1 has 20% of a week for ten
-// hours, which three chats spend, and s2 has room for the others.
-func TestTheChatsOfASpentAccountGoWhereEachHasRoom(t *testing.T) {
-	const chats = 8
-	usage := burstUsage(time.Now())
-	usage["burn"] = e2eUsage(time.Now(), 5, 3*time.Hour, 70, 5*time.Hour)
-	usage["s1"] = e2eUsage(time.Now(), 5, 3*time.Hour, 80, 10*time.Hour)
-	server, _, upstream, _ := e2eMeasuredServer(t, usage)
-	e2eMeasure(t, server)
-	front := newProxyTestServer(t, server.Handler())
-	for i := range chats {
-		if got, err := e2eDo(front.URL, "s"+strconv.Itoa(i), nil); err != nil || got.ServedBy != "burn" {
-			t.Fatalf("calibration: chat %d began on %q (%v), want burn", i, got.ServedBy, err)
 		}
-	}
-	var moved atomic.Int32
-	allMoved := make(chan struct{})
-	upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
-		if account == "burn" {
-			e2eRejected(w)
-			return true
+		if got := e2eTurn(t, server.Handler(), "chat", nil); got.Status != http.StatusOK || got.ServedBy != want {
+			t.Errorf("turn %d: %d from %q, want %s", turn+1, got.Status, got.ServedBy, want)
 		}
-		if moved.Add(1) == chats {
-			close(allMoved)
-		}
-		select {
-		case <-allMoved:
-		case <-time.After(5 * time.Second):
-		}
-		return false
-	})
-	served := startBurst(front.URL, "s", chats).served(t)
-	if want := map[string]int{"s1": 3, "s2": 5}; !maps.Equal(served, want) {
-		t.Errorf("they went on on %v, want %v", served, want)
 	}
 }
 

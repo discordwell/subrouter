@@ -9,24 +9,17 @@ import (
 	"time"
 )
 
-// PATCHES §93.3: the views of automatic resets, and the manual claims beside
-// them. No fake here answers a request to a real provider.
-
-// autoResetRows is each usage-status row's auto_reset, by account id, as a
-// reader of the route decodes it.
+// autoResetRows is what the usage page says of automatic resets, by account.
 func autoResetRows(t *testing.T, server Server) map[string]*AutoResetStatus {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, loopbackAdminRequest(http.MethodGet, "/_subrouter/usage-status?snapshot=1", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("usage-status answered %d: %s", recorder.Code, recorder.Body.String())
-	}
+	page := httptest.NewRecorder()
+	server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, "/_subrouter/usage-status?snapshot=1", nil))
 	var rows []struct {
 		ID        string           `json:"id"`
 		AutoReset *AutoResetStatus `json:"auto_reset"`
 	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("usage-status did not decode: %v", err)
+	if err := json.Unmarshal(page.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("usage-status %d: %v %.300s", page.Code, err, page.Body)
 	}
 	out := map[string]*AutoResetStatus{}
 	for _, row := range rows {
@@ -35,61 +28,56 @@ func autoResetRows(t *testing.T, server Server) map[string]*AutoResetStatus {
 	return out
 }
 
-// Each row's auto_reset has the mode, the owner's condition, whether a
-// claim runs now, and the last automatic decision. An account with no decision
-// carries the mode alone.
+// `sr status` reads there whether the daemon uses resets by itself, whether a claim runs now, and what it decided last and by
+// which rule. Nothing was decided for an account that met no limit, or where resets are not used.
 func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, heldWeek())
-	f.hold = make(chan struct{})
-	d := f.daemon(t, "")
-	d.pinSession("conversation", "held")
-	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	answered := make(chan claudeAnswer, 1)
-	go func() { answered <- d.ask("conversation", opusModel, nil) }()
-	waitClaiming(t, f)
-	during := autoResetRows(t, d.server)["held"]
-	close(f.hold)
-	<-answered
-	settle(t, d.server)
-	if during == nil || !during.Claiming {
-		t.Fatalf("while the claim runs held's row has %+v, want claiming", during)
-	}
-	rows := autoResetRows(t, d.server)
-	if held := rows["held"]; held == nil || held.Mode != "real" || !held.NearEmpty || held.Claiming || held.Last == nil ||
-		held.Last.Verdict != AutoResetClaimed || held.Last.Kind != "week" || held.Last.Reset != "week_reset_0" || held.Last.At.IsZero() {
-		t.Fatalf("after the claim held's row has %+v, want the week reset claimed", held)
-	}
-	if spare := rows["spare"]; spare == nil || spare.Mode != "real" || spare.Last != nil {
-		t.Fatalf("spare's row has %+v, want the mode and no decision", spare)
-	}
-
-	setAutoResetForTest(t, AutoResetOff, false)
-	off := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
-	off.pinSession("conversation", "held")
-	off.turn("conversation", opusModel, "")
-	if held := autoResetRows(t, off.server)["held"]; held == nil || held.Mode != "off" || held.NearEmpty || held.Last != nil {
-		t.Fatalf("with automatic resets off held's row has %+v, want no decision", held)
+	for _, mode := range []AutoResetMode{AutoResetReal, AutoResetOff} {
+		setAutoResetForTest(t, mode, true)
+		setAutoResetWorthForTest(t, true)
+		f := newClaudeClaimFake(t, heldWeek())
+		f.hold = make(chan struct{})
+		d := f.daemon(t, "")
+		d.server.AccountRef.SetUsageHistory(claudeWeekBurns(t, map[string]float64{"spare": 1.5}))
+		d.pinSession("conversation", "held")
+		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+		answered := make(chan claudeAnswer, 1)
+		go func() { answered <- d.ask("conversation", opusModel, nil) }()
+		if mode == AutoResetReal {
+			waitClaiming(t, f)
+			if during := autoResetRows(t, d.server)["held"]; during == nil || !during.Claiming {
+				t.Errorf("while a claim runs the row says %+v", during)
+			}
+		}
+		close(f.hold)
+		<-answered
+		settle(t, d.server)
+		rows := autoResetRows(t, d.server)
+		held, spare := rows["held"], rows["spare"]
+		if held == nil || spare == nil || held.Mode != mode.String() || !held.NearEmpty || !held.Worth || held.Claiming || spare.Mode != mode.String() || spare.Last != nil || (held.Last == nil) != (mode == AutoResetOff) {
+			t.Fatalf("resets are %s, and the rows say %+v and %+v", mode, held, spare)
+		}
+		if last := held.Last; last != nil && (last.Verdict != AutoResetClaimed || last.Kind != "week" || last.Reset != "week_reset_0" || last.At.IsZero() ||
+			last.Rule == nil || last.Rule.DecidedBy != AutoResetByValue || last.Rule.Need != ResetNeedYes || !last.Rule.Pressure.atLeast(1.4)) {
+			t.Errorf("after a claim the row says %+v by the rule %+v", last, last.Rule)
+		}
 	}
 }
 
 // A new installation claims nothing by itself (claim_resets). Until 2026-12-28 its status promised a claim all the same.
 func TestNobodyIsPromisedAClaimWhereClaimsAreOff(t *testing.T) {
 	for _, mode := range []AutoResetMode{AutoResetOff, AutoResetReal} {
-		t.Run(mode.String(), func(t *testing.T) {
-			setAutoResetForTest(t, mode, true)
-			f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-				"held": {week: 100, fable: 20, grants: []bool{false}, ends: time.Now().Add(48 * time.Hour), roll: 72 * time.Hour},
-			})
-			page := httptest.NewRecorder()
-			f.daemon(t, "").server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, BudgetPath, nil))
-			var report BudgetReport
-			if err := json.Unmarshal(page.Body.Bytes(), &report); err != nil || len(report.Accounts) != 1 {
-				t.Fatalf("%v %.300s", err, page.Body)
-			}
-			if why := report.Accounts[0].Why; strings.Contains(why, "is claimed") != (mode == AutoResetReal) {
-				t.Errorf("claims are %s, and the page says %q", mode, why)
-			}
+		setAutoResetForTest(t, mode, true)
+		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
+			"held": {week: 100, fable: 20, grants: []bool{false}, ends: time.Now().Add(48 * time.Hour), roll: 72 * time.Hour},
 		})
+		page := httptest.NewRecorder()
+		f.daemon(t, "").server.Handler().ServeHTTP(page, loopbackAdminRequest(http.MethodGet, BudgetPath, nil))
+		var report BudgetReport
+		if err := json.Unmarshal(page.Body.Bytes(), &report); err != nil || len(report.Accounts) != 1 {
+			t.Fatalf("%v %.300s", err, page.Body)
+		}
+		if why := report.Accounts[0].Why; strings.Contains(why, "is claimed") != (mode == AutoResetReal) {
+			t.Errorf("claims are %s, and the page says %q", mode, why)
+		}
 	}
 }
