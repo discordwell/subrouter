@@ -37,7 +37,7 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 	case len(args) > 2 && args[0] == "--on" && args[2] != "latest":
 		to, words = args[1], args[2:]
 	case len(args) > 0 && args[0] == everywhere:
-		to, words = everywhere, args[1:]
+		to, words = everywhere, slices.DeleteFunc(slices.Clone(args[1:]), func(word string) bool { return word == withoutThem })
 	}
 	from, name := "latest", ""
 	switch {
@@ -70,7 +70,7 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 			return nil
 		}
 	}
-	wanted, err := wantedBuild{from: from, name: name}, error(nil)
+	wanted, err := wantedBuild{from: from, name: name, others: slices.Contains(args, withoutThem)}, error(nil)
 	if isKept(from) {
 		if wanted.kept, err = findBuild(ctx, from, r.out); err != nil {
 			return err
@@ -85,13 +85,18 @@ func (r srRunner) update(ctx context.Context, args []string) error {
 	return updateOn(ctx, to, wanted, r.out, r.errOut)
 }
 
-const everywhere = "--everywhere"
+const (
+	everywhere  = "--everywhere"
+	withoutThem = "--others"
+)
 
 // wantedBuild is a word, a file, or a build that GitHub keeps.
 type wantedBuild struct {
 	from string
 	kept *keptBuild
 	name string // which build previous is (nameOf), or askName
+	// others: with --everywhere, a machine that can't be reached does not keep the rest.
+	others bool
 }
 
 // askName has previous say its name and change nothing.

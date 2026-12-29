@@ -112,35 +112,66 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 	} else if broken != nil {
 		return broken
 	}
-	type machine struct {
-		name   string
-		update func(out io.Writer) error
-	}
-	again := "The same command again goes on"
-	if wanted.from == "previous" {
-		if wanted.name, err = r.goesBackTo(ctx, settings.Boxes, wanted.name); err != nil {
-			return err
+	all := fleetOf(settings.Boxes)
+	again, to, g := "The same command again goes on", wanted.from, &going{left: all, others: "Update the others", regardless: wanted.others}
+	ready := func(m *fleetMachine) error { return r.ask(ctx, m) }
+	version := ""
+	if wanted.kept != nil {
+		if to, version = wanted.kept.name, wanted.kept.name; !strings.HasPrefix(version, "v") {
+			version = "devel+" + version
 		}
-		if err := r.allHave(ctx, settings.Boxes, wanted.name); err != nil {
+	}
+	if wanted.from == "previous" {
+		if wanted.name, err = r.goesBackTo(ctx, all, wanted.name); err != nil {
 			return err
 		}
 		again = "This goes on: " + r.programOrSubrouter() + " update --everywhere previous " + wanted.name
+		to, g.others = "previous "+wanted.name, "Roll back the others"
+		version, _, _ = strings.Cut(wanted.name, "@")
+		_, commit, _ := strings.Cut(version, "+")
+		kept := cmp.Or(commit, version)
+		if isKept(kept) {
+			to = kept // which a machine that comes back can fetch
+		}
+		var finding sync.Mutex
+		var found *keptBuild
+		find := func() (_ *keptBuild, err error) {
+			finding.Lock()
+			defer finding.Unlock()
+			if !isKept(kept) {
+				return nil, errors.New("GitHub keeps no build of that name")
+			}
+			if found == nil {
+				found, err = findBuild(ctx, kept, io.Discard)
+			}
+			return found, err
+		}
+		ready = func(m *fleetMachine) error { return r.goesBack(ctx, m, wanted.name, find) }
 	} else {
 		_ = os.Remove(goingBack())
 	}
-	var all []machine
-	for _, box := range settings.Boxes {
-		all = append(all, machine{box.Name, func(out io.Writer) error { return updateOn(ctx, cmp.Or(box.SSH, box.Name), wanted, out, out) }})
+	err = r.decide(ctx, g, ready, fmt.Sprintf("%s update --everywhere --others %s", r.programOrSubrouter(), strings.TrimSpace(wanted.from+" "+wanted.name)))
+	see(all)
+	if err != nil {
+		return err
 	}
-	all = append(all, machine{"this machine", func(out io.Writer) error {
-		here := r
-		here.out = out
-		return here.updateHere(ctx, wanted)
-	}})
+	if wanted.from == "previous" { // from here on a command that is cut off goes on with the same build
+		if err := os.WriteFile(goingBack(), []byte(wanted.name+"\n"), 0o600); err != nil {
+			fmt.Fprintf(r.out, "This machine can't note that (%v). If it is cut off, this goes on: %s update --everywhere previous %s\n", err, r.programOrSubrouter(), wanted.name)
+		}
+	}
+	all = g.who
 	var lines sync.Mutex
 	var said []*namedLines
-	// Last of all stand the machines on which nobody has judged the build yet, so that nobody takes silence for a good word.
+	// Last of all stand the machines on which nobody has judged the build yet, so that nobody takes silence for a good word, and those
+	// that did not go.
 	unjudged := func() {
+		see(all)
+		defer func() {
+			for _, m := range g.left {
+				fmt.Fprintln(r.out, r.behind(m, to))
+			}
+		}()
 		for _, one := range said {
 			if one.unjudged != "" {
 				fmt.Fprintf(r.out, "%s%s\n", one.name, one.unjudged)
@@ -155,7 +186,10 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 			out := &namedLines{to: r.out, mu: &lines, name: one.name + ": "}
 			said = append(said, out)
 			running.Go(func() {
-				err := one.update(out)
+				err := one.update(ctx, r, wanted, out)
+				if err == nil {
+					one.runs = version + "@"
+				}
 				if err != nil && !errors.As(err, new(*exec.ExitError)) { // else that machine has said it
 					fmt.Fprintln(out, err)
 				}
@@ -191,10 +225,10 @@ func (r srRunner) updateEverywhere(ctx context.Context, wanted wantedBuild) erro
 // goingBack is the file with the name of the build to which --everywhere previous brings all machines, until all have it.
 func goingBack() string { return filepath.Join(daemonFolder(), "going-back") }
 
-// goesBackTo is the one build that previous means on every machine. It is what the first machine had before, since that one takes each
-// build first. Where that machine has it already and another one does not, its previous is the build that all are to leave. So a
-// command that was cut off within the last hour goes on with the name that it had.
-func (r srRunner) goesBackTo(ctx context.Context, boxes []config.Box, name string) (string, error) {
+// goesBackTo is the one build that previous means on every machine. It is what the first machine had before that answers, since the
+// boxes take each build in their order. Where that machine has it already and another one does not, its previous is the build that all
+// are to leave. So a command that was cut off within the last hour goes on with the name that it had.
+func (r srRunner) goesBackTo(ctx context.Context, all []*fleetMachine, name string) (string, error) {
 	if left, err := os.Stat(goingBack()); name == "" && err == nil && time.Since(left.ModTime()) < time.Hour {
 		if said, _ := os.ReadFile(goingBack()); previousName.Match(bytes.TrimSpace(said)) {
 			name = string(bytes.TrimSpace(said))
@@ -202,90 +236,21 @@ func (r srRunner) goesBackTo(ctx context.Context, boxes []config.Box, name strin
 		}
 	}
 	if name == "" {
-		var said bytes.Buffer
-		var err error
-		if ask := (wantedBuild{from: "previous", name: askName}); len(boxes) > 0 {
-			err = updateOn(ctx, cmp.Or(boxes[0].SSH, boxes[0].Name), ask, &said, r.errOut)
-		} else {
-			here := r
-			here.out = &said
-			err = here.updateHere(ctx, ask)
+		g := &going{left: all}
+		g.round(func(m *fleetMachine) error { return r.ask(ctx, m) })
+		for _, m := range all {
+			if m.cannot == nil && previousName.MatchString(m.keeps) {
+				name = m.keeps
+				break
+			}
 		}
-		if name = lastLine(said.String()); err != nil || !previousName.MatchString(name) {
-			return "", fmt.Errorf("the first machine does not say which build it had before, and nothing changed: %w", cmp.Or(err, fmt.Errorf("it said %q", name)))
+		if name == "" {
+			return "", fmt.Errorf("no machine that answers has a build from before, and nothing changed\n%s", g.says())
 		}
 	}
 	version, _, _ := strings.Cut(name, "@")
-	fmt.Fprintf(r.out, "Back to %s on every machine\n", version)
-	if err := os.WriteFile(goingBack(), []byte(name+"\n"), 0o600); err != nil {
-		fmt.Fprintf(r.out, "This machine can't note that (%v). If it is cut off, this goes on: %s update --everywhere previous %s\n", err, r.programOrSubrouter(), name)
-	}
+	fmt.Fprintf(r.out, "Back to %s\n", version)
 	return name, nil
-}
-
-// allHave asks every machine for the build that all are to go back to, and has those that lack it fetch it, before the first one goes
-// back: a machine that could not follow would run another version than the rest (the owner's session, 2026-12-29).
-func (r srRunner) allHave(ctx context.Context, boxes []config.Box, name string) error {
-	type machine struct {
-		name  string
-		has   func() (runs, keeps string, err error)
-		fetch func(*keptBuild) error
-	}
-	here := machine{name: "this machine", has: func() (runs, keeps string, err error) {
-		u, _, err := r.updateOf(ctx)
-		return nameOf(ctx, u.program), nameOf(ctx, u.previous()), err
-	}, fetch: func(build *keptBuild) error {
-		u, _, err := r.updateOf(ctx)
-		if err != nil {
-			return err
-		}
-		return u.fetchPrevious(ctx, build)
-	}}
-	all := []machine{here}
-	for _, box := range boxes {
-		host := cmp.Or(box.SSH, box.Name)
-		all = append(all, machine{box.Name, func() (string, string, error) { return buildsOn(ctx, host, r.errOut) }, func(build *keptBuild) error {
-			return runOn(ctx, host, folder+build.fetched()+"\n"+keepAsPrevious, nil, io.Discard, r.errOut)
-		}})
-	}
-	version, _, _ := strings.Cut(name, "@")
-	find := sync.OnceValues(func() (*keptBuild, error) {
-		_, commit, _ := strings.Cut(version, "+")
-		if word := cmp.Or(commit, version); isKept(word) {
-			return findBuild(ctx, word, r.out)
-		}
-		return nil, fmt.Errorf("GitHub keeps no build of that name")
-	})
-	failed := make([]error, len(all))
-	var asking sync.WaitGroup
-	for i, one := range all {
-		asking.Go(func() {
-			has := func() (bool, error) {
-				runs, keeps, err := one.has()
-				return isCalled(name, keeps, runs) || isCalled(name, runs, keeps), err
-			}
-			ok, err := has()
-			if err == nil && !ok {
-				var build *keptBuild
-				if build, err = find(); err == nil {
-					err = one.fetch(build)
-				}
-				if err != nil {
-					err = fmt.Errorf("it has no %s, and could not fetch it: %w", version, err)
-				} else if ok, err = has(); err == nil && !ok {
-					err = fmt.Errorf("it has no %s, also after it fetched that", version)
-				}
-			}
-			if err != nil {
-				failed[i] = fmt.Errorf("%s: %w", one.name, err)
-			}
-		})
-	}
-	asking.Wait()
-	if err := errors.Join(failed...); err != nil {
-		return fmt.Errorf("no machine went back, since not each could go to %s:\n%w\nTo have one alone go back: %s update --on <box> previous %[3]s, or here %[2]s update previous %[3]s", version, err, name, r.programOrSubrouter())
-	}
-	return nil
 }
 
 const thatProgram = `p=$(command -v subrouter) || p="$HOME/bin/subrouter"; p=$(readlink -f "$p" || echo "$p")` + "\n"
@@ -294,22 +259,12 @@ const thatProgram = `p=$(command -v subrouter) || p="$HOME/bin/subrouter"; p=$(r
 const keepAsPrevious = `case $(uname) in Darwin) /usr/bin/codesign -f -s - -i subrouter "$d/subrouter";; esac` + "\n" + thatProgram +
 	sudo + `install -m 755 "$d/subrouter" "$p.previous.new"` + "\n" + `$sudo mv -f "$p.previous.new" "$p.previous"`
 
-// buildsOn is which build another machine runs and which one it keeps. It is asked without its own sr, which may be of any build.
-func buildsOn(ctx context.Context, host string, errOut io.Writer) (runs, keeps string, err error) {
-	var said bytes.Buffer
-	err = runOn(ctx, host, thatProgram+`for f in "$p" "$p.previous"; do echo "$({ sha256sum "$f" || shasum -a 256 "$f"; } 2>/dev/null | cut -c1-12) $("$f" version 2>/dev/null | head -1)"; done`, nil, &said, errOut)
-	var names [2]string
-	for i, line := range strings.Split(said.String(), "\n") {
-		hash, version, _ := strings.Cut(line, " ")
-		if version = versionIn([]byte(version)); i < len(names) && version != "" {
-			names[i] = version + "@" + hash
-		}
-	}
-	return names[0], names[1], err
-}
-
 // fetchPrevious puts the build beside this machine's program as the one before.
-func (u update) fetchPrevious(ctx context.Context, build *keptBuild) error {
+func (r srRunner) fetchPrevious(ctx context.Context, build *keptBuild) error {
+	u, _, err := r.updateOf(ctx)
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "subrouter-build-")
 	if err != nil {
 		return err
@@ -330,7 +285,7 @@ func (r srRunner) printRunning(ctx context.Context, names []string) {
 	table := tabwriter.NewWriter(r.out, 0, 4, 2, ' ', 0)
 	for _, name := range names {
 		page := "/_subrouter/health"
-		if name != names[len(names)-1] {
+		if name != thisMachine {
 			page = proxy.AtPath + name + page
 		}
 		var health struct {

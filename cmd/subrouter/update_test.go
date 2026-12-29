@@ -54,6 +54,7 @@ func runBuild() bool {
 	releases, fetchSettings, fetchLocalDaemonUsage, fetchChatLine = words[3], srRunner.daemonSettings, srRunner.localDaemonUsageStatuses, srRunner.chatLine
 	quietDownload, buildAsked, retiredIdle = 3*time.Second, 100*time.Millisecond, time.Second
 	sshPatience, sshPause = 8*time.Second, 200*time.Millisecond
+	askedFor, askRest = time.Second, 200*time.Millisecond
 	trialEnough, trialLeast, trialMost, trialEvery, trialSilence = 20, 0, 2*time.Second, 100*time.Millisecond, time.Second
 	tenMinutes := trialWatch
 	trialWatch = func() time.Duration { // which are over at once, but when the test says that they are not
@@ -1657,22 +1658,24 @@ func TestUpdateEverywhere(t *testing.T) {
 		t.Helper()
 		t.Setenv("FAILS", fails)
 		var out bytes.Buffer
-		err = srRunner{out: &out, errOut: &out}.update(t.Context(), []string{"--everywhere", "v9.9.5"})
+		err = srRunner{out: &out, errOut: &out}.update(t.Context(), []string{"--everywhere", "--others", "v9.9.5"})
 		for _, box := range boxes {
 			if strings.Contains(out.String(), string(box)+": update itself\n") {
 				asked += string(box)
 			}
 		}
-		if !strings.Contains(out.String(), "\ng") {
+		if fails != "" && !strings.Contains(out.String(), "\ng") {
 			t.Errorf("it does not say what runs on each machine: %s", out.String())
+		}
+		if !strings.Contains(out.String(), "this machine stayed as it is, since it can't: this daemon runs without a supervisor") {
+			t.Errorf("it does not say who did not go: %s", out.String())
 		}
 		return asked, err
 	}
-	// This machine has no supervisor in a test, so it is always the one that fails at the end.
+	// This machine has no supervisor in a test, so it is always one that can't.
 	for fails, want := range map[string]string{"a": "a", "c": "abcd", "g": "abcdefg", "": "abcdefg"} {
 		asked, err := everywhere(fails)
-		at := map[bool]string{true: "this machine: ", false: fails + ": nothing changed"}[fails == ""]
-		if asked != want || err == nil || !strings.Contains(err.Error(), at) || !strings.Contains(err.Error(), fmt.Sprintf("%d of 8 machines were not asked", 8-len(want)-map[bool]int{true: 1}[len(want) > 4])) {
+		if asked != want || (err == nil) != (fails == "") || err != nil && !strings.Contains(err.Error(), fmt.Sprintf("%d of 7 machines were not asked", 7-len(want))) {
 			t.Errorf("%q fails: asked %s, want %s: %v", fails, asked, want, err)
 		}
 	}
@@ -1690,6 +1693,28 @@ func TestUpdateEverywhere(t *testing.T) {
 	if err := (srRunner{}).update(t.Context(), []string{"--everywhere", "./x"}); err == nil || !strings.Contains(err.Error(), "each machine can fetch") {
 		t.Errorf("a file of this machine for all others: %v", err)
 	}
+}
+
+// threeMachines run v9.9.2, and v9.9.1 is the build before.
+func threeMachines(t *testing.T, releases string) map[string]*updatedMachine {
+	t.Helper()
+	machines, provider := map[string]*updatedMachine{}, friendlyProvider(t).URL
+	var starting sync.WaitGroup
+	var mu sync.Mutex
+	for _, name := range []string{"one", "two", "here"} {
+		starting.Go(func() {
+			m := updatable(t, machineOf{provider: provider, releases: releases})
+			m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", ""))
+			mu.Lock()
+			machines[name] = m
+			mu.Unlock()
+		})
+	}
+	starting.Wait()
+	if t.Failed() || len(machines) < 3 {
+		t.FailNow()
+	}
+	return machines
 }
 
 // asFleet makes boxes of the machines one and two, which the one called here reaches by an ssh of its own, and gives what `sr update
@@ -1712,7 +1737,7 @@ while [ "$1" != -- ]; do shift 2; done
 at='` + bin + `'; host=$2; . "$at/$host.env"
 [ "$(command -v sudo)" = "$at/sudo" ] || { echo "that would be the real sudo" >&2; exit 9; }
 [ ! -e "$at/$host.silent" ] || exit 255
-case "$3" in *--name*) ;; *) if [ -e "$at/$host.breaks" ]; then rm "$at/$host.breaks"; sh -c "$3" >/dev/null 2>&1; exit 255; fi;; esac
+case "$3" in *"update previous "*) if [ -e "$at/$host.breaks" ]; then rm "$at/$host.breaks"; sh -c "$3" >/dev/null 2>&1; exit 255; fi;; esac
 exec sh -c "$3"
 `
 	for name, script := range map[string]string{"ssh": ssh, "sudo": "#!/bin/sh\nexec \"$@\"\n"} {
@@ -1757,7 +1782,7 @@ func TestPreviousNeverGoesForward(t *testing.T) {
 		t.Skip("not with -short: a dozen real updates on three machines")
 	}
 	t.Parallel()
-	bin, machines, provider := t.TempDir(), map[string]*updatedMachine{}, friendlyProvider(t).URL
+	bin := t.TempDir()
 	var keeps atomic.Bool // GitHub has v9.9.2
 	kept := filepath.Join(bin, "kept")
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1773,21 +1798,7 @@ func TestPreviousNeverGoesForward(t *testing.T) {
 	}))
 	t.Cleanup(hub.Close)
 	buildOf(t, kept, "v9.9.2", "", hub.URL+"/")
-	var starting sync.WaitGroup
-	var mu sync.Mutex
-	for _, name := range []string{"one", "two", "here"} {
-		starting.Go(func() {
-			m := updatable(t, machineOf{provider: provider, releases: hub.URL + "/"})
-			m.good(t, "v9.9.2 serves now, .*", m.build(t, "v9.9.2", ""))
-			mu.Lock()
-			machines[name] = m
-			mu.Unlock()
-		})
-	}
-	starting.Wait()
-	if t.Failed() || len(machines) < 3 {
-		t.FailNow()
-	}
+	machines := threeMachines(t, hub.URL+"/")
 	previous := asFleet(t, bin, machines)
 	all := func(builds string, names ...string) {
 		t.Helper()
@@ -1815,8 +1826,8 @@ func TestPreviousNeverGoesForward(t *testing.T) {
 
 	// Now all are to go to v9.9.2 again, and the second box is not there at first. So nobody goes.
 	putFile(t, filepath.Join(bin, "two.silent"), "")
-	if said = previous(false); !strings.Contains(said, "no machine went back") || !strings.Contains(said, "two: ") {
-		t.Errorf("it does not say whom it could not ask: %s", said)
+	if said = previous(false); !strings.Contains(said, "\nCan't reach two\n") || !strings.Contains(said, "Roll back the others all the same: sr update --everywhere --others previous v9.9.2@") {
+		t.Errorf("it does not say whom it can't reach, and how to go on: %s", said)
 	}
 	all(back, "one", "two", "here")
 	if err := os.Remove(filepath.Join(bin, "two.silent")); err != nil {
@@ -1834,7 +1845,7 @@ func TestPreviousNeverGoesForward(t *testing.T) {
 	other := buildOf(t, filepath.Join(machines["two"].folder, "other"), "v9.9.0", "", hub.URL+"/")
 	machines["two"].put(t, other, machines["two"].program+".previous")
 	keeps.Store(false)
-	if said = previous(false); !strings.Contains(said, "two: it has no v9.9.2, and could not fetch it") {
+	if said = previous(false); !strings.Contains(said, "two can't: it has no v9.9.2, and could not fetch it") {
 		t.Errorf("it does not say who lacks the build: %s", said)
 	}
 	all(back, "one", "here")
