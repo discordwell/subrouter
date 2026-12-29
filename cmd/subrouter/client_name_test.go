@@ -1,9 +1,9 @@
 package main
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,6 +13,43 @@ func withSRClientName(t *testing.T, name string) {
 	previous := srClientName
 	srClientName = func() string { return name }
 	t.Cleanup(func() { srClientName = previous })
+}
+
+// The daemon counts tokens by the machine that a request names. So every launch
+// names it, and a relay keeps a tool's own name for the machine when it is one.
+func TestEveryLaunchNamesItsMachine(t *testing.T) {
+	withSRClientName(t, "leos-mbp")
+	settings, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "")
+	if want := `X-Subrouter-Agent: claude\nX-Subrouter-Client: leos-mbp`; err != nil || !strings.Contains(string(settings), want) {
+		t.Errorf("Claude Code gets %s (%v)", settings, err)
+	}
+	if got := codexSubrouterHeaders("", "", ""); got != `{"X-Subrouter-Agent"="codex","X-Subrouter-Client"="leos-mbp"}` {
+		t.Errorf("Codex gets %s", got)
+	}
+
+	seen := make(chan http.Header, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) { seen <- request.Header }))
+	defer upstream.Close()
+	relay, err := startNativeProxyRelay(upstream.URL, kimiNativeProxy, "session", "router-token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	for sent, want := range map[string]string{"": "leos-mbp", "tool-supplied": "tool-supplied", "bad value!": "leos-mbp"} {
+		request, err := http.NewRequest(http.MethodPost, relay.URL()+"/kimi/v1/messages", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set(clientNameHeader, sent)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if got := <-seen; !slices.Equal(got.Values(clientNameHeader), []string{want}) {
+			t.Errorf("a tool that says %q: the daemon hears of %q, want %q", sent, got.Values(clientNameHeader), want)
+		}
+	}
 }
 
 func TestShortClientHostName(t *testing.T) {
@@ -29,74 +66,10 @@ func TestShortClientHostName(t *testing.T) {
 			t.Errorf("shortClientHostName(%q) = %q, want %q", host, got, want)
 		}
 	}
-}
-
-func TestDefaultSRClientNameHonorsValidOverride(t *testing.T) {
-	t.Setenv(clientNameEnv, "ci-runner-7")
-	if got := defaultSRClientName(); got != "ci-runner-7" {
-		t.Fatalf("override = %q, want ci-runner-7", got)
-	}
-	t.Setenv(clientNameEnv, "not valid!")
-	if got := defaultSRClientName(); got == "not valid!" {
-		t.Fatal("an invalid override must not be sent")
-	}
-}
-
-func TestCodexSubrouterHeadersIncludeClientName(t *testing.T) {
-	withSRClientName(t, "leos-mbp")
-	got := codexSubrouterHeaders("", "", "")
-	if got != `{"X-Subrouter-Agent"="codex","X-Subrouter-Client"="leos-mbp"}` {
-		t.Fatalf("headers = %s", got)
-	}
-}
-
-func TestClaudeLaunchSettingsIncludeClientName(t *testing.T) {
-	withSRClientName(t, "leos-mbp")
-	body, err := proxyClaudeLaunchSettings("http://127.0.0.1:1/v1", "token", t.TempDir(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), `X-Subrouter-Agent: claude\nX-Subrouter-Client: leos-mbp`) {
-		t.Fatalf("settings = %s", body)
-	}
-}
-
-func TestNativeProxyRelayForwardsClientName(t *testing.T) {
-	withSRClientName(t, "relay-host")
-	seen := make(chan string, 4)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		seen <- strings.Join(request.Header.Values(clientNameHeader), ",")
-		_, _ = io.WriteString(w, `{}`)
-	}))
-	defer upstream.Close()
-
-	relay, err := startNativeProxyRelay(upstream.URL, kimiNativeProxy, "session", "router-token", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer relay.Close()
-	for _, test := range []struct {
-		sent string
-		want string
-	}{
-		{sent: "tool-supplied", want: "tool-supplied"},
-		{sent: "", want: "relay-host"},
-		{sent: "bad value!", want: "relay-host"},
-	} {
-		request, err := http.NewRequest(http.MethodPost, relay.URL()+"/kimi/v1/messages", strings.NewReader(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if test.sent != "" {
-			request.Header.Set(clientNameHeader, test.sent)
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = response.Body.Close()
-		if got := <-seen; got != test.want {
-			t.Fatalf("sent %q: upstream client = %q, want %q", test.sent, got, test.want)
+	for given, used := range map[string]bool{"ci-runner-7": true, "not valid!": false} {
+		t.Setenv(clientNameEnv, given)
+		if got := defaultSRClientName(); (got == given) != used {
+			t.Errorf("%s=%q gives %q, want it used: %v", clientNameEnv, given, got, used)
 		}
 	}
 }

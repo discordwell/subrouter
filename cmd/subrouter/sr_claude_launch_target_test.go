@@ -158,3 +158,24 @@ func TestALaunchSharesEveryChatThatCanMove(t *testing.T) {
 		t.Errorf("%q is left over", left)
 	}
 }
+
+// What is Claude Code's own stays as it was typed: --unix-socket in another place
+// than the first, and every word after `--`. --managed-settings goes, since it
+// would overrule the route.
+func TestAPooledLaunchLeavesClaudesOwnWordsAlone(t *testing.T) {
+	home := sandboxHostConfig(t)
+	launchTargetEnv(t, healthServer(t, http.StatusOK).URL)
+	recorded := writeRecordingClaudeCLIWithArgs(t)
+	managed := filepath.Join(home, "managed.json")
+	if err := os.WriteFile(managed, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://elsewhere.invalid"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	own := []string{"-p", "--unix-socket", "--", "--managed-settings", "words"}
+	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	if err := runner.claude(t.Context(), append([]string{"--managed-settings", managed}, own...)); err != nil {
+		t.Fatal(err)
+	}
+	if args := readRecordedArgs(t, recorded); len(args) < 2 || args[0] != "--settings" || !slices.Equal(args[2:], own) {
+		t.Fatalf("claude %q, want sr's --settings and then %q", args, own)
+	}
+}

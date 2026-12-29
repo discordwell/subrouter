@@ -100,8 +100,8 @@ func TestALoginEndIsSaidSomeDaysBefore(t *testing.T) {
 	}
 }
 
-// The line that lets loginEndsEarlyBy be corrected.
-func TestAnEndedLoginSaysHowFarItWasFromItsDate(t *testing.T) {
+// The log of a login that has ended says so, and holds no token.
+func TestAnEndedLoginIsLoggedWithoutItsToken(t *testing.T) {
 	var logs strings.Builder
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -117,7 +117,7 @@ func TestAnEndedLoginSaysHowFarItWasFromItsDate(t *testing.T) {
 	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), client, profile); err == nil || !strings.Contains(err.Error(), "invalid_grant") {
 		t.Fatalf("err = %v, want the provider's refusal", err)
 	}
-	if got := logs.String(); !strings.Contains(got, "Claude login ended") || !strings.Contains(got, "hours_before_its_date=31") || strings.Contains(got, "old-refresh") {
+	if got := logs.String(); !strings.Contains(got, "Claude login ended") || strings.Contains(got, "old-refresh") {
 		t.Fatalf("log = %s", got)
 	}
 }

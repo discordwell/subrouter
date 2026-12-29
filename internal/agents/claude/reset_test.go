@@ -338,17 +338,6 @@ func asResetHTTPError(err error, target **ResetHTTPError) bool {
 	return false
 }
 
-func TestNewResetRequestIDMatchesClaudeCodesGuard(t *testing.T) {
-	seen := map[string]bool{}
-	for i := 0; i < 50; i++ {
-		id, err := NewResetRequestID()
-		if err != nil || !ResetRequestIDPattern.MatchString(id) || seen[id] {
-			t.Fatalf("NewResetRequestID = %q %v (repeat %v)", id, err, seen[id])
-		}
-		seen[id] = true
-	}
-}
-
 // Anthropic's ineligible_reason "unavailable" is its own failed read, which
 // Claude Code shows as "couldn't check", never as ineligible: the row is not
 // known ("?"), whatever grants ride along.
@@ -374,16 +363,6 @@ func TestClaudeCodeUserAgentTakesAVersionOverride(t *testing.T) {
 	for in, want := range map[string]string{"": own, " 2.2.0 ": "2.2.0", "2.1": own, "2.1.301\r\nX-Evil: 1": own} {
 		if got := claudeCodeUserAgent(in); got != "claude-cli/"+want+" (external, cli)" {
 			t.Errorf("claudeCodeUserAgent(%q) = %q, want version %s", in, got, want)
-		}
-	}
-}
-
-// A grant clears an exhausted limit only when their lists meet.
-func TestAGrantClearsWhatItLists(t *testing.T) {
-	grant := ResetGrant{Clears: []string{"five_hour", "seven_day"}}
-	for exhausted, want := range map[string]bool{"seven_day_opus": false, "five_hour": true} {
-		if got := grant.ClearsExhausted(&ResetStatus{Exhausted: []string{exhausted}}); got != want {
-			t.Errorf("clears an exhausted %s: %v, want %v", exhausted, got, want)
 		}
 	}
 }

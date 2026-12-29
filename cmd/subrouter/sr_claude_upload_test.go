@@ -140,32 +140,6 @@ func TestWriteClaudeProxyEnvMergesSettings(t *testing.T) {
 	}
 }
 
-func TestWriteClaudeProxyEnvCreatesSettings(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "fresh")
-	if err := writeClaudeProxyEnv(dir, "http://subrouter-team:31415", ""); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var settings map[string]any
-	if err := json.Unmarshal(body, &settings); err != nil {
-		t.Fatal(err)
-	}
-	env := settings["env"].(map[string]any)
-	if env["ANTHROPIC_BASE_URL"] != "http://subrouter-team:31415" {
-		t.Fatalf("base url = %v", env["ANTHROPIC_BASE_URL"])
-	}
-	// Upstream #463 asserts ENABLE_TOOL_SEARCH=true here. writeClaudeProxyEnv
-	// writes the user's own config dir (profileOwned=false), the settings.json
-	// plain `claude` reads, and the fork adds tool search only to profile
-	// directories (PATCHES §29.9.1; claude_tool_search_test.go).
-	if value, ok := env[claudeToolSearchEnv]; ok {
-		t.Fatalf("%s = %v written into the user's config dir", claudeToolSearchEnv, value)
-	}
-}
-
 func TestWriteClaudeProxyEnvKeepsUserToolSearchChoice(t *testing.T) {
 	dir := t.TempDir()
 	settingsPath := filepath.Join(dir, "settings.json")

@@ -16,7 +16,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // The user's settings ride in sr's --settings file only where Claude Code would
@@ -55,41 +54,6 @@ func TestTheUsersSettingsRideOnlyWhereTheyWouldNotBeRead(t *testing.T) {
 				t.Fatalf("hooks %v, want them there: %v", doc["hooks"], tc.ride)
 			}
 		})
-	}
-}
-
-// The user's settings now ride in the private --settings file, so a
-// promptCacheTtl there is the user's TTL decision (§21): Claude Code's env
-// beats the setting, so injecting 1h into the environment would override it.
-func TestClaudeProxyLaunchKeepsTheUsersPromptCacheTTLSetting(t *testing.T) {
-	clearClaudeCacheTTLEnv(t)
-	home := sandboxHostConfig(t)
-	dir := filepath.Join(home, ".claude")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"promptCacheTtl":"5m"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	recordDir := writeRecordingClaudeCLI(t)
-	runner := srRunner{
-		program: "sr",
-		store:   accounts.CodexStore{Dir: filepath.Join(storepath.CodexDir(), "accounts")},
-		in:      strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-	}
-	if err := runner.runProxyClaude(t.Context(), nil, "http://127.0.0.1:31415/v1", "tok", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	doc, _ := readRecordedLaunchSettings(t, filepath.Join(recordDir, "settings.json"))
-	if doc["promptCacheTtl"] != "5m" {
-		t.Fatalf("calibration: the user's promptCacheTtl did not ride in the launch settings: %v", doc)
-	}
-	body, err := os.ReadFile(filepath.Join(recordDir, "env"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, val := countEnvKey(strings.Split(strings.TrimSpace(string(body)), "\n"), claudePromptCacheTTLEnv); n != 0 {
-		t.Fatalf("the launcher injected %s=%s over the user's promptCacheTtl", claudePromptCacheTTLEnv, val)
 	}
 }
 

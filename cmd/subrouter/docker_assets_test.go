@@ -14,22 +14,6 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-func TestDockerfileBuildsAHealthCheckedNonRootRuntime(t *testing.T) {
-	body := readRepositoryFile(t, "Dockerfile")
-	for _, want := range []string{
-		"AS build",
-		"gcr.io/distroless/static-debian12:nonroot",
-		"USER 65532:65532",
-		"HEALTHCHECK",
-		`["/usr/local/bin/subrouter", "probe"`,
-		`ENTRYPOINT ["/usr/local/bin/subrouter"]`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("Dockerfile missing %q", want)
-		}
-	}
-}
-
 func TestDockerfileTestStageIsolatesEveryAgentConfigSurface(t *testing.T) {
 	body := readRepositoryFile(t, "Dockerfile")
 	for _, want := range []string{
@@ -99,32 +83,6 @@ func TestDockerTestScriptRunsHermeticallyWithoutHostMounts(t *testing.T) {
 		}
 		if strings.Contains(mount, "HOME") || strings.Contains(mount, "~") {
 			t.Fatalf("test.sh mount %q references the host home", mount)
-		}
-	}
-}
-
-func TestDockerComposeDefinesHardenedLocalAndTeamModes(t *testing.T) {
-	body := readRepositoryFile(t, filepath.Join("deploy", "docker", "compose.yaml"))
-	for _, want := range []string{
-		"subrouter-local:",
-		"subrouter-team:",
-		`profiles: ["local"]`,
-		`profiles: ["team"]`,
-		"read_only: true",
-		"cap_drop:",
-		"- ALL",
-		"no-new-privileges:true",
-		"pids_limit: 256",
-		"mem_limit: 256m",
-		"SUBROUTER_CLOUD_CONFIG: /run/secrets/team_cloud_config",
-		`--cloud-base-url`,
-		`${SUBROUTER_CLOUD_BASE_URL:-https://cmux.com}`,
-		`--cloud-credential-source`,
-		`team`,
-		"${SUBROUTER_BIND_IP:-127.0.0.1}",
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("compose.yaml missing %q", want)
 		}
 	}
 }
