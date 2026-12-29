@@ -30,7 +30,7 @@ func TestWhoseModelsCodexIsShown(t *testing.T) {
 		want               string // who is asked, and for what. "": nobody, and the client gets a 503
 	}{
 		{name: "the chat runs on a key", query: version, names: "key", want: "shared /codex/models" + version},
-		{name: "it names a login", query: version, names: "max", want: "max /codex/models" + version},
+		{name: "it names a login that is not the best", query: version, names: "mate", want: "mate /codex/models" + version},
 		{name: "its login is in the pool", query: version, from: "of max", want: "max /codex/models" + version},
 		{name: "its workspace has two logins", query: version, from: "of a team", want: "shared /codex/models" + version},
 		{name: "one login has an old record and a new one", query: version, from: "of both", want: "codex-owner-1 /codex/models" + version},
