@@ -30,6 +30,10 @@ If a provider speaks as OpenAI does and you only want to use it yourself, you ne
 
 4. **Write the new tape** with `-update`, and look at the difference.
 
+5. **Tell people:** a row in the table of the README under "API-key providers", and one under "What has been shown" below, with what showed it.
+
+If a program does not reach the provider, look at the first part of its address. One that is no door is taken for a Codex turn: it goes to a Codex account, or gets 503 `no accounts available` where there is none. A door whose provider has no key here gets the same 503.
+
 ## What an answer does to a turn
 
 | It means | The turn | The key |
@@ -54,7 +58,7 @@ When no key is left, the client gets the provider's own answer.
 | Together | `/together/v1` | yes | its page on errors: 402 |
 | Fireworks | `/fireworks/v1` | yes | its page on errors: 402, and 412 for a suspended account |
 | OpenCode Zen | `/opencode-zen/v1` | yes | memory: 401 with `CreditsError` |
-| Z.AI | `/zai/v1` | yes | its page on error codes: 429 with 1113, 1308, 1309 or 1310 |
+| Z.AI | `/zai/v1` | yes | its page on error codes: 429 with 1113, 1308, 1309, 1310 or 1314 |
 | Kimi, by key | `/kimi/v1/messages` | yes | its page on errors: 429, where the words say if it is the plan, too many turns or no room |
 | Kimi, by login (`sr kimi login NAME`) | the same | sign-in, a slow renewal, a full disk, a login that ended | the same |
 | Grok, by key | `/grok/v1` | yes | memory: 403 |
