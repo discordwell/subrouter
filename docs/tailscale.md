@@ -26,7 +26,7 @@ make build
 
 The token is shown once. It is the credential of whoever runs commands from another machine, and no file on this one holds it.
 
-Bind the **tailnet IP**, not the MagicDNS name. The address is resolved once, at bind time, and a LaunchAgent can start before `tailscaled` has MagicDNS answering; the 100.x address on the interface is ready earlier and does not change. MagicDNS names are the right thing for *clients* to dial, just not for the listener.
+Bind the **tailnet IP**, not the MagicDNS name. The address is resolved once, at bind time, and a LaunchAgent can start before `tailscaled` has MagicDNS answering; the 100.x address on the interface is ready earlier and does not change. A box's address in `sr box add` is that IP too, unless it is `https`.
 
 ## Install on Linux
 
@@ -48,11 +48,13 @@ subrouter token mint laptop-commands --role admin
 On the machine, with each token in a file:
 
 ```bash
-sr box add pool --address http://host.tailnet-name.ts.net:31415 --token-file turns.token --admin-token-file commands.token
+sr box add pool --address http://100.x.y.z:31415 --token-file turns.token --admin-token-file commands.token
 sr box
 ```
 
-MagicDNS is fine here. Turns go to the host's accounts when they are the better pick, `sr` gives the host commands through the machine's daemon, and `sr box` says whether it takes them. A Claude login goes only to a host known by `https` and its pin (`--pin`).
+The address is the host's Tailscale IP, since a name can lead anywhere and plain http is encrypted by Tailscale alone. While Tailscale is off on this machine, or its interface has no address in `fd7a:115c:a1e0::/48`, nothing is sent there and chats go to the other accounts. A host with a TLS listener is reached without Tailscale too: give its `https` address and its pin, and the Tailscale IP as `--near`.
+
+Turns go to the host's accounts when they are the better pick, `sr` gives the host commands through the machine's daemon, and `sr box` says whether it takes them. A Claude login goes only to a host known by `https` and its pin (`--pin`).
 
 ## What remains loopback-only
 

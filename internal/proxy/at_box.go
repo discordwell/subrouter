@@ -153,10 +153,6 @@ func commandLink(box config.Box, way boxWay) *RemotePool {
 	transport := p.client.Transport.(*http.Transport)
 	transport.DisableKeepAlives, transport.ResponseHeaderTimeout = true, 0
 	dial := transport.DialContext
-	if p.URL.Scheme == "http" {
-		dial = inTheClear(dial)
-	}
-	transport.DialContext = dial
 	near, err := netip.ParseAddrPort(net.JoinHostPort(box.Near, peerPort(p.URL)))
 	switch {
 	case way == byAddress || box.Near == "" || err != nil:

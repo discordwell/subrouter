@@ -12,12 +12,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // silentAfter is how long a connection is kept on which the box confirms
@@ -55,8 +58,8 @@ type Box struct {
 
 	token     string
 	base      *url.URL
-	near      string // its tailnet address, tried first while onTailnet
-	onTailnet func() bool
+	near      string      // its tailnet address, tried first while onTailnet
+	onTailnet func() bool // never nil
 	dialTCP   func(ctx context.Context, network, address string) (net.Conn, error)
 	transport *http.Transport
 	fresh     *http.Transport // the same, with a new connection each time
@@ -77,10 +80,11 @@ type Box struct {
 // At is where a box is, and how it knows this machine.
 type At struct {
 	Name, Address, Pin, Token string
-	// Near is its tailnet address, host:port, and OnTailnet whether this machine
-	// is on the tailnet now. The owner, 2026-11-19: "if I have Tailscale on, it
-	// should prefer Tailscale".
-	Near      string
+	// Near is its tailnet address, host:port. The owner, 2026-11-19: "if I have
+	// Tailscale on, it should prefer Tailscale".
+	Near string
+	// OnTailnet is whether this machine is on the tailnet now, nil for never. Without
+	// it nothing goes to Near, nor by plain http to any other machine.
 	OnTailnet func() bool
 	// Refusal is where the daemon in this process keeps what the box says of this
 	// machine's token, nil without one.
@@ -109,6 +113,9 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	b := &Box{Name: at.Name, Pin: pin, token: at.Token, base: base, near: at.Near, onTailnet: at.OnTailnet, refusal: at.Refusal}
 	if b.refusal == nil {
 		b.refusal = &Refusal{}
+	}
+	if b.onTailnet == nil {
+		b.onTailnet = func() bool { return false }
 	}
 	if b.Name == "" {
 		b.Name = base.Host
@@ -225,7 +232,12 @@ func (b *Box) connect(ctx context.Context, network, address string, limit time.D
 		return nil, err
 	}
 	if config == nil {
-		return &boxConn{Conn: raw, box: b, near: near}, nil
+		tunnel, err := b.inTheClear(raw)
+		if err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return &boxConn{Conn: raw, box: b, near: tunnel}, nil
 	}
 	conn := tls.Client(raw, config)
 	shaking, cancel := context.WithTimeout(ctx, dialTimeout)
@@ -235,6 +247,25 @@ func (b *Box) connect(ctx context.Context, network, address string, limit time.D
 		return nil, err
 	}
 	return &boxConn{Conn: conn, box: b, near: near}, nil
+}
+
+// inTheClear is whether a connection without TLS goes through the tailnet's tunnel, which
+// encrypts it, and an error for one that may carry nothing: plain http goes to this machine
+// and through the tunnel alone (2026-09-29). While Tailscale is up, this machine takes an
+// answer from one of its addresses through its interface only. The connection says where it
+// went, whatever name was dialed, and nothing has been sent by then.
+func (b *Box) inTheClear(conn net.Conn) (tunnel bool, err error) {
+	at, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+	ip := at.Addr().Unmap().WithZone("")
+	switch {
+	case ip.IsLoopback():
+		return false, nil
+	case !config.TailscaleAddress(ip.String()):
+		return false, errors.New("plain http goes only to this machine or over Tailscale")
+	case !b.onTailnet():
+		return false, errors.New("plain http goes there over Tailscale alone, and this machine has no Tailscale address (one in fd7a:115c:a1e0::/48) now")
+	}
+	return true, nil
 }
 
 // errWrongBox: what answers at the box's address showed another certificate.
@@ -257,7 +288,7 @@ func ownFailure(err error) bool {
 type boxConn struct {
 	net.Conn
 	box    *Box
-	near   bool
+	near   bool                   // through the tailnet's tunnel
 	heard  atomic.Int64           // when the box last spoke on it
 	worker atomic.Pointer[string] // the process at its other end, nil until it has said so
 }

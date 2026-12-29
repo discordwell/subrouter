@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -598,4 +599,85 @@ func TestATurnGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
 			t.Error("then it dialed", ways)
 		}
 	})
+}
+
+// goesTo is a connection that says where it went, and keeps what this machine sent on it.
+type goesTo struct {
+	net.Conn
+	at   string
+	sent *syncText
+}
+
+type syncText struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (s *syncText) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.Write(p)
+}
+
+// taken is what came since the last time.
+func (s *syncText) taken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.text.Reset()
+	return s.text.String()
+}
+
+func (c goesTo) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(c.at)) }
+
+func (c goesTo) Write(p []byte) (int, error) {
+	_, _ = c.sent.Write(p)
+	return c.Conn.Write(p)
+}
+
+// A box that is known by plain http gets its token and its chats through Tailscale, which
+// encrypts them, or not at all (found 2026-12-28).
+func TestNothingGoesInTheClear(t *testing.T) {
+	for at, want := range map[string]struct{ off, on bool }{
+		"127.0.0.1:31415":            {true, true},
+		"100.64.0.9:31415":           {false, true},
+		"[fd7a:115c:a1e0::9]:31415":  {false, true},
+		"192.168.1.5:31415":          {false, false},
+		"[::ffff:203.0.113.5]:31415": {false, false},
+	} {
+		t.Run(at, func(t *testing.T) {
+			inWorld(t, "here a", func(w *world) {
+				a, sent := w.box("a"), &syncText{}
+				var on atomic.Bool
+				box, err := NewBox(At{Name: "a", Address: "http://" + at, Token: "tok", OnTailnet: on.Load}, pinnedTo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				listener := newMemListener()
+				server := &http.Server{Handler: http.HandlerFunc(a.serve)}
+				go server.Serve(listener)
+				defer server.Close()
+				box.dialTCP = func(ctx context.Context, _, _ string) (net.Conn, error) {
+					conn, err := listener.dial(ctx)
+					return goesTo{conn, at, sent}, err
+				}
+				a.Box = box
+				w.moved.Store(&[]*Box{w.box("here").Box, box})
+				w.likes.Store("s", "a")
+				turn := func(when string, want bool) {
+					t.Helper()
+					got := w.ask("s")
+					if went := sent.taken(); (got.text == "a") != want || strings.Contains(went, "tok") != want || !want && went != "" {
+						t.Errorf("%s: %v, and %q was sent to %s", when, got, went, at)
+					}
+				}
+				turn("off the tailnet", want.off)
+				on.Store(true)
+				time.Sleep(minute) // the front looks for a box that it could not reach
+				sent.taken()
+				turn("on it", want.on)
+				on.Store(false) // and its connections are open
+				turn("off it again", want.off)
+			})
+		})
+	}
 }

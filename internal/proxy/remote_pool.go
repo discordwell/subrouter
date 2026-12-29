@@ -448,13 +448,17 @@ func NewRemotePool(rawURL, token, allowFrom string) *RemotePool {
 		return nil
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	dial := (&net.Dialer{Timeout: remotePoolDialTimeout}).DialContext
+	if parsed.Scheme != "https" {
+		dial = inTheClear(dial)
+	}
 	return &RemotePool{
 		URL:       parsed,
 		Token:     strings.TrimSpace(token),
 		AllowFrom: parseAllowFrom(allowFrom),
 		client: &http.Client{
 			Transport: &http.Transport{
-				DialContext:           (&net.Dialer{Timeout: remotePoolDialTimeout}).DialContext,
+				DialContext:           dial,
 				TLSHandshakeTimeout:   remotePoolDialTimeout,
 				ResponseHeaderTimeout: remotePoolResponseHeaderTimeout,
 				MaxIdleConns:          remotePoolMaxIdleConns,
