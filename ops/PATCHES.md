@@ -7060,7 +7060,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Not done: at a full pool an account can still go one session over its allowance. A turn that two accounts have refused is served on the box's own first choice (§31), which may have filled meanwhile.
 - Knobs: `SUBROUTER_SHARED_CLIENTS` on each box, unset by default. The relay has flags only.
 - Code: `internal/relay`, `cmd/subrouter/relay.go`, `internal/proxy/handover.go`, `internal/proxy/shared_clients.go`, `internal/accesstoken/share.go`, `selectacct/scheduler.go` (`WithEqualPools`)
-- Tests: `internal/proxy/handover_test.go` runs two boxes, a relay and a fake provider; `internal/relay/link-cost.sh` measures the link in a container
+- Tests: `internal/proxy/handover_test.go` runs two boxes, a relay and a fake provider. The figures of the link were measured by a script in a container, on 2026-12-22
 - Amends: §31 (P2's 2x is for this machine's own agents), §43 (a membership token can be good at more than one box)
 
 ### 153.1. A box that reloads keeps the sessions it was handed, and their relays
