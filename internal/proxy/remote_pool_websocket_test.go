@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,44 @@ func TestAPinnedChatHearsOfTheLimitOfItsAccountOnABox(t *testing.T) {
 		if _, body, err := conn.ReadMessage(); string(body) != limit {
 			t.Errorf("%s: the client got %q, %v, want the limit", header, body, err)
 		}
+	}
+}
+
+// A chat whose account on a box is spent goes on at the laptop's own account, whatever the box makes of it. One
+// of an older build kept the chat, and its socket closed for a new start each time (found by the review of
+// 2026-12-29).
+func TestAChatLeavesTheSpentAccountOfAnOlderBox(t *testing.T) {
+	spent := onSockets(func(string) []string {
+		return []string{`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`}
+	})
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == offerPath {
+			writeJSON(w, offerAnswer{Offers: []accountOffer{}, whoseAnswer: whoseAnswer{Session: "chat", Account: "theirs"}})
+			return
+		}
+		asDaemon(spent).ServeHTTP(w, r)
+	}))
+	defer box.Close()
+	const done = `{"type":"response.completed","response":{"id":"r"}}`
+	provider := httptest.NewServer(onSockets(func(string) []string { return []string{done} }))
+	defer provider.Close()
+	client := &pooled{t: t, url: newProxyTestServer(t, Server{
+		CodexUpstream: mustURL(t, provider.URL), Accounts: []accounts.Account{login("mine")}, Sessions: newSessionStore(t),
+		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scored("mine", 0.8)})),
+		RemotePool:   NewRemotePool(box.URL, "", ""), MaxBodyBytes: 1 << 20,
+	}.Handler()).URL}
+	var got []string
+	for range 2 {
+		conn := client.socket("/v1/responses", "X-Subrouter-Session", "chat")
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.6-sol"}`))
+		_, body, err := conn.ReadMessage()
+		if websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
+			body = []byte("1013")
+		}
+		got = append(got, string(body))
+	}
+	if want := []string{"1013", done}; !slices.Equal(got, want) {
+		t.Errorf("the client got %q, want %q", got, want)
 	}
 }
 

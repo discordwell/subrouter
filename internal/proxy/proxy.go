@@ -323,8 +323,10 @@ func (s Server) proxyHandler() http.Handler {
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
 		// A relay's turn whose session lives on another box goes there, and
 		// that box decides the rest (PATCHES §153). One that asks for another main model is
-		// placed here, and so is one that its box sends back (handsBack).
-		freed := countedByItsFront(r) && relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel)
+		// placed here, and so is one that its box sends back (handsBack), or whose socket had to close at its
+		// account's limit (markForcedRerank).
+		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
+		freed := forcedRerank || countedByItsFront(r) && relayTurnOf(r.Context()).mustLeave() || s.changesMainModel(r, requestProvider, sessionAgentType, sessionID, requestModel)
 		if peerAllowed && boundLease == nil && !freed && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
 			return
 		}
@@ -378,14 +380,11 @@ func (s Server) proxyHandler() http.Handler {
 			requestPoolModel, retryPoolModel = standInPool, standInPool
 			opusSubstituted, fableFallbackConfigured = true, false
 		}
-		// A session the Codex websocket quota failover forced off its account
-		// mid-socket (markForcedRerank): this turn is that forced switch, so
-		// it re-ranks across every pool like a hold ended by force.
-		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
-		if forcedRerank {
+		if forcedRerank { // it ranks across every pool, like a hold ended by force
 			if handsBack(w, r, string(accountMoveUsageLimit)) {
 				return
 			}
+			s.clearHoldElsewhere(session.ScopedSessionKey(sessionAgentType, sessionID), nil)
 			turn.forcedSwitch = true
 		}
 		if why := s.leaveFor(r, sessionAgentType, sessionID); why != "" {
