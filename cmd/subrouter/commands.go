@@ -328,9 +328,9 @@ serves again, and sr status says why. A command that was cut off can be given ag
 --yes          taken for old scripts. Nothing is asked`, run: says("previous", srRunner.update)},
 		{words: "daemon", about: "Say whether the daemon answers", marks: loggedOut, run: daemonStatus},
 		{words: "daemon status", about: "The same as sr daemon", marks: loggedOut, run: daemonStatus},
-		{words: "daemon start", also: "up", about: "Start the daemon", run: daemonDoes("start")},
-		{words: "daemon stop", also: "down", about: "Stop the daemon", run: daemonDoes("stop")},
-		{words: "daemon restart", about: "Stop the daemon and start it again", run: daemonDoes("restart")},
+		{words: "daemon start", also: "up|server start|server up", about: "Start the daemon", run: daemonDoes("start")},
+		{words: "daemon stop", also: "down|server stop|server down", about: "Stop the daemon", run: daemonDoes("stop")},
+		{words: "daemon restart", also: "server restart", about: "Stop the daemon and start it again", run: daemonDoes("restart")},
 		{words: "daemon logs", also: "daemon logs -f|daemon logs --follow", about: "Follow the daemon's log", marks: loggedOut,
 			run: func(r srRunner, ctx context.Context, _ []string) error { return daemonLogs(ctx, r.out, r.errOut) }},
 		{words: "cleanup", about: "Take the daemon away. Without an option it only says what it would do",
@@ -351,7 +351,7 @@ serves again, and sr status says why. A command that was cut off can be given ag
 			}},
 		{words: "help", also: "-h|-help|--help", args: "[all|<command>]", about: "Show the commands of every day, all of them, or one", marks: daily | loggedOut, run: srRunner.help},
 	}}, {"Other machines", []command{
-		{words: "box", also: "boxes|box list|box ls", about: "Show the other machines that this one's daemon knows", marks: loggedOut,
+		{words: "box", also: "boxes|box list|box ls|server|servers|remote|remotes|remote -v", about: "Show the other machines that this one's daemon knows", marks: loggedOut,
 			run: func(r srRunner, ctx context.Context, _ []string) error { return r.listBoxes(ctx) }},
 		{words: "box add", args: "<box>", about: "Add a machine, or change what is known of it",
 			more: `--address URL               where it is reached: https://host:port, its public address
@@ -359,14 +359,16 @@ serves again, and sr status says why. A command that was cut off can be given ag
 --near ADDRESS              its address on Tailscale, which goes first while this machine is on the tailnet
 --token-file FILE|-         its token for turns: subrouter token mint <this machine> --role peer, there. - is standard input
 --admin-token-file FILE|-   its token for commands: the same with --role admin
+--url URL                   the same as --address
 --ssh DESTINATION           what ssh calls it, where that is not its name: sr update --everywhere goes there
 --shares-clients            the tokens of its clients are good here too
 --keep-tokens               with another address or pin: it is the same box, so the tokens stay
 
 To keep a box in config.json and send it nothing, make its token "" there. sr writes nothing to the file until it has one again.`,
 			run: srRunner.addBox},
-		{words: "box status", args: "<box>", about: "Show the accounts of a box and what they have left", marks: loggedOut, run: srRunner.boxStatus},
+		{words: "box status", args: "[<box>]", about: "Show the accounts of a box and what they have left. Without a name it is sr daemon", marks: loggedOut, run: srRunner.boxStatus},
 		{words: "box remove", also: "rm", args: "<box>", about: "Forget a box: nothing is sent there any more", run: srRunner.removeBox},
+		{words: "server login", also: "add-account|add-auth", args: "<box> [<email>]", about: "The same as SUBROUTER_SERVER=<box> sr codex add", marks: hidden, run: srRunner.serverLogin},
 	}}, {"What paid keys cost", []command{
 		{words: "usage", args: "[<days>]", about: "What each OpenAI API key cost, by the admin keys", marks: either, run: srRunner.usage, box: srRunner.usageAtServer, team: teamPage},
 		{words: "admin-keys", also: "list-admin-keys", about: "List the OpenAI admin keys",
@@ -477,7 +479,12 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: agentrun.HiddenCommand, marks: hidden | launch | loggedOut, run: func(r srRunner, _ context.Context, args []string) error { return runAgentStep(r.program, args) }},
 	}}, {"Words that are gone", []command{
 		// Each is a command of upstream's, or was one here.
-		{words: "server", also: "servers|remote|remotes|host|hosts|peer|peers", gone: "sr box, and sr daemon for this machine's own"},
+		{words: "server use", also: "server current|server default|server clear-default|server unset|remote use|remote current|remote default",
+			gone: "each chat finds its box by itself, and SUBROUTER_SERVER=<box> before a command does that one there"},
+		{words: "server sync", also: "reconcile|diff", gone: "sr claude move or sr claude push <account> <box>, and SUBROUTER_SERVER=<box> sr codex add"},
+		{words: "server install", gone: "subrouter install-systemd on that machine, and sr box add <box> here"},
+		{words: "server rename", also: "server mv|remote rename|remote mv", gone: "sr box remove <box>, and sr box add <new>"},
+		{words: "host", also: "hosts|peer|peers", gone: "sr box, and sr daemon for this machine's own"},
 		{words: "shove", gone: "sr claude move <account> [<box>]"},
 		{words: "rename", gone: "sr claude rename <account> <new>"},
 		{words: "install-launchd", gone: "sr install-daemon, and sr config set listen <address> for one that others reach"},

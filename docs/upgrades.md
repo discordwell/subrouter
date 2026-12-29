@@ -292,6 +292,7 @@ Claude Code sends it when it stands in `ANTHROPIC_AUTH_TOKEN`; any other client 
 - `sr naked claude` runs on your own login, also where your shell or `settings.json` leads Claude Code to Subrouter.
 - Gemini comes in by an API key: `sr add-key --provider gemini`. `sr agy` and its route took the login of Antigravity from the Keychain. They stay out, since Google's terms forbid using that login in other software, and an account can be barred for it. `sr naked agy` and `sr naked gemini` start those programs on your own login.
 - `sr update` has upstream's `--check`, `--version` and `--yes` again, and `sr rollback` its `--list` and `--to`. One build is kept beside the program and not three, so `--list` names one, and an older release comes by `sr update v0.4.0`. Neither asks before it goes on, with or without `--yes`.
+- `sr server` and `sr remote` do what `sr box` and `sr daemon` do: `list`, `add`, `remove`, `status`, `up`, `down`, `restart`, and `login <box>` for a Codex login there. `add` takes `--url`, or the address behind the name, but a box also needs the pin of its certificate, and its tokens come from a file and never from the command line. `use`, `sync`, `install` and `rename` answer with one line that says what there is now: no box is chosen for good any more, since each chat finds its own.
 
 ## Coming from upstream's program
 

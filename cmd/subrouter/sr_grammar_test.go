@@ -23,6 +23,9 @@ func TestAProviderStandsBeforeTheVerbOrBehindIt(t *testing.T) {
 		"remove a@example.com": "remove|a@example.com", "codex rm a@example.com": "codex remove|a@example.com",
 		"remove OpenAI a@example.com": "codex remove|a@example.com", "rm Anthropic work": "claude remove|work",
 		"use claude": "claude switch|", "status claude": "claude list|", "trace claude": "trace|claude",
+		// Upstream's sr server and sr remote.
+		"server list": "box|", "remote -v": "box|", "server add home --url https://x": "box add|home --url https://x", "remote rm home": "box remove|home",
+		"server status home": "box status|home", "server up": "daemon start|", "server down": "daemon stop|", "server login home": "server login|home",
 		"boxes rm home": "box remove|home", "tenants keys add x": "tenant key create|x",
 		// The real Codex's words, prompts, and an email that is alone or is not.
 		"codex login": "codex|login", "codex exec hello": "codex|exec hello", "codex -- list": "codex|-- list", "codex move w": "codex|move w",
