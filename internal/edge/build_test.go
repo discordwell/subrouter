@@ -343,9 +343,11 @@ func build() (int, error) {
 		return 0, err
 	}
 	delete(replace, filepath.Join(linked, "src/os/exec.go"))
-	if commit := os.Getenv("EDGE_UPSTREAM"); commit != "" && runtime.GOOS == "linux" {
-		if err := upstream(root, filepath.Join(work, "src/upstream"), commit, filepath.Join(work, "upstream")); err != nil {
-			return 0, err
+	for variable, name := range map[string]string{"EDGE_UPSTREAM": "upstream", "EDGE_RELEASE": "release"} {
+		if commit := os.Getenv(variable); commit != "" && runtime.GOOS == "linux" {
+			if err := asItWas(root, filepath.Join(work, "src", name), commit, filepath.Join(work, name)); err != nil {
+				return 0, fmt.Errorf("%s=%s: %w", variable, commit, err)
+			}
 		}
 	}
 	// The same program as a package, which a test can call.
@@ -498,7 +500,7 @@ func versions(root string) string {
 	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
 		said += ", with the fault " + filepath.Base(fault)
 	}
-	for _, commit := range strings.Split(os.Getenv("EDGE_OLD")+","+os.Getenv("EDGE_UPSTREAM"), ",") {
+	for _, commit := range strings.Split(os.Getenv("EDGE_OLD")+","+os.Getenv("EDGE_UPSTREAM")+","+os.Getenv("EDGE_RELEASE"), ",") {
 		if commit != "" {
 			said += ", beside " + name(commit)
 		}
@@ -577,8 +579,8 @@ func runs(under string) string {
 		"func Run(args ...string) error {\n\tif len(args) > 0 && args[0] == \"serve\" {\n\t\tclaude.EdgeForgets()\n\t\tgrok.EdgeForgets()\n\t}\n\treturn run(args)\n}\n"
 }
 
-// upstream builds the program that this one was forked from, as its own people have it: from its commit, with its own modules.
-func upstream(root, source, commit, program string) error {
+// asItWas builds the program that this one was forked from, or its last release, as people have it: from its commit, with its own modules.
+func asItWas(root, source, commit, program string) error {
 	if err := os.MkdirAll(source, 0o755); err != nil {
 		return err
 	}
@@ -587,7 +589,7 @@ func upstream(root, source, commit, program string) error {
 		c := exec.Command(step[1], step[2:]...)
 		c.Dir, c.Env = step[0], append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := c.CombinedOutput(); err != nil {
-			return fmt.Errorf("EDGE_UPSTREAM=%s: %s: %w\n%s", commit, strings.Join(step[1:], " "), err, out)
+			return fmt.Errorf("%s: %w\n%s", strings.Join(step[1:], " "), err, out)
 		}
 	}
 	return nil
@@ -615,7 +617,7 @@ func cleanUp(work string) {
 		os.RemoveAll(work)
 		return
 	}
-	for _, built := range []string{"src", "fault", "edge", "subrouter", "upstream", "upstream.tar", "security", "security.go", "edge.json", "program.json", "go", "pid", "home", "tmp"} {
+	for _, built := range []string{"src", "fault", "edge", "subrouter", "upstream", "upstream.tar", "release", "release.tar", "security", "security.go", "edge.json", "program.json", "go", "pid", "home", "tmp"} {
 		os.RemoveAll(filepath.Join(work, built))
 	}
 	fmt.Println("The tape, and what each machine logged, are in", work)

@@ -85,14 +85,15 @@ func (c *Chat) turn() Answered { return c.Turn(context.Background()) }
 const takes = 16
 
 const (
-	both    = "both"     // as real processes and in the lab, with one tape
-	real    = "real"     // needs the command line, or what the lab leaves out
-	virtual = "virtual"  // takes minutes of time
-	long    = "long"     // the same, and over ten seconds to play. Not with -short
-	onAMac  = "on a Mac" // virtual, and needs its Keychain
-	onLinux = "on Linux" // real, and runs a script with python3, which the fence of a Mac lets nobody do
-	updates = "updates"  // virtual, and needs an older version of the program: EDGE_OLD=<commit>
-	forked  = "forked"   // real, on Linux, and needs the program that this one was forked from: EDGE_UPSTREAM=<commit>
+	both     = "both"     // as real processes and in the lab, with one tape
+	real     = "real"     // needs the command line, or what the lab leaves out
+	virtual  = "virtual"  // takes minutes of time
+	long     = "long"     // the same, and over ten seconds to play. Not with -short
+	onAMac   = "on a Mac" // virtual, and needs its Keychain
+	onLinux  = "on Linux" // real, and runs a script with python3, which the fence of a Mac lets nobody do
+	updates  = "updates"  // virtual, and needs an older version of the program: EDGE_OLD=<commit>
+	forked   = "forked"   // real, on Linux, and needs the program that this one was forked from: EDGE_UPSTREAM=<commit>
+	released = "released" // the same, with that of the last release: EDGE_RELEASE=<commit>
 )
 
 // Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
@@ -110,7 +111,7 @@ func (s Scenario) playedAs() string {
 	switch {
 	case s.runs == long || s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "":
 		return virtual
-	case s.runs == forked && exists(filepath.Join(workFolder, "upstream")):
+	case s.runs == forked && exists(filepath.Join(workFolder, "upstream")) || s.runs == released && exists(filepath.Join(workFolder, "release")):
 		return real
 	case s.runs == onLinux && runtime.GOOS != "darwin" && exists("/usr/bin/python3"):
 		return real

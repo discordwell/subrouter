@@ -8,12 +8,12 @@ its log: INFO config.json is begun with the settings from before taken="shared-a
 its log: INFO these do not count: config.json has every setting of this machine "not read"="--admin-token SUBROUTER_ACCOUNT_IMPORT_TOKEN SUBROUTER_PROXY_TOKEN"
 $ sr status   [exit 0]
 $ sr config   [exit 0]
-    listen                    0.0.0.0:PORT  config.json
-    token                     [secret]       config.json
+    listen 0.0.0.0:PORT config.json
+    token [secret] config.json
     config.json was begun on DATE with the settings from before: shared-admin from --admin-token, shared-import from SUBROUTER_ACCOUNT_IMPORT_TOKEN, token from SUBROUTER_PROXY_TOKEN, listen from --addr. The tokens among them open what they did, until DATE. These set nothing any more: --local-data-socket (commands go over control.sock in the state folder), --release-state (a new build is on trial with all turns, and the one before comes back by itself), --upgrade-inhibit-file (no update comes by itself, so no file holds one back). All of it stands where it stood, for the build before.
 $ sr doctor   [exit 0]
-    ok    settings             config.json was begun on DATE with the settings from before: shared-admin from --admin-token, shared-import from SUBROUTER_ACCOUNT_IMPORT_TOKEN, token from SUBROUTER_PROXY_TOKEN, listen from --addr. The tokens among them open what they did, until DATE. These set nothing any more: --local-data-socket (commands go over control.sock in the state folder), --release-state (a new build is on trial with all turns, and the one before comes back by itself), --upgrade-inhibit-file (no update comes by itself, so no file holds one back). All of it stands where it stood, for the build before.
-    ok    Claude settings      $HOME/.claude/settings.json: absent, so no socket recipe
+    ok settings config.json was begun on DATE with the settings from before: shared-admin from --admin-token, shared-import from SUBROUTER_ACCOUNT_IMPORT_TOKEN, token from SUBROUTER_PROXY_TOKEN, listen from --addr. The tokens among them open what they did, until DATE. These set nothing any more: --local-data-socket (commands go over control.sock in the state folder), --release-state (a new build is on trial with all turns, and the one before comes back by itself), --upgrade-inhibit-file (no update comes by itself, so no file holds one back). All of it stands where it stood, for the build before.
+    ok Claude settings $HOME/.claude/settings.json: absent, so no socket recipe
 its second start: 8 of 8 chats are answered, each by the account that it had: true
 which takes nothing over again: true
 no login was renewed meanwhile: true
