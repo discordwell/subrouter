@@ -64,7 +64,10 @@ var knows = []Scenario{
 		s.lessons([]lesson{
 			{words: "Anthropic lets nobody in with a login, and renews it all the same", hits: barred},
 			{words: "the same, and somebody signs in again after half an hour, in vain", hits: barred, after: map[int]string{30: "sign in"}},
-			{words: "the same, and Anthropic lets him in again after half an hour", hits: barred, after: map[int]string{30: "let in"}},
+			// The daemon asks nothing of a barred account, so it stays out until he does something himself (2026-12-29).
+			{words: "the same, and Anthropic lets him in again after half an hour, and nobody does anything", hits: barred, after: map[int]string{30: "let in"}},
+			{words: "that, and he signs in again after an hour", hits: barred, after: map[int]string{30: "let in", 60: "sign in"}},
+			{words: "that, and he pins one turn to it after an hour", hits: barred, after: map[int]string{30: "let in", 60: "pin"}},
 			{words: "the same, and the daemon is restarted after ten minutes", hits: barred, after: map[int]string{10: "restart"}},
 			{words: "the same, and the login is renewed every twelve minutes", first: Account{LoginFor: 12 * time.Minute}, hits: barred},
 			{words: "the same, on a box", box: true, hits: barred, after: map[int]string{30: "let in"}},
