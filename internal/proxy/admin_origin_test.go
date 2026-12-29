@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/tenant"
 	"github.com/discordwell/subrouter/session"
 )
@@ -63,6 +59,12 @@ func TestLoopbackAdminRejectsBrowserCrossSiteRequests(t *testing.T) {
 		{"sec-fetch-site same-site", "/_subrouter/drain", "localhost:31415", map[string]string{"Sec-Fetch-Site": "same-site"}},
 		{"non-loopback host", "/_subrouter/drain", "rebind.evil.example:31415", nil},
 		{"non-loopback host with matching origin", "/_subrouter/drain", "attacker.example", map[string]string{"Origin": "http://attacker.example"}},
+		{"a page under its own name, which the browser calls same-origin", "/_subrouter/rate-limit-reset?all=true", "evil.example:31415", map[string]string{
+			"Origin": "http://evil.example:31415", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"}},
+		{"a write of the board", "/_subrouter/pool/unpin", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"}},
+		// The leases have a gate of their own.
+		{"a lease, cross-site", "/internal/v1/session-leases", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example"}},
+		{"a lease, non-loopback host", "/internal/v1/session-leases", "rebind.evil.example:31415", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := newAdminOriginTestServer(t)
@@ -102,48 +104,6 @@ func TestLoopbackAdminAllowsLocalClients(t *testing.T) {
 			handler.ServeHTTP(resp, adminOriginRequest(http.MethodGet, "/_subrouter/drain-status", test.host, test.headers))
 			if resp.Code != http.StatusOK {
 				t.Fatalf("drain-status status = %d, want 200; body = %s", resp.Code, resp.Body.String())
-			}
-		})
-	}
-}
-
-func TestAdminTokenRequestRejectsCrossSiteOrigin(t *testing.T) {
-	handler := newAdminOriginTestServer(t).Handler()
-	req := httptest.NewRequest(http.MethodGet, "/_subrouter/drain-status", nil)
-	req.RemoteAddr = "100.64.0.9:1234"
-	req.Host = "box.tailnet.ts.net:31415"
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("token request status = %d, want 200", resp.Code)
-	}
-
-	req.Header.Set("Origin", "https://evil.example")
-	resp = httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	if resp.Code != http.StatusForbidden {
-		t.Fatalf("cross-site token request status = %d, want 403", resp.Code)
-	}
-}
-
-func TestLoopbackSessionLeaseAdminRejectsCrossSiteOrigin(t *testing.T) {
-	handler := newAdminOriginTestServer(t).Handler()
-	for _, test := range []struct {
-		name    string
-		host    string
-		headers map[string]string
-	}{
-		{"cross-site origin", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example"}},
-		// The lease endpoint had its own bare loopback bypass, separate from
-		// authorizeAdmin, so the rebinding case needs its own assertion.
-		{"non-loopback host", "rebind.evil.example:31415", nil},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			resp := httptest.NewRecorder()
-			handler.ServeHTTP(resp, adminOriginRequest(http.MethodPost, "/internal/v1/session-leases", test.host, test.headers))
-			if resp.Code != http.StatusForbidden {
-				t.Fatalf("session lease status = %d, want 403; body = %s", resp.Code, resp.Body.String())
 			}
 		})
 	}
@@ -294,141 +254,6 @@ func TestDashboardLinkNavigationAllowedButNotCrossSiteFetch(t *testing.T) {
 
 // The tests below are this fork's, each aimed at a harm the laptop daemon
 // (loopback bind, no --multi-tenant) was open to before the port.
-
-// TestCrossSitePageCannotSpendResetCredits: any page the owner's browser
-// opens could blind-POST rate-limit-reset?all=true to 127.0.0.1:31415. A
-// no-cors form or fetch needs no response to do the damage: the handler
-// redeems a complimentary rate-limit-reset credit on every cooked account that
-// holds one, and redeemed credits do not come back. The DNS-rebinding shape is
-// the same request made same-origin under the attacker's own name.
-func TestCrossSitePageCannotSpendResetCredits(t *testing.T) {
-	newCookedPool := func(t *testing.T) (http.Handler, *int) {
-		t.Helper()
-		t.Setenv("HOME", t.TempDir())
-		store := accounts.CodexStore{Dir: t.TempDir()}
-		if err := store.SaveStored(proxyStoredOAuthAccount("cooked@example.com", "cooked", time.Now().Add(time.Hour))); err != nil {
-			t.Fatal(err)
-		}
-		consume := new(int)
-		client := &http.Client{Transport: whamResponder(t, consume, true)}
-		return Server{AccountRef: NewAccountRef(store, nil, client), MaxBodyBytes: 1024}.Handler(), consume
-	}
-
-	// Calibration: the same pool, reached the way the sr CLI reaches it,
-	// does spend the credit. Without this the zero below could mean the
-	// fixture cannot observe a redemption at all.
-	t.Run("cli request redeems (calibration)", func(t *testing.T) {
-		handler, consume := newCookedPool(t)
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, adminOriginRequest(http.MethodPost, "/_subrouter/rate-limit-reset?all=true", "127.0.0.1:31415", nil))
-		if resp.Code != http.StatusOK || *consume != 1 {
-			t.Fatalf("cli reset status = %d consume = %d, want 200 and 1; body = %s", resp.Code, *consume, resp.Body.String())
-		}
-	})
-
-	for _, test := range []struct {
-		name    string
-		host    string
-		headers map[string]string
-	}{
-		{"cross-site no-cors fetch", "127.0.0.1:31415", map[string]string{
-			"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty",
-		}},
-		{"cross-site form post", "127.0.0.1:31415", map[string]string{
-			"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
-		}},
-		{"dns rebinding", "evil.example:31415", map[string]string{
-			"Origin": "http://evil.example:31415", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			handler, consume := newCookedPool(t)
-			resp := httptest.NewRecorder()
-			handler.ServeHTTP(resp, adminOriginRequest(http.MethodPost, "/_subrouter/rate-limit-reset?all=true", test.host, test.headers))
-			if *consume != 0 {
-				t.Fatalf("a %s spent %d reset credit(s); status = %d body = %s", test.name, *consume, resp.Code, resp.Body.String())
-			}
-			if resp.Code != http.StatusForbidden {
-				t.Fatalf("%s status = %d, want 403; body = %s", test.name, resp.Code, resp.Body.String())
-			}
-		})
-	}
-}
-
-// TestRebindingPageCannotReadLoopbackAdmin: a page that rebinds its own name
-// to 127.0.0.1 reads the daemon same-origin, so the browser attaches no
-// cross-site metadata at all. Only the Host it names gives it away. Before
-// the port it read the full session table, which names every conversation and
-// the account serving it.
-func TestRebindingPageCannotReadLoopbackAdmin(t *testing.T) {
-	server := newAdminOriginTestServer(t)
-	if _, err := server.Sessions.Put("claude", "secret-session-id", "owner@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	handler := server.Handler()
-	for _, path := range []string{"/_subrouter/sessions", "/_subrouter/pool.json", "/_subrouter/drain-status"} {
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, adminOriginRequest(http.MethodGet, path, "rebind.evil.example:31415", map[string]string{
-			"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
-		}))
-		if strings.Contains(resp.Body.String(), "secret-session-id") {
-			t.Fatalf("rebinding page read %s: %s", path, resp.Body.String())
-		}
-		if resp.Code != http.StatusForbidden {
-			t.Fatalf("rebinding read of %s status = %d, want 403; body = %s", path, resp.Code, resp.Body.String())
-		}
-	}
-	// The same read from the CLI still works, so the refusal above is the
-	// Host check and not a broken fixture.
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, adminOriginRequest(http.MethodGet, "/_subrouter/sessions", "127.0.0.1:31415", nil))
-	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "secret-session-id") {
-		t.Fatalf("cli sessions read status = %d, want 200 with the session; body = %s", resp.Code, resp.Body.String())
-	}
-}
-
-// TestCrossSitePageCannotUnpinSessions: the switchboard's writes decode any
-// body as JSON regardless of Content-Type, so a cross-site text/plain POST (a
-// no-cors fetch or a form with enctype=text/plain) is a valid unpin. Every
-// unpinned session re-picks on its next turn and cold-caches its prefix.
-func TestCrossSitePageCannotUnpinSessions(t *testing.T) {
-	server := newAdminOriginTestServer(t)
-	if _, err := server.Sessions.Put("claude", "pinned-session", "owner@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal(poolPinRequest{Sessions: []session.Ref{{AgentType: "claude", SessionID: "pinned-session"}}})
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/pool/unpin", bytes.NewReader(body))
-	req.RemoteAddr = "127.0.0.1:54321"
-	req.Host = "127.0.0.1:31415"
-	req.Header.Set("Content-Type", "text/plain")
-	req.Header.Set("Origin", "https://evil.example")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	req.Header.Set("Sec-Fetch-Mode", "no-cors")
-	resp := httptest.NewRecorder()
-	server.Handler().ServeHTTP(resp, req)
-	if _, ok := server.Sessions.Get("claude", "pinned-session"); !ok {
-		t.Fatalf("cross-site unpin removed the pin; status = %d body = %s", resp.Code, resp.Body.String())
-	}
-	if resp.Code != http.StatusForbidden {
-		t.Fatalf("cross-site unpin status = %d, want 403; body = %s", resp.Code, resp.Body.String())
-	}
-
-	// The board's own same-origin write still lands.
-	req = httptest.NewRequest(http.MethodPost, "/_subrouter/pool/unpin", bytes.NewReader(body))
-	req.RemoteAddr = "127.0.0.1:54321"
-	req.Host = "127.0.0.1:31415"
-	req.Header.Set("Origin", "http://127.0.0.1:31415")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("Sec-Fetch-Mode", "cors")
-	resp = httptest.NewRecorder()
-	server.Handler().ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("same-origin unpin status = %d, want 200; body = %s", resp.Code, resp.Body.String())
-	}
-	if _, ok := server.Sessions.Get("claude", "pinned-session"); ok {
-		t.Fatal("same-origin unpin left the pin in place")
-	}
-}
 
 // TestCrossSitePageCannotMintTenantKeys: the tenant CRUD is served by the
 // MultiTenant wrapper on every daemon, --multi-tenant or not, and gates on

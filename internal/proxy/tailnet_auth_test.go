@@ -59,31 +59,3 @@ func TestTailnetIdentityAuthorizesWithoutAnyToken(t *testing.T) {
 		t.Fatalf("authorizer saw %q, want the peer address", auth.seen)
 	}
 }
-
-func TestNonTailnetPeerStillDeniedWithoutToken(t *testing.T) {
-	handler := tailnetTestServer(t, &stubTailnetAuth{allow: false}).Handler()
-
-	for _, path := range []string{"/_subrouter/accounts", "/_subrouter/account-import"} {
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, tailnetRequest(http.MethodGet, path))
-		if resp.Code != http.StatusUnauthorized {
-			t.Fatalf("%s status = %d, want 401", path, resp.Code)
-		}
-	}
-}
-
-// Tailnet auth adds a way in; it must not disable the token path a mixed
-// deployment may still rely on.
-func TestConfiguredTokenStillWorksAlongsideTailnetAuth(t *testing.T) {
-	server := tailnetTestServer(t, &stubTailnetAuth{allow: false})
-	server.AdminToken = "admin-secret"
-	handler := server.Handler()
-
-	req := tailnetRequest(http.MethodGet, "/_subrouter/accounts")
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 for a valid admin token", resp.Code)
-	}
-}

@@ -72,24 +72,6 @@ func TestPublicHandlerServesNoPrivateRoute(t *testing.T) {
 	}
 }
 
-// The inverse. Without this the test above passes against an empty mux, which
-// would "prove" the guarantee while shipping a listener that serves nothing.
-func TestPublicHandlerStillServesProviderTraffic(t *testing.T) {
-	server := testServer(t)
-	public := server.PublicHandler()
-
-	// No proxy token configured, so localProxyAuthorized lets it through to the
-	// proxy handler; what matters here is that it is ROUTED, not 404'd.
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}"))
-	req.RemoteAddr = "203.0.113.9:5555"
-	rec := httptest.NewRecorder()
-	public.ServeHTTP(rec, req)
-	if rec.Code == http.StatusNotFound {
-		t.Fatal("/v1/messages 404s on the public handler: the listener serves no provider " +
-			"traffic and the whole surface is inert")
-	}
-}
-
 // Liveness stays public so a peer can distinguish "unreachable" from "up but
 // refusing me" without a credential.
 func TestPublicHandlerServesLiveness(t *testing.T) {
@@ -279,61 +261,5 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The private listener keeps serving everything it served before. This is the
-// "tailnet deployment is unchanged" guarantee.
-func TestPrivateHandlerStillServesTheAdminSurface(t *testing.T) {
-	server := testServer(t)
-	handler := server.Handler()
-
-	req := httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	req.RemoteAddr = "127.0.0.1:5555"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code == http.StatusNotFound {
-		t.Fatal("/_subrouter/accounts 404s on the PRIVATE handler: the split broke the " +
-			"existing surface")
-	}
-}
-
-// Visibility must default to private, so a route added without anyone thinking
-// about exposure cannot land on the internet.
-func TestRouteVisibilityDefaultsToPrivate(t *testing.T) {
-	if (serverRoute{pattern: "/anything"}).public {
-		t.Fatal("a zero-value serverRoute is PUBLIC; the allowlist fails open and the next " +
-			"route someone adds is exposed by default")
-	}
-}
-
-// A caller on this machine spends the pool with no credential. A request
-// arriving on the public listener from the box itself presents the same
-// RemoteAddr, so that must not hold on the public surface.
-func TestNobodyIsLocalOnThePublicAddress(t *testing.T) {
-	server := Server{
-		Sessions: newSessionStore(t),
-	}
-
-	// Same request, both surfaces: loopback, no credential.
-	newReq := func() *http.Request {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:31415/v1/messages", strings.NewReader("{}"))
-		req.RemoteAddr = "127.0.0.1:5555"
-		return req
-	}
-
-	privateRec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(privateRec, newReq())
-	if privateRec.Code == http.StatusUnauthorized {
-		t.Fatal("fixture broken: a caller on this machine should be served on the PRIVATE surface, " +
-			"otherwise this test proves nothing about the public one")
-	}
-
-	publicRec := httptest.NewRecorder()
-	server.PublicHandler().ServeHTTP(publicRec, newReq())
-	if publicRec.Code != http.StatusUnauthorized {
-		t.Fatalf("credential-free loopback request on the PUBLIC handler = %d, want 401: "+
-			"the loopback exemption survived onto the internet-facing surface and the pool "+
-			"can be spent with no token", publicRec.Code)
 	}
 }

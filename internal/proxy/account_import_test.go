@@ -30,36 +30,6 @@ func (s failingAccountInventorySource) AccountInventoryCount(context.Context) (i
 	return 0, s.err
 }
 
-func TestAccountImportPreflightRequiresAdminTokenFromAnywhere(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		adminToken string
-		auth       string
-		wantStatus int
-	}{
-		{name: "missing server token fails closed", wantStatus: http.StatusUnauthorized},
-		{name: "missing request token", adminToken: "secret", wantStatus: http.StatusUnauthorized},
-		{name: "wrong request token", adminToken: "secret", auth: "Bearer wrong", wantStatus: http.StatusUnauthorized},
-		{name: "matching request token", adminToken: "secret", auth: "Bearer secret", wantStatus: http.StatusOK},
-	} {
-		for _, from := range []string{"127.0.0.1:4321", "100.64.0.20:4321"} {
-			ref := NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil)
-			ref.claudeStore = agentclaude.Store{Dir: t.TempDir()}
-			handler := Server{AccountRef: ref, AdminToken: tc.adminToken}.Handler()
-			req := httptest.NewRequest(http.MethodGet, "/_subrouter/account-import", nil)
-			req.RemoteAddr = from
-			req.Header.Set("Authorization", tc.auth)
-			resp := httptest.NewRecorder()
-
-			handler.ServeHTTP(resp, req)
-
-			if resp.Code != tc.wantStatus {
-				t.Errorf("%s, from %s: status = %d, want %d, body = %s", tc.name, from, resp.Code, tc.wantStatus, resp.Body.String())
-			}
-		}
-	}
-}
-
 func TestAccountImportCodexPersistsAndHotLoadsWithoutReturningSecrets(t *testing.T) {
 	codexStore := accounts.CodexStore{Dir: t.TempDir()}
 	claudeStore := agentclaude.Store{Dir: t.TempDir()}

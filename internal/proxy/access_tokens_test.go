@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +17,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Named access tokens (PATCHES §43). The static proxy token is one secret for
-// every caller, and on the public listener it reads the account roster; these
-// pin what a NAMED token may do, per role and per listener, and that nothing a
-// static token could do before has changed.
+// Named access tokens (PATCHES §43): what the log says of them, and what a
+// client learns of the pool. What each opens stands in testdata/callers.txt.
 
 type namedTokenFixture struct {
 	store      accesstoken.Store
@@ -80,173 +78,6 @@ func bearer(token string) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + token}
 }
 
-// The leak this closes: on the public listener the roster
-// (/_subrouter/accounts, /_subrouter/usage-status) is readable with the spend
-// credential. A membership token spends and must NOT read it; the static proxy
-// token keeps reading it (the laptop's peer link uses it). A named admin token
-// is no credential there at all, exactly as the static admin token is not:
-// the secret that is admin privately never becomes usable on the public wire.
-func TestPublicRosterRefusesMembershipTokens(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	public := server.PublicHandler()
-	const remote = "203.0.113.9:5555"
-
-	for _, path := range []string{"/_subrouter/accounts", "/_subrouter/usage-status"} {
-		for _, tc := range []struct {
-			name  string
-			token string
-			want  int
-		}{
-			{"membership token", tokens.membership, http.StatusForbidden},
-			{"named admin token", tokens.admin, http.StatusUnauthorized},
-			{"static proxy token", "proxy-token", http.StatusOK},
-			{"static admin token", "admin-token", http.StatusUnauthorized},
-			{"no token", "", http.StatusUnauthorized},
-			{"unknown named token", accesstoken.Prefix + strings.Repeat("0", 64), http.StatusUnauthorized},
-		} {
-			if got := serveCode(public, http.MethodGet, path, remote, bearer(tc.token)); got != tc.want {
-				t.Errorf("PUBLIC GET %s with the %s = %d, want %d", path, tc.name, got, tc.want)
-			}
-		}
-	}
-}
-
-// PATCHES §128: a named peer token GETs usage-status on the private listener
-// too, as it does on the public one, and nothing else there: the account list
-// and the sessions stay admin reads, a membership token reads none of them, and
-// a cross-site browser request is refused whatever it carries. The callers come
-// from a tailnet address and as a relay presents them: from loopback, naming a
-// public host.
-func TestPrivateUsageStatusIsReadableWithAPeerToken(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	private := server.Handler()
-	for _, remote := range []string{"100.64.0.9:5555", "127.0.0.1:5555"} {
-		for _, tc := range []struct {
-			name, method, path string
-			headers            map[string]string
-			served             bool
-		}{
-			{"peer token", http.MethodGet, "/_subrouter/usage-status", bearer(tokens.peer), true},
-			{"membership token", http.MethodGet, "/_subrouter/usage-status", bearer(tokens.membership), false},
-			{"no token", http.MethodGet, "/_subrouter/usage-status", nil, false},
-			{"peer token, POST", http.MethodPost, "/_subrouter/usage-status", bearer(tokens.peer), false},
-			{"peer token, accounts", http.MethodGet, "/_subrouter/accounts", bearer(tokens.peer), false},
-			{"peer token, sessions", http.MethodGet, "/_subrouter/sessions", bearer(tokens.peer), false},
-			{"peer token, cross-site", http.MethodGet, "/_subrouter/usage-status",
-				map[string]string{"Authorization": "Bearer " + tokens.peer, "Sec-Fetch-Site": "cross-site"}, false},
-		} {
-			req := httptest.NewRequest(tc.method, "http://box-node-x-31415.relay.example"+tc.path, nil)
-			req.RemoteAddr = remote
-			for key, value := range tc.headers {
-				req.Header.Set(key, value)
-			}
-			rec := httptest.NewRecorder()
-			private.ServeHTTP(rec, req)
-			if served := rec.Code == http.StatusOK; served != tc.served {
-				t.Errorf("PRIVATE %s %s with the %s from %s = %d, want served %v", tc.method, tc.path, tc.name, remote, rec.Code, tc.served)
-			}
-		}
-	}
-}
-
-// On the private listener the roster and every other admin route are admin
-// reads. A membership token is not admin; a named admin token is, from either
-// header the static admin token is read from.
-func TestPrivateAdminSurfaceByRole(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	private := server.Handler()
-	const remote = "100.64.0.9:5555" // a tailnet peer, NOT loopback
-
-	for _, path := range []string{"/_subrouter/accounts", "/_subrouter/usage-status", "/_subrouter/sessions"} {
-		for _, tc := range []struct {
-			name    string
-			headers map[string]string
-			want    int
-		}{
-			{"membership bearer", bearer(tokens.membership), http.StatusUnauthorized},
-			{"membership admin header", map[string]string{"X-Subrouter-Admin-Token": tokens.membership}, http.StatusUnauthorized},
-			{"named admin bearer", bearer(tokens.admin), http.StatusOK},
-			{"named admin header", map[string]string{"X-Subrouter-Admin-Token": tokens.admin}, http.StatusOK},
-			{"static admin", bearer("admin-token"), http.StatusOK},
-			{"static proxy", bearer("proxy-token"), http.StatusUnauthorized},
-		} {
-			if got := serveCode(private, http.MethodGet, path, remote, tc.headers); got != tc.want {
-				t.Errorf("PRIVATE GET %s with %s = %d, want %d", path, tc.name, got, tc.want)
-			}
-		}
-	}
-}
-
-// Both roles spend the pool on the private listener. On the public one only
-// membership does: an admin token, static or named, is refused there.
-func TestNamedTokensOpenTheProxyGate(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	public := server.normalized().publicSurfaceServer()
-
-	for _, tc := range []struct {
-		name          string
-		token         string
-		private, open bool
-	}{
-		{"membership", tokens.membership, true, true},
-		{"named admin", tokens.admin, true, false},
-		{"static admin", "admin-token", true, false},
-		{"unknown named", accesstoken.Prefix + strings.Repeat("0", 64), false, false},
-		{"none", "", false, false},
-	} {
-		if got := server.localProxyAuthorized(proxyGateRequest(tc.token)); got != tc.private {
-			t.Errorf("private proxy gate with %s = %v, want %v", tc.name, got, tc.private)
-		}
-		if got := public.localProxyAuthorized(proxyGateRequest(tc.token)); got != tc.open {
-			t.Errorf("public proxy gate with %s = %v, want %v", tc.name, got, tc.open)
-		}
-	}
-}
-
-// A named admin token is never ADMIN on the public listener, whichever gate is
-// asked -- including requireAccountImportAuth, which has no publicSurface check
-// of its own and relies on who a caller is.
-func TestNamedAdminTokenIsNotAdminOnThePublicListener(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	public := server.normalized().publicSurfaceServer()
-
-	for _, headers := range []map[string]string{
-		bearer(tokens.admin),
-		{"X-Subrouter-Admin-Token": tokens.admin},
-	} {
-		req := httptest.NewRequest(http.MethodPost, "/_subrouter/account-import", nil)
-		req.RemoteAddr = "203.0.113.9:5555"
-		for key, value := range headers {
-			req.Header.Set(key, value)
-		}
-		if public.pageCaller(req).admin {
-			t.Error("a named admin token matched as ADMIN on the public copy")
-		}
-		if public.authorizeAdmin(req) {
-			t.Error("a named admin token authorized ADMIN on the public copy")
-		}
-		// Calibration: the same request is admin on the private listener.
-		if !server.pageCaller(req).admin {
-			t.Fatal("fixture broken: the named admin token is not admin privately either")
-		}
-	}
-
-	// And no private route becomes reachable publicly with it.
-	handler := server.PublicHandler()
-	for _, route := range server.normalized().routeTable() {
-		if route.public || route.pattern == "/" {
-			continue
-		}
-		path := route.pattern
-		if strings.HasSuffix(path, "/") {
-			path += "probe"
-		}
-		if got := serveCode(handler, http.MethodGet, path, "203.0.113.9:5555", bearer(tokens.admin)); got != http.StatusNotFound {
-			t.Errorf("PUBLIC GET %s with a named admin token = %d, want 404", path, got)
-		}
-	}
-}
-
 // Revocation lands on the NEXT request to a running handler: no restart, no
 // reload. The static token, and the other named caller, are untouched.
 func TestRevokedNamedTokenIsRefusedOnTheNextRequest(t *testing.T) {
@@ -282,40 +113,6 @@ func TestRevokedNamedTokenIsRefusedOnTheNextRequest(t *testing.T) {
 	// Revoked is 401 on the public listener too, no longer the membership 403.
 	if got := serveCode(public, http.MethodGet, "/_subrouter/usage-status", remote, bearer(tokens.membership)); got != http.StatusUnauthorized {
 		t.Errorf("public roster with the revoked membership token = %d, want 401", got)
-	}
-}
-
-// On this machine, with no proxy token set, no token is needed, and a bad one that is presented all the same changes nothing.
-func TestABadNamedTokenDoesNotCloseThisMachine(t *testing.T) {
-	fixture, checker := newNamedTokenFixture(t)
-	if _, err := fixture.store.Revoke("alice"); err != nil {
-		t.Fatal(err)
-	}
-	open := Server{AccessTokens: checker}
-	for _, token := range []string{"", fixture.membership, "anything"} {
-		req := proxyGateRequest(token)
-		req.RemoteAddr, req.Host = "127.0.0.1:5555", "127.0.0.1:31415"
-		if !open.localProxyAuthorized(req) {
-			t.Errorf("a daemon with no proxy token refused %q on its own machine", token)
-		}
-	}
-}
-
-// A corrupt store refuses every named token and nothing else.
-func TestCorruptTokenFileKeepsStaticTokensWorking(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	if err := os.WriteFile(tokens.store.Path, []byte(`{"version":1,"tokens":[`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if server.localProxyAuthorized(proxyGateRequest(tokens.membership)) {
-		t.Error("a named token opened the proxy with the store unreadable")
-	}
-	if !server.localProxyAuthorized(proxyGateRequest("proxy-token")) {
-		t.Error("an unreadable named-token store cut the static proxy token")
-	}
-	private := server.Handler()
-	if got := serveCode(private, http.MethodGet, "/_subrouter/sessions", "100.64.0.9:5555", bearer("admin-token")); got != http.StatusOK {
-		t.Errorf("static admin with the store unreadable = %d, want 200", got)
 	}
 }
 
@@ -474,6 +271,13 @@ func TestNamedAdminUseIsLoggedByName(t *testing.T) {
 			t.Errorf("named admin %s %s (%d) not logged by name.\nlog:\n%s", tc.method, tc.path, rec.Code, logs.String())
 		}
 	}
+	server.PublicAdmin = true
+	if got := serveCode(server.PublicHandler(), http.MethodGet, "/_subrouter/drain-status", "203.0.113.9:5555", bearer(tokens.admin)); got != http.StatusOK {
+		t.Fatalf("with public_admin the public address answers %d", got)
+	}
+	if want := "caller=laptop method=GET path=/_subrouter/drain-status"; !regexp.MustCompile(want + ".* listener=public").MatchString(logs.String()) {
+		t.Errorf("a command at the public address is not logged as one.\nlog:\n%s", logs.String())
+	}
 	if strings.Contains(logs.String(), tokens.admin) {
 		t.Fatal("the admin token's secret reached the log")
 	}
@@ -526,65 +330,6 @@ func TestRefusalIsLoggedOnlyWhenTheRequestIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "caller=laptop role=admin reason=admin_token_on_public_listener") {
 		t.Fatalf("the public admin-token refusal was not logged.\nlog:\n%s", logs.String())
-	}
-}
-
-// The static tokens' uses that no proxy request line shows -- a roster read
-// on the public listener (the peer link's poll), an admin request -- are
-// logged once an hour per caller, so "caller=static:* stopped appearing" can
-// mean the token is unused. The membership roster refusal is rate-limited
-// too: a client configured with the wrong token polls every few seconds.
-func TestStaticUseAndRosterRefusalLogsAreSampled(t *testing.T) {
-	server, tokens := namedTokenServer(t)
-	var logs syncBuffer
-	server.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	public := server.PublicHandler()
-	private := server.Handler()
-	for i := 0; i < 3; i++ {
-		if got := serveCode(public, http.MethodGet, "/_subrouter/usage-status", "203.0.113.9:5555", bearer("proxy-token")); got != http.StatusOK {
-			t.Fatalf("static roster read = %d", got)
-		}
-		if got := serveCode(public, http.MethodGet, "/_subrouter/usage-status", "203.0.113.9:5555", bearer(tokens.membership)); got != http.StatusForbidden {
-			t.Fatalf("membership roster read = %d", got)
-		}
-		if got := serveCode(private, http.MethodGet, "/_subrouter/sessions", "100.64.0.9:5555", bearer("admin-token")); got != http.StatusOK {
-			t.Fatalf("static admin read = %d", got)
-		}
-	}
-	out := logs.String()
-	for line, want := range map[string]string{
-		`msg="account roster read" caller=static:proxy`:              "static proxy roster read",
-		`msg="access token refused the account roster" caller=alice`: "membership roster refusal",
-		`msg="admin request by static token" caller=static:admin`:    "static admin request",
-	} {
-		if n := strings.Count(out, line); n != 1 {
-			t.Errorf("%s logged %d times for three requests; want once.\nlog:\n%s", want, n, out)
-		}
-	}
-}
-
-// Upstream's tokenless fallback (owner decision 8) opens admin when neither an
-// admin nor an import token is set, and CLOSES it when only the import token
-// is. A named admin token must still be admin in that second configuration --
-// otherwise setting an import token would silently disable every named admin.
-func TestNamedAdminTokenIsAdminWhenOnlyTheImportTokenIsSet(t *testing.T) {
-	fixture, checker := newNamedTokenFixture(t)
-	server := Server{
-		Sessions:           newSessionStore(t),
-		LocalProxyToken:    "proxy-token",
-		AccountImportToken: "import-token",
-		AccessTokens:       checker,
-	}
-	private := server.Handler()
-	const remote = "100.64.0.9:5555"
-	if got := serveCode(private, http.MethodGet, "/_subrouter/sessions", remote, nil); got != http.StatusUnauthorized {
-		t.Fatalf("fixture broken: tokenless admin with an import token set = %d, want 401", got)
-	}
-	if got := serveCode(private, http.MethodGet, "/_subrouter/sessions", remote, bearer(fixture.admin)); got != http.StatusOK {
-		t.Errorf("named admin token with only the import token set = %d, want 200", got)
-	}
-	if got := serveCode(private, http.MethodGet, "/_subrouter/sessions", remote, bearer(fixture.membership)); got != http.StatusUnauthorized {
-		t.Errorf("membership token with only the import token set = %d, want 401", got)
 	}
 }
 

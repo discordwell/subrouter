@@ -99,6 +99,7 @@ func callerPools(t *testing.T) (names []string, pools map[string]Server, secrets
 		t.Fatal(err)
 	}
 	add("a token file that cannot be read", base(accesstoken.NewChecker(broken, nil)))
+	add("a token file that cannot be read, beside shared tokens", shared(base(accesstoken.NewChecker(broken, nil))))
 	public := shared(base(all))
 	public.PublicAdmin = true
 	add("shared tokens and rows, public_admin on", public)
@@ -660,8 +661,13 @@ func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
 				}
 			}
 			if name == "rows alone, a box after the import" && route.pattern != "/_subrouter/stream-stats" {
-				if code := ask(private, http.MethodGet, route.pattern); code != http.StatusUnauthorized && code != http.StatusForbidden {
-					t.Errorf("%s at the private address, with no token and from elsewhere, answers %d", route.pattern, code)
+				for _, shown := range []string{"nothing", "live peer", "live membership"} {
+					if shown == "live peer" && (route.pattern == "/_subrouter/usage-status" || route.pattern == AccountLedgerPath) {
+						continue // what a box may read of another
+					}
+					if code := ask(private, http.MethodGet, route.pattern, "Authorization", "Bearer "+secrets[shown]); code != http.StatusUnauthorized && code != http.StatusForbidden {
+						t.Errorf("%s at the private address, from elsewhere, answers %d to %s", route.pattern, code, shown)
+					}
 				}
 			}
 		}

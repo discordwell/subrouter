@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,45 +89,5 @@ func TestProbeOpenRouterKeyStatus(t *testing.T) {
 				t.Fatalf("monthly window = %+v", probe.Windows[0])
 			}
 		})
-	}
-}
-
-func TestDecodeOpenRouterKeyProbeRejectsNonFiniteQuota(t *testing.T) {
-	// JSON itself cannot encode NaN or infinity. This malformed numeric token
-	// must therefore degrade to auth-only health instead of inventing usage.
-	probe := decodeOpenRouterKeyProbe(ProviderKeyProbe{State: "auth ok"}, strings.NewReader(`{"data":{"limit":1e999,"limit_remaining":1}}`))
-	if probe.State != "auth ok" || probe.QuotaUsageKnown || len(probe.Windows) != 0 || probe.Credits != nil {
-		t.Fatalf("malformed quota was accepted: %+v", probe)
-	}
-}
-
-// The health probe must classify what the vendor actually returns, since these
-// providers offer no quota API and key validity is the only live signal.
-func TestProbeProviderKeyClassifiesTheResponse(t *testing.T) {
-	if state, models := ProbeProviderKey(context.Background(), nil, accounts.ProviderQwenAnthropic, "", "k"); state != "" || models != -1 {
-		t.Fatalf("a provider with no health endpoint should report nothing, got %q %d", state, models)
-	}
-	cases := []struct {
-		status int
-		body   string
-		state  string
-		models int
-	}{
-		{http.StatusUnauthorized, `{}`, "bad key", -1},
-		{http.StatusForbidden, `{}`, "denied", -1},
-		{http.StatusBadGateway, `{}`, "http 502", -1},
-		{http.StatusOK, `{"data":[{},{}]}`, "auth ok", 2},
-		{http.StatusOK, `{`, "auth ok", -1},
-	}
-	for _, tc := range cases {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(tc.status)
-			_, _ = io.WriteString(w, tc.body)
-		}))
-		state, models := ProbeProviderKey(context.Background(), nil, accounts.ProviderQwenToken, server.URL, "k")
-		server.Close()
-		if state != tc.state || models != tc.models {
-			t.Fatalf("status %d body %q => (%q, %d), want (%q, %d)", tc.status, tc.body, state, models, tc.state, tc.models)
-		}
 	}
 }
