@@ -333,6 +333,37 @@ func (o oldPlaces) othersCome() bool {
 	return bindAddrRequiresAdminToken(o.flags["addr"]) || o.flags["public-addr"] != ""
 }
 
+// keepGiven has the tokens that an installer is told count on a machine that has config.json, by the name and the right that each had in
+// the environment file. One that is new there takes the place of the one before.
+func (o oldPlaces) keepGiven(tokens map[string]string) error {
+	settings, _, _, err := config.Load(o.stateDir)
+	if err != nil || len(tokens) == 0 {
+		return err
+	}
+	b, store := (oldPlaces{flags: o.flags, env: tokens, stateDir: o.stateDir}).into(&settings), o.tokens()
+	known, err := store.List()
+	if err != nil {
+		return err
+	}
+	for _, row := range b.rows {
+		if slices.ContainsFunc(known, func(t accesstoken.Token) bool { return t.Hash == row.Hash }) {
+			continue
+		}
+		if slices.ContainsFunc(known, func(t accesstoken.Token) bool { return t.Name == row.Name && !t.Revoked }) {
+			if _, err := store.Revoke(row.Name); err != nil {
+				return err
+			}
+		}
+		if err := store.Keep([]accesstoken.Token{row}); err != nil {
+			return err
+		}
+	}
+	if tokens["SUBROUTER_PROXY_TOKEN"] == "" {
+		return nil
+	}
+	return config.Change(o.stateDir, "token", func(now *config.Settings) error { now.Token = settings.Token; return nil })
+}
+
 // take puts one of them into settings, or into the rows, and says what it is there. An error says no value, since that may be a token.
 func (o oldPlaces) take(settings *config.Settings, b *begun, name, key, value string) (keys []string, err error) {
 	// Who showed the shared token for turns named accounts with it and read the pool's meters, as a box's laptop does.
