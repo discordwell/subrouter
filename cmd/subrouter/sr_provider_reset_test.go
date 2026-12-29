@@ -350,7 +350,7 @@ func TestAResetIsSaidEitherWayRound(t *testing.T) {
 	})
 	daemon := &resetDaemonFake{t: t, statuses: statuses, claim: claimedResponse(), codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true}]}`}
 	resetMachine(t, daemon)
-	endedLoginSession(t, endedSupersetSession())
+	endLoginSession(t)
 	for _, args := range [][]string{{"claude", "reset", "held"}, {"reset", "Anthropic", "held"}, {"codex", "reset", "codex@example.com"}, {"reset", "OpenAI", "codex@example.com"}} {
 		if got, err := captureStdout(t, func() error { return runForProgram("sr", args) }); err != nil {
 			t.Errorf("sr %s: %v\n%s", strings.Join(args, " "), err, got)

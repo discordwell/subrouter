@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -48,10 +46,10 @@ func TestEndedSessionRunsTheVerbsItAllows(t *testing.T) {
 	} {
 		t.Run(tc.program+" "+strings.Join(tc.args, " "), func(t *testing.T) {
 			home := seedEndedSessionHome(t)
-			endedLoginSession(t, endedSupersetSession())
+			endLoginSession(t)
 			before := snapshotTree(t, home)
 			stdout, err := captureStdout(t, func() error { return runForProgram(tc.program, tc.args) })
-			var refusal *loginSessionRefusal
+			var refusal refusedCommand
 			if errors.As(err, &refusal) {
 				t.Fatalf("%s %s refused: %v", tc.program, strings.Join(tc.args, " "), err)
 			}
@@ -67,9 +65,9 @@ func TestEndedSessionRunsTheVerbsItAllows(t *testing.T) {
 		})
 	}
 	home := seedEndedSessionHome(t)
-	endedLoginSession(t, endedSupersetSession())
+	endLoginSession(t)
 	before := snapshotTree(t, home)
-	var refusal *loginSessionRefusal
+	var refusal refusedCommand
 	if err := runForProgram("sr", []string{"accounts"}); !errors.As(err, &refusal) {
 		t.Fatalf("sr accounts (the team-account verb) in an ended session: %v, want the gate's refusal", err)
 	}
@@ -101,7 +99,7 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 	}()
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "https://"+listener.Addr().String()+"/v1")
 
-	endedLoginSession(t, endedSupersetSession())
+	endLoginSession(t)
 	var out bytes.Buffer
 	if err := runServerHealth(t.Context(), &out); err != nil {
 		t.Fatal(err)
@@ -112,7 +110,7 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 
 	// Calibration: in a session that works the same probe connects, so the
 	// zero above is the check and not a listener nothing could reach.
-	probeLoginSession = usableLoginSession
+	loginSessionTrouble = func() string { return "" }
 	out.Reset()
 	if err := runServerHealth(t.Context(), &out); err != nil {
 		t.Fatal(err)
@@ -126,171 +124,71 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 	}
 }
 
-// A refused command returns before any credential, network or launchd step: exit 2, and the state dir, the Codex home and the Claude
-// config byte for byte as they were. PATH is empty, so nothing could reach launchctl, a browser or an agent from here either. Which
+// A refused command touches nothing: the state folder, ~/.codex and ~/.claude are as they were, under both names of the program. Which
 // commands are refused is a column of the table (TestNoCommandActsAfterTheLoginHasEnded); an update is by what it is given.
 func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
-	for _, args := range [][]string{{"claude", "use", "other"}, {"codex", "write", "tests"}, {"storage", "local"}, {"update", "v9.9.9"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			home := seedEndedSessionHome(t)
-			endedLoginSession(t, endedSupersetSession())
+	for line, writes := range map[string]bool{
+		"sr claude use other": true, "sr storage local": true, "sr codex write tests": false, "sr update v9.9.9": false,
+		"subrouter claude move work": false, "subrouter codex exec hi": false,
+	} {
+		t.Run(line, func(t *testing.T) {
+			home, words := seedEndedSessionHome(t), strings.Fields(line)
+			endLoginSession(t)
 			before := snapshotTree(t, home)
-			err := runForProgram("sr", args)
-			var refusal *loginSessionRefusal
-			if !errors.As(err, &refusal) {
-				t.Fatalf("sr %s in an ended login session: %v, want the gate's refusal", strings.Join(args, " "), err)
-			}
-			if code := commandExit(io.Discard, "subrouter", err); code != 2 {
-				t.Fatalf("exit status %d, want 2", code)
+			var refusal refusedCommand
+			if err := runForProgram(words[0], words[1:]); !errors.As(err, &refusal) || !strings.HasPrefix(err.Error(), words[0]+" "+words[1]) {
+				t.Fatalf("%v, want the gate's refusal", err)
 			}
 			if after := snapshotTree(t, home); !equalTrees(before, after) {
-				t.Fatalf("sr %s changed HOME before it was refused:\n%s", strings.Join(args, " "), diffTrees(before, after))
+				t.Fatalf("something changed before it was refused:\n%s", diffTrees(before, after))
+			}
+			if !writes {
+				return
+			}
+			loginSessionTrouble = func() string { return "" } // where it works, the same command writes
+			if err := runForProgram(words[0], words[1:]); err != nil || equalTrees(before, snapshotTree(t, home)) {
+				t.Fatalf("%v, and nothing changed: what is above proves nothing", err)
 			}
 		})
 	}
 }
 
-// Calibration for the test above: in a session that works the same commands write, so an unchanged HOME there is the gate.
-func TestAUsableSessionRunsWhatTheGateRefuses(t *testing.T) {
-	for _, args := range [][]string{{"claude", "use", "other"}, {"storage", "local"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			home := seedEndedSessionHome(t)
-			before := snapshotTree(t, home)
-			if err := runForProgram("sr", args); err != nil {
-				t.Fatalf("sr %s in a usable session: %v", strings.Join(args, " "), err)
-			}
-			if after := snapshotTree(t, home); equalTrees(before, after) {
-				t.Fatalf("sr %s wrote nothing in a usable session; the refusal tests prove nothing with it", strings.Join(args, " "))
-			}
-		})
+// With team storage `sr status` asks cmux.com over TLS, which fails in such a
+// shell too, so the refusal does not send anybody there.
+func TestTheRefusalNamesStatusOnlyWhereItWorks(t *testing.T) {
+	sandboxHostConfig(t)
+	endLoginSession(t)
+	refused := func() string {
+		return fmt.Sprint(refuseInUnusableLoginSession("sr", "pick"))
+	}
+	if !strings.Contains(refused(), "`sr status` asks it and works here") {
+		t.Errorf("with the logins here: %s", refused())
+	}
+	if err := broker.SaveConfig(os.Getenv("SUBROUTER_CLOUD_CONFIG"), broker.Config{
+		BaseURL: "https://cmux.com", AccessToken: "stack-access", RefreshToken: "stack-refresh", TeamID: "team-a", CredentialSource: broker.CredentialSourceTeam,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(refused(), "sr status") {
+		t.Errorf("with team storage: %s", refused())
 	}
 }
 
-// Every sentence of the refusal must be true in the case it prints in
-// (PATCHES §47). These pin each case's own words and the words it must not
-// carry.
-func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
-	refusal := &loginSessionRefusal{program: "sr", verb: "claude move", state: endedSupersetSession()}
-	text := refusal.Error()
-	for _, want := range []string{
-		"sr claude move: refused: this shell belongs to a macOS login session that has ended (user: unknown userid 502",
-		"It runs under Superset's terminal daemon (running since Sep 30 02:31), which outlived that login.",
-		"From here sr cannot use the Keychain, verify TLS or reach launchd, so claude move could stop half-way.",
-		"The subrouter daemon is not affected (it runs in your current login); `sr status` still works here (it reads the daemon).",
-		"open a new Terminal.app (or other non-Superset terminal app) window",
-		"New Superset tabs share the ended session until Superset's terminal daemon is restarted",
-		"(a person does this in Superset > Settings > Terminal > Terminal daemon > Restart daemon; it closes every Superset terminal. Do not signal the daemon process.)",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("refusal lacks %q:\n%s", want, text)
-		}
-	}
-	for _, unwanted := range []string{"pid", "54677", "opened since your last login"} {
-		if strings.Contains(text, unwanted) {
-			t.Errorf("refusal says %q:\n%s", unwanted, text)
-		}
-	}
-
-	t.Run("not ended: launchd still answers", func(t *testing.T) {
-		state := loginSessionState{reason: "user: unknown userid 502; `launchctl managername` answers \"Aqua\"",
-			host: "Superset's terminal daemon", hostKind: hostSuperset}
-		text := (&loginSessionRefusal{program: "sr", verb: "switch", state: state}).Error()
-		for _, want := range []string{
-			"sr switch: refused: this process cannot reach macOS login services: its user lookup failed (user: unknown userid 502",
-			"Without that lookup sr cannot use the Keychain, so switch could stop half-way.",
-			"run it from a normal terminal window, outside any sandbox",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("refusal lacks %q:\n%s", want, text)
-			}
-		}
-		// launchd answered, so the session has not ended, launchd is not out
-		// of reach, and restarting Superset's daemon would change nothing.
-		for _, unwanted := range []string{"has ended", "reach launchd", "verify TLS", "Restart daemon", "Superset tabs", "outlived"} {
-			if strings.Contains(text, unwanted) {
-				t.Errorf("a session launchd still answers for says %q:\n%s", unwanted, text)
-			}
-		}
-	})
-
-	t.Run("tmux inside Superset", func(t *testing.T) {
-		probe := loginSessionProbe{
-			goos:        "darwin",
-			lookupUID:   func() (*user.User, error) { return nil, user.UnknownUserIdError(502) },
-			managerName: func() (string, int, error) { return "Could not get manager name.", 153, nil },
-			getenv: func(key string) string {
-				return map[string]string{"TMUX": "/tmp/tmux-502/default,1,0", "SUPERSET_TERMINAL_ID": "b980"}[key]
-			},
-			readFile: os.ReadFile,
-		}
-		text := (&loginSessionRefusal{program: "sr", verb: "pick", state: probe.check()}).Error()
-		for _, want := range []string{
-			"It runs under a tmux server, which outlived that login.",
-			"open a new Terminal.app (or other non-Superset terminal app) window and start a new tmux server there (`tmux -L <name>`)",
-			"plain `tmux` would join the old server",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("refusal lacks %q:\n%s", want, text)
-			}
-		}
-		// A new Superset tab or a restarted Superset daemon leaves the tmux
-		// server, and every pane of it, where it is.
-		if strings.Contains(text, "Restart daemon") || strings.Contains(text, "Superset tabs") || strings.Contains(text, "Superset's terminal daemon") {
-			t.Errorf("refusal for a tmux pane sends the user to Superset:\n%s", text)
-		}
-	})
-
-	// On team or hosted credential storage `sr status` is cloudStatus, which
-	// never reaches the daemon view: the refusal must not send the user there.
-	t.Run("team credential storage", func(t *testing.T) {
-		sandboxHostConfig(t)
-		endedLoginSession(t, endedSupersetSession())
-		local := refuseInUnusableLoginSession("sr", "pick")
-		if local == nil || !strings.Contains(local.Error(), "`sr status` still works here") {
-			t.Fatalf("on local storage the refusal does not offer `sr status`: %v", local)
-		}
-		if err := broker.SaveConfig(os.Getenv("SUBROUTER_CLOUD_CONFIG"), broker.Config{
-			BaseURL: "https://cmux.com", AccessToken: "stack-access", RefreshToken: "stack-refresh", TeamID: "team-a",
-			CredentialSource: broker.CredentialSourceTeam,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		team := refuseInUnusableLoginSession("sr", "pick")
-		if team == nil {
-			t.Fatal("no refusal on team storage")
-		}
-		text := team.Error()
-		if strings.Contains(text, "still works") {
-			t.Errorf("the refusal offers `sr status` on team storage, where it asks cmux.com:\n%s", text)
-		}
-		for _, want := range []string{"`sr status` does not read it here: this machine's credential storage is team", "`sr plot` does"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("refusal on team storage lacks %q:\n%s", want, text)
-			}
-		}
-	})
-}
-
+// What a script reads: 2 for a command that was not begun, whose text names it,
+// 1 for one that failed, and nothing more where its page has said why.
 func TestCommandExitStatus(t *testing.T) {
-	var out bytes.Buffer
-	refusal := &loginSessionRefusal{program: "sr", verb: "pick", state: endedSupersetSession()}
-	if code := commandExit(&out, "subrouter", refusal); code != 2 || strings.HasPrefix(out.String(), "subrouter:") ||
-		!strings.HasPrefix(out.String(), "sr pick: refused:") {
-		t.Fatalf("refusal: exit %d, printed %q; want 2 and the message alone", code, out.String())
-	}
-	out.Reset()
-	if code := commandExit(&out, "cx", errors.New("boom")); code != 1 || out.String() != "cx: boom\n" {
-		t.Fatalf("other error: exit %d, printed %q; want 1 and \"cx: boom\"", code, out.String())
-	}
-}
-
-// A command whose page already says why it has no numbers exits 1 and adds
-// nothing on stderr, even when the failure is wrapped on its way out.
-func TestCommandExitPrintsNothingForAQuietFailure(t *testing.T) {
-	for _, err := range []error{errPlotNoNumbers, fmt.Errorf("sr: %w", errPlotNoNumbers)} {
+	for _, tc := range []struct {
+		err    error
+		code   int
+		prints string
+	}{
+		{refusedCommand("sr pick: refused"), 2, "sr pick: refused\n"},
+		{errors.New("boom"), 1, "cx: boom\n"},
+		{fmt.Errorf("sr: %w", errPlotNoNumbers), 1, ""},
+	} {
 		var out bytes.Buffer
-		if code := commandExit(&out, "subrouter", err); code != 1 || out.Len() != 0 {
-			t.Fatalf("commandExit(%v): exit %d, printed %q; want 1 and nothing", err, code, out.String())
+		if code := commandExit(&out, "cx", tc.err); code != tc.code || out.String() != tc.prints {
+			t.Errorf("%v: exit %d, printed %q; want %d and %q", tc.err, code, out.String(), tc.code, tc.prints)
 		}
 	}
 }
@@ -306,7 +204,7 @@ func runMainChild(argv string) {
 		fmt.Fprintln(os.Stderr, "main child: bad argv:", argv, err)
 		os.Exit(97)
 	}
-	probeLoginSession = endedSupersetSession
+	loginSessionTrouble = func() string { return "this shell belongs to a macOS login session that has ended." }
 	os.Args = args
 	main()
 	os.Exit(0)
@@ -328,9 +226,9 @@ func TestARefusedVerbExitsTwoFromMain(t *testing.T) {
 		code   int
 		stderr string
 	}{
-		{[]string{"sr", "pick"}, 2, "sr pick: refused: this shell belongs to a macOS login session that has ended"},
-		{[]string{"subrouter", "claude", "move", "work"}, 2, "subrouter claude move: refused: "},
-		{[]string{"cx", "switch", "x@example.com"}, 2, "sr switch: refused: "},
+		{[]string{"sr", "pick"}, 2, "sr pick: refused"},
+		{[]string{"subrouter", "claude", "move", "work"}, 2, "subrouter claude move: refused"},
+		{[]string{"cx", "switch", "x@example.com"}, 2, "sr switch: refused"},
 		// Calibration: allowed, and fails on its own (no account named).
 		{[]string{"sr", "trace"}, 1, "subrouter: usage: sr trace <email>"},
 	} {
@@ -357,30 +255,26 @@ func TestARefusedVerbExitsTwoFromMain(t *testing.T) {
 					strings.Join(tc.argv, " "), code, stderr.String(), tc.code, tc.stderr, stdout.String())
 			}
 			if tc.code == 2 && (strings.Contains(stderr.String(), "subrouter: ") || strings.Contains(stderr.String(), "cx: ") ||
-				strings.Count(stderr.String(), ": refused: ") != 1) {
+				strings.Count(stderr.String(), ": refused") != 1) {
 				t.Fatalf("%s: the refusal is prefixed or printed twice: %q", strings.Join(tc.argv, " "), stderr.String())
 			}
 		})
 	}
 }
 
+// Doctor says it before all else, since it explains every other line.
 func TestDoctorSaysFailFirstInAnEndedSession(t *testing.T) {
 	sandboxHostConfig(t)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1/v1")
-	endedLoginSession(t, endedSupersetSession())
-	var out bytes.Buffer
-	_ = runDoctorWith(t.Context(), nil, errors.New("no supervisor in this test"), accounts.DefaultCodexStore(), &out)
-	first, _, _ := strings.Cut(out.String(), "\n")
-	if !strings.HasPrefix(first, "FAIL  login session") || !strings.Contains(first, "has ended") || !strings.Contains(first, "Restart daemon") ||
-		!strings.Contains(first, "a few read-only listings and `claude|codex reset`, and refuses every other verb (exit 2)") {
-		t.Fatalf("doctor's first line in an ended login session: %q\n%s", first, out.String())
-	}
-	// Calibration: a usable session has no such line.
-	probeLoginSession = usableLoginSession
-	out.Reset()
-	_ = runDoctorWith(t.Context(), nil, errors.New("no supervisor in this test"), accounts.DefaultCodexStore(), &out)
-	if strings.Contains(out.String(), "login session") {
-		t.Fatalf("doctor reports the login session in a usable one:\n%s", out.String())
+	for _, ended := range []bool{false, true} {
+		if ended {
+			endLoginSession(t)
+		}
+		var out bytes.Buffer
+		_ = runDoctorWith(t.Context(), nil, errors.New("no supervisor in this test"), accounts.DefaultCodexStore(), &out)
+		if strings.HasPrefix(out.String(), "FAIL  login session") != ended {
+			t.Fatalf("ended %v, and doctor says\n%s", ended, out.String())
+		}
 	}
 }
 

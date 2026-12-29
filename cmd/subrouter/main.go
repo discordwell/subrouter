@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -45,3 +48,57 @@ func newCLIFileLogHandler(path string) slog.Handler {
 	}
 	return slog.NewTextHandler(file, opts)
 }
+
+// refusedCommand is a command that was not begun, because the word is gone or
+// this shell could not finish it. Its text names the command.
+type refusedCommand string
+
+func (e refusedCommand) Error() string { return string(e) }
+
+// commandExit prints a failed command's error and returns the exit status: 2 for
+// a refusedCommand, which a script can tell from one that ran and failed (1).
+func commandExit(w io.Writer, prefix string, err error) int {
+	var refused refusedCommand
+	if errors.As(err, &refused) {
+		fmt.Fprintln(w, err)
+		return 2
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return 0 // the flags are printed
+	}
+	var quiet quietFailure
+	if errors.As(err, &quiet) {
+		return max(1, quiet.code)
+	}
+	fmt.Fprintln(w, prefix+":", err)
+	var coded codedFailure
+	if errors.As(err, &coded) {
+		return coded.code
+	}
+	return 1
+}
+
+// codedFailure is an error with an exit status of its own. A script reads: 0 done,
+// or yes; 1 could not find out, or nothing was changed; 2 asked wrongly, nothing
+// sent; 3 the answer is no; 4 a reset was sent and its answer is lost, so look
+// before you try again.
+type codedFailure struct {
+	error
+	code int
+}
+
+func (e codedFailure) Unwrap() error { return e.error }
+
+func askedWrongly(err error) error { return codedFailure{err, 2} }
+
+func answerLost(err error) error { return codedFailure{err, 4} }
+
+// quietFailure is exit 1, or code, for a command whose own output has already
+// said why it failed, so a "subrouter: ..." line would say it twice. what is
+// never printed by commandExit.
+type quietFailure struct {
+	what string
+	code int
+}
+
+func (e quietFailure) Error() string { return e.what }
