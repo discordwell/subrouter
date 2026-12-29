@@ -136,7 +136,6 @@ type loginBook struct {
 	mu     sync.Mutex
 	heard  map[string]loginRefusal
 	served map[string]time.Time // when each Claude account last had a turn
-	ends   *historyFile[claudeLoginEvent]
 }
 
 // claudeLoginEvent is a line of claude-credential-deaths.jsonl: a Claude login that nothing but a new sign-in brings back, or an
@@ -162,18 +161,17 @@ const (
 	claudeLoginHistoryMost = 1 << 20
 )
 
-// remember writes down that a Claude login has ended for good, or that its account has turns again.
+// remember writes down that a Claude login has ended for good, or that its account has turns again: at once, as the record itself is
+// written, or the line could bring back the folder of a team that is deleted meanwhile.
 func (b *loginBook) remember(event string, account accounts.Account, about loginRefusal) {
 	if b.kept == nil || b.kept.path == "" || accountProviderOrCodex(account) != accounts.ProviderClaude || loginKinds[about.Kind].again != never {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.ends == nil {
-		b.ends = &historyFile[claudeLoginEvent]{path: filepath.Join(filepath.Dir(b.kept.path), claudeLoginHistory), most: claudeLoginHistoryMost}
-	}
-	b.ends.add(claudeLoginEvent{time.Now().UTC(), event, account.ID, about.Kind, about.Status, about.ErrorType, about.ErrorMessage, about.RequestID, about.Source,
-		about.FirstSeen, b.served[account.ID], about.session, about.path})
+	served := b.served[account.ID]
+	b.mu.Unlock()
+	addToHistory(filepath.Join(filepath.Dir(b.kept.path), claudeLoginHistory), claudeLoginHistoryMost, claudeLoginEvent{time.Now().UTC(), event, account.ID,
+		about.Kind, about.Status, about.ErrorType, about.ErrorMessage, about.RequestID, about.Source, about.FirstSeen, served, about.session, about.path})
 }
 
 // hadTurn takes in a turn that a login which nobody refused had. What is still kept of the account's login before that is over, unless
