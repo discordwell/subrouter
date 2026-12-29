@@ -146,6 +146,7 @@ type Account struct {
 	turned               time.Time     // when a chat last asked for it
 	empty                time.Time     // since when its week is used up
 	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out, "Fable's limit", which it does not name, "an error" or "a web page" instead of all
+	Misjudged            bool          // Anthropic refuses a small question about it as if its week and its five hours were spent, and takes its turns
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
@@ -1078,6 +1079,9 @@ func (w *World) lingers(over string, a *Account) {
 	w.mu.Lock()
 }
 
+// allButFable is what Anthropic now and then names in the refusal of a small question about an account that has room.
+const allButFable = "5h and 7d"
+
 // next is what the provider makes of a turn: its answer, and the line in its books.
 func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	answer := Answer{}
@@ -1102,6 +1106,8 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		answer.Status = 400
 	case wall != "":
 		answer.Wall = wall
+	case a.Misjudged && id == "": // the daemon's own question
+		answer.Wall = allButFable
 	case a.Takes > 0 && a.running >= a.Takes:
 		answer.Shed = true
 	case w.fault != nil && id != "":
@@ -1189,7 +1195,7 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		}
 		for name, m := range meters {
 			p, state := "Anthropic-Ratelimit-Unified-"+name, "allowed"
-			if answer.Wall == name {
+			if answer.Wall == name || answer.Wall == allButFable && name != "7d_oi" {
 				state, m.used = "rejected", 100
 			}
 			h.Set(p+"-Status", state)

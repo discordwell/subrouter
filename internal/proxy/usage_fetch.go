@@ -104,9 +104,12 @@ func (r *AccountRef) outdated(account accounts.Account, asked time.Time) bool {
 	return asked.Before(r.pagesOutdated[pageKey(account, "")])
 }
 
-// usagePageRests is the error of account's usage page when it ran out of its time, for as long as a reading would have
-// lasted: the next request goes to a provider in trouble when it would have gone anyway.
+// usagePageRests is the error of account's usage page when it ran out of its time or left the question in doubt, for as long
+// as a reading would have lasted: the next request goes to a provider in trouble when it would have gone anyway.
 func (r *AccountRef) usagePageRests(account accounts.Account) error {
+	if time.Since(r.doubt(account).asked) < usageWindowsTTL {
+		return errClaudeQuestionDoubted
+	}
 	r.usageWindowsMu.Lock()
 	last := r.pages[pageKey(account, limitsPage)]
 	r.usageWindowsMu.Unlock()
@@ -293,6 +296,11 @@ func (r *AccountRef) fetchClaudeOAuthUsageLive(ctx context.Context, client *http
 			// account, so only its model-scoped buckets may be merged.
 			windows = mergeUsageWindows(windows, supplementalClaudeWindows(answered))
 		} else if hasAccountWindows(answered) {
+			// Nor may such a rejection replace a reading that shows room, while the page
+			// fails: the account got no chat until the reset that the rejection named.
+			if denied == nil && r.doubtsQuestion(account, answered) {
+				return nil, nil, errClaudeQuestionDoubted
+			}
 			windows = mergeUsageWindows(windows, answered)
 		}
 	} else if err != nil {

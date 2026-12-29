@@ -51,6 +51,7 @@ func (r *AccountRef) invalidateReplacedAccountUsage(previous, current []accounts
 		// clear the shared Retry-After hold. Supplementary quota remains
 		// credential-scoped, so newer grants' evidence stays intact.
 		delete(r.usageWindowsFailures, usageWindowsFailureKey(key))
+		delete(r.claudeDoubts, key)
 		// Nor does the new login wait for a page that the old one asked for.
 		delete(r.pages, pageKey(account, limitsPage))
 		delete(r.pages, pageKey(account, creditsPage))

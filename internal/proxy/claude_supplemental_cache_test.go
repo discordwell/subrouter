@@ -156,6 +156,9 @@ func TestWhatIsAskedAndKnownOfAnAccount(t *testing.T) {
 		// Only the page has the account's saved resets, and the answers of a busy account once kept it from being read (PATCHES §167).
 		{"a busy account", sound, []any{look{"page fable", "5h 30, 7d 12, fable 40", "opus fable"}, stale, answer{"5h 31, 7d 13, 7d_oi 41", time.Second, ""}, look{"page", "5h 30, 7d 12, fable 41", "opus fable"},
 			change(func(a *askedAnthropic) { a.page = "throttled" }), stale, answer{"5h 32, 7d 14, 7d_oi 42", time.Second, ""}, look{"page", "5h 32, 7d 14, fable 42", "opus fable"}, look{"", "5h 32, 7d 14, fable 42", "opus fable"}}, false},
+		{"the page fails, and the small turn is refused as if all were spent", sound, []any{look{"page fable", "5h 30, 7d 12, fable 40", "opus fable"},
+			change(func(a *askedAnthropic) { a.page = "broken" }), stale, look{"page fable", "5h 30, 7d 12, fable 40", "opus fable"}, look{"", "5h 30, 7d 12, fable 40", "opus fable"},
+			stale, answer{"5h 35, 7d 13, 7d_oi 41", time.Second, ""}, look{"page fable", "5h 35, 7d 13, fable 41", "opus fable"}}, false},
 		{"a busy account whose page fails", askedAnthropic{page: "5h 30, 7d 12", fable: "7d_oi 40"}, []any{look{"page fable", "5h 30, 7d 12, fable 40", "opus fable"}, change(func(a *askedAnthropic) { a.page = "broken" }), stale,
 			answer{"5h 31, 7d 13, 7d_oi 41", time.Second, ""}, look{"page fable", "5h 31, 7d 13, fable 41", "opus fable"}, look{"", "5h 31, 7d 13, fable 41", "opus fable"}}, false},
 

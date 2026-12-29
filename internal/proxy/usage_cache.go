@@ -382,6 +382,7 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 						r.usageWindows[cacheKey] = entry
 						blockRead = r.keepClaudeResets(account.ID, account.Token, flight.resetStatus, flight.windows, flight.started)
 						delete(r.usageWindowsFailures, failureKey)
+						delete(r.claudeDoubts, cacheKey)
 						clearPersistedFailure = true
 					}
 				} else if usageWindowsIsThrottle(flight.err) && flight.epoch == r.usageEpochLocked(cacheKey) && latest {
@@ -451,6 +452,7 @@ func (r *AccountRef) forgetUsageWindows(account accounts.Account) {
 	key := account.ID + "\x00" + string(account.Provider)
 	r.usageWindowsMu.Lock()
 	delete(r.usageWindows, key)
+	delete(r.claudeDoubts, key)
 	// A fetch already in flight started before whatever made this read stale
 	// (a claimed reset): the next read must not join it, and it must not
 	// publish over that read. Advancing the epoch of this account gives the next

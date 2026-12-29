@@ -141,7 +141,9 @@ func (s Server) allOAuthAccountsWaitingForReset(now time.Time) (time.Time, bool)
 		}
 		until, known := knownAccountWideQuotaReset(score, now)
 		if !known {
-			return time.Time{}, false
+			if until = s.AccountRef.doubt(account).until; !until.After(now) {
+				return time.Time{}, false
+			}
 		}
 		if earliest.IsZero() || until.Before(earliest) {
 			earliest = until
