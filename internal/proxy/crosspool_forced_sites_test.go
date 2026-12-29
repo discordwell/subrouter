@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // verdictPeerAccount is one account of a fake peer: its top-level score and,
@@ -146,36 +144,35 @@ func codexVerdictScore(id string, weekly float64, roll time.Duration) selectacct
 
 // codexCrossPoolLaptop is a Codex deciding daemon: c1 (best) and c2 (thin)
 // in front of a fake upstream that answer may override per account.
-func codexCrossPoolLaptop(t *testing.T, peer *RemotePool, answer func(account string, w http.ResponseWriter, r *http.Request) bool) (Server, *session.Store, *syncBuffer) {
+func codexCrossPoolLaptop(t *testing.T, peer *RemotePool, answer func(account string, w http.ResponseWriter, r *http.Request) bool) Server {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		account := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer tok-")
-		if answer != nil && answer(account, w, r) {
+		if answer(account, w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"resp","served_by":"`+account+`"}`)
 	}))
 	t.Cleanup(upstream.Close)
-	store, logs, active := newSessionStore(t), &syncBuffer{}, NewActiveSessions()
+	active := NewActiveSessions()
 	active.startedAt = time.Now().Add(-3 * time.Hour)
 	scores := []selectacct.Score{codexVerdictScore("c1", 0.9, 30*time.Hour), codexVerdictScore("c2", 0.2, 120*time.Hour)}
 	server := Server{
 		Upstream:         mustURL(t, upstream.URL),
 		CodexUpstream:    mustURL(t, upstream.URL),
-		Sessions:         store,
+		Sessions:         newSessionStore(t),
 		ActiveSessions:   active,
 		SchedulerRef:     selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
 		RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil },
 		PeerSet:          boxes(peer),
 		MaxBodyBytes:     1 << 20,
-		Logger:           slog.New(slog.NewJSONHandler(logs, nil)),
 	}
 	for _, id := range []string{"c1", "c2"} {
 		server.Accounts = append(server.Accounts, accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + id})
 	}
 	readAs(t, &server, scores)
-	return server, store, logs
+	return server
 }
 
 func postCodexResponses(t *testing.T, handler http.Handler, sessionID string) (int, string) {
@@ -209,7 +206,7 @@ func TestAChatThatHasToLeaveGoesToTheBestOfAllMachines(t *testing.T) {
 		t.Run(why, func(t *testing.T) {
 			var leaves atomic.Bool
 			peer := newVerdictPeer(t, accounts.ProviderCodex, verdictPeerAccount{Score: codexVerdictScore("px", 0.9, 50*time.Hour)})
-			server, _, _ := codexCrossPoolLaptop(t, peer.pool(), func(account string, w http.ResponseWriter, _ *http.Request) bool {
+			server := codexCrossPoolLaptop(t, peer.pool(), func(account string, w http.ResponseWriter, _ *http.Request) bool {
 				if account != "c1" || !leaves.Load() {
 					return false
 				}
