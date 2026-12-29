@@ -289,7 +289,7 @@ func TestLongTurnsOnASocketAreCountedHoweverManyThereWere(t *testing.T) {
 	upstream := httptest.NewServer(onSockets(func(string) []string { return answers }))
 	defer upstream.Close()
 	recorder, _ := newTestTokenUsageRecorder("")
-	client := &pooled{t: t, url: newProxyTestServer(t, Server{CodexUpstream: mustParseURL(t, upstream.URL), Accounts: []accounts.Account{login("a")},
+	client := &pooled{t: t, url: newProxyTestServer(t, Server{CodexUpstream: mustParseURL(t, upstream.URL), Accounts: []accounts.Account{codexLogin("a")},
 		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), MaxBodyBytes: 1 << 20, TokenUsage: recorder}.Handler()).URL}
 	conn := client.socket("/v1/responses")
 	for n, answer := range answers {

@@ -155,6 +155,7 @@ func TestTenantCredentialLeaseUsesTokenPlanAccountWithoutLosingQwenAnthropicTran
 			ID: "qwen-token:work", Provider: accounts.ProviderQwenToken,
 			AuthMode: accounts.AuthModeAPIKey, Token: "leased-token-plan-key",
 		}},
+		Sessions:  newSessionStore(t),
 		Scheduler: selectacct.NewScheduler(nil),
 	}
 	request := httptest.NewRequest(
@@ -169,7 +170,7 @@ func TestTenantCredentialLeaseUsesTokenPlanAccountWithoutLosingQwenAnthropicTran
 		}`),
 	)
 	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
+	new(loanBook).handleIssue(
 		&server,
 		tenant.Tenant{ID: "team"},
 		response,
@@ -219,7 +220,7 @@ func TestTenantCredentialLeaseCanonicalizesProviderAliasForStickySession(t *test
 		"requiredAuthMode":"apikey"
 	}`))
 	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(&server, tenant.Tenant{ID: "team"}, response, request)
+	new(loanBook).handleIssue(&server, tenant.Tenant{ID: "team"}, response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -324,15 +325,15 @@ func TestTenantCredentialLeaseHidesSessionPersistenceFailures(t *testing.T) {
 		strings.NewReader(`{"provider":"codex","agentType":"codex","sessionId":"session-a"}`),
 	)
 	response := httptest.NewRecorder()
-	newTenantCredentialLeaseStore().handleIssue(
+	new(loanBook).handleIssue(
 		&server,
 		tenant.Tenant{ID: "team"},
 		response,
 		request,
 	)
 
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500, body = %s", response.Code, response.Body.String())
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503, body = %s", response.Code, response.Body.String())
 	}
 	if got := strings.TrimSpace(response.Body.String()); got != "credential lease unavailable" {
 		t.Fatalf("response exposed persistence details: %q", got)

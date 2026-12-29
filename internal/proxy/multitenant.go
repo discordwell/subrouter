@@ -339,7 +339,7 @@ type tenantSite struct {
 	tenant tenant.Tenant
 	server *Server
 	pages  map[string]http.Handler // of server, by path
-	loans  *tenantCredentialLeaseStore
+	loans  loanBook
 }
 
 func (t *tenantSite) whoami(w http.ResponseWriter, _ *http.Request) {
@@ -357,8 +357,9 @@ func (m *MultiTenant) siteOf(ctx context.Context, t tenant.Tenant) (*tenantSite,
 	if err != nil {
 		return nil, err
 	}
-	site = &tenantSite{tenant: t, server: server, pages: map[string]http.Handler{}, loans: newTenantCredentialLeaseStore()}
-	for _, route := range server.normalized().routeTable() {
+	*server = server.normalized()
+	site = &tenantSite{tenant: t, server: server, pages: map[string]http.Handler{}}
+	for _, route := range server.routeTable() {
 		site.pages[route.pattern] = server.Traffic.trafficCounted(route.handler)
 	}
 	m.mu.Lock()

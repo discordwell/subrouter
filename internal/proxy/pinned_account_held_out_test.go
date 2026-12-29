@@ -54,7 +54,7 @@ func TestLeasedRequestOnAHeldOutAccountStaysRetryable(t *testing.T) {
 		AccountID:  "held",
 		AuthMode:   accounts.AuthModeOAuth,
 		Model:      "claude-sonnet-4-5",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

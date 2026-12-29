@@ -212,13 +212,28 @@ func (p *turnPlacement) end() {
 // asked that peer a moment before it took the session.
 func (p *turnPlacement) endTurn(ctx context.Context) {
 	if turn := relayTurnOf(ctx); p != nil && turn != nil && turn.handedOver {
-		p.active.mu.Lock()
-		p.done = true
-		p.active.mu.Unlock()
-		time.AfterFunc(placedAwaits, p.end)
+		p.endIn(placedAwaits)
 		return
 	}
 	p.end()
+}
+
+func (p *turnPlacement) endIn(after time.Duration) {
+	p.active.mu.Lock()
+	p.done = true
+	p.active.mu.Unlock()
+	time.AfterFunc(after, p.end)
+}
+
+// lentOut counts the session on account for as long as another daemon may send its turns with the account's login.
+func (p *turnPlacement) lentOut(account accounts.Account, lasts time.Duration) {
+	if p == nil {
+		return
+	}
+	p.active.placing.Lock()
+	defer p.active.placing.Unlock()
+	p.active.setPlacement(p, localPlacement(account))
+	p.endIn(lasts)
 }
 
 // setPlacement places p on on, now, or ends its placement for the zero value.

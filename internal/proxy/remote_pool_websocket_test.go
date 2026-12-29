@@ -77,9 +77,9 @@ func TestALocalWebSocketUpgradeNamesItsAccount(t *testing.T) {
 func TestAPinnedChatHearsOfTheLimitOfItsAccountOnABox(t *testing.T) {
 	const limit = `{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`
 	provider := onSockets(func(string) []string { return []string{limit} })
-	box := newPooled(t, provider, []accounts.Account{login("theirs")}, scored("theirs", 0.8))
+	box := newPooled(t, provider, []accounts.Account{codexLogin("theirs")}, scored("theirs", 0.8))
 	laptop := newProxyTestServer(t, Server{
-		CodexUpstream: mustURL(t, "http://127.0.0.1:1"), Accounts: []accounts.Account{login("mine")}, Sessions: newSessionStore(t),
+		CodexUpstream: mustURL(t, "http://127.0.0.1:1"), Accounts: []accounts.Account{codexLogin("mine")}, Sessions: newSessionStore(t),
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scored("mine", 0.8)})),
 		PeerSet:      boxes(boxOf(config.Box{Address: box.url})), MaxBodyBytes: 1 << 20,
 	}.Handler())
@@ -112,7 +112,7 @@ func TestAChatLeavesTheSpentAccountOfAnOlderBox(t *testing.T) {
 	provider := httptest.NewServer(onSockets(func(string) []string { return []string{done} }))
 	defer provider.Close()
 	client := &pooled{t: t, url: newProxyTestServer(t, Server{
-		CodexUpstream: mustURL(t, provider.URL), Accounts: []accounts.Account{login("mine")}, Sessions: newSessionStore(t),
+		CodexUpstream: mustURL(t, provider.URL), Accounts: []accounts.Account{codexLogin("mine")}, Sessions: newSessionStore(t),
 		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{scored("mine", 0.8)})),
 		PeerSet:      boxes(boxOf(config.Box{Address: box.URL})), MaxBodyBytes: 1 << 20,
 	}.Handler()).URL}
