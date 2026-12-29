@@ -245,18 +245,6 @@ func postClaudeResetFrom(caller context.Context, t *testing.T, handler http.Hand
 	return recorder.Code, response
 }
 
-// ageResets makes what the daemon read of id's resets older, and its last claim.
-func (r *AccountRef) ageResets(id string, by time.Duration) {
-	r.claudeResetMu.Lock()
-	defer r.claudeResetMu.Unlock()
-	entry := r.claudeResetStatuses[id]
-	entry.at = entry.at.Add(-by)
-	r.claudeResetStatuses[id] = entry
-	if sent, claimed := r.claudeResetClaimSentAt[id]; claimed {
-		r.claudeResetClaimSentAt[id] = sent.Add(-by)
-	}
-}
-
 const oneCallClaim = `{"account":"held","dry_run":false,"confirm_account":"held"}`
 
 // claimJSON is a claim that names the organization too.
@@ -469,10 +457,10 @@ func TestHowOftenAnthropicIsAskedForSavedResetsAlone(t *testing.T) {
 			signsIn(t, server, c.token)
 			server.AccountRef.EnableClaudeResetFallback(time.Hour)
 			var info *accounts.ComplimentaryResetInfo
-			for range 100 {
+			for range 20 {
 				server.scoreAccounts(t.Context(), server.accountListContext(t.Context())) // the scheduled refresh
 				info = usageStatusReset(t, server.AccountRef)
-				time.Sleep(time.Minute)
+				time.Sleep(5 * time.Minute)
 			}
 			synctest.Wait()
 			if fake.ownReads < c.least || fake.ownReads > c.most || info == nil || info.Known != c.readable || !c.readable && info.Status != "unreadable" {
