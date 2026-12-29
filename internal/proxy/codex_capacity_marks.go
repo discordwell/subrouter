@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"math/rand/v2"
@@ -253,20 +252,6 @@ func (s Server) keepCapacityEvictedSession(agentType, sessionID string, current 
 	return keep
 }
 
-// codexWebSocketRequestServiceTier reads service_tier from a response.create
-// event, top level or under response.
-func codexWebSocketRequestServiceTier(body []byte) string {
-	var event map[string]any
-	if err := json.Unmarshal(body, &event); err != nil {
-		return ""
-	}
-	if tier := stringField(event, "service_tier"); tier != "" {
-		return strings.ToLower(strings.TrimSpace(tier))
-	}
-	response, _ := event["response"].(map[string]any)
-	return strings.ToLower(strings.TrimSpace(stringField(response, "service_tier")))
-}
-
 // webSocketTurnModel is the model of the turn in flight, for capacity
 // marks: the response.create's model, else the connection's.
 func webSocketTurnModel(state *webSocketModelState, fallback string) string {
@@ -274,16 +259,4 @@ func webSocketTurnModel(state *webSocketModelState, fallback string) string {
 		return model
 	}
 	return fallback
-}
-
-// codexWebSocketResponseCompleted reports a successfully finished turn.
-func codexWebSocketResponseCompleted(body []byte) bool {
-	if !bytes.Contains(body, []byte("response.completed")) {
-		return false
-	}
-	var event map[string]any
-	if err := json.Unmarshal(body, &event); err != nil {
-		return false
-	}
-	return strings.EqualFold(stringField(event, "type"), "response.completed")
 }

@@ -2,9 +2,7 @@ package proxy
 
 import (
 	"cmp"
-	"context"
 	"errors"
-	"io"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -59,15 +57,16 @@ func (c *socketRelay) warn(message string, more ...any) {
 }
 
 func (c *socketRelay) toProvider() {
+	side := c.webSocketSide(c.r.Context(), c.agent, c.session, "client_to_upstream")
 	for {
-		err := c.forwardWebSocketMessage(c.r.Context(), c.agent, c.session, "client_to_upstream", c.client, c.link.openWriter, func(kind int, body, head []byte) error {
-			if kind == websocket.TextMessage && c.codex() && !c.turns.realtime && !c.turns.admitTurn(body, head) {
+		err := side.carry(c.client, func(m *webSocketMessage) error {
+			if m.kind == websocket.TextMessage && c.codex() && !c.turns.realtime && !c.turns.admitTurn(m) {
 				return errWebSocketTurnRefused
 			}
 			return nil
-		})
+		}, c.link.write)
 		if errors.Is(err, errWebSocketTurnRefused) {
-			// The provider never had it whole. Codex sends it again to the process that comes after this one.
+			// The provider never had it. Codex sends it again to the process that comes after this one.
 			closeWebSocketWithServiceRestart(c.client, "subrouter is restarting; reconnect")
 			return
 		}
@@ -79,35 +78,31 @@ func (c *socketRelay) toProvider() {
 }
 
 func (c *socketRelay) toClient() {
-	defer func() { c.turnOver() }()
+	defer c.turnOver()
+	side := c.webSocketSide(c.r.Context(), c.agent, c.session, "upstream_to_client")
+	client := func(write func(*websocket.Conn) error) error { return write(c.client) }
 	for {
-		// A message is held until it is known whether the client gets it: the socket goes on after one
-		// that it does not get.
-		held := func(kind int) (io.WriteCloser, error) {
-			return &bufferedWebSocketWriter{conn: c.client, messageType: kind}, nil
-		}
-		if !c.codex() || c.turns.realtime {
-			held = c.client.NextWriter
-		}
 		var over func()
 		answered := false
-		err := c.forwardWebSocketMessage(c.r.Context(), c.agent, c.session, "upstream_to_client", c.link.current(), held, func(kind int, body, head []byte) error {
+		err := side.carry(c.link.current(), func(m *webSocketMessage) error {
 			c.turns.turns.noteUpstream()
-			if kind != websocket.TextMessage || c.turns.realtime {
+			if m.kind != websocket.TextMessage || c.turns.realtime {
 				return nil
 			}
-			if err := c.hear(body); err != nil || !c.codex() {
+			if !c.codex() {
+				c.hearOther(m.body)
+				return nil
+			}
+			e := readCodexEvent(m)
+			if err := c.hear(e); err != nil {
 				return err
 			}
-			answered = codexWebSocketTurnCompleted(body, head)
-			// body is nil for a message that is too large to be read whole, and then its head tells whether
-			// the turn is over. One that is missed would hold up each later restart to its deadline.
-			if codexWebSocketTurnFinished(body, head) {
+			if answered = e.completes(); e.ends() {
 				over = c.turns.complete()
 				c.turnOver()
 			}
 			return nil
-		})
+		}, client)
 		if over != nil {
 			// The client has the end of the turn, so a restart need not wait for it any longer. The chat was
 			// used just now, and the store drops the ones that were not for a while.
@@ -131,11 +126,6 @@ func (c *socketRelay) toClient() {
 		if err == nil {
 			continue
 		}
-		select {
-		case <-c.link.done: // the client has gone
-			return
-		default:
-		}
 		forwardWebSocketClose(c.client, err)
 		return
 	}
@@ -155,37 +145,38 @@ func (c *socketRelay) sendAgain(after time.Duration) error {
 		return c.r.Context().Err()
 	}
 	c.tries++
-	if turn := c.turns.again(); turn != nil && !codexWebSocketCreateChained(turn) && c.link.send(turn) == nil {
+	if turn := c.turns.again(); turn.create != nil && !turn.chained && c.link.send(turn.create) == nil {
 		return nil
 	}
 	return reopen(websocket.CloseServiceRestart, "the turn has to be sent again; reconnect")
 }
 
-// hear reads a message of the provider before its client gets it. An error holds it back.
-func (c *socketRelay) hear(body []byte) error {
-	if !c.codex() {
-		if usageLimitJSON(body) {
-			c.markCodexAccountExhaustedFromBody(c.account.Provider, c.account.ID, c.poolModel, body)
-			c.refused(http.StatusTooManyRequests)
-		} else if credentialUnauthorizedJSON(body) {
-			c.refused(http.StatusUnauthorized)
-		}
-		return nil
+// hearOther is hear for a provider that is not OpenAI.
+func (c *socketRelay) hearOther(body []byte) {
+	if usageLimitJSON(body) {
+		c.markCodexAccountExhaustedFromBody(c.account.Provider, c.account.ID, c.poolModel, body)
+		c.refused(http.StatusTooManyRequests)
+	} else if credentialUnauthorizedJSON(body) {
+		c.refused(http.StatusUnauthorized)
 	}
-	switch codexSocketRefusal(body) {
+}
+
+// hear is told of a message of OpenAI before its client gets it. An error holds it back.
+func (c *socketRelay) hear(e codexEvent) error {
+	switch e.refusal() {
 	case refusedSpent:
-		return c.spent(body)
+		return c.spent(e.body)
 	case refusedPausing:
-		return c.pausing(body)
+		return c.pausing(e)
 	case refusedNoRoom:
-		if err := c.noRoom(body); err != nil {
+		if err := c.noRoom(e); err != nil {
 			return err
 		}
 	}
 	switch {
-	case credentialUnauthorizedJSON(body):
+	case credentialUnauthorizedMap(e.fields):
 		c.refused(http.StatusUnauthorized)
-	case codexChatGPTModelUnsupportedJSON(body):
+	case codexChatGPTModelUnsupportedMap(e.fields):
 		if model := c.turns.current(); model != "" {
 			// The turn cannot go out again on this socket, so the chat's next one opens on the next account.
 			if err := c.rerouteModelIncompatibilityForReconnect(c.r.Context(), c.account.Provider, c.agent, c.session, c.user, c.account.ID, model); err != nil {
@@ -193,10 +184,12 @@ func (c *socketRelay) hear(body []byte) error {
 			}
 		}
 	}
-	c.turns.noteOutput(body)
+	c.turns.noteOutput(e)
 	c.turns.noteUpstreamMessage(time.Now())
-	c.recordWebSocketTokenUsage(c.account.Provider, c.account.ID, c.turns.usageSessionKey, c.turns, c.poolModel, body)
-	if codexWebSocketResponseCompleted(body) {
+	if e.ends() {
+		c.recordWebSocketTokenUsage(c.account.Provider, c.account.ID, c.turns.usageSessionKey, c.turns, c.poolModel, e.body)
+	}
+	if e.completes() {
 		c.served()
 	}
 	return nil
@@ -285,9 +278,9 @@ func (c *socketRelay) next() (string, error) {
 // pausing is a turn that came while its account took no more for a moment. That spends nothing and moves
 // nobody (the owner, 2026-09-28): the turn waits the pause out, with its cache. Only one that would wait for
 // longer than socketWaits is lent to another account here, where its next socket opens (proxyWebSocket).
-func (c *socketRelay) pausing(body []byte) error {
-	named, began := codexPauseNamed(body), c.turns.hasForwardedOutput()
-	pause := max(named, time.Second<<c.tries)
+func (c *socketRelay) pausing(e codexEvent) error {
+	named, began := e.pause(), c.turns.hasForwardedOutput()
+	pause := max(named, time.Second<<min(c.tries, 6))
 	pause += rand.N(pause/8 + 1) // those that were refused together do not come back together
 	waits := !began && time.Since(c.turns.turnSent())+pause < socketWaits
 	lent := false
@@ -300,7 +293,7 @@ func (c *socketRelay) pausing(body []byte) error {
 	}
 	c.admissionGate().pauseWithRecovery(admissionKeyFor(accounts.ProviderCodex, c.account.ID, c.model()), time.Now().Add(pause), false)
 	// Nobody has recorded yet how OpenAI says on a socket that an account pauses, nor whether it says for how long.
-	c.warn("codex rate limit on a socket", "event", webSocketEventType(body), "named", named, "waits", waits, "lent", lent)
+	c.warn("codex rate limit on a socket", "event", e.kind, "named", named, "waits", waits, "lent", lent)
 	switch {
 	case waits:
 		return sendAgain{after: pause}
@@ -321,14 +314,14 @@ func (c *socketRelay) livesHere() bool {
 }
 
 // noRoom is a turn that failed at the provider, most often since the model had no room.
-func (c *socketRelay) noRoom(body []byte) error {
+func (c *socketRelay) noRoom(e codexEvent) error {
 	model, tier, config := c.model(), c.turns.currentTier(), c.CodexOverloadFailover
-	size, reason := c.turns.inputTokenEstimate(), codexCapacityReason(body, "websocket")
+	size, reason := c.turns.inputTokenEstimate(), codexCapacityReason(e.body, "websocket")
 	kept := config.failoverKeepsAccount(size)
 	moves := config.enabled() && !kept
 	mark := func() {
 		if moves {
-			c.markAccountOverloadedReason(c.account.ID, model, tier, reason, codexCapacityMarkTTL(codexRetryHintJSON(body)))
+			c.markAccountOverloadedReason(c.account.ID, model, tier, reason, codexCapacityMarkTTL(codexRetryHintJSON(e.body)))
 		}
 	}
 	c.codexRegions.note(model, c.link.currentRegion(), true)
@@ -342,10 +335,10 @@ func (c *socketRelay) noRoom(body []byte) error {
 		c.warn("codex websocket turn hit a capacity error; retrying in another region behind the open client socket")
 		return errCodexWebSocketTurnRetry
 	case kept:
-		if after, ok := c.stays(body, reason, size); ok {
+		if after, ok := c.stays(e, reason, size); ok {
 			return sendAgain{after: after}
 		}
-	case moves && c.codexOverloadWebSocketReroute(c.agent, c.session, c.account.ID, model, tier, body):
+	case moves && c.codexOverloadWebSocketReroute(c.agent, c.session, c.account.ID, model, tier, e.body):
 		c.refused(http.StatusServiceUnavailable)
 		return reopen(websocket.CloseServiceRestart, "the model is at capacity; reconnect")
 	}
@@ -357,13 +350,13 @@ func (c *socketRelay) noRoom(body []byte) error {
 
 // stays is when a chat that is too long to move asks its account once more, for as long as over HTTP
 // (codexOverloadFailoverTransport.planStayRetry).
-func (c *socketRelay) stays(body []byte, reason string, size int64) (after time.Duration, ok bool) {
+func (c *socketRelay) stays(e codexEvent, reason string, size int64) (after time.Duration, ok bool) {
 	config := c.CodexOverloadFailover
 	after = config.stayDelay(c.tries)
 	if c.tries == 0 {
 		c.logFailoverKeptAccount("websocket", c.agent, c.session, c.account.ID, size)
 	}
-	if !codexSocketPoolFailed(body) || time.Since(c.turns.turnSent())+after > c.codexCapacityBudget(true) {
+	if !e.poolFailed() || time.Since(c.turns.turnSent())+after > c.codexCapacityBudget(true) {
 		return 0, false
 	}
 	if c.unhold == nil {
@@ -371,115 +364,6 @@ func (c *socketRelay) stays(body []byte, reason string, size int64) (after time.
 	}
 	c.warn("retrying codex request after capacity failure", "transport", "websocket", "reason", reason, "attempt", c.tries+2, "gap", after.String())
 	return after, true
-}
-
-// forwardWebSocketMessage relays one message from src into the writer that openWriter
-// gives. observe runs once the message is read and may still hold it back. It gets the whole
-// message, or, for one too large to inspect, a nil body and the message's head
-// (webSocketMessageObserver.uninspectedHead).
-func (s Server) forwardWebSocketMessage(ctx context.Context, agentType, sessionID, direction string, src *websocket.Conn, openWriter func(messageType int) (io.WriteCloser, error), observe func(int, []byte, []byte) error) error {
-	messageType, reader, err := src.NextReader()
-	if err != nil {
-		return err
-	}
-	observer := newWebSocketMessageObserver(s.Transcripts, agentType, sessionID, direction, messageType)
-	observer.requestID = transcriptRequestIDFrom(ctx)
-	_, release, err := streamWebSocketMessage(ctx, reader, func() (io.WriteCloser, error) {
-		return openWriter(messageType)
-	}, observer, webSocketForwardBuffers, func(body []byte) error {
-		return observe(messageType, body, observer.uninspectedHead())
-	})
-	if release != nil {
-		release()
-	}
-	return err
-}
-
-func streamWebSocketMessage(
-	ctx context.Context,
-	reader io.Reader,
-	openWriter func() (io.WriteCloser, error),
-	observer *webSocketMessageObserver,
-	buffers *webSocketCopyBufferPool,
-	beforeClose func([]byte) error,
-) ([]byte, func(), error) {
-	buffer, releaseBuffer, err := buffers.acquire(ctx)
-	if err != nil {
-		observer.abort()
-		return nil, nil, err
-	}
-	defer releaseBuffer()
-
-	writer, err := openWriter()
-	if err != nil {
-		observer.abort()
-		return nil, nil, err
-	}
-	writerOpen := true
-	closeWriter := func() error {
-		if !writerOpen {
-			return nil
-		}
-		writerOpen = false
-		return writer.Close()
-	}
-	defer func() { _ = closeWriter() }()
-	// abandon drops a held message on a failed read or write. Closing a
-	// bufferedWebSocketWriter would deliver the bytes read so far as if they
-	// were a complete message; a streaming writer keeps its old close.
-	abandon := func() {
-		if _, held := writer.(*bufferedWebSocketWriter); held {
-			writerOpen = false
-		}
-	}
-
-	var total int64
-	for {
-		n, readErr := reader.Read(buffer)
-		if n > 0 {
-			if total+int64(n) > maxWebSocketMessageBytes {
-				abandon()
-				observer.abort()
-				return nil, nil, websocket.ErrReadLimit
-			}
-			chunk := buffer[:n]
-			observer.observe(chunk)
-			_, writeErr := writer.Write(chunk)
-			if writeErr != nil {
-				abandon()
-				observer.abort()
-				return nil, nil, writeErr
-			}
-			total += int64(n)
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			abandon()
-			observer.abort()
-			return nil, nil, readErr
-		}
-	}
-	body, release := observer.finish()
-	if beforeClose != nil {
-		if err := beforeClose(body); err != nil {
-			// The message must not be delivered: mark the writer closed
-			// without closing it, so the final frame is never flushed, and
-			// surface the veto to the copy loop. A link writer holds the
-			// link's lock until it closes; abandon releases it (and ends the
-			// link) without flushing.
-			writerOpen = false
-			if held, ok := writer.(interface{ abandon() }); ok {
-				held.abandon()
-			}
-			return body, release, err
-		}
-	}
-	if err := closeWriter(); err != nil {
-		return body, release, err
-	}
-	return body, release, nil
 }
 
 const webSocketCloseWriteTimeout = time.Second
