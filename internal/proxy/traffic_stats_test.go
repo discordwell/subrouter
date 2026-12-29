@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,8 +48,12 @@ func TestTheTrafficPageCountsTurnsAndWhoseFailuresTheyAre(t *testing.T) {
 	if page := asks(http.MethodGet, "/_subrouter/traffic", ""); json.Unmarshal(page.Body.Bytes(), &got) != nil {
 		t.Fatalf("%d %s", page.Code, page.Body)
 	}
-	if got.Requests != 5 || got.Responses != (TrafficByClass{Class2xx: 1, Class4xx: 2, Class5xx: 2}) || got.Upstream5xx != 1 || got.Proxy5xx != 1 || got.Streams.Proxy != 1 || got.UptimeSeconds < 59 || got.StartedAt == "" || got.Version == "" {
-		t.Errorf("the page has %+v", got)
+	counts := fmt.Sprintf("%d turns %+v, failed by the provider %d and here %d, streams cut here %d", got.Requests, got.Responses, got.Upstream5xx, got.Proxy5xx, got.Streams.Proxy)
+	if want := "5 turns {Class2xx:1 Class4xx:2 Class5xx:2 Other:0}, failed by the provider 1 and here 1, streams cut here 1"; counts != want {
+		t.Errorf("the page counts %s, want %s", counts, want)
+	}
+	if got.UptimeSeconds < 59 || got.StartedAt == "" || got.Version == "" {
+		t.Errorf("the page does not say which build it counts for, and since when: %+v", got)
 	}
 }
 
