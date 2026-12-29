@@ -1,7 +1,8 @@
-// Package publiccheck fails when a tracked file's path or contents hold a
-// tailnet address outside the placeholder blocks. It holds no private values;
-// ops/bin/public-scrub --check, run with the private map, looks for those,
-// the names of private docs and tools included.
+// Package publiccheck keeps the addresses of people's machines out of this
+// public repository. An address of 100.64.0.0/10 or fd7a:115c:a1e0::/48 is
+// one that Tailscale gave to somebody's machine, unless it is a placeholder.
+// Names, emails and hosts it can't know: the hooks in ops/hooks look for those
+// on the machine of whoever commits.
 package publiccheck
 
 import (
@@ -21,18 +22,16 @@ var (
 	ipv6RE = regexp.MustCompile(`(?i)fd7a:115c:a1e0:[0-9a-f:]*`)
 )
 
-// Example and upstream addresses in the tailnet range that are not real hosts.
+// Addresses of nobody's machine: Tailscale's own 100.100.100.100, and made-up ones in the tests of upstream and of ops/hooks.
+// Don't add one of a real machine. New examples go into 100.64.0.0/16.
 var allowedTailnet = map[string]bool{
-	"100.100.100.100": true, "100.101.102.103": true, "100.100.1.2": true,
+	"100.100.100.100": true, "100.100.1.2": true,
 	"100.99.8.37": true, "100.99.8.38": true, "100.99.99.99": true,
 	"100.80.0.5": true, "100.82.214.112": true, "100.94.126.75": true,
 
-	// fd7a:115c:a1e0::/48 itself, and the addresses upstream's tests use.
+	// The range itself, and the placeholders in it.
 	"fd7a:115c:a1e0::": true, "fd7a:115c:a1e0::1": true, "fd7a:115c:a1e0::9": true,
-	// The placeholders ops/bin/public-scrub writes for real tailnet IPv6 addresses.
-	"fd7a:115c:a1e0::10:1": true, "fd7a:115c:a1e0::10:2": true, "fd7a:115c:a1e0::10:3": true,
-	"fd7a:115c:a1e0::10:4": true, "fd7a:115c:a1e0::10:5": true, "fd7a:115c:a1e0::10:6": true,
-	"fd7a:115c:a1e0::10:7": true, "fd7a:115c:a1e0::10:8": true,
+	"fd7a:115c:a1e0::10:1": true, "fd7a:115c:a1e0::10:3": true, "fd7a:115c:a1e0::10:7": true,
 }
 
 // findings returns each tailnet address in s that is neither a placeholder
@@ -47,7 +46,7 @@ func findings(s string) []string {
 	return out
 }
 
-const fix = "use a placeholder in 100.64.0.0/16, or an example in allowedTailnet"
+const fix = "this repository is public, and such an address is that of somebody's machine in Tailscale; write one of 100.64.0.0/16, as in 100.64.0.10"
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 

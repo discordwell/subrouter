@@ -12,7 +12,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `bin/claude-route` | Switches new Claude Code and Codex launches between the pool and your own login, and turns the daemon's Claude socket on and off. |
 | `bin/subrouter-quickstart` | Takes a Mac from nothing to a laptop daemon every client uses, and points no client at it until a separate process has proved a real turn through it. It can peer the laptop with your box. |
 | `bin/subrouter-unbrick` | Finds and undoes client settings that point Claude Code or Codex at a daemon that does not answer. |
-| `bin/public-scrub` | Replaces private values with placeholders from a map kept outside the repo. `--check` lists any that remain. |
+| `bin/public-scrub --check` | Lists the private values in the repo, by a map of yours that is kept outside it. The hooks use its matcher. |
 | `skills/subrouter/` | A Claude Code skill for agents that inspect or operate a subrouter install. `skills/README.md` says how to install it. |
 | `skills/revive-workflow-agents/` | A Claude Code skill and `wf_revive.py`: continues workflow agents that died in an outage from their saved transcripts, and starts their runs again without redoing finished stages. The skill also holds the standard prefix for workflow scripts. |
 | `hooks/` | Privacy hooks. `pre-commit`, `commit-msg` and `pre-push` refuse a value they find on your machine (account names, tailnet addresses, your email). Install with `git config core.hooksPath ops/hooks`; `hooks/README.md` has the details. |
