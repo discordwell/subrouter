@@ -119,7 +119,8 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					page := &pageAfterAClaim{t: t, does: c.does, good: notYet}
 					server, id := claimedServer(t, page, codex)
-					server.Lifecycle = NewLifecycle()
+					logs := &syncBuffer{}
+					server.Lifecycle, server.Logger = NewLifecycle(), slogJSON(logs)
 					ctx, stop := context.WithCancel(t.Context())
 					defer func() { stop(); time.Sleep(time.Minute) }() // what a last look at the page began ends too
 					go server.RunClaimFollowUps(ctx, 10*time.Second)
@@ -149,6 +150,9 @@ func TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe(t *testing.T) {
 					}
 					if len(page.asked) == 0 || len(page.asked) > c.most || page.good < c.first || page.good > c.last || page.asked[len(page.asked)-1] > 2*time.Hour {
 						t.Fatalf("the page was asked at %v, and told at %v, want it between %v and %v after %d questions at most", page.asked, page.good, c.first, c.last, c.most)
+					}
+					if said := len(jsonLogLines(logs, noReadingAfterClaimMessage)); (said == 1) != (page.good == notYet) || said > 1 {
+						t.Errorf("the log says %d times that nobody could read the account", said)
 					}
 					if row := claimRows(t, server)[id]; page.good < notYet && (row.ResetsFromClaim || len(row.NotReadSinceClaim) != 0 || len(row.Resets) != 1 || row.Resets[0].ExpiresAt == "") {
 						t.Errorf("then the row says %+v, want what the page says and when the next reset ends", row)
@@ -189,7 +193,11 @@ func claimedServer(t *testing.T, page *pageAfterAClaim, codex bool) (Server, str
 // The reading that a Codex redeem makes itself counts, also while OpenAI answers none of the next, and so does the next one: the
 // row says what is left by it, and no more by the redeem.
 func TestAfterARedeemTheRowGoesByTheNewestReading(t *testing.T) {
-	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, credits: heldCodexCredits("credit-0", "credit-1")}})
+	credits := heldCodexCredits("credit-0", "credit-1")
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{heldCodex: {used: 100, credits: credits}})
+	list := f.server.AccountRef.sharedHeldResets()
+	f.server.readCodexResetExpiries(t.Context(), list, time.Now())
+	list.reads.Wait()
 	if result := f.byHand(nil); !result.Reset {
 		t.Fatalf("the redeem came to %+v", result)
 	}
@@ -200,6 +208,8 @@ func TestAfterARedeemTheRowGoesByTheNewestReading(t *testing.T) {
 		f.server.AccountRef.InvalidateUsageStatusCache()
 		if row := claimRows(t, f.server)[heldCodex]; row.ResetsFromClaim || row.ComplimentaryReset == nil || *row.ComplimentaryReset.Remaining != want {
 			t.Errorf("%s the row says %+v, by the redeem: %v, want %d resets left by a reading", when, row.ComplimentaryReset, row.ResetsFromClaim, want)
+		} else if row.Resets[0].ExpiresAt != credits[1].ExpiresAt {
+			t.Errorf("%s the next reset is %+v, want the one that ends at %s", when, row.Resets[0], credits[1].ExpiresAt)
 		}
 	}
 	left("while OpenAI is silent,", 1)
