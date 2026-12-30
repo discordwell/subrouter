@@ -244,7 +244,8 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 	// shell whose macOS login session has ended the daemon still answers, so
 	// nothing below would fail, while every Keychain, TLS and launchd step sr
 	// takes from this shell does.
-	if trouble := loginSessionTrouble(); trouble != "" {
+	trouble := loginSessionTrouble()
+	if trouble != "" {
 		checks = append(checks, doctorCheck{"fail", "login session", trouble +
 			" Until then sr runs only help, status, doctor, a few listings and `claude|codex reset`, and refuses the rest (exit 2)."})
 	}
@@ -381,6 +382,12 @@ func runDoctorWith(ctx context.Context, controller service, controllerErr error,
 		}
 
 		checks = append(checks, accountsDoctorCheck(ctx))
+		if trouble == "" { // else no Keychain answers here, whatever it does elsewhere
+			if waiting := claude.DefaultStoreForReadOnlyInspection().InSilentKeychain(ctx); len(waiting) > 0 {
+				checks = append(checks, doctorCheck{"warn", "Keychain", fmt.Sprintf("it does not answer, and the login of %s is in it. Its chats go to another account, or wait where there is none. "+
+					"Open the Keychain: `security unlock-keychain` asks for its password. Then they go on by themselves", strings.Join(waiting, ", "))})
+			}
+		}
 	}
 
 	// Claude Code's own settings.json, the file setup writes: the first-party

@@ -81,6 +81,33 @@ func (s Store) readLogin(ctx context.Context, dir string) (credential *Credentia
 	return credential, settled, observeCredentialRead(dir, err)
 }
 
+// InSilentKeychain is the profiles whose login is in no file while the Keychain does not say whether it has it, as a locked one does
+// until somebody opens it. All are asked at once, so it takes no longer than one read.
+func (s Store) InSilentKeychain(ctx context.Context) (names []string) {
+	profiles := s.ListProfiles()
+	silent := make([]bool, len(profiles))
+	var asked sync.WaitGroup
+	for i, profile := range profiles {
+		if profile.MovingTo != "" {
+			continue // not this machine's to serve
+		}
+		asked.Go(func() {
+			dir := s.ClaudeConfigDir(profile.Name)
+			if login, _, err := readCredentialFile(dir); login == nil && err == nil {
+				_, err = s.keychainCredential(ctx, dir)
+				silent[i] = errors.Is(err, ErrCredentialUnchecked)
+			}
+		})
+	}
+	asked.Wait()
+	for i, profile := range profiles {
+		if silent[i] {
+			names = append(names, profile.Name)
+		}
+	}
+	return names
+}
+
 // refusedWhileSilent holds, for a folder, the login that the provider refused
 // while the Keychain did not say whether Claude Code has put a newer one there.
 // It is not presented again before the Keychain has answered, and the bounds of

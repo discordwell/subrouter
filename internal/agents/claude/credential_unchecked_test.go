@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -173,6 +174,42 @@ func TestASecurityThatCannotBeRunIsLoadNotARefusal(t *testing.T) {
 			errors.Is(err, fs.ErrNotExist) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSecurityReadHung) {
 			t.Errorf("%s: %v, want its cause %q, and that it ran: %v", name, err, tc.cause, tc.ran)
 		}
+	}
+}
+
+// Until 2026-12-30 sr doctor counted a login as well that lay in a locked Keychain, and called it ok. It names each such login, in
+// the time of one question, and none that is in its file, that the Keychain has given or that it does not have.
+func TestLoginsInAKeychainThatDoesNotAnswerAreNamed(t *testing.T) {
+	store := Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
+	for _, name := range []string{"home", "in-a-file", "work"} {
+		if _, err := store.CreateProfile(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.ImportProfileCredential("in-a-file", CredentialInfo{AccessToken: "a", RefreshToken: "r", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	swapKeychain(t, securityKeychain{})
+	both, asked := []string{"home", "work"}, t.TempDir()
+	for name, tc := range map[string]struct {
+		does string
+		want []string
+	}{
+		"waits for its password": {neverAnswers, both},
+		"is locked":              {`: > "` + asked + `/$$"; until [ "$(ls "` + asked + `" | wc -l)" -ge 2 ]; do sleep 0.05; done; exit 36`, both}, // once both have asked
+		"has none":               {"exit 44", nil},
+		"gives them":             {`echo '{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}'`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			securityShim(t, tc.does)
+			answerBeforeTheClock(t)
+			if tc.does == neverAnswers {
+				setSecurityReadTimeout(t, 200*time.Millisecond)
+			}
+			if got := store.InSilentKeychain(t.Context()); !slices.Equal(got, tc.want) {
+				t.Errorf("it names %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
