@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,17 @@ var installed = []Scenario{
 		p.call("POST", "/_subrouter/account-import", s.account("a1").imported())
 		tries("somebody has signed in again")
 	}},
+}
+
+// runs is a command as somebody gives it, with what it printed and how it left.
+func (p *Proc) runs(args ...string) (string, int) {
+	c := exec.Command(cmp.Or(p.program, filepath.Join(workFolder, "subrouter")), args...)
+	c.Env, c.Dir = append(slices.Clone(p.env), "SUBROUTER_LOCAL_BASE_URL="), p.home // which would have it ask no control.sock
+	out, err := c.CombinedOutput()
+	if left := (*exec.ExitError)(nil); err != nil && !errors.As(err, &left) {
+		panic(fmt.Sprintf("%v: %s", err, out))
+	}
+	return string(out), c.ProcessState.ExitCode()
 }
 
 // quickstart runs the script's last steps, which prove a turn and then point Claude Code at the daemon. Those before them are for macOS.
