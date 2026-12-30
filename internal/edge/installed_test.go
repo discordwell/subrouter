@@ -44,7 +44,8 @@ var installed = []Scenario{
 				must(os.WriteFile(p.worker(), []byte("#!/bin/sh\nexit 1\n"), 0o700))
 			}, true},
 		} {
-			s.set("a1", func(a *Account) { a.Next = slices.Repeat([]Answer{{Slow: 1500 * time.Millisecond}}, len(chats)) })
+			ends := make(chan struct{})
+			s.set("a1", func(a *Account) { a.Next = slices.Repeat([]Answer{{Hold: ends}}, len(chats)) })
 			before, whole := p.serving(), atomic.Int32{}
 			var under, looks sync.WaitGroup
 			var over atomic.Bool
@@ -65,18 +66,26 @@ var installed = []Scenario{
 						}
 					}
 				})
+				longer := time.After(1200 * time.Millisecond)
 				step.do()
 				err := p.reload()
 				if (err != nil) != step.kept {
 					s.judge.broke(updateWithoutAGap, "%s, and the supervisor says %v", step.words, err)
 				}
+				// The answers stay under way until somebody has looked ten times since, however long that takes: with a clock for it a
+				// slow machine had looked twice (2026-12-30), and usually it is two hundred times.
+				for since := asked.Load(); asked.Load() < since+10; {
+					time.Sleep(5 * time.Millisecond)
+				}
+				<-longer
+				close(ends)
 				under.Wait()
 				over.Store(true)
 				looks.Wait()
 			})
 			same := p.serving() == before
 			s.say("%s while three answers are under way: %d of them came whole, the address was shut at %d moments, and the worker is the same: %v", step.words, whole.Load(), shut.Load(), same)
-			if whole.Load() < 3 || shut.Load() > 0 || asked.Load() < 10 || same != step.kept {
+			if whole.Load() < 3 || shut.Load() > 0 || same != step.kept {
 				s.judge.broke(updateWithoutAGap, "%s: %d of three answers whole, %d of %d looks at the address shut, the same worker %v", step.words, whole.Load(), shut.Load(), asked.Load(), same)
 			}
 			for _, c := range chats {
