@@ -317,3 +317,26 @@ func TestImportClearsTheKeychainItemUnderAnAliasedLegacySpelling(t *testing.T) {
 		t.Fatalf("a keychain item under the legacy spelling shadowed the import: %+v", credential)
 	}
 }
+
+// On a Mac the login of ~/.claude lies in the Keychain under a name of its own. sr claude leaves it to whoever has one, also while the
+// Keychain does not answer.
+func TestALoginInTheKeychainCountsAsSignedIn(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := Store{Dir: t.TempDir(), SharedStateDir: t.TempDir()}
+	for name, c := range map[string]struct {
+		vault *fakeKeychain
+		want  bool
+	}{
+		"no item":      {&fakeKeychain{}, false},
+		"an item":      {&fakeKeychain{items: map[keychainItemKey][]byte{{"Claude Code-credentials", u.Username}: []byte(`{}`)}}, true},
+		"it is silent": {&fakeKeychain{readErr: errSecurityReadHung}, true},
+	} {
+		swapKeychain(t, c.vault)
+		if got := store.SignedIn(t.Context(), ""); got != c.want {
+			t.Errorf("%s: signed in is %t", name, got)
+		}
+	}
+}

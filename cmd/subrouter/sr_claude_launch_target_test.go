@@ -76,6 +76,26 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 	}
 }
 
+// Where nobody has signed in, as on a machine that sr host attach has given a relay, Claude Code gets a word in place of a login, or it
+// says "Not logged in" and asks nobody (seen on 2026-12-30 with the real one). Whoever has a login there keeps it, since only a
+// subscriber has the hour of cache.
+func TestSRClaudeStartsWhereNobodyIsSignedIn(t *testing.T) {
+	home := sandboxHostConfig(t)
+	launchTargetEnv(t, healthServer(t, http.StatusOK).URL)
+	recorded := writeRecordingClaudeCLI(t)
+	for _, c := range []struct{ login, want string }{{"", claudeProxyPlaceholderToken}, {`{"claudeAiOauth":{"accessToken":"their-login"}}`, ""}} {
+		if c.login != "" {
+			putFile(t, filepath.Join(home, ".claude", ".credentials.json"), c.login)
+		}
+		if err := (srRunner{store: accounts.DefaultCodexStore(), program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}).claude(t.Context(), []string{"-p", "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, env := readRecordedLaunchSettings(t, filepath.Join(recorded, "settings.json")); env["ANTHROPIC_AUTH_TOKEN"] != c.want {
+			t.Errorf("with the login %q Claude Code is started with the token %q, want %q", c.login, env["ANTHROPIC_AUTH_TOKEN"], c.want)
+		}
+	}
+}
+
 // A folder whose account the pool does not have, as where the daemon is a service with accounts of its own: its chats begin in the
 // pool, and one line says so.
 func TestSRClaudeNamesAnAccountThatThePoolDoesNotHave(t *testing.T) {
