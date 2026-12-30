@@ -382,6 +382,22 @@ To keep a box in config.json and send it nothing, make its token "" there. sr wr
 		{words: "server use", also: "remote use", args: "<name|local>", about: "Work on a shared server where you have a tenant's key, and not on this machine's daemon",
 			more: `sr codex, sr claude and the commands for accounts go there then, and no daemon has to run here. local ends that. First:
 sr server add <name> --url <https://host> --tenant-key <srt_...|file|->`, run: srRunner.useSharedServer},
+		{words: "host", also: "hosts", about: "Machines that you reach by ssh and that use the pool of this one or of its boxes"},
+		{words: "host attach", also: "add", args: "<ssh-host>", about: "Have a machine use the pool: with the program, a token of its own and a relay, and no login",
+			more: `--route ROUTE       direct: that machine reaches a box or this one itself. tunnel: through an ssh of this machine, while this one is
+                    awake. auto, which is what happens anyway, takes direct where it can
+--url URL           https://<address>:<port>, an address of a box or of this machine that it reaches. It may be given more than once
+--version VERSION   auto, the build that runs here, or latest, main, a release, a commit of main or a file
+--port N            where agents there find the relay: 31415, or the one that it has
+
+A token is made on the box, over ssh, or here. It is good for chats alone and for 90 days, and the same command makes a new one.
+A command that was cut off can be given again, and goes on.`, run: srRunner.attachHost},
+		{words: "host status", also: "list|ls", args: "[<ssh-host>]", about: "Say of each such machine whether it reaches the pool", run: srRunner.hostStatus},
+		{words: "host watch", about: "The same all the while, and in cmux beside each workspace on such a machine",
+			more: `--interval D   how long between two looks (1m)
+--once         look once and leave
+--no-cmux      leave the workspaces of cmux as they are`, run: srRunner.hostWatch},
+		{words: "host detach", also: "remove|rm", args: "<ssh-host>", about: "End its token, and take the relay and the program away again", run: srRunner.detachHost},
 		{words: "server login", also: "add-account|add-auth", args: "<box> [<email>]", about: "The same as SUBROUTER_SERVER=<box> sr codex add", marks: hidden, run: srRunner.serverLogin},
 	}}, {"What paid keys cost", []command{
 		{words: "usage", args: "[<days>]", about: "What each OpenAI API key cost, by the admin keys", marks: either, run: srRunner.usage, box: srRunner.usageAtServer, team: teamPage},
@@ -498,7 +514,7 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: "server sync", also: "reconcile|diff", gone: "sr claude move or sr claude push <account> <box>, and SUBROUTER_SERVER=<box> sr codex add"},
 		{words: "server install", gone: "subrouter install-systemd on that machine, and sr box add <box> here"},
 		{words: "server rename", also: "server mv|remote rename|remote mv", gone: "sr box remove <box>, and sr box add <new>"},
-		{words: "host", also: "hosts|peer|peers", gone: "sr box, and sr daemon for this machine's own"},
+		{words: "peer", also: "peers", gone: "sr box, and sr daemon for this machine's own"},
 		{words: "shove", gone: "sr claude move <account> [<box>]"},
 		{words: "rename", gone: "sr claude rename <account> <new>"},
 		{words: "install-launchd", gone: "sr install-daemon, and sr config set listen <address> for one that others reach"},

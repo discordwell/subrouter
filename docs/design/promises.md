@@ -60,7 +60,7 @@ Held by `your-own-codex-login`, `two-logins-of-one-codex-account` and `a-login-o
 
 No login leaves a machine until you name the place it goes to.
 
-Held by a look for refresh tokens, setup tokens and Claude's access tokens in every file of every machine, after each world and each story that plays in virtual time (those that play in real time alone have one machine each), and by `logins-stay-where-somebody-put-them`, whose tape says where each login lies.
+Held by a look for refresh tokens, setup tokens and Claude's access tokens in every file of every machine, after each world and each story that plays in virtual time (those that play in real time alone have one machine each), by `logins-stay-where-somebody-put-them`, whose tape says where each login lies, and by `a-machine-that-ssh-reaches-uses-the-pool`.
 
 ### Fable last
 
@@ -154,7 +154,7 @@ Held by `a-share-that-is-kept` and `a-share-is-kept-and-fable-runs-low`: the sha
 
 Beyond this machine nothing answers without a token but health and readiness. On this machine a program needs none, and a web page needs one for a turn. A client's token opens turns, and tells it neither which accounts there are nor which one served it.
 
-Held by `who-may-call`, for the programs of this machine, by `who-may-call-a-box`, for a stranger at a box's public address and at its private port, and by `TestAWebPageNeedsATokenForATurn`.
+Held by `who-may-call`, for the programs of this machine, by `who-may-call-a-box`, for a stranger at a box's public address and at its private port, by `TestAWebPageNeedsATokenForATurn`, and by `a-machine-that-ssh-reaches-uses-the-pool`, for one that was attached and detached again.
 
 The owner decides about a gap: a daemon with neither an admin token nor an import token takes any caller of its private address as its administrator (his ruling of 2026-09-24), and the one shared proxy token also reads addresses and spend.
 

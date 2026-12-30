@@ -37,12 +37,8 @@ func updateOn(ctx context.Context, host string, wanted wantedBuild, out, errOut 
 	// Once it has gone back, the build that knows this command may be the one before.
 	const back = `p=$(command -v subrouter) || p="$HOME/bin/subrouter"; "$p" update help 2>&1 | grep -q "previous <name>" || p=$(readlink -f "$p" || echo "$p").previous` +
 		"\n" + sudo + `"$p" update previous `
-	var there string
-	var file []byte
 	switch {
-	case wanted.kept != nil:
-		there = folder + wanted.kept.fetched() + "\n" + run
-	case wanted.from == "previous" && wanted.name == "": // named first, since a line that breaks has it asked for twice
+	case wanted.kept == nil && wanted.from == "previous" && wanted.name == "": // named first, since a line that breaks has it asked for twice
 		var said bytes.Buffer
 		wanted.name = askName
 		if err := updateOn(ctx, host, wanted, &said, errOut); err != nil {
@@ -52,16 +48,24 @@ func updateOn(ctx context.Context, host string, wanted wantedBuild, out, errOut 
 			return fmt.Errorf("on %s: %q is the name of no build", host, wanted.name)
 		}
 		return updateOn(ctx, host, wanted, out, errOut)
-	case wanted.from == "previous":
-		there = back + wanted.name
-	default:
-		var err error
-		if file, err = os.ReadFile(wanted.from); err != nil {
-			return err
-		}
-		there = folder + fmt.Sprintf(`cat > "$d/subrouter"; [ $(wc -c < "$d/subrouter") -eq %d ] || { echo "the build arrived cut short" >&2; exit 1; }`, len(file)) + "\n" + run
+	case wanted.kept == nil && wanted.from == "previous":
+		return runOn(ctx, host, back+wanted.name, nil, out, errOut)
 	}
-	return runOn(ctx, host, there, file, out, errOut)
+	there, file, err := wanted.arrives()
+	if err != nil {
+		return err
+	}
+	return runOn(ctx, host, there+"\n"+run, file, out, errOut)
+}
+
+// arrives is a script that has another machine take the build as $d/subrouter, from GitHub or, for a file of this one, from its standard
+// input.
+func (w wantedBuild) arrives() (script string, file []byte, err error) {
+	if w.kept != nil {
+		return folder + w.kept.fetched(), nil, nil
+	}
+	file, err = os.ReadFile(w.from)
+	return folder + fmt.Sprintf(`cat > "$d/subrouter"; [ $(wc -c < "$d/subrouter") -eq %d ] || { echo "the build arrived cut short" >&2; exit 1; }`, len(file)), file, err
 }
 
 // runOn runs a script on another machine. An update that lost its line goes on by itself, and the same one again waits for its end. So a

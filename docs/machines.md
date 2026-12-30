@@ -107,6 +107,21 @@ Point Claude Code and Codex at `http://127.0.0.1:31415` ([by hand](clients.md#by
 
 Whoever can use that machine can use the relay, with no token of their own. So run it only where you trust everybody.
 
+### A machine that you reach by ssh
+
+`sr host attach devbox` does all of that from here. It puts the program on `devbox`, gives it a token of its own for 90 days, and starts the relay under systemd or launchd, so it goes on when the line closes. No login goes there. Then `ssh -t devbox '~/.local/bin/sr claude'` works on the pool, and so does `sr codex`.
+
+Where `devbox` reaches your boxes itself, it goes to them and does not need this machine. Its token is then made on the first of them, over ssh, by the name that `sr update --everywhere` uses too. If it reaches none, it goes through an ssh tunnel of this machine, to the accounts here or, if there are none, to your first box, and only while this machine is awake. For that the daemon opens an address on `127.0.0.1` that asks for a token. `--url https://<address>:<port>` names an address of this machine or of a box that `devbox` can reach.
+
+| Command | What it does |
+|---|---|
+| `sr host attach devbox` | the same again: goes on where it was cut off, brings the build that runs here, and makes a new token before the old one ends |
+| `sr host status` | says of each machine whether it reaches the pool, and until when its token is good |
+| `sr host watch` | the same every minute, and in cmux beside each workspace there |
+| `sr host detach devbox` | ends the token, and takes the relay and the program away |
+
+`devbox` needs `curl`, and your ssh has to get in without a question.
+
 ## Tokens
 
 | Role | Opens |

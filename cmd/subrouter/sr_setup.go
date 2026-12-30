@@ -121,6 +121,11 @@ func runCleanupWith(controller service, named bool, store accounts.CodexStore, y
 	if len(plan) == 0 {
 		return nil
 	}
+	if all, _ := readHosts(); !named {
+		for _, h := range all.Hosts {
+			fmt.Fprintf(out, "%s uses this pool. To take it away there first: %s host detach %[1]s\n", h.Host, programBase())
+		}
+	}
 	if !yes {
 		fmt.Fprintf(out, "\nre-run with --yes to proceed\n")
 		return nil

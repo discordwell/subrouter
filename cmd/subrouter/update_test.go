@@ -81,6 +81,8 @@ func runBuild() bool {
 		}
 	}
 	switch {
+	case fault == "ssh":
+		err = pretendSSH(args)
 	case args[0] == "version":
 		fmt.Printf("subrouter %s (commit 0123, built today, go)\n", version)
 	case args[0] == "supervise" && fault == "0.2.0":

@@ -194,10 +194,13 @@ func (b *keptBuild) download(ctx context.Context, dir string) (string, error) {
 	return file, nil
 }
 
+// systems is what uname -sm says, and what a build for that is called.
+var systems = []struct{ said, name string }{{"Linux x86_64", "linux_amd64"}, {"Linux aarch64", "linux_arm64"}, {"Darwin arm64", "darwin_arm64"}, {"Darwin x86_64", "darwin_amd64"}}
+
 // fetched is the part of a shell script that brings the build to another machine as $d/subrouter, without a byte through this one.
 func (b *keptBuild) fetched() string {
 	var known strings.Builder
-	for _, system := range []struct{ said, name string }{{"Linux x86_64", "linux_amd64"}, {"Linux aarch64", "linux_arm64"}, {"Darwin arm64", "darwin_arm64"}, {"Darwin x86_64", "darwin_amd64"}} {
+	for _, system := range systems {
 		if sum := b.sums[system.name]; sum != "" {
 			fmt.Fprintf(&known, "'%s') s=%s h=%s;; ", system.said, system.name, sum)
 		}
