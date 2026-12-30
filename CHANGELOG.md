@@ -75,7 +75,7 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 
 ### Other providers
 
-- Beside a plan nothing costs money until you say so: `sr config set pay_when_plans_are_spent on`. That holds for API keys of Claude and OpenAI, Azure and Bedrock, also where they were set up before. A chat that is there goes back to a plan as soon as one has room.
+- Beside a plan nothing costs money until you say so: `sr config set pay_when_plans_are_spent on`. That holds for API keys of Claude and OpenAI, Azure and Bedrock, also where they were set up before. A chat that is there goes back to a plan as soon as one has room. Where none of your machines has a plan of a provider, its keys work by themselves.
 - A Codex account with credits of its own goes on with them after its limit, once no plan has room. A Claude account goes on with its extra usage only after `sr config set pay_when_plans_are_spent extra_usage`.
 - A key that has no money left hands the chat to the next key, at every provider. A key on one machine serves the chats of the others.
 - Z.AI is reached at its real address. Kimi and Grok stay signed in through a slow renewal.
@@ -89,6 +89,10 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 - Whoever has a tenant's key works on that server with `sr server use`, and needs no daemon.
 - `/_subrouter/metrics` for Prometheus.
 - A saved chat is deleted here only once every cloud that is set has all of it.
+
+### Not there yet
+
+- `sr update --auto` and `sr host attach`, which upstream has. [What to do until then](docs/upgrades.md#what-is-not-there-yet)
 
 ### Gone
 
