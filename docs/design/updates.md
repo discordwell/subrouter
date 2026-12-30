@@ -10,6 +10,8 @@
 
 **Where nobody has asked the new build for anything** in that minute, the command says so in its last line and ends well all the same. The supervisor goes on looking, and takes the build back if it turns out to be no good. Until somebody was served, `sr doctor` on that machine says that nothing shows yet. `sr status` speaks when the build was taken back, and says why. A supervisor from before judges nothing after the first minute, and then the line says that. `--everywhere` keeps these lines for its end, one for each such machine by its name. Where there is no such line, the build has served somebody on each machine, or is too old to say.
 
+**`sr update --auto`** is typed by a timer of launchd or systemd, and not done by the daemon. On a server the daemon and its supervisor run as a user of their own, who may not write the program that root runs. The timer comes every hour. `auto-update.json` in the state folder says when GitHub is asked again: a day after an answer, six hours after a failure, an hour later while a build is on trial or another update runs. It also has each release that was no good here, whoever brought it, and none of them is tried again by itself.
+
 ## What a new build is judged by
 
 **A new build is on trial until it has served its clients for ten minutes.** The supervisor asks the new worker every second, and after its first minute every 15 seconds, what became of its callers. It judges the build by what the build did itself, and by nothing that somebody else did. A caller is a chat, or an address where a request names no chat, and counts once however often it asks. The measure is whom the last build that was judged had served with their last turn. The build before serves again by itself when

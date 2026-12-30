@@ -66,7 +66,10 @@ func runCleanupWith(controller service, named bool, store accounts.CodexStore, y
 	if names := clientsHere(comesHere); len(names) > 0 {
 		plan = append(plan, "have "+strings.Join(names, " and ")+" go their own way again, on the login of their own")
 	}
-	installed := controller != nil && controller.installed()
+	installed, auto := controller != nil && controller.installed(), autoOf(controller)
+	if auto.installed() {
+		plan = append(plan, "end what brings each release by itself (sr update --auto)")
+	}
 	if installed {
 		plan = append(plan, fmt.Sprintf("stop and remove %s", controller.describe()))
 	}
@@ -128,6 +131,9 @@ func runCleanupWith(controller service, named bool, store accounts.CodexStore, y
 
 	if err := takeClientsBack(comesHere, func(said string) { fmt.Fprintln(out, said) }); err != nil {
 		return fmt.Errorf("the daemon was left alone, since a client still needs it: %w", err)
+	}
+	if err := auto.stop(); err != nil {
+		return err
 	}
 	if installed {
 		description := controller.describe()

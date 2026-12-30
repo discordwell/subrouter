@@ -8,6 +8,7 @@ Not released yet.
 
 - Many chats that start at the same moment use all the room of the account whose budget would be lost first, also through another machine. One of twenty could pass it by. Your boxes need this build for it.
 - `sr doctor` names a Claude login that lies in a Keychain which does not answer, and says what to do.
+- `sr update --auto` has each release come by itself, once a day at most. It is off until you type it, and `sr update --auto off` ends it. [What it does and does not take](docs/running.md#each-release-by-itself)
 
 ## 0.3.0, December 2026
 

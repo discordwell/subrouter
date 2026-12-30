@@ -4,6 +4,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,8 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -407,8 +413,11 @@ func TestTwoServicesOnOneServerLeaveEachOtherAlone(t *testing.T) {
 	if said, _ := root(true, "cleanup"); !strings.Contains(said, "remove subrouter.service") || !strings.Contains(said, "cleanup --service second") {
 		t.Errorf("sr cleanup beside a second service says\n%s", said)
 	}
+	for _, kind := range []string{"service", "timer"} { // of its sr update --auto
+		putFile(t, filepath.Join(server.folder, "etc/systemd/system/second-update."+kind), "")
+	}
 	_, asked = root(true, "cleanup", "--service", "second", "--yes")
-	if left := seconds(); len(left) != 2 || !slices.Contains(asked, "systemctl stop second.socket second") { // what it was told, and its folder
+	if left := seconds(); len(left) != 2 || !slices.Contains(asked, "systemctl disable --now second-update.timer") || !slices.Contains(asked, "systemctl stop second.socket second") { // what it was told, and its folder
 		t.Errorf("of the second there is %v, and systemd was asked %q", left, asked)
 	}
 	root(true, "cleanup", "--service", "second", "--purge", "--yes")
@@ -467,4 +476,105 @@ func TestAServersInstallTakesOverTheServiceFromBefore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sr update --auto from the first word to the last, with the systemd of a person: a release comes by the timer's own run and cuts no turn,
+// one that is no good is taken back and stays away, the next one comes, and off leaves nothing behind.
+func TestEachReleaseComesByItself(t *testing.T) {
+	if testing.Short() {
+		t.Skip("not with -short: real updates through a real systemd")
+	}
+	t.Parallel()
+	n, files := newNewcomer(t), t.TempDir()
+	var newest atomic.Value
+	var mu sync.Mutex
+	asked := map[string]int{}
+	times := func(what string) int { mu.Lock(); defer mu.Unlock(); return asked[what] }
+	newest.Store("v9.9.2")
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		release, name := filepath.Base(filepath.Dir(r.URL.Path)), filepath.Base(r.URL.Path)
+		mu.Lock()
+		asked[strings.TrimPrefix(release+" ", "/ ")+name]++
+		mu.Unlock()
+		if name == "latest" {
+			http.Redirect(w, r, "/tag/"+newest.Load().(string), http.StatusFound)
+		} else if release != "tag" {
+			http.ServeFile(w, r, filepath.Join(files, release, name))
+		}
+	}))
+	t.Cleanup(hub.Close)
+	for version, fault := range map[string]string{"9.9.2": "", "9.9.3": "dead", "9.9.4": ""} {
+		name := "subrouter_" + version + "_linux_" + runtime.GOARCH
+		putFile(t, filepath.Join(files, "v"+version, "SHA256SUMS"), "")
+		program, err := os.ReadFile(buildOf(t, filepath.Join(files, "v"+version, name), "v"+version, fault, hub.URL+"/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		putFile(t, filepath.Join(files, "v"+version, "SHA256SUMS"), fmt.Sprintf("%x  %s\n", sha256.Sum256(program), name))
+	}
+	buildOf(t, n.program, "v9.9.1", "", hub.URL+"/")
+	state := filepath.Join(n.home, ".subrouter")
+	putFile(t, filepath.Join(state, "daemon-has-a-version"), "")
+	n.setUp(t)
+	sr := filepath.Join(n.home, ".local", "bin", "sr")
+	says := func(good bool, pattern string, words ...string) {
+		t.Helper()
+		said, err := n.run(sr, words...)
+		if (err == nil) != good || !regexp.MustCompile("(?s)"+pattern).MatchString(said) {
+			log, _ := n.run("journalctl", "--user", "-u", "subrouter-update", "-n", "40", "--no-pager")
+			t.Fatalf("sr %s: %v\n%s\nwant %q\n%s", strings.Join(words, " "), err, said, pattern, log)
+		}
+	}
+	serves := func(version string) {
+		t.Helper()
+		said, _ := n.run(sr, "update", "--check")
+		if !strings.Contains(said, "\ninstalled  "+version+"\nrunning    "+version+"\n") {
+			t.Fatalf("not %s serves:\n%s", version, said)
+		}
+	}
+	m := &updatedMachine{address: n.listen}
+	m.agent(t)
+	if times("latest") != 0 {
+		t.Error("nobody has turned it on, and GitHub was asked")
+	}
+	says(true, "From now on each release comes by itself.*v9.9.2 serves now", "update", "--auto")
+	says(true, "looked for already", "update", "--auto")
+	serves("v9.9.2")
+	// aDayLater has the timer's own unit run, as systemd does it every hour.
+	aDayLater := func() (ran error) {
+		t.Helper()
+		file := filepath.Join(state, autoFile)
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putFile(t, file, regexp.MustCompile(`"next": "[^"]*"`).ReplaceAllString(string(body), `"next": "2026-01-01T00:00:00Z"`))
+		_, ran = n.run("systemctl", "--user", "start", "subrouter-update.service")
+		return ran
+	}
+	newest.Store("v9.9.3")
+	if aDayLater() == nil {
+		t.Error("a release that is no good, and systemd hears nothing of it")
+	}
+	serves("v9.9.2")
+	says(true, "v9.9.3 did not come by itself, and is not tried again: ", "status")
+	fetched := times("v9.9.3 subrouter_9.9.3_linux_" + runtime.GOARCH)
+	if err := aDayLater(); err != nil || fetched != 1 || times("v9.9.3 subrouter_9.9.3_linux_"+runtime.GOARCH) != 1 {
+		t.Errorf("the one that was no good is tried again: %v, and it was fetched %d times", err, fetched)
+	}
+	newest.Store("v9.9.4")
+	if err := aDayLater(); err != nil {
+		t.Errorf("the next release: %v", err)
+	}
+	serves("v9.9.4")
+	says(true, "by itself  on, ", "update", "--check")
+	if said, _ := n.run(sr, "status"); strings.Contains(said, "v9.9.3") {
+		t.Errorf("all is well, and sr status says\n%s", said)
+	}
+	says(true, "No release comes by itself any more", "update", "--auto", "off")
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(userSystemdUnitPath(n.home)), "*update*"))
+	if timers, _ := n.run("systemctl", "--user", "list-timers", "--all"); len(left) > 0 || strings.Contains(timers, "subrouter-update") {
+		t.Errorf("off leaves %v\n%s", left, timers)
+	}
+	says(true, "available  v9.9.4\nup to date\n$", "update", "--check")
 }

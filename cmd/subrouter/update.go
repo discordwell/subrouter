@@ -32,6 +32,17 @@ import (
 // the one that serves, and that one ends its answers. A build that does not come up, that lost what the one before had, or that does
 // not serve its clients is taken back at once. No service manager is asked for anything, so it works from ssh too.
 func (r srRunner) update(ctx context.Context, args []string) error {
+	if slices.Contains(args, "--auto") {
+		words := slices.DeleteFunc(slices.Clone(args), func(word string) bool { return word == "--yes" || word == "-y" })
+		off := slices.Equal(words, []string{"--auto", "off"})
+		if !off && len(words) != 1 {
+			return r.usageError("update")
+		}
+		if err := refuseInUnusableLoginSession(r.programOrSubrouter(), "update --auto"); err != nil {
+			return err
+		}
+		return r.asRoot(r.auto(ctx, off), words)
+	}
 	// Upstream's options are the words that they stand for: --version V is V, and --yes answers what --everywhere asks. sr rollback
 	// has --to V and --list, which says what there is to go back to.
 	var plain []string
@@ -126,6 +137,9 @@ func (r srRunner) checkUpdate(ctx context.Context, from string) error {
 	} else if from == "latest" && !there.is(installed) && !newer(there.name, installed) {
 		says = "nothing newer. To run that one all the same: " + typed
 	}
+	if auto := autoHere().says(r.programOrSubrouter()); auto != "" {
+		says = "by itself  " + auto + "\n" + says
+	}
 	fmt.Fprintf(r.out, "install    %s\ninstalled  %s\nrunning    %s\navailable  %s\n%s\n",
 		program, installed, cmp.Or(page.Version, "no daemon answers here"), there.name, says)
 	return nil
@@ -140,6 +154,8 @@ type wantedBuild struct {
 	name string // which build previous is (nameOf), or askName
 	// others: with --everywhere, a machine that can't be reached does not keep the rest.
 	others bool
+	// byItself: nobody typed it (sr update --auto), so it waits for nobody and takes nobody's place.
+	byItself bool
 }
 
 // askName has previous say its name and change nothing.
@@ -215,6 +231,9 @@ func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
 		return err
 	}
 	before := u.before
+	if wanted.byItself && !newer(wanted.from, before.Version) { // somebody was quicker
+		return fmt.Errorf("%w: %s serves", errBusy, before.Version)
+	}
 	if wanted.name == askName {
 		name := nameOf(ctx, u.previous())
 		if name == "" {
@@ -223,7 +242,7 @@ func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
 		fmt.Fprintln(r.out, name)
 		return nil
 	}
-	if u.named = wanted.name; wanted.kept == nil {
+	if u.named, u.byItself = wanted.name, wanted.byItself; wanted.kept == nil {
 		return u.run(ctx, wanted.from)
 	}
 	if wanted.kept.is(before.Version) && now.build == identityOfFile(u.program) {
@@ -240,7 +259,11 @@ func (r srRunner) updateHere(ctx context.Context, wanted wantedBuild) error {
 	if err != nil {
 		return err
 	}
-	return u.run(ctx, file)
+	err = u.run(ctx, file)
+	if auto := autoHere(); isNoGood(err) && releaseName.MatchString(wanted.kept.name) && (wanted.byItself || auto.installed()) {
+		auto.fails(wanted.kept.name, err.Error())
+	}
+	return err
 }
 
 // update is one run of sr update. Beside the program are .previous, the build to go back to, .proven where that one was not through its
@@ -252,11 +275,14 @@ type update struct {
 	now     supervisorStatus     // and what its supervisor says
 	running string               // the build that serves (identityOfFile)
 	named   string               // the only build that previous may be, or ""
+	// byItself: nobody typed it, and it gives way to whoever did (sr update --auto).
+	byItself bool
 }
 
 var (
 	errNoPrevious  = errors.New("no build from before is kept here")
 	errStartedAnew = errors.New("the service was started anew meanwhile, with the build before. The same command again tries this one once more")
+	errRunsNot     = errors.New("that build does not run on this machine")
 )
 
 func (u update) staged() string   { return u.program + ".new" }
@@ -275,6 +301,9 @@ func (u update) run(ctx context.Context, from string) error {
 		return err
 	}
 	u.now, u.running = now, now.build
+	if u.byItself && (now.onlyTries() || u.before.PID != 0 && now.Worker.PID != u.before.PID) {
+		return fmt.Errorf("%w: another build came to serve meanwhile", errBusy)
+	}
 	if err := u.endAnother(); err != nil {
 		return err
 	}
@@ -293,7 +322,7 @@ func (u update) run(ctx context.Context, from string) error {
 	}
 	version, build := versionOf(ctx, u.staged()), identityOfFile(u.staged())
 	if version == "" || build == "" {
-		return errors.New("that build does not run on this machine")
+		return errRunsNot
 	}
 	if build == u.running && build == identityOfFile(u.program) {
 		u.nothingChanged(ctx, version)
@@ -360,6 +389,9 @@ func (u update) lock(ctx context.Context) (*fsutil.Lock, error) {
 		lock, err := fsutil.TryLockFile(filepath.Join(filepath.Dir(u.program), "."+filepath.Base(u.program)+".update"))
 		if !errors.Is(err, fsutil.ErrLockHeld) {
 			return lock, err
+		}
+		if u.byItself {
+			return nil, fmt.Errorf("%w: another update is running", errBusy)
 		}
 		if ctx.Err() != nil || time.Since(began) > 5*time.Minute {
 			return nil, errors.New("another update is running")
@@ -545,8 +577,12 @@ func (u update) verdict(ctx context.Context, build, serves string) (said string,
 	return "", why
 }
 
-// stillServes is in goBack's words, by which --everywhere knows them from another machine.
-const stillServes = " still serves: "
+// stillServes is in goBack's words, by which --everywhere knows them from another machine, and noGood in those for a machine that did
+// not get its build back.
+const (
+	stillServes = " still serves: "
+	noGood      = "the new build is no good"
+)
 
 // goBack has the build that ran serve again, where another one does, and says how all that went. A program that does not even run as a
 // command would be the end of the next start of the service, so then the new build has its name, no good as it is.
@@ -556,11 +592,11 @@ func (u update) goBack(ctx context.Context, why error, old string) (err error) {
 	}
 	if err != nil && u.now.Starts != "" && versionOf(ctx, u.program) == "" {
 		if now, asked := u.supervisorSays(ctx); asked == nil && now.Worker.File == fileID(u.staged()) {
-			return fmt.Errorf("the new build is no good (%w), and serves all the same, since %s does not run any more: %w", why, u.program, errors.Join(err, moveOver(u.staged(), u.program)))
+			return fmt.Errorf(noGood+" (%w), and serves all the same, since %s does not run any more: %w", why, u.program, errors.Join(err, moveOver(u.staged(), u.program)))
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the new build is no good (%w), and going back to %s failed too: %w. To try that again: %s update %s",
+		return fmt.Errorf(noGood+" (%w), and going back to %s failed too: %w. To try that again: %s update %s",
 			why, u.before.Version, err, u.r.programOrSubrouter(), u.program)
 	}
 	return fmt.Errorf("nothing changed, %s"+stillServes+"%w", u.before.Version, why)

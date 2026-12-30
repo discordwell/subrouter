@@ -99,7 +99,8 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr cleanup --purge` | deletes accounts and settings | gives Claude Code and Codex their settings back, and deletes the whole folder |
 | `sr server`, `sr remote` | servers | the same as `sr box` and `sr daemon`. `add` takes the pin of the box's certificate, and tokens from a file. `sync`, `install` and `rename` say what there is now, and so does `use` with a box: each chat finds its own. With [a tenant's key](hosting.md#work-on-somebodys-server) `add` and `use` do what they did |
 | `sr rollback`, `--list`, `--to` | one of the last three releases | the build before, since one is kept. An older release comes by `sr update v0.3.0` |
-| `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same. `--auto` is [not there yet](#what-is-not-there-yet) |
+| `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same |
+| `sr update --auto` | one update, once a day at most, which each command of `sr` also starts by itself. The variable `SUBROUTER_NO_AUTO_UPDATE` ends that | off until you type it. Then [each release comes by itself](running.md#each-release-by-itself), once a day at most. The variable has none come |
 | `sr switch` to a login | gives it to Codex, OpenCode and pi | gives it to Codex alone, since the first of them to renew it would sign the others out. An API key goes to all three, but where OpenCode or pi has a login of its own |
 | `sr help` | every command | those of every day. `sr help all` has each one |
 | Codex at capacity, a short chat | stays on its account | goes to another one. `sr config set codex_moves_at_capacity off` has it stay |
@@ -109,7 +110,6 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | What | Until then |
 |---|---|
 | `sr host attach` and the rest of `sr host`, which have a machine that you reach by ssh use the pool | `subrouter relay` on that machine ([how](machines.md#a-machine-without-accounts)) |
-| `sr update --auto`, which brings each release by itself | type `sr update` |
 
 ### What has another name
 
@@ -214,6 +214,7 @@ sr update main               # the newest commit whose tests are green, as GitHu
 sr update ./subrouter        # a file that you built
 sr update previous           # back to the build before
 sr update --everywhere       # your boxes and this machine. If this one is up to date already, name the version
+sr update --auto             # from now on each release by itself. sr update --auto off ends it
 ```
 
 On a server it needs `sudo`. `sr update --on you@server v0.3.0` does it from here, over ssh.

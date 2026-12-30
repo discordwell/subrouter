@@ -122,7 +122,7 @@ func TestMain(m *testing.M) {
 			if slices.ContainsFunc(kinds, func(kind Kind) bool { return kind.name == k.where }) {
 				continue // a few worlds need not meet it
 			}
-			if s := slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == k.where }); s >= 0 && (scenarios[s].playedAs() == onAMac || scenarios[s].playedAs() == updates || scenarios[s].runs == long && testing.Short()) {
+			if s := slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == k.where }); s >= 0 && (scenarios[s].playedAs() == onAMac || scenarios[s].playedAs() == updates || (scenarios[s].runs == long || scenarios[s].runs == slowly) && testing.Short()) {
 				continue
 			}
 			if k.seen == 0 {

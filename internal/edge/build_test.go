@@ -342,6 +342,11 @@ func build() (int, error) {
 	if err := run("build", "-trimpath", "-overlay", list, "-o", filepath.Join(work, "subrouter"), "./cmd/subrouter"); err != nil {
 		return 0, err
 	}
+	if runtime.GOOS == "linux" && !slices.Contains(os.Args, "-test.short=true") { // for the stories that say slowly
+		if err := run("build", "-trimpath", "-overlay", list, "-ldflags", "-X "+module+"/internal/buildversion.version=v9.9.100001 -X "+module+"/internal/buildversion.commit=0123456789ab", "-o", filepath.Join(work, "numbered"), "./cmd/subrouter"); err != nil {
+			return 0, err
+		}
+	}
 	delete(replace, filepath.Join(linked, "src/os/exec.go"))
 	for variable, name := range map[string]string{"EDGE_UPSTREAM": "upstream", "EDGE_RELEASE": "release"} {
 		if commit := os.Getenv(variable); commit != "" && runtime.GOOS == "linux" {

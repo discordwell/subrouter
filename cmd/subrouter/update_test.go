@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +54,13 @@ func runBuild() bool {
 	}
 	version, fault := words[1], words[2]
 	releases, fetchSettings, fetchLocalDaemonUsage, fetchChatLine = words[3], srRunner.daemonSettings, srRunner.localDaemonUsageStatuses, srRunner.chatLine
+	if _, err := os.Stat(filepath.Join(storepath.StateDir(), "daemon-has-a-version")); err == nil { // where else each copy of this binary says devel
+		fetchSettings = func(r srRunner, ctx context.Context, ways bool) (proxy.SettingsReport, bool, error) {
+			page, there, err := r.daemonSettings(ctx, ways)
+			page.Version = cmp.Or(versionOf(ctx, fmt.Sprintf("/proc/%d/exe", page.PID)), page.Version)
+			return page, there, err
+		}
+	}
 	quietDownload, buildAsked, retiredIdle = 3*time.Second, 100*time.Millisecond, time.Second
 	sshPatience, sshPause = 8*time.Second, 200*time.Millisecond
 	askedFor, askRest = time.Second, 200*time.Millisecond
@@ -1907,4 +1916,150 @@ func TestNewer(t *testing.T) {
 			t.Errorf("newer(%s) = %t", pair, !want)
 		}
 	}
+}
+
+// GitHub as sr update --auto meets it: which release is the newest, and what was asked of it. It has no file, so an update that begins ends
+// there.
+type askedHub struct {
+	newest string
+	away   bool
+	asked  []string
+}
+
+func (h *askedHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	name := filepath.Base(r.URL.Path)
+	if name != h.newest { // where the first question is sent on to
+		h.asked = append(h.asked, name)
+	}
+	answer := &http.Response{StatusCode: http.StatusNotFound, Status: "404 Not Found", Header: http.Header{}, Body: http.NoBody, Request: r}
+	switch {
+	case h.away:
+		return nil, errors.New("no network")
+	case name == "latest":
+		answer.StatusCode = http.StatusFound
+		answer.Header.Set("Location", "https://hub.example/tag/"+h.newest)
+	case name == h.newest:
+		answer.StatusCode = http.StatusOK
+	}
+	return answer, nil
+}
+
+// autoMachine is one whose daemon and supervisor say what a test wants, as the job of sr update --auto finds it. serves is the version, and
+// status more of supervisor-status.
+func autoMachine(t *testing.T, hub *askedHub, serves string, status map[string]any) (types func(*testing.T) string) {
+	t.Helper()
+	folder, transport, page, dial := configMachine(t, `{}`).stateDir, http.DefaultClient.Transport, fetchSettings, dialSupervisor
+	t.Cleanup(func() { http.DefaultClient.Transport, fetchSettings, dialSupervisor = transport, page, dial })
+	http.DefaultClient.Transport = hub
+	program, five := filepath.Join(folder, "subrouter"), 5
+	putFile(t, program, "")
+	fetchSettings = func(srRunner, context.Context, bool) (proxy.SettingsReport, bool, error) {
+		return proxy.SettingsReport{Supervisor: "sup.sock", Version: serves, Accounts: &five, PID: os.Getpid(), Program: program}, true, nil
+	}
+	says := map[string]any{"starts": program, "pid": 1, "active_worker": map[string]any{"pid": os.Getpid(), "file": "it"}}
+	maps.Copy(says, status)
+	dialSupervisor = func(context.Context, string) (net.Conn, error) {
+		mine, supervisors := net.Pipe()
+		go func() {
+			defer supervisors.Close()
+			if _, err := http.ReadRequest(bufio.NewReader(supervisors)); err == nil {
+				body, _ := json.Marshal(says)
+				_, _ = fmt.Fprintf(supervisors, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+			}
+		}()
+		return mine, nil
+	}
+	t.Setenv(autoTyped, "1")
+	return func(t *testing.T) string {
+		t.Helper()
+		var said bytes.Buffer
+		if err := (srRunner{program: "sr", out: &said, errOut: &said}).update(t.Context(), []string{"--auto"}); err != nil {
+			fmt.Fprintf(&said, "%v", err)
+		}
+		return said.String()
+	}
+}
+
+// What comes by itself is a release, newer than what serves, that nobody has seen fail here and nobody went back from, and it comes while no
+// other build is on trial or on its way. GitHub is not even asked at the wrong moment.
+func TestNoReleaseComesByItselfThatShouldNot(t *testing.T) {
+	refused := []refusedBuild{{}, {File: "x", Version: "v9.9.2", Why: "it does not serve"}}
+	for name, c := range map[string]struct {
+		serves, newest string
+		status         map[string]any
+		before         func(t *testing.T, folder string)
+		asks, says     string
+	}{
+		"a newer one":              {serves: "v9.9.1", asks: "latest SHA256SUMS", says: "404"},
+		"the one that serves":      {serves: "9.9.2", asks: "latest", says: "Nothing newer"},
+		"an older one":             {serves: "v9.10.0", asks: "latest", says: "Nothing newer"},
+		"over a commit of main":    {serves: "devel+0123456789ab", asks: "latest", says: "none comes in its place by itself"},
+		"a trial release":          {serves: "v9.9.1", newest: "v9.9.2-rc.1", asks: "latest", says: "Nothing newer"},
+		"one is on trial":          {serves: "v9.9.1", status: map[string]any{"unproven": []string{"it"}}, says: "still on trial"},
+		"on trial, an older judge": {serves: "v9.9.1", status: map[string]any{"trial": trialReport{Says: "it was asked for nothing"}}, says: "still on trial"},
+		"it was taken back":        {serves: "v9.9.1", status: map[string]any{"refused": refused}, asks: "latest", says: "it does not serve"},
+		"it failed here once": {serves: "v9.9.1", asks: "latest", says: "it lost an account", before: func(t *testing.T, folder string) {
+			putFile(t, filepath.Join(folder, autoFile), `{"failed":{"v9.9.2":"it lost an account"}}`)
+		}},
+		"somebody went back from it": {serves: "v9.9.1", asks: "latest", says: "went back from it", before: func(t *testing.T, folder string) {
+			putFile(t, filepath.Join(folder, "subrouter.previous"), "#!/bin/sh\necho 'subrouter v9.9.2 (commit 0123, built today, go)'\n")
+			if err := os.Chmod(filepath.Join(folder, "subrouter.previous"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"upstream's variable": {serves: "v9.9.1", before: func(t *testing.T, _ string) { t.Setenv("SUBROUTER_NO_AUTO_UPDATE", "1") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := &askedHub{newest: cmp.Or(c.newest, "v9.9.2")}
+			types := autoMachine(t, hub, c.serves, c.status)
+			if c.before != nil {
+				c.before(t, os.Getenv("SUBROUTER_STATE_DIR"))
+			}
+			said := types(t)
+			if asked := strings.Join(hub.asked, " "); asked != c.asks || !strings.Contains(said, c.says) || c.says == "" && said != "" {
+				t.Errorf("GitHub was asked for %q, want %q, and it says %q, want %q", asked, c.asks, said, c.says)
+			}
+		})
+	}
+}
+
+// The job runs every hour, and GitHub hears of this machine once a day, as with upstream's sr. Without a network it is asked again sooner,
+// and sr status speaks of that only once it lasts: a laptop is often without one.
+func TestGitHubIsAskedOnceADay(t *testing.T) {
+	hub := &askedHub{newest: "v9.9.1"}
+	types := autoMachine(t, hub, "v9.9.1", nil)
+	useTempSystemdEtc(t)
+	person := personsSystemd(os.Getenv("HOME"))
+	if runtime.GOOS == "linux" { // where it is on, for sr status
+		putFile(t, person.unit(), "[Service]\nEnvironment=SUBROUTER_STATE_DIR="+os.Getenv("SUBROUTER_STATE_DIR")+"\n")
+		putFile(t, filepath.Join(filepath.Dir(person.unit()), "subrouter-update.timer"), "")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		days := func(n int) (asked int) {
+			hub.asked = nil
+			for range n * 24 {
+				types(t)
+				time.Sleep(time.Hour)
+			}
+			return len(hub.asked)
+		}
+		says := func() string {
+			page, _, _ := fetchSettings(srRunner{}, t.Context(), false)
+			return strings.Join(autoHere().wrong(page, supervisorStatus{}, "sr"), "\n")
+		}
+		if asked := days(3); asked != 3 || says() != "" {
+			t.Errorf("in three days it asked %d times, and sr status says %q", asked, says())
+		}
+		hub.away = true
+		if asked := days(1); asked < 2 || asked > 5 || says() != "" {
+			t.Errorf("a day without a network: it asked %d times, and sr status says %q", asked, says())
+		}
+		if days(2); runtime.GOOS == "linux" && !strings.Contains(says(), "no network") {
+			t.Errorf("after three days without a network sr status says %q", says())
+		}
+		hub.away = false
+		if days(1); says() != "" {
+			t.Errorf("the network is back, and sr status says %q", says())
+		}
+	})
 }
