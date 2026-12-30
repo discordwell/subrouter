@@ -55,8 +55,8 @@ There are two tiers, and Go's own `-short` tells them apart:
 
 | | Quick | Big |
 |---|---|---|
-| What | Whatever takes three seconds or less, the net's stories up to ten seconds, one world of each kind | Everything: the slow tests, 25 worlds of each kind, updates from the build that the machines run now, the deploy scripts, `-race`, all builds of a release, a new Linux machine and a new Mac set up from nothing, real agents |
-| When | Each push, in about four minutes (`ci.yml`). "Build, vet, test" stands for all of it. A change to what an update goes through (the supervisor, `sr update`, what a new build is judged by, the front and what machines tell each other) plays the updates too | Each night on `main`, before each release, and by hand (`big.yml`), in about twenty minutes. A red night opens an issue, once the repository has them. GitHub gives a job up that has waited a quarter of an hour for a Mac: that says nothing of Subrouter, so start "A new Mac" again |
+| What | Whatever takes three seconds or less, the net's stories up to ten seconds, one world of each kind | Everything: the slow tests, 25 worlds of each kind, updates from the build that the machines run now, the deploy scripts, `-race`, all builds of a release, a new Linux machine set up from nothing, real agents |
+| When | Each push, in about four minutes (`ci.yml`). "Build, vet, test" stands for all of it. A change to what an update goes through (the supervisor, `sr update`, what a new build is judged by, the front and what machines tell each other) plays the updates too | Each night on `main`, before each release, and by hand (`big.yml`), in about twenty minutes. A red night opens an issue. A new Mac is set up each night too, in `mac.yml`, for which no release waits: GitHub has few Macs, and a job that got none shows as cancelled |
 | How | `go test -short ./...`, and the same in `ops/`. On a Mac: `./deploy/docker/test.sh -short ./...` | `gh workflow run big.yml --ref <branch>` |
 
 Start the big one yourself for a change to what lies on the disk, a deploy script or saved resets.
