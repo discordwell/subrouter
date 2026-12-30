@@ -22,7 +22,7 @@ func naked(args []string) error {
 	agent := "codex"
 	if len(args) > 0 {
 		switch args[0] {
-		case "claude", "codex", "opencode", "pi", "qwen", "kimi", "agy":
+		case "claude", "codex", "opencode", "pi", "qwen", "kimi", "gemini", "agy":
 			agent, args = args[0], args[1:]
 		}
 	}
