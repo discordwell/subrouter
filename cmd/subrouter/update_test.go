@@ -1605,7 +1605,7 @@ func otherMachines(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
 	for name, script := range map[string]string{
-		"ssh":   `while [ "$1" != -- ]; do shift 2 || exit 9; done; export HOST="$2"; case "$2" in broken) head -c 20 | sh -c "$3";; lost) [ -e "$BIN/again" ] || { : > "$BIN/again"; exit 255; }; exec sh -c "$3";; *) exec sh -c "$3";; esac`,
+		"ssh":   `while [ "$1" != -- ]; do shift 2 || exit 9; done; export HOST="$2"; case "$2" in broken) head -c 20 | sh -c "$3";; gone) head -c 20 | { sleep 0.2; sh -c "$3"; } 2>&1 | true; exit 1;; lost) [ -e "$BIN/again" ] || { : > "$BIN/again"; exit 255; }; exec sh -c "$3";; *) exec sh -c "$3";; esac`,
 		"sudo":  `echo as root; exec "$@"`,
 		"uname": `case "$*" in -s) echo "${SYSTEM% *}";; -m) echo "${SYSTEM#* }";; *) echo "${SYSTEM% *}";; esac`,
 		"id":    `echo 501`,
@@ -1632,11 +1632,13 @@ func TestUpdateOn(t *testing.T) {
 	build := filepath.Join(t.TempDir(), "build")
 	putFile(t, build, otherBuild)
 	t.Setenv("FAILS", "bad")
+	t.Setenv("TMPDIR", t.TempDir())
 	for _, c := range []struct{ system, host, want string }{
 		{"Linux x86_64", "me@box", "as root\nupdate itself\n"},
 		{"Darwin arm64", "laptop", "update itself\n"},
 		{"Linux x86_64", "bad", "as root\nupdate itself\nnothing changed\n on bad: exit status 1"},
 		{"Linux x86_64", "broken", "the build arrived cut short\n on broken: exit status 1"},
+		{"Linux x86_64", "gone", " on gone: exit status 1"}, // the line, while the build is on its way
 		{"Darwin arm64", "lost", "the line to it broke, and it is asked again\nupdate itself\n"},
 	} {
 		t.Setenv("SYSTEM", c.system)
@@ -1645,6 +1647,9 @@ func TestUpdateOn(t *testing.T) {
 		if got := out.String(); got != c.want && (err == nil || got+" "+err.Error() != c.want) {
 			t.Errorf("%+v: %q, %v", c, got, err)
 		}
+	}
+	if left, _ := os.ReadDir(os.Getenv("TMPDIR")); len(left) > 0 {
+		t.Errorf("%d folders of builds are left on the machines", len(left))
 	}
 	if err := (srRunner{}).update(t.Context(), []string{"--on", "-oProxyCommand=x", build}); err == nil {
 		t.Error("an option for ssh passes for a machine")
