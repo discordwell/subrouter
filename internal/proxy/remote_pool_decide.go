@@ -289,7 +289,8 @@ func (c *crossPoolRanking) invalidate() {
 // choice (PATCHES §117), made once the boxes have been heard.
 func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts.Account, state string) (crossPoolPlacement, error) {
 	c.hear(func() budget.Standing {
-		return bestStanding(c.server.offers(scheduler, local, c.turn.turnPlacement().session()))
+		own, _ := c.server.offers(scheduler, local, c.turn.turnPlacement().session())
+		return bestStanding(own)
 	})
 	var placement crossPoolPlacement
 	var places int

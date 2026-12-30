@@ -329,7 +329,7 @@ func (c *crossPoolRanking) offered(heard []heardBox) (places []crossPoolCandidat
 			if !offer.serves() || c.turn.excluded(h.peer.name(), offer.ID) {
 				continue
 			}
-			placed := c.turn.placedSince(h.peer.name(), string(c.provider), offer.ID, h.at, h.Arrivals)
+			placed := c.turn.placedSince(h.peer.name(), string(c.provider), offer.ID, h.at, h.Counted)
 			offer.Offer = offer.With(placed)
 			offer.Wished = offer.ID == c.turn.wished && !offer.last()
 			places = append(places, crossPoolCandidate{Peer: h.peer, Account: offer.ID, Offer: offer.seenFrom(here, false), Placed: placed})
@@ -416,6 +416,6 @@ func (s Server) standingHere(ctx context.Context, question offerQuestion) budget
 	if err != nil {
 		return budget.Spent
 	}
-	offers, _ := s.offersFor(turn)
+	offers, _, _ := s.offersFor(turn)
 	return bestStanding(offers)
 }

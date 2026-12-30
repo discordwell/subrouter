@@ -36,9 +36,9 @@ import (
 //     whatever its deciders believe.
 //   - On a peer's account, a decider counts its own placements that the peer had not taken
 //     yet when it was asked, on top of what it offered (placedSince). The peer names those
-//     that it has counted already (arrivals): its word that it has them takes as long as the
-//     line does, and until 2026-12-28 each counted twice meanwhile, so that of twenty
-//     subagents too few went to the account that loses its week first.
+//     that it has counted, from the same look (inFlight): its word that it has them, and the
+//     question itself, take as long as the line does, and a chat that counted twice
+//     meanwhile would leave room unused on the account that loses its week first.
 //
 // A warm session's turn ranks nothing and holds no placement. It counts once
 // its request is under way, as before.
@@ -256,37 +256,62 @@ func (a *ActiveSessions) setPlacement(p *turnPlacement, on placedAccount) {
 	a.placed[p] = true
 }
 
-// inFlight snapshots, under one lock, the session keys with a request under
-// way, the keys with a placement in flight, and how many sessions are placed
-// on each of this daemon's accounts. Sessions keyed except are left out.
-func (a *ActiveSessions) inFlight(except string) (running, placedKeys map[string]bool, local map[string]int) {
+// inFlight is the sessions that count as live on this daemon at one moment, by their keys.
+type inFlight struct {
+	// running have a request under way and are placed nowhere: each counts on the account in its record.
+	running map[string]bool
+	// placed is those placed on each of this daemon's accounts, by ScoreKey: once, however many
+	// of a session's turns are placed there.
+	placed map[string]map[string]bool
+}
+
+// inFlight looks once, under one lock. The session keyed except is left out.
+func (a *ActiveSessions) inFlight(except string) inFlight {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	running = make(map[string]bool, len(a.counts))
+	live := inFlight{running: make(map[string]bool, len(a.counts)), placed: map[string]map[string]bool{}}
 	for key, count := range a.counts {
 		if count > 0 && key != except {
-			running[key] = true
+			live.running[key] = true
 		}
 	}
-	placedKeys, local = map[string]bool{}, map[string]int{}
-	// A session counts once on an account, however many of its turns are
-	// placed there.
-	counted := map[placedAccount]map[string]bool{}
 	for p := range a.placed {
 		if p.key == except {
 			continue
 		}
-		placedKeys[p.key] = true
-		if p.on.peer != "" || counted[p.on][p.key] {
+		delete(live.running, p.key)
+		if p.on.peer != "" {
 			continue
 		}
-		if counted[p.on] == nil {
-			counted[p.on] = map[string]bool{}
+		if live.placed[p.on.key] == nil {
+			live.placed[p.on.key] = map[string]bool{}
 		}
-		counted[p.on][p.key] = true
-		local[p.on.key]++
+		live.placed[p.on.key][p.key] = true
 	}
-	return running, placedKeys, local
+	return live
+}
+
+// counts is how many there are on each account, by ScoreKey.
+func (live inFlight) counts(store *session.Store) map[string]int {
+	counts := countsByScoreKey(store.CountsOf(maps.Keys(live.running)))
+	for account, sessions := range live.placed {
+		counts[account] += len(sessions)
+	}
+	return counts
+}
+
+// names is who they are, as chatSum has them. Whoever sent one here may not have heard yet that it
+// is counted, and must not count it on top (placedSince).
+func (live inFlight) names() (sums []string) {
+	for key := range live.running {
+		sums = append(sums, chatSum(key))
+	}
+	for _, sessions := range live.placed {
+		for key := range sessions {
+			sums = append(sums, chatSum(key))
+		}
+	}
+	return sums
 }
 
 // takenOver notes that the box counts the session now.
@@ -298,37 +323,17 @@ func (p *turnPlacement) takenOver() {
 	}
 }
 
-// arrivals is the sessions that this daemon counts although their first turn may not have
-// come, as arrivalSum has them. Whoever sent one may still wait to hear that it is here, and
-// must not count it on top (placedSince).
-func (a *ActiveSessions) arrivals() (sums []string) {
-	if a == nil {
-		return nil
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for key := range a.awaited {
-		sums = append(sums, arrivalSum(key))
-	}
-	for p := range a.placed {
-		if p.on.peer == "" {
-			sums = append(sums, arrivalSum(p.key))
-		}
-	}
-	return sums
-}
-
-// arrivalSum stands for a session's key: who has sent the session knows it by that, and
+// chatSum stands for a session's key: who has sent the session knows it by that, and
 // nobody else learns its name.
-func arrivalSum(key string) string {
+func chatSum(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:8])
 }
 
 // placedSince is how many sessions this daemon has placed on on, in flight, that
 // a peer asked at bodyAt may not have counted: it had not said yet that it has
-// them, and does not name them among its arrivals. A zero bodyAt counts none.
-func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time, arrivals []string) int {
+// them, and does not name them among those it counted. A zero bodyAt counts none.
+func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time, counted []string) int {
 	if a == nil || bodyAt.IsZero() {
 		return 0
 	}
@@ -336,7 +341,7 @@ func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time, arrival
 	defer a.mu.Unlock()
 	sessions := map[string]bool{}
 	for p := range a.placed {
-		if p.on == on && (p.at.After(bodyAt) || p.taken.IsZero() || p.taken.After(bodyAt)) && !slices.Contains(arrivals, arrivalSum(p.key)) {
+		if p.on == on && (p.at.After(bodyAt) || p.taken.IsZero() || p.taken.After(bodyAt)) && !slices.Contains(counted, chatSum(p.key)) {
 			sessions[p.key] = true
 		}
 	}
@@ -345,11 +350,11 @@ func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time, arrival
 
 // placedSince is ActiveSessions.placedSince on a peer's account, read through
 // the turn: zero for a turn that holds no placement (§117 off, a side request).
-func (t *remotePoolTurn) placedSince(peer, provider, account string, bodyAt time.Time, arrivals []string) int {
+func (t *remotePoolTurn) placedSince(peer, provider, account string, bodyAt time.Time, counted []string) int {
 	if t == nil || t.placement == nil {
 		return 0
 	}
-	return t.placement.active.placedSince(peerPlacement(peer, provider, account), bodyAt, arrivals)
+	return t.placement.active.placedSince(peerPlacement(peer, provider, account), bodyAt, counted)
 }
 
 // turnPlacement is the turn's placement; nil for a nil turn.
@@ -373,15 +378,7 @@ func liveSessionCounts(store *session.Store, active *ActiveSessions, except stri
 	if store == nil {
 		return map[string]int{}
 	}
-	running, placedKeys, local := active.inFlight(except)
-	for key := range placedKeys {
-		delete(running, key)
-	}
-	counts := countsByScoreKey(store.CountsOf(maps.Keys(running)))
-	for account, n := range local {
-		counts[account] += n
-	}
-	return counts
+	return active.inFlight(except).counts(store)
 }
 
 // withLiveCounts is scheduler ranking on live, or on its own counts for nil.

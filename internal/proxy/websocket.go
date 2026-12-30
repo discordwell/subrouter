@@ -400,7 +400,7 @@ func (s Server) takesForLess(r *http.Request, agent, sessionID, model string, th
 	asked := []string{"this machine"}
 	var here []accountOffer
 	if own, err := question.request(r.Context(), ""); err == nil {
-		here, _ = s.offersFor(own)
+		here, _, _ = s.offersFor(own)
 	}
 	less := func(o accountOffer) bool {
 		// A chat gives up its cache on an account with credits only for a plan with room for all of it, or it would soon move again.

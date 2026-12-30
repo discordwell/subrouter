@@ -132,7 +132,9 @@ type e2eBox struct {
 	usageDelay time.Duration
 	// line, if there is one, is open once the box's word that it takes a chat gets through.
 	line <-chan struct{}
-	busy int
+	// hears, if there is one, runs before the box hears a question what it offers.
+	hears func()
+	busy  int
 }
 
 // e2eMeasuredServer is one daemon whose accounts are Claude profiles measured
@@ -223,11 +225,14 @@ func newE2EBox(t *testing.T, usage map[string]string) *e2eBox {
 
 func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
-	delay := b.usageDelay
+	delay, hears := b.usageDelay, b.hears
 	b.mu.Unlock()
 	handler := b.handler()
 	// The daemon answers its own health check; it is not a turn.
 	if r.URL.Path == offerPath {
+		if hears != nil {
+			hears()
+		}
 		handler.ServeHTTP(w, r)
 		b.mu.Lock()
 		defer b.mu.Unlock()

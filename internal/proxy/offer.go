@@ -41,9 +41,9 @@ type offerQuestion struct {
 type offerAnswer struct {
 	whoseAnswer
 	Offers []accountOffer `json:"offers"`
-	// Arrivals is the chats counted in them that have only just been given their place
-	// (ActiveSessions.arrivals). A build from before 2026-12-28 names none.
-	Arrivals []string `json:"arrivals,omitempty"`
+	// Counted is the chats that count in them (inFlight.names). A build from before 2026-12-30 names
+	// only those whose first turn has not come, and one from before 2026-12-28 none.
+	Counted []string `json:"arrivals,omitempty"`
 }
 
 // accountOffer is one account as a place for one more chat, now.
@@ -90,8 +90,7 @@ func (s Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 			return
 		}
-		answer.Arrivals = s.ActiveSessions.arrivals() // before the offers: one that comes in between counts twice and not never
-		answer.Offers, err = s.offersFor(turn)
+		answer.Offers, answer.Counted, err = s.offersFor(turn)
 		if s.AccountRef != nil && slices.ContainsFunc(answer.Offers, func(o accountOffer) bool { return o.Standing == budget.Unread }) {
 			// If nobody has looked at this box for a while, its accounts are read first, if that is
 			// soon done, or a chat that they are best for goes elsewhere. That goes for one that the
@@ -100,7 +99,7 @@ func (s Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 			if _, read := s.readBehind(usageStatusLastGoodTTL); read != nil {
 				select {
 				case <-read:
-					answer.Offers, err = s.offersFor(turn)
+					answer.Offers, answer.Counted, err = s.offersFor(turn)
 				case <-time.After(readFirst):
 				}
 			}
@@ -127,16 +126,17 @@ func agentOfTurn(turn *http.Request) string {
 	return agentTypeForProviderSession(agent, providerForRequest(agent, turn.URL.Path))
 }
 
-// offersFor is this daemon's accounts as places for a turn, none for a side request, which
-// is placed nowhere.
-func (s Server) offersFor(turn *http.Request) (offers []accountOffer, err error) {
+// offersFor is this daemon's accounts as places for a turn, and who counts in them. There are none
+// for a side request, which is placed nowhere.
+func (s Server) offersFor(turn *http.Request) (offers []accountOffer, counted []string, err error) {
 	agent, sessionID := agentOfTurn(turn), session.ExtractID(turn, s.MaxBodyBytes)
 	provider := providerForRequest(agent, turn.URL.Path)
 	if sideChannelRequest(provider, agent, sessionID, turn) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	_, _, _, err = s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn, accountSelectionOptions{ignoreForcedAccount: true, offers: &offers})
-	return offers, err
+	var here offerAnswer
+	_, _, _, err = s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn, accountSelectionOptions{ignoreForcedAccount: true, offers: &here})
+	return here.Offers, here.Counted, err
 }
 
 // whose is the first of the sessions that is warm here.
@@ -167,20 +167,22 @@ func (s Server) servedOn(agent, id, model string) whoseAnswer {
 }
 
 // offers is these accounts of this daemon as places for a turn of the session with that key,
-// the best first, and a key after every login. The chats that run count as they stand, and the session itself does not.
-func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Account, key string) (out []accountOffer) {
+// the best first, and a key after every login. The chats that run count as they stand, by one look that also names them, and the
+// session itself does not.
+func (s Server) offers(scheduler selectacct.Scheduler, candidates []accounts.Account, key string) (out []accountOffer, counted []string) {
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 	if s.ActiveSessions != nil && s.Sessions != nil {
-		scheduler = scheduler.WithLiveSessionCounts(liveSessionCounts(s.Sessions, s.ActiveSessions, key))
+		live := s.ActiveSessions.inFlight(key)
+		scheduler, counted = scheduler.WithLiveSessionCounts(live.counts(s.Sessions)), live.names()
 	}
 	now := time.Now()
 	for _, account := range candidates {
 		out = append(out, s.offerOf(scheduler, account, now))
 	}
 	slices.SortFunc(out, func(x, y accountOffer) int { return compareOffers(x, y, now) })
-	return out
+	return out, counted
 }
 
 // offerOf is one account of this daemon as a place for one more chat.
