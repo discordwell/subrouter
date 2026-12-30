@@ -116,4 +116,17 @@ func TestGrammarAProviderWordAloneInTheAccountSlotIsTheAccountsName(t *testing.T
 	if _, still := boxed.boxes["home"].holds("codex"); err != nil || still {
 		t.Errorf("sr claude remove codex --server home: %v, and the box has it: %t\n%s", err, still, out)
 	}
+	// The box may stand before the command as well, as for sr remove. Until 2026-12-30 this took the login of that name on this machine.
+	for _, line := range []string{"claude remove work", "claude rm work", "remove claude work"} {
+		both := newGrammarMachine(t, "home")
+		both.addOAuthProfile("work") // first, or the new login would move to the box that has one of that name
+		both.boxes["home"].plant("work")
+		t.Setenv("SUBROUTER_SERVER", "home")
+		out, err := both.run("sr", strings.Fields(line)...)
+		t.Setenv("SUBROUTER_SERVER", "")
+		if _, still := both.boxes["home"].holds("work"); err != nil || still {
+			t.Errorf("SUBROUTER_SERVER=home sr %s: %v, and the box has it: %t\n%s", line, err, still, out)
+		}
+		both.requireLocalProfile("work")
+	}
 }
