@@ -129,7 +129,7 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 
 | What | Why, and what there is now |
 |---|---|
-| Google's logins: `sr agy`, `sr antigravity`, `sr gemini` | Google allows them in its own programs alone. `sr naked agy` starts that program on your own login. A key for Gemini works: `sr add-key --provider gemini` |
+| Google's logins: `sr agy`, `sr antigravity`, `sr gemini` | Google allows them in its own programs alone. `sr naked agy` and `sr naked gemini` start those on your own login. A key for Gemini works: `sr add-key --provider gemini` |
 | The ways of installing: the deploy to Google Cloud, the Cloudflare worker, the scripts for a Mac, the npm and PyPI packages, and of the [recipe for Fly](../deploy/fly-egress/README.md) the steps for upstream's own Mac server | `install.sh`, `sr install-systemd`, `sr update` |
 | The prepaid balance of a Claude account, read with a browser's cookies | nothing |
 
@@ -249,6 +249,8 @@ That goes back by one build, and cuts nothing either. A build that was seen to f
 curl -fsSL https://github.com/discordwell/subrouter/releases/latest/download/install.sh | SUBROUTER_VERSION=0.2.0 sh
 sr daemon restart
 ```
+
+**On a Mac with an Intel chip** the second command is `subrouter install-daemon`. 0.2.0 serves there only under the service that it sets up itself.
 
 The second command can say that the daemon `did not become healthy`: it serves about half a minute later. If 0.2.0 had a token, plain `codex` is refused again, as it was. Its variables are where they were. Words that stood on the command line of your own service, such as `--public-addr` and `--unix-socket`, `sr setup` took out: keep a copy of its file before you update, and set them again from it.
 

@@ -10,7 +10,7 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 **Plain `claude` on the pool loads the description of every tool at its start.** It does that at any address but Anthropic's own. Add `"ENABLE_TOOL_SEARCH": "true"` to `env` in `~/.claude/settings.json` ([why](clients.md#by-hand)). `sr claude` does it by itself. (`cmd/subrouter/clients.go`)
 
-**`sr gemini` tells you to type `sr naked gemini`, and that starts Codex.** Start the program on your own login as `gemini`, without `sr`. (`cmd/subrouter/naked.go`)
+**A Mac with an Intel chip** is set up, updated and cleaned up each night in a test with made-up providers. Nobody here works on one. (`ops/deploy/tests/new-mac.sh`)
 
 ## Chats
 
@@ -25,8 +25,6 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 **A wrong answer from the name server is believed.** In a hotel network that sends every name to its own login page, requests wait or fail until you have signed in there. (`internal/proxy/upstream_last_good.go`)
 
 ## Several machines
-
-**`SUBROUTER_SERVER=<box>` before `sr claude remove` is not heard.** The command looks for the login on this machine. Name the box with `--server <box>`. (`cmd/subrouter/sr_claude.go`)
 
 **Some seconds pass after a move** until `sr status` shows the account on its new machine.
 
