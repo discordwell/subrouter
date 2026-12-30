@@ -106,6 +106,8 @@ type Account struct {
 	Keep float64 `json:"keep,omitempty"`
 	// PinnedOnly: 2026-11-23 owner: an account listed here takes pinned sessions only (the meter test).
 	PinnedOnly bool `json:"pinned_only,omitempty"`
+	// Last has new chats go there only once no other account has room, on whichever machine (budget.Offer.Last).
+	Last bool `json:"last,omitempty"`
 	// Turns takes the place of turns_per_account for this account.
 	Turns int `json:"turns,omitempty"`
 }

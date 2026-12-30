@@ -195,6 +195,7 @@ func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewS
 			}
 		}
 	}
+	out.offer.Last = row.Last && !row.First.on(now)
 	out.Standing = out.offer.Standing.String()
 	out.TakesChats = out.offer.Standing != budget.Crowded && out.offer.Standing != budget.Spent
 	switch {
@@ -205,6 +206,9 @@ func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewS
 		out.TakesChats, out.Why = false, holds.Full("", now)
 	default:
 		out.TakesChats, out.Most, out.Why = false, 0, refusedWords(verdict.Reason, row, holds, now)
+	}
+	if out.offer.Last && out.TakesChats {
+		out.Why = "set to go last, once no other account has room: " + out.Why
 	}
 	if row.First.on(now) {
 		if out.First = row.First; out.TakesChats {
@@ -256,6 +260,7 @@ func (s Server) ownBudgets(now time.Time) (out []BudgetedEntry) {
 			continue
 		}
 		score, _ := scheduler.KnownScore(schedulerAccountProvider(row.Provider), row.ID)
+		row.Last = score.Last
 		out = append(out, budgetedEntry(poolNameLocal, row,
 			newSessionVerdictForRow(scheduler, schedulerAccountProvider(row.Provider), row, now), score.LiveSessions, score.Reserve, now))
 	}

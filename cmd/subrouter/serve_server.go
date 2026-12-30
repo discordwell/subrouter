@@ -47,6 +47,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		Sessions:              w.store,
 		MachinePolicy:         w.machinePolicy,
 		AccountReserves:       w.keptShares,
+		AccountsLast:          w.goLast,
 		SchedulerRef:          w.schedulerRef,
 		SessionBurnFile:       w.sessionBurnFile,
 		UsageScoreTTL:         usageScoreTTLForServe(*w.fetchUsage, *w.usageScoreTTL),

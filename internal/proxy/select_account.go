@@ -628,6 +628,13 @@ func (s Server) reserves() map[string]float64 {
 	return s.AccountReserves()
 }
 
+func (s Server) goLast() map[string]bool {
+	if s.AccountsLast == nil {
+		return nil
+	}
+	return s.AccountsLast()
+}
+
 func (s Server) scheduler() selectacct.Scheduler {
 	if s.SchedulerRef != nil {
 		// No WithInflightCounts: upstream #449's in-flight headroom penalty
@@ -673,6 +680,7 @@ func (s Server) selectionSchedulerFrom(base selectacct.Scheduler, poolModel, mac
 	return scheduler.
 		WithBudgets(s.budgets(poolModel, time.Now())).
 		WithReserves(s.reserves()).
+		WithLast(s.goLast()).
 		WithMachine(machineID, s.MachinePolicy).
 		WithClosedAccounts(s.admissionGate().closedAccounts())
 }

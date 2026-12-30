@@ -247,6 +247,17 @@ func (w *worker) keptShares() map[string]float64 {
 	return kept
 }
 
+// goLast is the accounts that take a new chat only once no other has room.
+func (w *worker) goLast() map[string]bool {
+	names := map[string]bool{}
+	for name, account := range w.inForce.Load().Accounts {
+		if account.Last {
+			names[name] = true
+		}
+	}
+	return names
+}
+
 // settingsReport is what `sr config`, `sr status`, `sr doctor` and the health body say about the settings, as they stand now:
 // the file may have changed since this worker read it. No token is in it.
 func (w *worker) settingsReport() proxy.SettingsReport {

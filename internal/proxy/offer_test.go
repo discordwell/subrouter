@@ -173,9 +173,9 @@ func TestAnOfferIsReadByAnotherBuild(t *testing.T) {
 	var said, wantSaid offerAnswer
 	wantSaid.whoseAnswer = whoseAnswer{Session: "s1", Account: "a", Idle: time.Minute, Placed: true}
 	wantSaid.Counted = []string{"claude:s2"}
-	wantSaid.Offers = []accountOffer{{Refused: selectacct.VerdictAtCap, Sheds: 2, Offer: budget.Offer{ID: "a", Standing: budget.Crowded, Claim: true, Loss: budget.Loss{Share: 0.5, At: at, Expiry: true, StartBy: at}, Room: 0.25, Sessions: 3, Most: 4, Times: 2, First: true}}}
+	wantSaid.Offers = []accountOffer{{Refused: selectacct.VerdictAtCap, Sheds: 2, Offer: budget.Offer{ID: "a", Standing: budget.Crowded, Claim: true, Loss: budget.Loss{Share: 0.5, At: at, Expiry: true, StartBy: at}, Room: 0.25, Sessions: 3, Most: 4, Times: 2, First: true, Last: true}}}
 	if err := json.Unmarshal([]byte(`{"session":"s1","account":"a","idle":60000000000,"placed":true,"arrivals":["claude:s2"],"offers":[{"id":"a","standing":"crowded","claim":true,
-		"loss":{"share":0.5,"at":"2026-12-29T18:00:00Z","expiry":true,"start_by":"2026-12-29T18:00:00Z"},"room":0.25,"sessions":3,"most":4,"times":2,"first":true,"refused":"at_cap","sheds":2}]}`), &said); err != nil || !reflect.DeepEqual(said, wantSaid) {
+		"loss":{"share":0.5,"at":"2026-12-29T18:00:00Z","expiry":true,"start_by":"2026-12-29T18:00:00Z"},"room":0.25,"sessions":3,"most":4,"times":2,"first":true,"last":true,"refused":"at_cap","sheds":2}]}`), &said); err != nil || !reflect.DeepEqual(said, wantSaid) {
 		t.Errorf("a box's answer is read as %+v (%v), want %+v", said, err, wantSaid)
 	}
 }
@@ -197,7 +197,9 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 		var all []accounts.Account
 		var scores []selectacct.Score
 		var seats []string
+		goLast := map[string]bool{}
 		for i := range 4 + draw.IntN(16) {
+			goLast[fmt.Sprintf("a%02d", i)] = draw.IntN(4) == 0
 			used, short := draw.Float64(), draw.Float64()*0.6
 			if draw.IntN(5) == 0 {
 				used = float64(draw.IntN(2)) // a full week, or a spent one
@@ -237,7 +239,7 @@ func TestWhoAsksTheBoxesChoosesAsOneThatKnowsAll(t *testing.T) {
 					its, held = append(its, scores[i]), append(held, all[i])
 				}
 			}
-			return selectacct.NewScheduler(its).WithBudgets(budgets).WithLiveSessionCounts(live), held
+			return selectacct.NewScheduler(its).WithBudgets(budgets).WithLiveSessionCounts(live).WithLast(goLast), held
 		}
 		var server Server
 		boxes := []*RemotePool{boxOf(config.Box{Address: "http://b0.invalid"}), boxOf(config.Box{Address: "http://b1.invalid"}), boxOf(config.Box{Address: "http://b2.invalid"})}

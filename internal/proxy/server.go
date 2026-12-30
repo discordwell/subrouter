@@ -118,6 +118,9 @@ type Server struct {
 	// poolable, which is the previous behaviour. The holdout is lifted in the
 	// last day before the account's weekly roll (PATCHES §60).
 	AccountReserves func() map[string]float64
+	// AccountsLast is the accounts that take a new chat only once no other has room (budget.Offer.Last), by the names that
+	// AccountReserves goes by. Nil is none.
+	AccountsLast func() map[string]bool
 	// TailnetAuth authenticates callers with the tailnet itself instead of a
 	// token, for self-hosted servers whose port is already restricted to a
 	// tailnet by ACL. Identity comes from this machine's tailscaled, so it is

@@ -157,7 +157,7 @@ type crossPoolCandidate struct {
 	Account string
 	// Offer is what its box says that it would give the turn, as this daemon's agent sees it.
 	Offer accountOffer
-	// RoomElsewhere: another machine's account has room too.
+	// RoomElsewhere: another machine's account has room too, and does not go last.
 	RoomElsewhere bool
 	// Placed is how many of this daemon's placements in flight on the account the box
 	// may not have counted: they are in Offer (PATCHES §117).

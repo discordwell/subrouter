@@ -734,7 +734,7 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		if knows || side || hereFor >= 0 {
 			return budget.Open // it needs no new place
 		}
-		return s.standingHere(r.Context(), question)
+		return s.standingHere(r.Context(), question, session.NormalizeAccountID(r.Header.Get("X-Subrouter-Preferred-Account-ID")))
 	}, itsBox)
 	for _, h := range heard {
 		if !itsBox(h) {

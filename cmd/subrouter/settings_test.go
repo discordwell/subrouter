@@ -203,6 +203,8 @@ func TestServeRunsWithEachSettingOfTheFile(t *testing.T) {
 			want: map[string]float64{"work@example.com": 0.1}, runs: func(w *worker) any { return w.server.AccountReserves() }},
 		{key: "accounts.*.pinned_only", file: `{"accounts":{"work@example.com":{"pinned_only":true}}}`,
 			want: true, runs: func(w *worker) any { return w.accountRef.PinOnlyAccount("work@example.com") }},
+		{key: "accounts.*.last", file: `{"accounts":{"work@example.com":{"last":true}}}`,
+			want: map[string]bool{"work@example.com": true}, runs: func(w *worker) any { return w.server.AccountsLast() }},
 		{key: "accounts.*.turns", file: `{"accounts":{"work@example.com":{"turns":30}}}`,
 			want: []int{30}, runs: func(w *worker) any { return slices.Collect(maps.Values(gate(w).PerAccount)) }},
 		{key: "boxes.*.name", file: box(""), want: "one", runs: func(w *worker) any { return onePeer(w).Name }},

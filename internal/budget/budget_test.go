@@ -142,8 +142,13 @@ func TestOffersHaveOneOrder(t *testing.T) {
 	var offers []Offer
 	for _, hours := range []float64{-1, 0.2, 3, 11.9, 12, 12.1, 13, 23.9, 24.1, 30, 45} {
 		for _, a := range []*Account{account("a", 0.9, hours), account("b", 0.3, hours).running(3), account("c", 0.5, hours+9).with(Reset{Expires: in(hours)}), account("d", 0.9, hours).running(9)} {
-			offers = append(offers, a.Offer("opus", now), a.Offer("opus", now).SeenHere())
+			goesLast := a.Offer("opus", now)
+			goesLast.Last = true
+			offers = append(offers, a.Offer("opus", now), a.Offer("opus", now).SeenHere(), goesLast)
 		}
+	}
+	for standing := Open; standing <= Spent; standing++ {
+		offers = append(offers, Offer{Standing: standing, Room: 0.4}, Offer{Standing: standing, Room: 0.4, Last: true}, Offer{Standing: standing, Room: 0.4, Wished: true})
 	}
 	for _, x := range offers {
 		for _, y := range offers {

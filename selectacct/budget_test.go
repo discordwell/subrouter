@@ -2,6 +2,7 @@ package selectacct
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"testing"
@@ -97,12 +98,61 @@ func TestWhatAnAccountIsGoodFor(t *testing.T) {
 	}
 }
 
+// An account that its owner has go last loses its week first, so without that each chat would go there. It comes after every other
+// with something to give, and before those that have nothing to spare or go on past their plan.
+func TestAnAccountThatGoesLast(t *testing.T) {
+	now := time.Now()
+	const h = time.Hour
+	first, other := ScoreKey(account.ProviderClaude, "home"), ScoreKey(account.ProviderClaude, "other")
+	change := func(key string, change func(*budget.Account)) func(Scheduler) Scheduler {
+		return func(s Scheduler) Scheduler {
+			budgets := maps.Clone(s.budgets)
+			holds := *budgets[key]
+			change(&holds)
+			budgets[key] = &holds
+			return s.WithBudgets(budgets)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		attach func(Scheduler) Scheduler
+		want   string
+	}{
+		{"the other has room", func(s Scheduler) Scheduler { return s }, "other"},
+		{"nobody has read the other", func(s Scheduler) Scheduler {
+			return s.WithBudgets(map[string]*budget.Account{first: s.budgets[first]})
+		}, "other"},
+		{"Fable needs what the other has", change(other, func(a *budget.Account) {
+			a.Meters = append(slices.Clone(a.Meters), budget.Meter{Model: ModelKey("claude-fable"), Size: 1, Left: 1, Refills: now.Add(90 * h), Window: budgetWeek, Scarce: 1})
+		}), "other"},
+		{"the other has all the chats that it takes", change(other, func(a *budget.Account) { a.Cap = 1 }), "home"},
+		{"the other goes on with its credits", func(s Scheduler) Scheduler {
+			spent := s.scores[other]
+			spent.Headroom, spent.ShortHeadroom, spent.Credits, spent.ModelScores = 0, 0, true, nil
+			return s.WithScore(spent)
+		}, "home"},
+		{"the chat's launch names it", func(s Scheduler) Scheduler { return s.WithWish(account.ProviderClaude, "home") }, "home"},
+		{"somebody has put it first for a time", change(first, func(a *budget.Account) { a.First = true }), "home"},
+		{"the other goes last too", func(s Scheduler) Scheduler { return s.WithLast(map[string]bool{"home": true, "other": true}) }, "home"},
+	} {
+		s := onBudget(claudeSeat("home", limit{10, h}, limit{40, 20 * h}, limit{40, 20 * h}, now), claudeSeat("other", limit{10, h}, limit{10, 90 * h}, limit{10, 90 * h}, now)).
+			withAccountAliasMap(map[string][]string{first: {"me@example.com"}}).WithLiveSessionCounts(map[string]int{first: 1, other: 1})
+		if got := pickID(t, c.attach(s).ForModel("claude-opus"), oauth(account.ProviderClaude, "home"), oauth(account.ProviderClaude, "other")); got != "home" && c.want == "home" {
+			t.Errorf("%s, and nobody has set anything: a new chat goes to %s", c.name, got)
+		}
+		s = c.attach(s.WithLast(map[string]bool{"Me@example.com": true})).ForModel("claude-opus")
+		if got := pickID(t, s, oauth(account.ProviderClaude, "home"), oauth(account.ProviderClaude, "other")); got != c.want {
+			t.Errorf("%s: a new chat goes to %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
 // budgetPool is a random pool: accounts with and without a reading, rolls that differ by hours or by seconds, saved resets,
-// five-hour windows, a reserve, closed queues, accounts for pins and an API key.
+// five-hour windows, a reserve, closed queues, accounts for pins, some that go last and an API key.
 func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Account) {
 	hours := func(h float64) time.Time { return now.Add(time.Duration(h * float64(time.Hour))) }
 	budgets, live := map[string]*budget.Account{}, map[string]int{}
-	closed, pins, reserves := map[string]bool{}, map[string]bool{}, map[string]float64{}
+	closed, pins, reserves, goLast := map[string]bool{}, map[string]bool{}, map[string]float64{}, map[string]bool{}
 	var scores []Score
 	var accts []account.Account
 	for i := range n {
@@ -143,6 +193,8 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 			reserves[key] = 0.05
 		case 6:
 			mode = account.AuthModeAPIKey
+		case 7, 8:
+			goLast[id] = true
 		}
 		if holds != nil {
 			budgets[key] = holds
@@ -151,7 +203,7 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 		accts = append(accts, account.Account{ID: id, Provider: account.ProviderClaude, AuthMode: mode})
 	}
 	return NewScheduler(scores).WithClock(func() time.Time { return now }).WithBudgets(budgets).
-		WithLiveSessionCounts(live).WithClosedAccounts(closed).WithPinOnlyAccounts(pins).WithReserves(reserves), accts
+		WithLiveSessionCounts(live).WithClosedAccounts(closed).WithPinOnlyAccounts(pins).WithReserves(reserves).WithLast(goLast), accts
 }
 
 // A box is asked for its verdicts and a daemon goes by its ranking. In any pool the one that is picked is eligible if any account
