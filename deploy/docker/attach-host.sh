@@ -21,8 +21,8 @@ UP='for _ in $(seq 90); do curl -fs -m 5 http://127.0.0.1:31415/_subrouter/healt
 ATTACH='sr host attach far --version /opt/subrouter'
 turn() { echo "curl -s -m 100 -H 'Content-Type: application/json' -H 'X-Subrouter-Agent: codex' -H 'X-Subrouter-Session: $1' -d '{\"model\":\"gpt-test\",\"stream\":true,\"input\":\"$2\"}' http://127.0.0.1:31415/v1/responses"; }
 QUICK="$(turn quick turn-quick) | grep -q response.completed"
-NONE='[ -z "$(ls -d ~/.local/share/subrouter-host ~/.local/bin/* ~/.config/systemd/user/*host* /tmp/tmp.* 2>/dev/null)" ] && ! pgrep -x subrouter && ! curl -s -m 5 http://127.0.0.1:31415/'
-HERE='[ ! -e ~/.subrouter/hosts.json ] && ! ls ~/.config/systemd/user | grep host && ! subrouter token list | grep "^host-.* active"'
+NONE='[ -z "$(ls -d ~/.local/share/subrouter-host ~/.local/bin/* ~/.config/systemd/user/*host* /tmp/tmp.* 2>/dev/null)" ] && ! pgrep -x subrouter && ! systemctl --user list-units --all | grep subrouter-host && ! curl -s -m 5 http://127.0.0.1:31415/'
+HERE='[ ! -e ~/.subrouter/hosts.json ] && ! systemctl --user list-units --all | grep subrouter-host && ! ls ~/.config/systemd/user | grep host && ! subrouter token list | grep "^host-.* active"'
 pair() { # way: a pool and a host of its own
   NET=attach-$1-$$ POOL=pool-$1-$$ HOST=host-$1-$$ FAILS=0; trap 'docker rm -f "$POOL" "$HOST" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1' EXIT
   docker network create --internal "$NET" >/dev/null || exit 2

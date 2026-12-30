@@ -209,7 +209,9 @@ func (j job) stop() error {
 		}
 	}
 	if s, linux := j.of.(*systemd); linux {
-		return s.systemctl("daemon-reload")
+		err := s.systemctl("daemon-reload")
+		_ = s.systemctl("reset-failed", j.unit()) // or it stays in the list as a failed one, as an ssh does that was ended
+		return err
 	}
 	return nil
 }
