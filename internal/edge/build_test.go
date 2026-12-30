@@ -457,6 +457,9 @@ func build() (int, error) {
 // sweepsAfter ends whatever still runs out of the folder of this run once the run is over, also where it was killed. On 2026-12-30 two
 // daemons of a story had run for hours, and a relay that sr host attach starts outlives its parents by design.
 func sweepsAfter(work string) (sweeper io.Closer, err error) {
+	if !filepath.IsAbs(work) || work == "/" {
+		return nil, fmt.Errorf("%q is no folder of a run, and everything in it would be ended", work)
+	}
 	c := exec.Command("/bin/sh", "-c", `cat > /dev/null; sleep 1; pkill -9 -f "^$0/"`, work)
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if sweeper, err = c.StdinPipe(); err == nil {
