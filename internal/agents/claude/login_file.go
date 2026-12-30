@@ -65,6 +65,28 @@ func (s Store) ReadCredential(ctx context.Context, dir string) (*CredentialInfo,
 	return credential, err
 }
 
+// SignedIn is whether Claude Code finds a login of its own in configDir, "" for the folder that it takes by itself. Without one and without
+// a token it says "Not logged in" and asks nobody. A Keychain that does not answer may have one.
+func (s Store) SignedIn(ctx context.Context, configDir string) bool {
+	if configDir != "" {
+		login, err := s.ReadCredential(ctx, configDir)
+		return login != nil && login.AccessToken != "" || errors.Is(err, ErrCredentialUnchecked)
+	}
+	login, _, err := readCredentialFile(s.SharedStateDir)
+	if login != nil && login.AccessToken != "" || errors.Is(err, ErrCredentialUnchecked) {
+		return true
+	}
+	if !systemKeychain.available() {
+		return false
+	}
+	u, err := user.Current()
+	if err != nil {
+		return true
+	}
+	_, found, err := systemKeychain.read(ctx, "Claude Code-credentials", u.Username) // the name of that folder's item has no hash
+	return found || err != nil
+}
+
 // readLogin says also whether the login lies in its own place.
 func (s Store) readLogin(ctx context.Context, dir string) (credential *CredentialInfo, settled bool, err error) {
 	credential, settled, err = readCredentialFile(dir)

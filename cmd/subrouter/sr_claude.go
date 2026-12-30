@@ -508,6 +508,9 @@ func (r srRunner) proxyClaudeTo(
 	if err != nil {
 		return err
 	}
+	if proxyToken == "" && !claude.DefaultStore().SignedIn(ctx, configDir) {
+		proxyToken = claudeProxyPlaceholderToken
+	}
 	return r.runProxyClaude(ctx, launchArgs, baseURL, proxyToken, configDir)
 }
 
