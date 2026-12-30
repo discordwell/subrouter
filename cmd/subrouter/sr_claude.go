@@ -1192,6 +1192,14 @@ func (r claudeRunner) loginToPush(terminal bool) (string, error) {
 	return answer, nil
 }
 
+// removeClaudeAt removes the login from the box that the environment names, or from the one that --server does.
+func (r srRunner) removeClaudeAt(ctx context.Context, server srServerConfig, args []string) error {
+	if _, _, named, err := takeClaudeServerFlag(args); err == nil && !named {
+		args = append(slices.Clone(args), "--server", server.Name)
+	}
+	return r.claude(ctx, append([]string{"remove"}, args...))
+}
+
 // takeClaudeServerFlag reads `--server <server>` / `--server=<server>` out of a
 // `sr claude remove` tail. A bare `--server` is an error rather than a name.
 func takeClaudeServerFlag(args []string) (rest []string, server string, hasServer bool, err error) {
