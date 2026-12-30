@@ -10,7 +10,6 @@ Looked up in the code and played on 2026-12-29. Whoever mends one takes its row 
 |---|---|---|
 | A turn can run twice when a box is removed while a provider may be running the turn for it. Another box is then free to take it. Found by reading, not played | One answer, and twice the use. Somebody has to type `sr box remove` in that second | `turn.know` in `internal/relay/turn.go`: `t.only` becomes nil when the box is off the list |
 | Tests that have been red under load and green alone | `TestARefusalOutlivesAKill`, `TestAnAnswerReachesItsOwnTurn` and `TestEveryKindOfAccountIsOffered`. In 125 rounds, 24 at once on 8 processors, none was red | `login_doors_test.go`, `proxy_websocket_test.go` and `offer_test.go` in `internal/proxy` |
-| The same, on one slow machine of GitHub's on 2026-12-30 | The story `a-supervisor-exchanges-its-worker-under-turns`, which plays in real time: the worker was not exchanged yet when it looked | `installed_test.go` in `internal/edge` |
 | World 1 of `tunnels` can run out of time under load | It ends without a broken promise, and passes alone | `go test ./internal/edge -run TestWorlds -kind tunnels -seed 1` |
 | Promises that the program is known to break in made-up worlds, above all in `hearsay`, where the providers' words are old | The net prints them as `known`, and is red when one comes up more often than its limit | `internal/edge/testdata/known-breaks`, a line for each promise, and `known-breaks-in-worlds`, the limits. The net reads both, so they stay there. `known_test.go` says how they are counted |
 
