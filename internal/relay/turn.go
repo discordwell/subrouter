@@ -657,8 +657,9 @@ func (t *turn) request(in *http.Request) *http.Request {
 	}
 	header.Del("X-Api-Key")
 	header.Del("Expect")
-	if header.Del("Authorization"); t.box.token != "" {
-		header.Set("Authorization", "Bearer "+t.box.token)
+	header.Del("Authorization")
+	if token := t.box.shows(); token != "" {
+		header.Set("Authorization", "Bearer "+token)
 	}
 	header.Set(ReachesHeader, strings.Join(reaches, ","))
 	header.Set(TookHeader, "1")

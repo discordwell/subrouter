@@ -40,7 +40,7 @@ func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) (front
 	}
 	life, end := context.WithCancel(context.Background())
 	front = relay.NewFront(life, func() []*relay.Box { return boxes }, logger)
-	front.NewToken = "\"subrouter token mint <name> --role membership\" there makes a new one. Put it in the relay's --token-file and restart the relay."
+	front.NewToken = "\"subrouter token mint <name> --role membership\" there makes a new one. Put it in the relay's --token-file, which counts at once."
 	// A rented machine can be small, and its work comes first.
 	if total := machineMemory("MemTotal"); total > 0 {
 		front.Room.Bytes = min(front.Room.Bytes, total/8)

@@ -155,7 +155,7 @@ func (b *Box) Command(ctx context.Context, method, path string, header http.Head
 		return nil, err
 	}
 	maps.Copy(request.Header, header)
-	request.Header.Set("Authorization", "Bearer "+b.token)
+	request.Header.Set("Authorization", "Bearer "+b.shows())
 	return b.fresh.RoundTrip(request)
 }
 
@@ -173,7 +173,7 @@ func (b *Box) put(ctx context.Context, over http.RoundTripper, path string, ques
 // try sends a request once, and has its whole answer, of max bytes at most. A process that
 // leaves gives no answer: the one that has taken over does, on a new connection.
 func (b *Box) try(ctx context.Context, over http.RoundTripper, request *http.Request, max int64) (*Answer, error) {
-	request.Header.Set("Authorization", "Bearer "+b.token)
+	request.Header.Set("Authorization", "Bearer "+b.shows())
 	var conn *boxConn
 	request = request.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { conn, _ = got.Conn.(*boxConn) }}))
 	response, err := over.RoundTrip(request)
