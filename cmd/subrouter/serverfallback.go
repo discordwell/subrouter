@@ -148,6 +148,9 @@ func defaultDaemonStarter() daemonStarter {
 			return err
 		}
 		if !s.installed() {
+			if attached, err := startAttachedRelay(); attached {
+				return err
+			}
 			return fmt.Errorf("no local daemon installed; run '%s setup'", programBase())
 		}
 		return s.start()

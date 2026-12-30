@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -103,6 +102,12 @@ func (all *attachedHosts) forget(host string) {
 }
 
 func (all *attachedHosts) save() error {
+	if len(all.Hosts) == 0 && all.Opened == "" {
+		if err := os.Remove(hostsFile()); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	body, _ := json.MarshalIndent(all, "", "  ")
 	return fsutil.WriteFileAtomic(hostsFile(), append(body, '\n'), 0o600)
 }
@@ -113,18 +118,28 @@ func plainName(name string) string {
 }
 
 // overSSH runs a script on a host with sh, whatever the shell of its user is, once: the same command goes on by itself. in is what the
-// script reads. A token goes there and nowhere else.
-func overSSH(ctx context.Context, host, script string, in []byte, errOut io.Writer) (said string, err error) {
-	var out bytes.Buffer
-	command := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=10", "-o", "ControlPath=none", "--", host, "sh -c "+shellQuote(script))
-	command.Stdin, command.Stdout, command.Stderr = bytes.NewReader(in), &out, errOut
-	if err = command.Run(); didNotAnswer(err) {
-		err = fmt.Errorf("%s does not answer over ssh, or the line to it broke: %w", host, err)
-	} else if err != nil {
-		err = fmt.Errorf("on %s: %w", host, err)
+// script reads. A token goes there and nowhere else. said begins with sshIsIn once ssh is in: before that nothing was done there.
+func overSSH(ctx context.Context, host, script string, in []byte) (said string, err error) {
+	var out, told bytes.Buffer
+	command := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=10", "-o", "ControlPath=none",
+		"-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+sshIsIn, "--", host, "sh -c "+shellQuote(script))
+	command.Stdin, command.Stdout, command.Stderr = bytes.NewReader(in), &out, &told
+	if err = command.Run(); err != nil {
+		err = sshFailed{whySSHFailed(host, strings.TrimSpace(told.String()), strings.HasPrefix(out.String(), sshIsIn), err), err}
 	}
 	return out.String(), err
 }
+
+const sshIsIn = "ssh-is-in"
+
+// sshFailed says what a person can do, and has the exit code of ssh below it.
+type sshFailed struct {
+	why  string
+	left error
+}
+
+func (f sshFailed) Error() string { return f.why }
+func (f sshFailed) Unwrap() error { return f.left }
 
 // didNotAnswer is whether ssh itself failed.
 func didNotAnswer(err error) bool {
@@ -132,11 +147,34 @@ func didNotAnswer(err error) bool {
 	return errors.As(err, &left) && left.ExitCode() == 255
 }
 
+// sshRemoves is the command that Debian's ssh names for a key that is no longer the host's. Behind a jump it is not the host's own name.
+var sshRemoves = regexp.MustCompile(`ssh-keygen .*-R .*`)
+
+func whySSHFailed(host, told string, in bool, err error) string {
+	switch {
+	case !didNotAnswer(err):
+		return fmt.Sprintf("on %s: %s", host, cmp.Or(told, err.Error()))
+	case in:
+		return fmt.Sprintf("the line to %s broke: %s", host, cmp.Or(lastLine(told), err.Error()))
+	case strings.Contains(told, "HOST IDENTIFICATION HAS CHANGED"):
+		return fmt.Sprintf("the key of %s is another one than this machine knows, so nothing was sent there. If you expected that, as after a new installation: %s, and then once by hand: ssh %[1]s",
+			host, cmp.Or(sshRemoves.FindString(told), "ssh-keygen -R "+host))
+	case strings.Contains(told, "Host key verification failed"):
+		return fmt.Sprintf("this machine does not know the key of %s yet, so nothing was sent there. Look at it and take it once by hand: ssh %[1]s", host)
+	case strings.Contains(told, "Permission denied"):
+		return fmt.Sprintf("%s lets nobody in without a question (%s). `ssh %[1]s true` has to work by itself: with the right user, and with a key that has no passphrase or that ssh-agent holds", host, lastLine(told))
+	}
+	return fmt.Sprintf("%s does not answer over ssh: %s", host, cmp.Or(lastLine(told), err.Error()))
+}
+
 // hostPlacing begins each script on a host: h has all that attach puts there, but for three links in b and the file that starts the relay.
 const hostPlacing = `h="$HOME/.local/share/subrouter-host"; b="$HOME/.local/bin"; unit="$HOME/.config/systemd/user/subrouter-host.service"
 label=ai.manaflow.subrouter.relay; plist="$HOME/Library/LaunchAgents/$label.plist"
 [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 look() { curl -s -m 8 --noproxy '*' "$@"; } # past a proxy, as the relay goes
+sshd() { ps -o comm= -o lstart= -p "$1" 2>/dev/null; } # "$h/tunnel" has the number of the one that has the port for a tunnel, and this
+letgo() { if d=$(head -n 1 "$h/tunnel" 2>/dev/null) && [ "$(sshd "$d")" = "$(tail -n 1 "$h/tunnel")" ]; then kill "$d" || true; fi; rm -f "$h/tunnel"; }
+alone() { nohup $(command -v setsid || true) "$h/run" >> "$h/log" 2>&1 < /dev/null & echo $! > "$h/pid"; } # a process that no closed line ends
 ours() { p=$(cat "$h/pid" 2>/dev/null) && { tr '\0' ' ' < "/proc/$p/cmdline" || ps -p "$p" -o args=; } 2>/dev/null | grep -qF "$h/subrouter"; }
 `
 
@@ -193,13 +231,13 @@ func (r srRunner) attachHost(ctx context.Context, args []string) error {
 	for _, p := range reachable {
 		addresses, tried = append(addresses, p.Address), append(tried, p.Name+" at "+p.Address)
 	}
-	there, err := overSSH(ctx, host, hostPlacing+fmt.Sprintf(hostLook, *port, quoted(addresses...)), nil, r.errOut)
+	there, err := overSSH(ctx, host, hostPlacing+fmt.Sprintf(hostLook, *port, quoted(addresses...)), nil)
 	if err != nil {
 		return err
 	}
 	if ours := saidOnce(there, "ours") != ""; !ours {
 		if h.Route = ""; saidOnce(there, "port") != "" { // and a token that was there may be gone with the rest
-			return fmt.Errorf("something on %s answers at 127.0.0.1:%d already. Stop it, or name another port: --port 31500", host, *port)
+			return fmt.Errorf("something on %s has 127.0.0.1:%d already. Stop it, or name another port: --port 31500", host, *port)
 		}
 	}
 	places := slices.DeleteFunc(slices.Clone(reachable), func(p hostPlace) bool { return !slices.Contains(said(there, "reaches"), p.Address) })
@@ -228,7 +266,7 @@ func (r srRunner) attachHost(ctx context.Context, args []string) error {
 		if err := all.keep(h); err != nil {
 			return err
 		}
-		if _, err := overSSH(ctx, host, script+"\n"+hostPlacing+fmt.Sprintf(hostProgram, shellQuote(called)), file, r.errOut); err != nil {
+		if _, err := overSSH(ctx, host, script+"\n"+hostPlacing+fmt.Sprintf(hostProgram, shellQuote(called)), file); err != nil {
 			return r.goesOn(err, host)
 		}
 	}
@@ -239,6 +277,9 @@ func (r srRunner) attachHost(ctx context.Context, args []string) error {
 		return all.keep(half)
 	})
 	if err != nil {
+		if slices.Equal(next.Tokens, h.Tokens) { // none was made, so all is as it was
+			err = errors.Join(err, all.keep(h))
+		}
 		return r.goesOn(err, host)
 	}
 	if next.Route == routeTunnel {
@@ -266,14 +307,14 @@ func (r srRunner) attachHost(ctx context.Context, args []string) error {
 	for _, b := range next.Boxes {
 		words = append(words, "--box", b.Address+"#"+b.Pin)
 	}
-	out, err := overSSH(ctx, host, hostPlacing+fmt.Sprintf(hostRelay, *port, quoted(words...)), []byte(secret), r.errOut)
+	out, err := overSSH(ctx, host, hostPlacing+fmt.Sprintf(hostRelay, *port, quoted(words...)), []byte(secret))
 	if err != nil {
 		return r.goesOn(err, host)
 	}
 	if up, silent := relaySays(saidOnce(out, "health")); !up {
 		err := fmt.Errorf("the relay on %s runs, and reaches nobody: %s", host, cmp.Or(silent, "it does not say why"))
 		if next.Route == routeTunnel {
-			err = fmt.Errorf("%w. What the tunnel says: %s", err, tunnel.says())
+			err = fmt.Errorf("%w. The tunnel says: %s (%s)", err, cmp.Or(tunnel.lastWords(), "nothing"), tunnel.says())
 		}
 		return r.goesOn(err, host)
 	}
@@ -479,9 +520,8 @@ func (r srRunner) hostBuild(ctx context.Context, version, system string) (b want
 // that nobody has, for a tunnel, and which of the addresses it reaches. They are told nothing.
 const hostLook = `echo "system=$(uname -s) $(uname -m)"; echo "build=$(cat "$h/build" 2>/dev/null)"
 command -v curl >/dev/null || { echo "curl is not there, and this needs it" >&2; exit 1; }
-if s=$(look http://127.0.0.1:%[1]d/_subrouter/health); then
-  echo port=1; case "$s" in *'"relay":true'*) [ ! -s "$h/token" ] || echo ours=1;; esac
-fi
+is=0; s=$(look http://127.0.0.1:%[1]d/_subrouter/health) || is=$? # 7 is that nobody is there. Somebody may take a call and say nothing
+if [ "$is" != 7 ]; then echo port=1; case "$s" in *'"relay":true'*) [ ! -s "$h/token" ] || echo ours=1;; esac; fi
 f=%[1]d; is=; while [ "$is" != 7 ] && [ $f -lt 65535 ]; do f=$((f+1)); is=0; look -m 2 -o /dev/null "http://127.0.0.1:$f/" || is=$?; done; echo "free=$f"
 for a in %[2]s; do ! look -k -o /dev/null "$a/_subrouter/health" || echo "reaches=$a"; done`
 
@@ -496,21 +536,30 @@ was="$HOME/.local/share/subrouter/host-version"; [ ! -e "$was" ] || rm -f "$b/su
 ln -sf "$h/subrouter" "$h/sr"
 for n in subrouter sr cx; do [ -e "$b/$n" ] || ln -sf "$h/subrouter" "$b/$n"; done`
 
-// hostRelay takes a token from standard input, where one comes, and has the relay run with it from now on: under systemd or launchd, or
-// where neither takes it as a process that no closed line ends. One that runs with all of this already goes on.
-const hostRelay = `set -eu; umask 077; new=; port=%[1]d
-cat > "$h/token.new"; if [ -s "$h/token.new" ]; then mv -f "$h/token.new" "$h/token"; new=1; else rm -f "$h/token.new"; fi
+// hostRelay takes a token from standard input, where one comes, and has the relay run with it from now on: under a systemd that keeps it
+// when nobody is logged in, or under launchd, or else as a process that no closed line ends. One that runs with all of this already goes
+// on, and takes a new token by itself. One that has to make way lets go of the port at once, and ends when its last turn has.
+const hostRelay = `set -eu; umask 077; new=; keeps=; refused=; port=%[1]d; me=$(id -un)
+cat > "$h/token.new"; if [ -s "$h/token.new" ]; then mv -f "$h/token.new" "$h/token"; "$h/subrouter" relay --help 2>&1 | grep -q "counts at once" || new=1; else rm -f "$h/token.new"; fi
 [ -s "$h/token" ] || { echo "it has no token" >&2; exit 1; }
 { echo '#!/bin/sh'; echo "h='$h'"; cat <<'END'
 exec env SUBROUTER_STATE_DIR="$h" "$h/subrouter" relay --listen 127.0.0.1:%[1]d --token-file "$h/token" %[2]s
 END
 } > "$h/run.new"; cmp -s "$h/run.new" "$h/run" || new=1; chmod 700 "$h/run.new"; mv -f "$h/run.new" "$h/run"
 [ ! -e "$h/restart" ] || new=1
-says() { look "http://127.0.0.1:$port/_subrouter/health" || true; }
+says() { look -m 3 "http://127.0.0.1:$port/_subrouter/health" || true; }
+free() { is=0; look -m 3 -o /dev/null "http://127.0.0.1:$port/" || is=$?; [ $is = 7 ]; }
 case "$(says)" in *'"relay":true'*) ;; *) new=1;; esac
+lingers() { [ "$(loginctl show-user "$me" -p Linger --value 2>/dev/null)" = yes ]; }
+if [ "$(uname)" != Darwin ] && systemctl --user show-environment >/dev/null 2>&1; then
+  if lingers; then keeps=1
+  elif { loginctl enable-linger || sudo -n loginctl enable-linger "$me"; } 2>/dev/null && lingers; then
+    keeps=1; : > "$h/lingers"; echo "note=The services of its user go on there after a logout now. To end that, there: loginctl disable-linger"
+  else refused=1; fi
+fi
+[ -z "$keeps" ] || [ ! -e "$h/pid" ] || new=1 # it may be a service now
 if [ -n "$new" ]; then
-  by=
-  if ours; then kill "$p" || true; i=0; while ours && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done; fi; rm -f "$h/pid"
+  by=; if ours; then kill "$p" || true; fi; rm -f "$h/pid"
   if [ "$(uname)" = Darwin ]; then
     mkdir -p "${plist%%/*}"
     cat > "$plist" <<END
@@ -521,32 +570,41 @@ if [ -n "$new" ]; then
 END
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     ! launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || by=launchd
-  elif systemctl --user show-environment >/dev/null 2>&1; then
-    lingers() { [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; }
-    lingers || { loginctl enable-linger 2>/dev/null && echo "note=The services of its user go on there after a logout now. To end that, there: loginctl disable-linger"; } || true
-    if lingers; then
-      mkdir -p "${unit%%/*}"
-      printf '[Unit]\nDescription=Subrouter relay, put here by sr host attach\nStartLimitIntervalSec=0\n\n[Service]\nExecStart="%%s"\nRestart=always\nRestartSec=5\nTimeoutStopSec=60\n\n[Install]\nWantedBy=default.target\n' "$h/run" > "$unit"
-      systemctl --user daemon-reload; systemctl --user enable subrouter-host 2>/dev/null; systemctl --user restart subrouter-host; by=systemd
-    fi
+  elif [ -n "$keeps" ]; then
+    mkdir -p "${unit%%/*}"
+    printf '[Unit]\nDescription=Subrouter relay, put here by sr host attach\nStartLimitIntervalSec=0\n\n[Service]\nExecStart="%%s"\nRestart=always\nRestartSec=5\nKillMode=process\nTimeoutStopSec=1\nSendSIGKILL=no\n\n[Install]\nWantedBy=default.target\n' "$h/run" > "$unit"
+    systemctl --user daemon-reload; systemctl --user enable subrouter-host 2>/dev/null; systemctl --user restart subrouter-host; by=systemd
   fi
   if [ -z "$by" ]; then
-    nohup $(command -v setsid || true) "$h/run" >> "$h/log" 2>&1 < /dev/null & echo $! > "$h/pid"
-    echo "note=Nothing on that machine starts the relay again after a restart of it. The same command does"
+    i=0; until free || [ $i -ge 50 ]; do i=$((i+1)); sleep 0.1; done
+    alone
   fi
   rm -f "$h/restart"
 fi
-i=0; while s=$(says); case "$s" in *'"ok":true'*) false;; esac && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
+[ ! -e "$h/pid" ] || echo "note=After a restart of that machine its relay runs again once somebody types sr claude or sr codex there"
+[ -z "$refused" ] || echo "note=To have it run at once, there: sudo loginctl enable-linger $me. Then the same command here once more"
+last=$(($(date +%%s)+30)); while s=$(says); case "$s" in *'"ok":true'*) false;; esac && [ $(date +%%s) -lt $last ]; do sleep 1; done
 case "$s" in *'"relay":true'*) ;; *) echo "the relay does not answer there:" >&2; { [ ! -s "$h/log" ] || tail -n 5 "$h/log"; journalctl --user -u subrouter-host -n 5 --no-pager -o cat 2>/dev/null; } >&2 || true; exit 1;; esac
 echo "health=$s"
 if [ "$(readlink "$b/sr" 2>/dev/null)" = "$h/subrouter" ]; then echo 'sr=~/.local/bin/sr'; else echo 'sr=~/.local/share/subrouter-host/sr'; fi`
 
-// hostRemoval undoes both on the host.
+// hostRemoval undoes both on the host. That its user may have services while nobody is logged in stays, since others may live by that now.
 const hostRemoval = `if [ -e "$unit" ]; then systemctl --user disable --now subrouter-host 2>/dev/null || true; rm -f "$unit"; systemctl --user daemon-reload 2>/dev/null || true; fi
 if [ -e "$plist" ]; then launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; rm -f "$plist"; fi
-! ours || kill "$p" || true
+! ours || kill "$p" || true; letgo
 for n in subrouter sr cx; do [ "$(readlink "$b/$n" 2>/dev/null)" != "$h/subrouter" ] || rm -f "$b/$n"; done
+[ ! -e "$h/lingers" ] || echo "note=The services of its user still go on there after a logout, which attach had switched on. To end that, there: loginctl disable-linger"
 rm -rf "$h"`
+
+// startAttachedRelay starts the relay of a machine that sr host attach has given one, on that machine itself: after a restart there may be
+// nobody else who does. attached is false on any other machine.
+func startAttachedRelay() (attached bool, err error) {
+	home, _ := os.UserHomeDir()
+	if !exists(filepath.Join(home, ".local", "share", "subrouter-host", "run")) {
+		return false, nil
+	}
+	return true, exec.Command("/bin/sh", "-c", hostPlacing+`[ -e "$unit" ] && systemctl --user restart subrouter-host 2>/dev/null || alone`).Run()
+}
 
 // relaySays reads the page of a relay's health.
 func relaySays(page string) (up bool, silent string) {
@@ -581,38 +639,47 @@ t() { v=$1; shift; $sudo "$p" token "$v" "$@" ${s:+--sessions "$s"}; }
 var mintedToken = regexp.MustCompile(`srk_[0-9a-f]{64}`)
 
 // hostToken is a new token from the first of the places that gives one, or "" where the host has one from there that is good for a while
-// yet, so that an agent at work there notices nothing. next has it as its last, and note keeps that before the token is made.
+// yet, so that an agent at work there notices nothing. next has it as its last, and note keeps that before the token is made. A host that
+// has a good one goes on with it until the new one is there, so the two have different names. What a half left is made anew.
 func (r srRunner) hostToken(ctx context.Context, places []hostPlace, h attachedHost, next *attachedHost, note func() error) (secret string, by hostPlace, err error) {
+	had := h.token()
+	kept := slices.Clone(h.Tokens)
+	if h.Route == "" && len(kept) > 0 {
+		kept = kept[:len(kept)-1]
+	}
 	name := "host-" + plainName(h.Host) + "." + plainName(cmp.Or(hostname(), "sr"))
-	name = strings.TrimRight(name[:min(len(name), 63)], "-.")
+	name = strings.TrimRight(name[:min(len(name), 61)], "-.")
+	if slices.ContainsFunc(kept, func(t hostToken) bool { return t.Name == name }) {
+		name += "-2"
+	}
 	var why []error
 	for _, p := range places {
-		t, had := hostToken{Name: name, SSH: p.SSH, Ends: time.Now().Add(defaultTokenExpiry).UTC().Truncate(time.Second)}, h.token()
+		t := hostToken{Name: name, SSH: p.SSH, Ends: time.Now().Add(defaultTokenExpiry).UTC().Truncate(time.Second)}
 		if p.SSH != "" {
 			t.By = p.Name
 		}
-		keep := h.Route == next.Route && had.Name == name && had.By == t.By && time.Until(had.Ends) > accesstoken.ExpiryWarning &&
+		keep := h.Route == next.Route && had.By == t.By && time.Until(had.Ends) > accesstoken.ExpiryWarning &&
 			!slices.ContainsFunc(next.Tried, func(name string) bool { return !slices.Contains(h.Tried, name) })
 		if keep {
-			t.Ends = had.Ends
+			t.Name, t.Ends = had.Name, had.Ends
 		}
-		next.Tokens = append(slices.DeleteFunc(next.Tokens, func(o hostToken) bool { return o.Name == t.Name && o.By == t.By }), t)
+		before := next.Tokens
+		next.Tokens = append(slices.DeleteFunc(slices.Clone(before), func(o hostToken) bool { return o.Name == t.Name && o.By == t.By }), t)
 		if err := note(); err != nil {
 			return "", p, err
 		}
 		if p.SSH == "" {
-			secret, err = mintHere(name, keep)
+			if secret, err = mintHere(t.Name, keep); err != nil {
+				next.Tokens = before
+			}
 		} else {
 			var out string
-			var told bytes.Buffer
-			out, err = overSSH(ctx, p.SSH, "echo began\n"+boxTokens+fmt.Sprintf(`if %t && t list | grep -q "^%[2]s  *membership  *active "; then echo kept; exit 0; fi
-t revoke %[2]s >/dev/null 2>&1 || true; t mint %[2]s --role membership --expires %.0[3]fh`, keep, name, defaultTokenExpiry.Hours()), nil, &told)
-			if err != nil && !(strings.HasPrefix(out, "began") && didNotAnswer(err)) { // else one may have been made there
-				next.Tokens = next.Tokens[:len(next.Tokens)-1]
+			out, err = overSSH(ctx, p.SSH, boxTokens+fmt.Sprintf(`if %t && t list | grep -q "^%[2]s  *membership  *active "; then echo kept; exit 0; fi
+t revoke %[2]s >/dev/null 2>&1 || true; t mint %[2]s --role membership --expires %.0[3]fh`, keep, t.Name, defaultTokenExpiry.Hours()), nil)
+			if left := new(exec.ExitError); err != nil && (!strings.HasPrefix(out, sshIsIn) || errors.As(err, &left) && left.ExitCode() > 0 && left.ExitCode() < 255) {
+				next.Tokens = before // else one may have been made there
 			}
-			if secret = mintedToken.FindString(out); err != nil {
-				err = fmt.Errorf("%w: %s", err, strings.TrimSpace(told.String()))
-			} else if secret == "" && !strings.HasSuffix(out, "\nkept\n") {
+			if secret = mintedToken.FindString(out); err == nil && secret == "" && !strings.HasSuffix(out, "\nkept\n") {
 				err = fmt.Errorf("%s gave none", p.Name)
 			}
 		}
@@ -646,7 +713,7 @@ func mintHere(name string, keep bool) (secret string, err error) {
 
 func (r srRunner) revokeHostToken(ctx context.Context, t hostToken) error {
 	if t.SSH != "" {
-		_, err := overSSH(ctx, t.SSH, boxTokens+fmt.Sprintf(`said=$(t revoke %s 2>&1) || case "$said" in *"no unrevoked token"*) ;; *) echo "$said" >&2; exit 1;; esac`, t.Name), nil, r.errOut)
+		_, err := overSSH(ctx, t.SSH, boxTokens+fmt.Sprintf(`said=$(t revoke %s 2>&1) || case "$said" in *"no unrevoked token"*) ;; *) echo "$said" >&2; exit 1;; esac`, t.Name), nil)
 		return err
 	}
 	known, err := ownTokens().List()
@@ -674,7 +741,16 @@ func takesToken(ctx context.Context, p hostPlace, token string) bool {
 	return response.StatusCode == http.StatusForbidden
 }
 
-// hostTunnel is the ssh that has an address of the host lead to target, for as long as this machine is awake. Its name is upstream's.
+// tunnelRuns has an address of a host lead to one here: ssh, host, from:to, and two scripts for the host. An sshd whose line has gone
+// silent, as when a laptop woke up in another network, keeps the port for a quarter of an hour. So tunnelHolds notes it there, and the
+// next tunnel ends it first.
+const tunnelRuns = `o="-o ControlPath=none -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+"$1" $o -- "$2" "$4"; exec "$1" $o -o ExitOnForwardFailure=yes -R "$3" -- "$2" "$5"`
+
+const tunnelHolds = `d=$PPID; until case "$(sshd "$d")" in *sshd*) { echo "$d"; sshd "$d"; } > "$h/tunnel";; *) [ "${d:-1}" -le 1 ];; esac; do d=$(ps -o ppid= -p "$d" | tr -d " "); done
+[ "${d:-1}" -gt 1 ] || d=$PPID; while kill -0 "$d" 2>/dev/null; do sleep 15; done`
+
+// hostTunnel is the job that has an address of the host lead to target, for as long as this machine is awake. Its name is upstream's.
 func hostTunnel(host, target, from string) job {
 	s, err := personsService()
 	if err != nil {
@@ -684,8 +760,8 @@ func hostTunnel(host, target, from string) job {
 		s = serversService(linux.name)
 	}
 	ssh, _ := exec.LookPath("ssh")
-	j := job{of: s, name: "host." + plainName(host), about: "Subrouter's tunnel to " + host, words: []string{cmp.Or(ssh, "/usr/bin/ssh"), "-N", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes",
-		"-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-R", from + ":" + target, "--", host}}
+	j := job{of: s, name: "host." + plainName(host), about: "Subrouter's tunnel to " + host, words: []string{"/bin/sh", "-c", tunnelRuns, "tunnel",
+		cmp.Or(ssh, "/usr/bin/ssh"), host, from + ":" + target, "sh -c " + shellQuote(hostPlacing+"letgo"), "sh -c " + shellQuote(hostPlacing+tunnelHolds)}}
 	if mac, is := s.(*launchd); is {
 		j.log = filepath.Join(mac.home, "Library", "Logs", j.called()+".log")
 	}
@@ -784,7 +860,8 @@ func (r srRunner) detachHost(ctx context.Context, args []string) error {
 		left = append(left, fmt.Errorf("the tunnel: %w", err))
 	}
 	all.forget(h.Host)
-	if _, err := overSSH(ctx, h.Host, hostPlacing+hostRemoval, nil, r.errOut); err != nil && h.Gone && didNotAnswer(err) {
+	there, err := overSSH(ctx, h.Host, hostPlacing+hostRemoval, nil)
+	if err != nil && h.Gone && didNotAnswer(err) {
 		fmt.Fprintf(r.out, "%s does not answer this time either, and is forgotten. What lies there opens nothing: ~/.local/share/subrouter-host, and the job that starts it\n", h.Host)
 	} else if err != nil {
 		h.Gone = didNotAnswer(err)
@@ -805,6 +882,9 @@ func (r srRunner) detachHost(ctx context.Context, args []string) error {
 		return errors.Join(fmt.Errorf("%s is detached in part. %s:\n%w", h.Host, again, errors.Join(left...)), all.keep(h))
 	}
 	fmt.Fprintf(r.out, "Detached %s\n", h.Host)
+	for _, note := range said(there, "note") {
+		fmt.Fprintln(r.out, note)
+	}
 	return all.save()
 }
 

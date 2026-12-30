@@ -70,7 +70,7 @@ func TestAHostUsesThePoolThroughATunnel(t *testing.T) {
 		t.Fatal(said)
 	}
 	host(true, "this machine ✗ tunnel stopped", "watch", "--once")
-	host(true, "^Detached dev\n$", "detach", "dev")
+	host(true, "^Detached dev\nThe services of its user still go on there after a logout.*\n$", "detach", "dev")
 	if got := turn(); got != "no answer" {
 		t.Errorf("after detach an agent on the host has %s", got)
 	}

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,7 +82,7 @@ func (j job) files() []serviceFile {
 		}
 		words := make([]string, len(j.words))
 		for i, word := range j.words {
-			words[i] = systemdQuote(word)
+			words[i] = strings.ReplaceAll(systemdQuote(word), "$", "$$")
 		}
 		body += "ExecStart=" + strings.Join(words, " ") + "\n"
 		if j.hourly {
@@ -126,6 +127,21 @@ func (j job) says() string {
 		return "journalctl -u " + j.called()
 	}
 	return "journalctl --user -u " + j.called()
+}
+
+// lastWords is the last line that the job itself said.
+func (j job) lastWords() string {
+	s, linux := j.of.(*systemd)
+	if !linux {
+		body, _ := os.ReadFile(j.log)
+		return lastLine(string(body))
+	}
+	words := []string{"-u", j.called(), "-t", filepath.Base(j.words[0]), "-n", "1", "-o", "cat", "--no-pager"}
+	if s.server == nil {
+		words = append(words, "--user")
+	}
+	out, _ := exec.Command("journalctl", words...).Output()
+	return lastLine(string(out))
 }
 
 // start has the manager run the job as it is written here, and leaves one alone that runs so already.

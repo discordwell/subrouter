@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -45,7 +44,7 @@ func (r srRunner) checkHosts(ctx context.Context, hosts []attachedHost) []hostCh
 			}
 			out, err := overSSH(ctx, h.Host, hostPlacing+fmt.Sprintf(`echo "version=$("$h/subrouter" version 2>/dev/null | cut -d' ' -f2)"
 echo "health=$(look http://127.0.0.1:%d/_subrouter/health)"
-for a in %s; do ! look -k -o /dev/null "$a/_subrouter/health" || echo "reaches=$a"; done`, h.Port, quoted(addresses...)), nil, io.Discard)
+for a in %s; do ! look -k -o /dev/null "$a/_subrouter/health" || echo "reaches=$a"; done`, h.Port, quoted(addresses...)), nil)
 			c.err, c.version = err, saidOnce(out, "version")
 			c.up, c.silent = relaySays(saidOnce(out, "health"))
 			if c.up && len(said(out, "reaches")) == 0 { // a relay notices only once a turn does not get through
@@ -93,12 +92,14 @@ func (r srRunner) hostStatus(ctx context.Context, args []string) error {
 			fmt.Fprintf(r.out, "  tunnel:  %s (%s)\n", map[bool]string{true: "running", false: "stopped"}[c.tunnel], hostTunnel(c.Host, "", "").called())
 		}
 		if c.err != nil {
-			fmt.Fprintf(r.out, "  host:    does not answer (%v)\n", c.err)
+			fmt.Fprintf(r.out, "  host:    %v\n", c.err)
 		} else {
 			fmt.Fprintf(r.out, "  sr:      %s\n  pool:    %s\n", orPlaceholder(c.version, "not there"), map[bool]string{true: "ok", false: "down: " + c.silent}[c.up])
 		}
 		if c.ended != "" {
 			fmt.Fprintf(r.out, "  token:   %s. A new one: %s host attach %s\n", c.ended, r.programOrSubrouter(), c.Host)
+		} else if c.Route == "" { // what is noted before it is made
+			fmt.Fprintf(r.out, "  token:   it is not known whether %s was made and got there. A new one: %s host attach %s\n", c.token().Name, r.programOrSubrouter(), c.Host)
 		} else {
 			soon := ""
 			if time.Until(c.token().Ends) < accesstoken.ExpiryWarning {
