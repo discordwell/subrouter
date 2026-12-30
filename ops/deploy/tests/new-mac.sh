@@ -83,6 +83,10 @@ does "sr update cuts no answer" "$ASK"' -H "X-Subrouter-Agent: codex" -H "X-Subr
   for _ in $(seq 20); do [ -s $T/long ] && break; sleep 0.5; done; sr update '"$NEXT"' && touch $T/over && wait $long && grep -c delta $T/long && grep -q response.completed $T/long' 240
 does "the next build answers" 'curl -fs $AT/_subrouter/health | tee /dev/stderr | grep -q next && '"$TURN"
 does "sr update previous goes back" 'sr update previous && '"$UP"' && ! curl -fs $AT/_subrouter/health | grep next && '"$TURN" 240
+does "no release comes by itself where nobody has asked for it" '! launchctl print $JOB.update && ! ls ~/Library/LaunchAgents/ai.manaflow.subrouter.update.plist'
+# Behind a proxy that is not there it reaches no GitHub, so that no real release takes the place of this build. The job stands before that.
+does "sr update --auto has launchd look for one" 'HTTPS_PROXY=http://127.0.0.1:9 sr update --auto; launchctl print $JOB.update | grep -A6 "arguments = {" | tee /dev/stderr | grep -- --auto'
+does "and sr update --auto off ends that" 'sr update --auto off && ! launchctl print $JOB.update && ! ls ~/Library/LaunchAgents/ai.manaflow.subrouter.update.plist && '"$UP && $TURN"
 does "it comes back when it is killed" 'was=$(launchctl print $JOB | sed -n "s/.*pid = //p" | head -1); kill -9 $was && sleep 3 && '"$UP"
 
 echo "== its Keychain is locked, and nobody types the password"
