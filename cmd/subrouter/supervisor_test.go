@@ -575,11 +575,15 @@ var reservedAddresses sync.Map
 
 // reserveSupervisorAddress returns a loopback address that nothing listens
 // on, for a supervisor that binds it later, after its first worker has
-// started. The port is below the ones the kernel gives to a socket that asks
+// started. On Linux it is held for the test meanwhile. Elsewhere the port is
+// below the ones the kernel gives to a socket that asks
 // for any port (32768 and up on Linux, 49152 and up on macOS), so a test of
 // another package, running at the same time, cannot be given it in between.
 func reserveSupervisorAddress(t *testing.T) string {
 	t.Helper()
+	if held := testenv.HoldPort(t); held != "" {
+		return held
+	}
 	const lowest, ports = 20000, 10000
 	for range 100 {
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(lowest+rand.IntN(ports)))

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,12 +62,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 func newStranger(t *testing.T, clients ...string) *stranger {
 	t.Helper()
 	folder := claudeSocketTestDir(t) // the path of control.sock has to be short
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	free.Close()
-	s := &stranger{home: filepath.Join(folder, "home"), bin: filepath.Join(folder, "bin"), listen: free.Addr().String()}
+	s := &stranger{home: filepath.Join(folder, "home"), bin: filepath.Join(folder, "bin"), listen: reserveSupervisorAddress(t)}
 	for _, dir := range []string{s.home, s.bin} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)

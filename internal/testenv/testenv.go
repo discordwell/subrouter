@@ -5,6 +5,7 @@ package testenv
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/config"
 )
@@ -71,7 +73,10 @@ func IsolateHome() (remove func()) {
 // the one where the machine's own daemon listens. `sr claude list` in a test asked
 // Anthropic with a made-up login, and on a rented machine, which has a relay at that
 // address, a test read the relay's answer for its own daemon's (2026-12-28).
+//
+// It ends with the test that started it, also with one that was killed: on 2026-12-30 two daemons of such a test had run for a day.
 var StayHere = sync.OnceFunc(func() {
+	endWithTheTest()
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
 		asks, knowsNobody := net.Pipe()
 		go func() {
@@ -103,6 +108,27 @@ var StayHere = sync.OnceFunc(func() {
 		return dial(ctx, network, address)
 	}
 })
+
+// testRunEnv is the process of the test, for each program that it starts.
+const testRunEnv = "SUBROUTER_TEST_RUN"
+
+func endWithTheTest() {
+	pid, err := strconv.Atoi(os.Getenv(testRunEnv))
+	if err != nil {
+		_ = os.Setenv(testRunEnv, strconv.Itoa(os.Getpid()))
+		return
+	}
+	test, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	go func() {
+		for !errors.Is(test.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+			time.Sleep(time.Second)
+		}
+		os.Exit(1)
+	}()
+}
 
 const (
 	probeEnv     = "SUBROUTER_TESTENV_HOME_OVERRIDE_PROBE"

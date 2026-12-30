@@ -441,12 +441,28 @@ func build() (int, error) {
 	if turn != nil {
 		inner.ExtraFiles = append(inner.ExtraFiles, turn)
 	}
+	sweeper, err := sweepsAfter(work)
+	if err != nil {
+		return 0, err
+	}
+	defer sweeper.Close()
 	if err := inner.Start(); err != nil {
 		return 0, err
 	}
 	running.Store(inner.Process)
 	_ = inner.Wait()
 	return inner.ProcessState.ExitCode(), nil
+}
+
+// sweepsAfter ends whatever still runs out of the folder of this run once the run is over, also where it was killed. On 2026-12-30 two
+// daemons of a story had run for hours, and a relay that sr host attach starts outlives its parents by design.
+func sweepsAfter(work string) (sweeper io.Closer, err error) {
+	c := exec.Command("/bin/sh", "-c", `cat > /dev/null; sleep 1; pkill -9 -f "^$0/"`, work)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if sweeper, err = c.StdinPipe(); err == nil {
+		err = c.Start()
+	}
+	return sweeper, err
 }
 
 // staySmall keeps the net to one run at a time on a Mac, with four worlds or stories side by side, two compilers, and

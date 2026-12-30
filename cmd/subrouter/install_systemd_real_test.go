@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,12 +40,7 @@ func newNewcomer(t *testing.T) newcomer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(folder) })
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	free.Close()
-	n := newcomer{home: filepath.Join(folder, "home"), listen: free.Addr().String()}
+	n := newcomer{home: filepath.Join(folder, "home"), listen: reserveSupervisorAddress(t)}
 	run := filepath.Join(folder, "run")
 	for _, dir := range []string{n.home, run} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -66,6 +60,7 @@ func newNewcomer(t *testing.T) newcomer {
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1"} // no provider is asked
 	unit := "subrouter-test-" + filepath.Base(folder)
 	begin := append([]string{"--user", "--quiet", "--collect", "--unit", unit, "-p", "Delegate=yes", "-p", "Type=notify", "-p", "NotifyAccess=all",
+		"-p", "RuntimeMaxSec=30min", // also where the test is killed, and ends nothing itself
 		"/usr/bin/env", "-i"}, append(n.env, "/bin/sh", "-c", `exec env NOTIFY_SOCKET="$0" /lib/systemd/systemd --user --unit=basic.target`, "${NOTIFY_SOCKET}")...)
 	if said, err := exec.Command("systemd-run", begin...).CombinedOutput(); err != nil {
 		t.Skipf("this user may start no systemd: %v %s", err, said)
