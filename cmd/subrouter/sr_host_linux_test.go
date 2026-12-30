@@ -25,7 +25,12 @@ func TestAHostUsesThePoolThroughATunnel(t *testing.T) {
 	buildOf(t, filepath.Join(bin, "ssh"), "v9.9.1", "ssh", "")
 	putFile(t, filepath.Join(bin, "dev.env"), strings.Join(there.env, "\n"))
 	lingers := filepath.Join(filepath.Dir(there.home), "bin", "loginctl")
-	putFile(t, lingers, "#!/bin/sh\ncase $1 in enable-linger) : > '"+lingers+".on';; show-user) [ -e '"+lingers+".on' ] && echo yes || echo no;; esac\n")
+	putFile(t, lingers, "#!/bin/sh\ncase $1 in enable-linger) [ -e '"+lingers+".may' ] && : > '"+lingers+".on';; show-user) [ -e '"+lingers+".on' ] && echo yes || echo no;; esac\n")
+	sudo := filepath.Join(filepath.Dir(lingers), "sudo") // and never the real one of whoever runs this
+	putFile(t, sudo, "#!/bin/sh\nexit 1\n")
+	if err := os.Chmod(sudo, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	here.setUp(t)
 	sr := filepath.Join(here.home, ".local", "bin", "sr")
 	_, port, _ := net.SplitHostPort(there.listen)
@@ -53,7 +58,13 @@ func TestAHostUsesThePoolThroughATunnel(t *testing.T) {
 	if taken, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", number+1)); err == nil {
 		defer taken.Close()
 	}
-	host(true, "dev now uses this machine through a tunnel.*good until .*The services of its user go on there after a logout now", "attach", "dev", "--port", port)
+	// Its user may have no service while nobody is logged in, as where no polkit runs. Once that is allowed, the same command has one.
+	host(true, "dev now uses this machine through a tunnel.*good until .*To have it run at once, there: sudo loginctl enable-linger", "attach", "dev", "--port", port)
+	if got := turn(); got != "200 OK" || strings.Contains(runs(), "ActiveState=active") {
+		t.Errorf("an agent on the host has %s, and the service\n%s", got, runs())
+	}
+	putFile(t, lingers+".may", "")
+	host(true, "The services of its user go on there after a logout now", "attach", "dev")
 	if got := turn(); got != "200 OK" {
 		t.Errorf("an agent on the host has %s", got)
 	}

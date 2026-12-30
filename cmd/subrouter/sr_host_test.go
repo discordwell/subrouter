@@ -28,8 +28,9 @@ import (
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
-// pretendSSH is an ssh to machines that are folders here. Beside it lie HOST.env, the environment of a login there, and HOST.breaks: at
-// which call from now on the line breaks, and whether before or after the command there was carried out. asked has each command line.
+// pretendSSH is an ssh to machines that are folders here. Beside it lie HOST.env, the environment of a login there, HOST.says, what ssh
+// itself says of one that it does not get into, and HOST.breaks: at which call from now on the line breaks, and whether before or after
+// the command there was carried out, or that ssh is killed then. asked has each command line.
 func pretendSSH(args []string) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -48,6 +49,10 @@ func pretendSSH(args []string) error {
 	environment, err := os.ReadFile(filepath.Join(folder, host+".env"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ssh: Could not resolve hostname", host)
+		os.Exit(255)
+	}
+	if says, err := os.ReadFile(filepath.Join(folder, host+".says")); err == nil {
+		_, _ = os.Stderr.Write(says)
 		os.Exit(255)
 	}
 	left, when := 0, ""
@@ -69,6 +74,9 @@ func pretendSSH(args []string) error {
 	out, err := command.Output()
 	_ = syscall.Kill(-command.Process.Pid, syscall.SIGHUP) // what the line takes with it
 	if left == 1 {
+		if when == "killed" {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		}
 		os.Exit(255)
 	}
 	_, _ = os.Stdout.Write(out)
@@ -260,7 +268,7 @@ func TestAHostIsAttachedOverALineThatBreaks(t *testing.T) {
 		host, when string
 		call       int
 	}
-	cases := []broken{{"box", "after", 1}, {"me@host", "after", 3}, {"me@host", "before", 3}, {"box", "before", 1}, {"me@host", "before", 1}, {"me@host", "after", 1}, {"me@host", "before", 2}, {"me@host", "after", 2}}
+	cases := []broken{{"box", "after", 1}, {"box", "killed", 1}, {"me@host", "after", 3}, {"me@host", "before", 3}, {"box", "before", 1}, {"me@host", "before", 1}, {"me@host", "after", 1}, {"me@host", "before", 2}, {"me@host", "after", 2}}
 	if testing.Short() {
 		cases = cases[:1]
 	}
@@ -297,6 +305,106 @@ func TestAHostIsAttachedOverALineThatBreaks(t *testing.T) {
 	if regexp.MustCompile(`srk_[0-9a-f]{20}`).Match(asked) {
 		t.Error("something like a token stands in a command line of ssh")
 	}
+}
+
+// The token is made anew before it ends: the relay goes on without a break, takes the new one by itself, and only then is the old one
+// ended (on 2026-12-30 a host answered no turn for as long as one was running).
+func TestAHostNoticesNothingOfANewToken(t *testing.T) {
+	m := newHosting(t)
+	if said, err := m.attach(); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	before, process := m.relay()
+	all, err := readHosts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all.Hosts[0].Tokens[0].Ends = time.Now().Add(5 * 24 * time.Hour)
+	if err := all.save(); err != nil {
+		t.Fatal(err)
+	}
+	m.breaks("me@host", 2, "before") // while the new one is on its way
+	if said, err := m.attach(); err == nil || !m.good(before) {
+		t.Errorf("the line broke (%v), and the token that the host has is good: %t\n%s", err, m.good(before), said)
+	}
+	if said, err := m.attach(); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	m.uses("with a new token")
+	if after, same := m.relay(); after == before || same != process {
+		t.Errorf("the token is another one: %t. The relay was %s and is %s", after != before, process, same)
+	}
+	eventually(t, "the relay shows the new token", func() bool {
+		log, _ := os.ReadFile(filepath.Join(m.folder, "host", ".local", "share", "subrouter-host", "log"))
+		return strings.Contains(string(log), "has a new one")
+	})
+	if said, err := m.sr("detach", "me@host"); err != nil {
+		t.Errorf("%v\n%s", err, said)
+	}
+	m.nothingLeft("after detach")
+}
+
+// After a restart of a machine where nobody starts the relay, sr claude does, and does not send its owner to sr setup.
+func TestSRClaudeStartsTheRelayOfAnAttachedMachine(t *testing.T) {
+	m := newHosting(t)
+	if said, err := m.attach(); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	_, process := m.relay()
+	pid, _ := strconv.Atoi(process)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the relay is gone", func() bool { return !serverHealthy(m.Context(), http.DefaultClient, "http://127.0.0.1:"+m.port) })
+	t.Setenv("HOME", filepath.Join(m.folder, "host"))
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:"+m.port)
+	writeRecordingClaudeCLI(t)
+	var said bytes.Buffer
+	if err := (srRunner{program: "sr", in: strings.NewReader(""), out: &said, errOut: &said}).claude(t.Context(), []string{"-p", "hi"}); err != nil {
+		t.Errorf("%v\n%s", err, &said)
+	}
+	m.uses("after sr claude")
+}
+
+// What a person meets who did something wrong, each heard on 2026-12-30: one line says what it is and what to do, and nothing is left
+// behind or promised.
+func TestAttachSaysWhatIsWrong(t *testing.T) {
+	m := newHosting(t)
+	silent, err := net.Listen("tcp", "127.0.0.1:"+m.port) // takes each call, and says nothing
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, err := m.attach()
+	_ = silent.Close()
+	if err == nil || !strings.Contains(err.Error(), "me@host has 127.0.0.1:"+m.port+" already") {
+		t.Errorf("another program has the port: %v\n%s", err, said)
+	}
+	m.nothingLeft("where another program has the port")
+	const changed = "@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@\nOffending ED25519 key in /home/me/.ssh/known_hosts:8\n" +
+		"  remove with:\n  ssh-keygen -f '/home/me/.ssh/known_hosts' -R 'host'\nHost key for host has changed and you have requested strict checking.\nHost key verification failed.\n"
+	for says, want := range map[string]string{
+		changed:                           "the key of me@host is another one than this machine knows, so nothing was sent there. If you expected that, as after a new installation: ssh-keygen -f '/home/me/.ssh/known_hosts' -R 'host', and then once by hand: ssh me@host",
+		"Host key verification failed.\n": "does not know the key of me@host yet, so nothing was sent there",
+		"me@host: Permission denied (publickey).\n": "me@host lets nobody in without a question",
+		"ssh: Could not resolve hostname host\n":    "me@host does not answer over ssh: ssh: Could not resolve hostname host",
+	} {
+		putFile(t, filepath.Join(m.folder, "bin", "me@host.says"), says)
+		if said, err := m.attach(); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(said+err.Error(), "@@@") || strings.Contains(err.Error(), "\n") {
+			t.Errorf("ssh says %q, and attach %v\n%s", says, err, said)
+		}
+	}
+	_ = os.Remove(filepath.Join(m.folder, "bin", "me@host.says"))
+	putFile(t, filepath.Join(m.folder, "bin", "box.says"), "Connection timed out\n")
+	if said, err := m.attach(); err == nil || !strings.Contains(err.Error(), "no token was made") {
+		t.Errorf("no box gives a token: %v\n%s", err, said)
+	}
+	if said, err := m.sr("status"); err != nil || !strings.Contains(said, "token:   it has none") {
+		t.Errorf("no token was made: %v\n%s", err, said)
+	}
+	if said, err := m.sr("detach", "me@host"); err != nil {
+		t.Errorf("%v\n%s", err, said)
+	}
+	m.nothingLeft("in the end")
 }
 
 // A host that is gone for good is not kept for ever, and its token ends at once. A box that cannot be asked to end one keeps the record,
