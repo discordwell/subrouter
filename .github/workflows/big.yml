@@ -70,7 +70,7 @@ jobs:
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first. upstream is the last commit that was merged from there: somebody comes
           # from it to this build, and goes back. release is the commit of the last release before 0.3.0, for the same.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "02c8ec3345a62f3471f3d6b131ed4fdf3a0fb1b1", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "d755c14855d4f16f7894c7e1ef88bcb29a4fa1b9", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
@@ -147,33 +147,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/build-release.sh 0.0.0
 
-  mac:
-    # GitHub gives a job up that has waited a quarter of an hour for a Mac. Then it says nothing of Subrouter: start it again.
-    name: A new Mac
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.on }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Set it up from nothing, update it, lock its Keychain, and come from release 0.2.0
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          arch="$(uname -m | sed s/x86_64/amd64/)"; version=github.com/discordwell/subrouter/internal/buildversion.version
-          for file in "subrouter_0.2.0_darwin_$arch" install.sh SHA256SUMS; do
-            curl -fsSL --retry 5 --create-dirs -o "$RUNNER_TEMP/release/$file" "https://github.com/discordwell/subrouter/releases/download/v0.2.0/$file"
-          done
-          go build -ldflags "-X $version=0.3.0" -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter
-          go build -ldflags "-X $version=0.3.1-next" -o "$RUNNER_TEMP/next" ./cmd/subrouter
-          ops/deploy/tests/new-mac.sh "$RUNNER_TEMP/subrouter" "$RUNNER_TEMP/next" "$RUNNER_TEMP/release"
-
   agent:
     name: Real agents work through the router
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
@@ -196,7 +169,7 @@ jobs:
 
   night:
     name: Say how the night was
-    needs: [go, race, net, tools, builds, mac, agent]
+    needs: [go, race, net, tools, builds, agent]
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:

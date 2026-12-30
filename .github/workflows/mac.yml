@@ -1,0 +1,66 @@
+name: A new Mac
+
+# A clean Mac gets Subrouter by the lines that a person types, and one with release 0.2.0 goes to this build and back (new-mac.sh). Each
+# night on main, and by hand: gh workflow run mac.yml --ref <branch>. It is advice, and no release waits for it: GitHub has few Macs, and
+# gives a job up that has waited a quarter of an hour for one. That shows as cancelled, and says nothing of Subrouter.
+on:
+  schedule:
+    - cron: "47 8 * * *" # 01:47 in Arizona
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: A new Mac
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Set it up from nothing, update it, lock its Keychain, and come from release 0.2.0
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          arch="$(uname -m | sed s/x86_64/amd64/)"; version=github.com/discordwell/subrouter/internal/buildversion.version
+          for file in "subrouter_0.2.0_darwin_$arch" install.sh SHA256SUMS; do
+            curl -fsSL --retry 5 --create-dirs -o "$RUNNER_TEMP/release/$file" "https://github.com/discordwell/subrouter/releases/download/v0.2.0/$file"
+          done
+          go build -ldflags "-X $version=0.3.0" -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter
+          go build -ldflags "-X $version=0.3.1-next" -o "$RUNNER_TEMP/next" ./cmd/subrouter
+          ops/deploy/tests/new-mac.sh "$RUNNER_TEMP/subrouter" "$RUNNER_TEMP/next" "$RUNNER_TEMP/release"
+
+  night:
+    name: Say how the night was
+    needs: mac
+    if: ${{ always() && github.event_name == 'schedule' && needs.mac.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, continue or close the issue about red Macs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RED: ${{ needs.mac.result == 'failure' }}
+          RUN: "[This run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) of ${{ github.sha }}"
+        run: |
+          [ "$(gh api "repos/${GH_REPO}" --jq .has_issues)" = true ] || { echo "::warning::Issues are off here, so only this run says how the night was."; exit 0; }
+          title="A new Mac cannot be set up"
+          open="$(gh issue list --state open --author app/github-actions --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')"
+          if [ "${RED}" = true ]; then
+            if [ -n "${open}" ]; then gh issue comment "${open}" --body "${RUN} is red as well."
+            else gh issue create --title "${title}" --body "${RUN} failed. The next green night closes this."; fi
+          elif [ -n "${open}" ]; then gh issue close "${open}" --comment "${RUN} is green."; fi
