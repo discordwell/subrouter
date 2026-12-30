@@ -31,7 +31,7 @@ Claude Code uses Haiku for titles, for summaries and to read web pages. All of t
 
 **A full Fable limit costs about half a week.** Whoever uses nothing but Fable has half of the week left when Fable is spent.
 
-- A Fable reset gives back what Fable had taken from the week. In 22 resets that came to half a week for a full limit (December 2026).
+- A Fable reset gives back what Fable had taken from the week. That came to half a week for a full limit each time (December 2026).
 - On accounts that did almost nothing but Fable, the week rose by 0.48 to 0.57 of what the Fable limit rose, over 6 and 24 hours (2026-11-30).
 
 ## A five-hour limit slows a week down
@@ -50,7 +50,7 @@ Since about 31 October 2026 most large Claude plans have shown no five-hour limi
 **A Claude login ends about four weeks after you sign in,** however much you use it and however often it renews itself.
 
 - One login was timed from its sign-in to its end. It lived between 25 days 20 hours and 28 days 14 hours (December 2026).
-- In the month before 22 December 2026 nearly every Claude account on two servers ended in that way, and was away for 1 to 18 hours until somebody noticed.
+- Logins on servers ended in that way in December 2026, and were away for 1 to 18 hours until somebody noticed.
 - Claude Code knows the date and says that a login may end up to three days before it.
 
 ## How two programs share one login
@@ -65,7 +65,7 @@ Claude Code does take turns, with others of its kind. Watched on 2026-11-30 with
 - When its own renewal is refused, it wipes the login out of the store. Whoever else uses that store has lost it too.
 - While it writes the login it holds a third sign, `.storage-write.lock` in the same folder.
 
-So another program can share a login with Claude Code, if it makes the first two folders before it renews, then reads the login again, and holds the third while it writes. Subrouter does that. From 26 to 28 December 2026 it renewed 177 Claude logins on three machines, and none was lost.
+So another program can share a login with Claude Code, if it makes the first two folders before it renews, then reads the login again, and holds the third while it writes. Subrouter does that. From 26 to 28 December 2026 it did so 177 times, and no login was lost.
 
 ## What moving a chat costs
 
