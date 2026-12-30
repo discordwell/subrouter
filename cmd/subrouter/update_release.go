@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -29,13 +30,17 @@ var releaseName = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
 // trialName is a release's number with a word behind it, such as v0.3.0-rc.1: what comes before that release (scripts/release-notes.sh).
 var trialName = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)-[0-9A-Za-z.-]+$`)
 
-func newestRelease(ctx context.Context) (string, error) {
-	page, err := get(ctx, http.MethodHead, releases+"latest")
-	if err != nil {
-		return "", err
-	}
-	defer page.Body.Close()
-	return path.Base(page.Request.URL.Path), nil // where GitHub sent this request on to
+func newestRelease(ctx context.Context) (name string, err error) {
+	err = triedAgain(ctx, func() error {
+		page, err := get(ctx, http.MethodHead, releases+"latest")
+		if err != nil {
+			return err
+		}
+		defer page.Body.Close()
+		name = path.Base(page.Request.URL.Path) // where GitHub sent this request on to
+		return nil
+	})
+	return name, err
 }
 
 // newer is whether the first is a plain release number, and higher than the other or the release that the other one was a trial of.
@@ -175,17 +180,19 @@ func (b *keptBuild) is(version string) bool {
 
 // download brings the file for this machine into dir.
 func (b *keptBuild) download(ctx context.Context, dir string) (string, error) {
-	system := runtime.GOOS + "_" + runtime.GOARCH
+	system, file, sum := runtime.GOOS+"_"+runtime.GOARCH, filepath.Join(dir, "subrouter"), sha256.New()
 	if b.sums[system] == "" {
 		return "", fmt.Errorf("%s has no build for %s", b.name, system)
 	}
-	build, err := get(ctx, http.MethodGet, b.at+b.files+system)
-	if err != nil {
-		return "", err
-	}
-	defer build.Body.Close()
-	file, sum := filepath.Join(dir, "subrouter"), sha256.New()
-	if err := writeProgram(file, io.TeeReader(io.LimitReader(build.Body, 1<<30), sum)); err != nil {
+	if err := triedAgain(ctx, func() error {
+		build, err := get(ctx, http.MethodGet, b.at+b.files+system)
+		if err != nil {
+			return err
+		}
+		defer build.Body.Close()
+		sum.Reset()
+		return writeProgram(file, io.TeeReader(io.LimitReader(build.Body, 1<<30), sum))
+	}); err != nil {
 		return "", err
 	}
 	if hex.EncodeToString(sum.Sum(nil)) != b.sums[system] {
@@ -206,20 +213,50 @@ func (b *keptBuild) fetched() string {
 		}
 	}
 	return fmt.Sprintf(`case "$(uname -s) $(uname -m)" in %s*) echo "%s has no build for $(uname -s) $(uname -m)" >&2; exit 1;; esac
-curl -fsSL --retry 5 --connect-timeout 20 --speed-limit 1000 --speed-time 60 -o "$d/subrouter" "%s$s"
+n=0; until curl -fsSL --retry 5 --connect-timeout 20 --speed-limit 1000 --speed-time 60 -o "$d/subrouter" "%s$s"; do
+  if [ $? = 22 ] || [ $n = 3 ]; then exit 1; fi; n=$((n+1)); sleep $n # 22 is an answer. curl itself asks again after some faults of the line and not after others
+done
 if command -v sha256sum >/dev/null; then sum=$(sha256sum "$d/subrouter"); else sum=$(shasum -a 256 "$d/subrouter"); fi
 [ "${sum%%%% *}" = "$h" ] || { echo "what came is not the build of %[2]s" >&2; exit 1; }`, known.String(), b.name, b.at+b.files)
 }
 
 // read is a small page of GitHub's.
-func read(ctx context.Context, url string) (string, error) {
-	page, err := get(ctx, http.MethodGet, url)
-	if err != nil {
-		return "", err
+func read(ctx context.Context, url string) (page string, err error) {
+	err = triedAgain(ctx, func() error {
+		answer, err := get(ctx, http.MethodGet, url)
+		if err != nil {
+			return err
+		}
+		defer answer.Body.Close()
+		text, err := io.ReadAll(io.LimitReader(answer.Body, 4<<20))
+		page = string(text)
+		return err
+	})
+	return page, err
+}
+
+// lineFault is that GitHub was not reached, was cut off or could not answer just then.
+type lineFault struct{ error }
+
+func (f lineFault) Unwrap() error { return f.error }
+
+// triedAgainAfter is how long is waited before each further try. A variable for tests.
+var triedAgainAfter = []time.Duration{time.Second, 3 * time.Second, 9 * time.Second}
+
+// triedAgain asks GitHub, and again where the line was at fault. An answer that says no is one.
+func triedAgain(ctx context.Context, ask func() error) (err error) {
+	for _, pause := range triedAgainAfter {
+		if err = ask(); !errors.As(err, new(lineFault)) || ctx.Err() != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "GitHub is asked again: %v\n", err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
 	}
-	defer page.Body.Close()
-	text, err := io.ReadAll(io.LimitReader(page.Body, 4<<20))
-	return string(text), err
+	return ask()
 }
 
 func get(ctx context.Context, method, url string) (*http.Response, error) {
@@ -232,12 +269,15 @@ func get(ctx context.Context, method, url string) (*http.Response, error) {
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		quiet.Stop()
-		return nil, errors.Join(context.Cause(ctx), err)
+		return nil, lineFault{cmp.Or(context.Cause(ctx), err)}
 	}
 	response.Body = &timedBody{response.Body, ctx, quiet}
 	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
-		return nil, fmt.Errorf("%s: %s", url, response.Status)
+		if err = fmt.Errorf("%s: %s", url, response.Status); response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
+			err = lineFault{err}
+		}
+		return nil, err
 	}
 	return response, nil
 }
@@ -253,8 +293,8 @@ func (b *timedBody) Read(p []byte) (int, error) {
 	if n > 0 {
 		b.quiet.Reset(quietDownload)
 	}
-	if cause := context.Cause(b.ctx); err != nil && cause != nil {
-		err = cause
+	if err != nil && err != io.EOF {
+		err = lineFault{cmp.Or(context.Cause(b.ctx), err)}
 	}
 	return n, err
 }

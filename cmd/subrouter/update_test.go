@@ -1657,7 +1657,11 @@ func TestUpdateOn(t *testing.T) {
 func TestUpdateEverywhere(t *testing.T) {
 	otherMachines(t)
 	sums, served := fmt.Sprintf("%x  subrouter_9.9.5_linux_amd64\n", sha256.Sum256([]byte(otherBuild))), otherBuild
+	var dropped sync.Map // the line breaks the first time that a page is asked for (2026-12-30), here and on a box
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, again := dropped.LoadOrStore(r.Method+r.URL.Path, true); !again {
+			panic(http.ErrAbortHandler)
+		}
 		switch filepath.Base(r.URL.Path) {
 		case "SHA256SUMS":
 			_, _ = io.WriteString(w, sums)
