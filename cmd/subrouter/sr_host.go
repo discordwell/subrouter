@@ -592,7 +592,7 @@ echo "health=$s"
 if [ "$(readlink "$b/sr" 2>/dev/null)" = "$h/subrouter" ]; then echo 'sr=~/.local/bin/sr'; else echo 'sr=~/.local/share/subrouter-host/sr'; fi`
 
 // hostRemoval undoes both on the host. That its user may have services while nobody is logged in stays, since others may live by that now.
-const hostRemoval = `if [ -e "$unit" ]; then systemctl --user disable --now subrouter-host 2>/dev/null || true; rm -f "$unit"; systemctl --user daemon-reload 2>/dev/null || true; fi
+const hostRemoval = `if [ -e "$unit" ]; then systemctl --user disable --now subrouter-host 2>/dev/null || true; rm -f "$unit"; { systemctl --user daemon-reload; systemctl --user reset-failed subrouter-host; } 2>/dev/null || true; fi
 if [ -e "$plist" ]; then launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; rm -f "$plist"; fi
 ! ours || kill "$p" || true; letgo
 for n in subrouter sr cx; do [ "$(readlink "$b/$n" 2>/dev/null)" != "$h/subrouter" ] || rm -f "$b/$n"; done
