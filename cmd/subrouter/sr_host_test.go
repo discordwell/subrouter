@@ -58,6 +58,11 @@ func pretendSSH(args []string) error {
 	if left == 1 && when == "before" {
 		os.Exit(255)
 	}
+	if i := slices.IndexFunc(args[:dash], func(arg string) bool { return strings.HasPrefix(arg, "LocalCommand=") }); i >= 0 {
+		in := exec.Command("/bin/sh", "-c", strings.TrimPrefix(args[i], "LocalCommand="))
+		in.Stdout = os.Stdout
+		_ = in.Run()
+	}
 	command := exec.Command("/bin/sh", "-c", args[dash+2])
 	command.Env, command.Dir = strings.Split(strings.TrimSpace(string(environment)), "\n"), filepath.Dir(folder)
 	command.Stdin, command.Stderr, command.SysProcAttr = os.Stdin, os.Stderr, &syscall.SysProcAttr{Setpgid: true}
