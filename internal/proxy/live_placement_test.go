@@ -318,6 +318,38 @@ func TestAChatCountsOnceWhereItsTurnIs(t *testing.T) {
 			}
 		})
 	}
+	// The box hears what one chat asks only once the turns of three others are under way there, and counts them. The laptop, which
+	// had asked before they were taken, must not count them on top. Until 2026-12-30 it did, and a burst left room unused.
+	t.Run("through a box that hears a question late", func(t *testing.T) {
+		t.Parallel()
+		box := newE2EBox(t, burstUsage(time.Now()))
+		p := &placing{t: t}
+		p.before(box, 1)
+		p.hold()
+		asks, heard := make(chan struct{}, 1), make(chan struct{})
+		through := sync.OnceFunc(func() { close(heard) })
+		t.Cleanup(through)
+		box.mu.Lock()
+		box.hears = func() {
+			select {
+			case asks <- struct{}{}:
+				<-heard
+			default:
+			}
+		}
+		box.mu.Unlock()
+		asked := len(p.said.accounts())
+		begins(p, "asks first")
+		waitFor(t, "the first question", func() bool { return len(asks) == 1 })
+		for i := range 3 {
+			begins(p, strconv.Itoa(i))
+		}
+		waitFor(t, "three turns to be under way", func() bool { return len(p.said.accounts()) >= asked+3 })
+		through()
+		if on := p.settles(4, 0); on["burn"] != 4 {
+			t.Errorf("they are counted on %v, want all four on burn", on)
+		}
+	})
 	now := time.Now()
 	usage := func(week float64, rolls time.Duration) string { return e2eUsage(now, 5, 3*time.Hour, week, rolls) }
 	for why, spent := range map[string]bool{"its first account is spent": true, "too many wait for its first account": false} {

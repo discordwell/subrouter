@@ -265,7 +265,7 @@ func (s Server) fableIsBack(r *http.Request, agentType, sessionID string, turn *
 	model := session.ExtractModel(r, s.MaxBodyBytes)
 	question := s.questionFor(r, agentType, sessionID, model, nil)
 	if asked, err := question.request(r.Context(), ""); err == nil {
-		if offers, _ := s.offersFor(asked); slices.ContainsFunc(offers, accountOffer.takes) {
+		if offers, _, _ := s.offersFor(asked); slices.ContainsFunc(offers, accountOffer.takes) {
 			return true
 		}
 	}
