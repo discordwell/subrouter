@@ -77,8 +77,8 @@ func TestSRClaudeStartsOnTheLocalPool(t *testing.T) {
 }
 
 // Where nobody has signed in, as on a machine that sr host attach has given a relay, Claude Code gets a word in place of a login, or it
-// says "Not logged in" and asks nobody (seen on 2026-12-30 with the real one). Whoever has a login there keeps it, since only a
-// subscriber has the hour of cache.
+// says "Not logged in" and asks nobody (seen on 2026-12-30 with the real one). Whoever has a login there keeps it, and
+// with it what Claude Code has for a subscriber alone.
 func TestSRClaudeStartsWhereNobodyIsSignedIn(t *testing.T) {
 	home := sandboxHostConfig(t)
 	launchTargetEnv(t, healthServer(t, http.StatusOK).URL)
