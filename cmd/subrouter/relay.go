@@ -90,7 +90,8 @@ for its box as long as its prompt cache is there, and then goes on with them too
 		return err
 	case <-ctx.Done():
 	}
-	// The turns that are running end first; a second signal ends them.
+	// The turns that are running end first. A second Ctrl-C ends them, and a second SIGTERM does not: systemd sends two.
+	signal.Ignore(syscall.SIGTERM)
 	stop()
 	last, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
