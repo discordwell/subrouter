@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -897,6 +898,9 @@ func (s *supervisor) check(program string, files []*os.File, environment ...stri
 // backByHand is how a person goes back to a release that sr update cannot start.
 func backByHand() string {
 	starts := "sr daemon restart"
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "amd64" { // release 0.2.0 serves there only without a supervisor (executableIdentityForProcess)
+		starts = "subrouter install-daemon"
+	}
 	if service, err := thisService(); err == nil && asServer(service) != nil { // its supervisor opens no other address than its own unit says
 		starts = "sudo subrouter install-systemd"
 	}
