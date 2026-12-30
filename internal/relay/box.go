@@ -58,7 +58,7 @@ type Box struct {
 	Used func(agent, session string) time.Time
 	Pin  string
 
-	token     string
+	token     atomic.Pointer[string]
 	base      *url.URL
 	near      string      // its tailnet address, tried first while onTailnet
 	onTailnet func() bool // never nil
@@ -114,7 +114,8 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 		return nil, fmt.Errorf("box %s: its certificate's fingerprint must be 64 hex characters (subrouter fingerprint prints it on the box)", base.Host)
 	}
 	base.Path = ""
-	b := &Box{Name: at.Name, Pin: pin, token: at.Token, base: base, onTailnet: at.OnTailnet, refusal: at.Refusal}
+	b := &Box{Name: at.Name, Pin: pin, base: base, onTailnet: at.OnTailnet, refusal: at.Refusal}
+	b.Know(at.Token)
 	if b.refusal == nil {
 		b.refusal = &Refusal{}
 	}
@@ -167,8 +168,15 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	return b, nil
 }
 
-// Know has the box take this machine by token.
-func (b *Box) Know(token string) { b.token = token }
+// Know has the box take this machine by token, from the next request on.
+func (b *Box) Know(token string) { b.token.Store(&token) }
+
+func (b *Box) shows() string {
+	if token := b.token.Load(); token != nil {
+		return *token
+	}
+	return ""
+}
 
 // ParseBox reads https://host:port#<certificate fingerprint>.
 func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box, error) {
@@ -349,7 +357,7 @@ func (b *Box) question(ctx context.Context, over http.RoundTripper, has string) 
 	}
 	if has != "" {
 		request.Header.Set(HasHeader, has)
-		request.Header.Set("Authorization", "Bearer "+b.token)
+		request.Header.Set("Authorization", "Bearer "+b.shows())
 	}
 	response, err := over.RoundTrip(request)
 	if err != nil {

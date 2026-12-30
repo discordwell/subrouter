@@ -29,7 +29,7 @@ const slowStartSetting = "/proc/sys/net/ipv4/tcp_slow_start_after_idle"
 func relayCommand(args []string) error {
 	flags := flag.NewFlagSet("relay", flag.ContinueOnError)
 	listen := flags.String("listen", "127.0.0.1:31415", "the `address` Claude Code and Codex are pointed at")
-	tokenFile := flags.String("token-file", "", "the `file` with this machine's token, which subrouter token mint --role membership prints at any of the boxes")
+	tokenFile := flags.String("token-file", "", "the `file` with this machine's token, which subrouter token mint --role membership prints at any of the boxes. A new one in it counts at once")
 	var boxes []*relay.Box
 	flags.Func("box", "a box as `https://host:port#FINGERPRINT`; once for each box, in any order", func(address string) error {
 		box, err := relay.ParseBox(address, proxy.PinnedTLSConfig)
@@ -80,6 +80,7 @@ for its box as long as its prompt cache is there, and then goes on with them too
 		logger.Info("this machine starts each upload slowly after a pause; faster with: sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0")
 	}
 	go front.Run()
+	go takeNewToken(ctx, *tokenFile, token, boxes, logger)
 	server := &http.Server{Handler: front, ReadHeaderTimeout: 30 * time.Second}
 	ended := make(chan error, 1)
 	go func() { ended <- server.Serve(listener) }()
@@ -94,6 +95,20 @@ for its box as long as its prompt cache is there, and then goes on with them too
 	last, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	return server.Shutdown(last)
+}
+
+// takeNewToken has the boxes know this machine by what is in the token's file now, so that a new token ends no connection.
+func takeNewToken(ctx context.Context, path, token string, boxes []*relay.Box, logger *slog.Logger) {
+	for ctx.Err() == nil {
+		time.Sleep(time.Second)
+		if now, err := readRelayToken(path); err == nil && now != token {
+			token = now
+			for _, box := range boxes {
+				box.Know(token)
+			}
+			logger.Info("the token's file has a new one, which counts from now on")
+		}
+	}
 }
 
 func readRelayToken(path string) (string, error) {
