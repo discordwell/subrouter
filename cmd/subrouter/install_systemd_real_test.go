@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 )
 
@@ -72,6 +73,19 @@ func (n newcomer) run(program string, words ...string) (string, error) {
 	command.Env, command.Dir = n.env, n.home
 	said, err := command.CombinedOutput()
 	return string(said), err
+}
+
+// setUp has the machine serve with an account of a provider that answers everybody.
+func (n newcomer) setUp(t *testing.T) {
+	t.Helper()
+	if err := (agentclaude.Store{Dir: filepath.Join(n.home, ".subrouter", "codex")}).ImportProfileCredential("harbor", agentclaude.CredentialInfo{AccessToken: "access-harbor", RefreshToken: "refresh-harbor",
+		ExpiresAt: time.Now().Add(20 * 24 * time.Hour).UnixMilli(), Scopes: []string{"user:inference"}, SubscriptionType: "max"}); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, userSystemdUnitPath(n.home), "[Service]\nExecStart=/x serve --claude-upstream "+friendlyProvider(t).URL+" --fetch-usage=false\n[Install]\nWantedBy=default.target\n")
+	if said, err := n.run(n.program, "setup", "--yes", "--no-config"); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
 }
 
 // 2026-12-29, found in the review: a new Linux machine had a service that systemd could not start, since its file named one that
