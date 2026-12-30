@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # new-mac.sh <this build> <the next one> <folder with the files of release 0.2.0>: a Mac that has nothing of Subrouter gets it by the
 # lines that a person types, up to an answered turn of a made-up provider, an update, a locked Keychain and the end of it. Then the same
-# Mac is set up by the published files of release 0.2.0, and goes to this build and back. big.yml plays it on machines of GitHub's.
+# Mac is set up by the published files of release 0.2.0, and goes to this build and back. mac.yml plays it on machines of GitHub's.
 #
 # It is for a Mac that is thrown away after it. It writes into the home folder, launchd, the login Keychain and /etc/hosts, so it runs
 # nowhere else: not without GITHUB_ACTIONS, and not where anything of Subrouter is.
@@ -26,13 +26,17 @@ cp "$RELEASE"/* "$T/web/0.2.0/"; cp "$RELEASE/subrouter_0.2.0_darwin_$ARCH" "$TR
 (cd "$T/web/latest" && shasum -a 256 subrouter_* > SHA256SUMS)
 # A made-up login is no business of a real provider's: their names lead nowhere from here on.
 for name in chatgpt.com api.openai.com auth.openai.com api.anthropic.com console.anthropic.com platform.claude.com claude.ai; do printf '127.0.0.1 %s\n::1 %s\n' "$name" "$name"; done | sudo tee -a /etc/hosts > /dev/null || exit 2
+# A login Keychain whose password is known, so that it can be locked and opened again.
+CHAIN=$HOME/Library/Keychains/new-mac.keychain-db; export CHAIN
+security create-keychain -p new-mac "$CHAIN" && security list-keychains -d user -s "$CHAIN" && security default-keychain -d user -s "$CHAIN" &&
+  security set-keychain-settings "$CHAIN" && security unlock-keychain -p new-mac "$CHAIN" || exit 2
 python3 "$HERE/box_rehearsal.py" upstream > "$T/provider.log" 2>&1 & PROVIDER=$!
 python3 -m http.server 9001 -b 127.0.0.1 -d "$T/web" > /dev/null 2>&1 & SERVER=$!
 trap 'kill $PROVIDER $SERVER 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 100); do curl -s -o /dev/null $WEB/ && curl -s -o /dev/null -X POST -d x http://127.0.0.1:9000/ && break; sleep 0.2; done
 
 typed() { echo "curl -fsSL $WEB/$1/install.sh | SUBROUTER_VERSION=$2 SUBROUTER_DOWNLOAD_BASE=$WEB/$1 sh"; }
-UP='for _ in $(seq 60); do curl -fs -m 2 $AT/_subrouter/health > /dev/null && break; sleep 1; done; curl -fs -m 2 $AT/_subrouter/health > /dev/null || { tail -30 ~/Library/Logs/subrouter.err.log; false; }'
+UP='{ for _ in $(seq 60); do curl -fs -m 2 $AT/_subrouter/health > /dev/null && break; sleep 1; done; curl -fs -m 2 $AT/_subrouter/health > /dev/null || { tail -30 ~/Library/Logs/subrouter.err.log; false; }; }'
 ASK='curl -s -N -m 200 -H "Content-Type: application/json"'
 TURN="$ASK"' -H "X-Subrouter-Agent: codex" -H "X-Subrouter-Session: s1" -d "{\"model\":\"gpt-test\",\"stream\":true,\"input\":\"turn-quick\"}" $AT/v1/responses | tee /dev/stderr | grep -q response.completed'
 CLAUDE="$ASK"' -H "X-Subrouter-Agent: claude" -H "X-Subrouter-Session: s2" -d "{\"model\":\"claude-opus-5-6\",\"stream\":true,\"max_tokens\":9,\"messages\":[{\"role\":\"user\",\"content\":\"turn-quick\"}]}" $AT/v1/messages | tee /dev/stderr | grep -q message_stop'
@@ -79,12 +83,12 @@ does "sr update cuts no answer" "$ASK"' -H "X-Subrouter-Agent: codex" -H "X-Subr
   for _ in $(seq 20); do [ -s $T/long ] && break; sleep 0.5; done; sr update '"$NEXT"' && touch $T/over && wait $long && grep -c delta $T/long && grep -q response.completed $T/long' 240
 does "the next build answers" 'curl -fs $AT/_subrouter/health | tee /dev/stderr | grep -q next && '"$TURN"
 does "sr update previous goes back" 'sr update previous && '"$UP"' && ! curl -fs $AT/_subrouter/health | grep next && '"$TURN" 240
-does "it comes back when it is killed" 'was=$(launchctl print $JOB | sed -n "s/.*pid = //p" | head -1); kill -9 $was; sleep 3; '"$UP"
+does "it comes back when it is killed" 'was=$(launchctl print $JOB | sed -n "s/.*pid = //p" | head -1); kill -9 $was && sleep 3 && '"$UP"
 
 echo "== its Keychain is locked, and nobody types the password"
 does "a Claude login" 'subrouter token mint new-mac --role import | grep -o "srk_[^ ]*" > $T/import; '"$IMPORT"' && sr claude list | tee /dev/stderr | grep work'
 does "it answers a turn" "$CLAUDE"
-security add-generic-password -U -s new-mac -a me -w secret; security lock-keychain
+security add-generic-password -U -s new-mac -a me -w secret; security lock-keychain "$CHAIN"
 does "a question to the Keychain hangs" 'security find-generic-password -s new-mac -w & asked=$!; sleep 4; kill -0 $asked && kill $asked' 20
 does "the daemon starts and is ready all the same" 'sr daemon restart && '"$UP"' && curl -fs -m 15 --retry 10 --retry-all-errors --retry-delay 1 $AT/_subrouter/ready' 90
 does "a turn of Codex is answered" "$TURN" 30
@@ -94,23 +98,32 @@ for words in status list doctor "claude list" sessions; do SLOW=5 does "sr $word
 echo "== the end of it"
 does "sr cleanup says what it will do, and with --yes does it" 'sr cleanup --purge | tee /dev/stderr | grep -q -- "--yes" && sr cleanup --purge --yes' 180
 does "nothing is left but the program" '! ls -d $PLIST ~/.subrouter ~/.config/subrouter && ! launchctl print $JOB 2>/dev/null && ! curl -fs -m 2 $AT/_subrouter/health'
-security unlock-keychain -p "" || echo "the Keychain stays locked, so what follows is with a locked one"
+security unlock-keychain -p new-mac "$CHAIN" || exit 2
 rm -f ~/bin/subrouter ~/bin/sr ~/bin/cx ~/Library/Logs/subrouter*
 
 echo "== a Mac that release 0.2.0 set up"
-AGAIN='{ launchctl bootout $JOB; for _ in $(seq 60); do launchctl print $JOB >/dev/null 2>&1 || break; sleep 1; done; launchctl bootstrap gui/$(id -u) $PLIST; }'
+AGAIN='{ launchctl bootout $JOB && for _ in $(seq 60); do launchctl print $JOB >/dev/null 2>&1 || break; sleep 1; done; launchctl bootstrap gui/$(id -u) $PLIST; }'
 CHATS='bash $HERE/ask.sh chats $T/chats'
 { for n in 1 2 3 4 5; do echo "c$n gpt-test $AT -"; done; echo "k1 claude-opus-5-6 $AT -"; } > "$T/chats"
 head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$T/import"
 does "its install.sh, and subrouter install-daemon" "$(typed 0.2.0 0.2.0)"' && for one in worker second owner; do python3 $HERE/box_rehearsal.py account ~/.subrouter/codex/accounts $one; done; ~/bin/subrouter install-daemon'
 does "it answers, with an account that is kept" 'python3 $T/plist.py SUBROUTER_ACCOUNT_IMPORT_TOKEN=$(cat $T/import) SUBROUTER_RESERVED_ACCOUNTS=owner@example.com=0.2 && '"$AGAIN && $UP"
-does "a Claude login, which it keeps in the Keychain" "$IMPORT"' && security dump-keychain | grep -i "claude" | head -3'
+# Claude Code moves a login into the Keychain when it renews it, under a name with a hash of the folder, and takes the file away.
+MOVES='at=$(dirname "$(ls ~/.subrouter/codex/claude/work*/.credentials.json)") && login=$(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))" $at/.credentials.json) &&
+  security add-generic-password -U -s "Claude Code-credentials-$(printf %s "$at" | shasum -a 256 | cut -c1-8)" -a "$(id -un)" -w "$login" && rm $at/.credentials.json'
+does "a Claude login, which Claude Code has moved into the Keychain" "$IMPORT && $MOVES && $AGAIN && $UP"
 does "its chats are answered" "$CHATS"' > $T/was; cat $T/was; ! grep -v " by-" $T/was && grep -x "k1 by-work" $T/was'
 needs
 does "this build by the line that a person types, which names the next one" "$(typed latest 0.3.0) | tee /dev/stderr | grep -A1 'The daemon goes on in the build of before' | grep 'subrouter setup'"
 does "and that one" 'subrouter setup --yes | tee /dev/stderr | grep "has these settings of before now"'
 does "it answers" "$UP"' && curl -fs $AT/_subrouter/health | grep "\"version\": \"0.3.0\""'
 does "each chat keeps its account" "$CHATS"' | tee /dev/stderr | diff $T/was -'
+does "the login is a private file now, and has left the Keychain" 'ls -l ~/.subrouter/codex/claude/work*/.credentials.json | tee /dev/stderr | grep "^-rw------- " && ! security dump-keychain $CHAIN | grep "Claude Code-credentials"'
+does "Claude Code moves it back, and the Keychain is locked" "$MOVES"' && security lock-keychain $CHAIN'
+does "the daemon starts, and Codex is answered" 'sr daemon restart && '"$UP && $TURN" 90
+for words in status "claude list"; do does "sr $words says that the Keychain does not answer" "sr $words > \$T/words 2>&1; cat \$T/words; grep -qi keychain \$T/words" 60; done
+security unlock-keychain -p new-mac "$CHAIN" || exit 2
+does "once it is open the Claude chat goes on" 'for _ in $(seq 50); do '"$CLAUDE"' && exit 0; sleep 3; done; exit 1' 200
 does "the account is still kept" 'grep -A3 owner@example.com ~/.subrouter/config.json | tee /dev/stderr | grep "\"keep\": 0.2"'
 does "sr status has nothing to say of the settings" '! sr status | grep "From before"'
 # On an Intel Mac release 0.2.0 serves only without a supervisor, and its own installer sets it up without one.
