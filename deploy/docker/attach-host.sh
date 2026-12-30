@@ -21,7 +21,7 @@ UP='for _ in $(seq 90); do curl -fs -m 5 http://127.0.0.1:31415/_subrouter/healt
 ATTACH='sr host attach far --version /opt/subrouter'
 turn() { echo "curl -s -m 100 -H 'Content-Type: application/json' -H 'X-Subrouter-Agent: codex' -H 'X-Subrouter-Session: $1' -d '{\"model\":\"gpt-test\",\"stream\":true,\"input\":\"$2\"}' http://127.0.0.1:31415/v1/responses"; }
 QUICK="$(turn quick turn-quick) | grep -q response.completed"
-NONE='[ -z "$(ls -d ~/.local/share/subrouter-host ~/.local/bin/* ~/.config/systemd/user/*host* 2>/dev/null)" ] && ! pgrep -x subrouter && ! curl -s -m 5 http://127.0.0.1:31415/'
+NONE='[ -z "$(ls -d ~/.local/share/subrouter-host ~/.local/bin/* ~/.config/systemd/user/*host* /tmp/tmp.* 2>/dev/null)" ] && ! pgrep -x subrouter && ! curl -s -m 5 http://127.0.0.1:31415/'
 HERE='[ ! -e ~/.subrouter/hosts.json ] && ! ls ~/.config/systemd/user | grep host && ! subrouter token list | grep "^host-.* active"'
 pair() { # way: a pool and a host of its own
   NET=attach-$1-$$ POOL=pool-$1-$$ HOST=host-$1-$$ FAILS=0; trap 'docker rm -f "$POOL" "$HOST" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1' EXIT
@@ -45,11 +45,12 @@ echo "== by a tunnel"
 pair tunnel
 check "a host whose key nobody has taken yet is named so" person "$POOL" "$ATTACH 2>&1 | grep 'does not know the key of far yet'"
 person "$POOL" 'ssh -o StrictHostKeyChecking=accept-new far true 2>/dev/null'
-person "$POOL" 'mkdir /tmp/cut; cat > /tmp/cut/ssh; chmod 755 /tmp/cut/ssh' <<'E' # is killed when it brings the token
+person "$POOL" 'mkdir /tmp/cut; cat > /tmp/cut/ssh; chmod 755 /tmp/cut/ssh' <<'E' # is killed with half the program on its way, and the next time when it brings the token
 #!/bin/sh
-case "$*" in *token.new*) /usr/bin/ssh "$@" & sleep 0.4; kill -9 $!; exit 255;; esac; exec /usr/bin/ssh "$@"
+case "$*" in *"wc -c"*) [ -e /tmp/cut/once ] || { : > /tmp/cut/once; { head -c 3000000; sleep 2; } | /usr/bin/ssh "$@" & sleep 1; kill -9 $!; exit 255; };;
+*token.new*) /usr/bin/ssh "$@" & sleep 0.4; kill -9 $!; exit 255;; esac; exec /usr/bin/ssh "$@"
 E
-check "attach is cut in the middle" person "$POOL" "PATH=/tmp/cut:\$PATH; ! $ATTACH"
+check "attach is cut in the middle, twice" person "$POOL" "PATH=/tmp/cut:\$PATH; ! $ATTACH && ! $ATTACH"
 check "the same command goes on" person "$POOL" "$ATTACH | tee /dev/stderr | grep 'far now uses this machine through a tunnel'"
 check "a turn on the host is answered" person "$HOST" "$QUICK"
 check "status says that all is well" person "$POOL" 'sr host status | tee /dev/stderr | grep "pool:    ok" && sr host watch --once | grep "✓ tunnel"'

@@ -42,7 +42,7 @@ func (r srRunner) checkHosts(ctx context.Context, hosts []attachedHost) []hostCh
 			for _, b := range h.Boxes {
 				addresses, names = append(addresses, b.Address), append(names, b.Name)
 			}
-			out, err := overSSH(ctx, h.Host, hostPlacing+fmt.Sprintf(`echo "version=$("$h/subrouter" version 2>/dev/null | cut -d' ' -f2)"
+			out, err := overSSH(ctx, h.Host, hostPlacing+fmt.Sprintf(`v=$("$h/subrouter" version 2>/dev/null | cut -d' ' -f2); [ "$v" != devel ] || v="devel $(cat "$h/build")"; echo "version=$v"
 echo "health=$(look http://127.0.0.1:%d/_subrouter/health)"
 for a in %s; do ! look -k -o /dev/null "$a/_subrouter/health" || echo "reaches=$a"; done`, h.Port, quoted(addresses...)), nil)
 			c.err, c.version = err, saidOnce(out, "version")

@@ -23,8 +23,9 @@ import (
 
 const (
 	// On a Mac the daemon is the person's own, elsewhere a service whose program belongs to root.
-	sudo   = "case $(uname) in Darwin) ;; *) [ $(id -u) = 0 ] || sudo=sudo;; esac; $sudo "
-	folder = `set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT` + "\n"
+	sudo = "case $(uname) in Darwin) ;; *) [ $(id -u) = 0 ] || sudo=sudo;; esac; $sudo "
+	// Without the second trap a line that breaks kills the shell before it has cleaned up.
+	folder = `set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; trap 'exit 1' HUP INT TERM PIPE` + "\n"
 )
 
 // updateOn has another machine take a build and run that build's own sr update. The machine fetches one that GitHub keeps by itself,
