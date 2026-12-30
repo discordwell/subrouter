@@ -161,6 +161,8 @@ With your accounts only Claude Code and Codex themselves call a provider, but fo
 - **A question of one token** to a Claude model, about an account. It goes out every 15 minutes at most while the account waits for a limit. It goes out with each reading, so every two to ten minutes, where the usage page fails, names no limit for Fable or may not be read, as with a one-year token.
 - **What you switched on:** it uses a saved reset (`claim_resets`), starts a Codex week with a tiny request (`start_codex_weeks`), or asks AWS for a higher quota (`--bedrock-autobump`).
 
+To Anthropic its readings, its resets and that question carry the name of Claude Code, and to OpenAI its lists and uses of resets carry that of Codex. A week that it starts says `codex_exec`. A renewal carries the ID of the program that the login was made for. Every other reading names no program.
+
 All of it but what goes to AWS and to Qwen's console stands word for word, with how often, in [this record](../internal/edge/testdata/what-the-daemon-asks-by-itself.tape). A test fails when anything is added.
 
 ## What lies in the folder
