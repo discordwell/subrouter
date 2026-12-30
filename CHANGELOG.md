@@ -70,6 +70,7 @@ What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are t
 - A login that is about to end is announced some days before.
 - A login that is being moved to another machine ends in one place, even if the move breaks off.
 - `sr team use` that failed halfway signed the machine out of its team. It does not any more.
+- `SUBROUTER_SERVER=<box> sr claude remove <name>` removes the login on that box. It removed the one of that name on this machine.
 - `host_id` gives a server's Codex logins to it alone, so a copy of its folder ends none of them.
 
 ### Other providers
