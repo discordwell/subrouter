@@ -55,7 +55,9 @@ type Score struct {
 	// when the pool runs dry -- including nothing to diagnose the pool with.
 	// Reserving a sliver of the one account a person can log into directly is
 	// what makes that recoverable.
-	Reserve  float64
+	Reserve float64
+	// Last is whether the account's owner has it go last (WithLast).
+	Last     bool
 	Sessions int
 	// LiveSessions is the account's current concurrency (sessions with
 	// in-flight work), set at pick time from WithLiveSessionCounts, by which the
@@ -196,6 +198,8 @@ type Scheduler struct {
 	// aliases (its login email or label -- see accountAliases). Absent means
 	// the account is fully poolable.
 	reserves map[string]float64
+	// goLast is the accounts that go last, keyed as reserves is.
+	goLast map[string]bool
 	// accountAliases maps ScoreKey(provider, id) to the other names an
 	// operator may use for that account in configuration. A Codex account
 	// enrolled with owner claims is keyed "codex-owner-<hash>", so a holdout
@@ -421,6 +425,13 @@ func (s Scheduler) WithReserves(reserves map[string]float64) Scheduler {
 	return next
 }
 
+// WithLast attaches the accounts that go last (budget.Offer.Last), keyed as WithReserves has it. The map must not be
+// mutated afterwards.
+func (s Scheduler) WithLast(names map[string]bool) Scheduler {
+	s.goLast = names
+	return s
+}
+
 // withAccountAliasMap has reserves resolve through the other names of each account
 // (AccountAliases), so a holdout keyed by email keeps holding when the account's ID
 // becomes an opaque "codex-owner-<hash>". The map must not be mutated afterwards.
@@ -479,31 +490,30 @@ func labelLoginName(label string) string {
 	return strings.TrimSpace(label[:open])
 }
 
-// reserveFor resolves an account's holdout: the ScoreKey, then the bare ID,
-// then each alias (case-insensitively -- emails are). The first configured
-// match wins.
-func (s Scheduler) reserveFor(provider account.Provider, accountID string) float64 {
-	if len(s.reserves) == 0 {
-		return 0
+// configured is what somebody has set for an account: by its ScoreKey, then the bare ID,
+// then each alias (case-insensitively -- emails are). The first match wins.
+func configured[T any](s Scheduler, set map[string]T, provider account.Provider, accountID string) (none T) {
+	if len(set) == 0 {
+		return none
 	}
 	key := ScoreKey(provider, accountID)
-	if fraction, ok := s.reserves[key]; ok {
-		return fraction
+	if value, ok := set[key]; ok {
+		return value
 	}
-	if fraction, ok := s.reserves[accountID]; ok {
-		return fraction
+	if value, ok := set[accountID]; ok {
+		return value
 	}
 	for _, alias := range s.accountAliases[key] {
-		if fraction, ok := s.reserves[alias]; ok {
-			return fraction
+		if value, ok := set[alias]; ok {
+			return value
 		}
-		for configured, fraction := range s.reserves {
-			if strings.EqualFold(configured, alias) {
-				return fraction
+		for name, value := range set {
+			if strings.EqualFold(name, alias) {
+				return value
 			}
 		}
 	}
-	return 0
+	return none
 }
 
 // countFor reads a per-account count keyed by ScoreKey, falling back to the
@@ -820,8 +830,9 @@ func (s Scheduler) score(provider account.Provider, accountID string) Score {
 	}
 	score.queueClosed = s.closedAccounts[key]
 	score.pinOnly = s.pinOnly[accountID]
+	score.Last = configured(s, s.goLast, provider, accountID)
 	if s.reserves != nil {
-		score.Reserve = s.reserveFor(provider, accountID)
+		score.Reserve = configured(s, s.reserves, provider, accountID)
 		if score.reserveReleased(s.clock()) {
 			score.Reserve = 0
 		}

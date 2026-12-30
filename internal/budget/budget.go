@@ -519,6 +519,8 @@ type Offer struct {
 	// somebody put it first (Account.First).
 	Times float64 `json:"times,omitempty"`
 	First bool    `json:"first,omitempty"`
+	// Last is whether its owner has it go last (accounts.<name>.last), and nobody has put it first for a time.
+	Last bool `json:"last,omitempty"`
 	// Wished is whether the launch of this one chat names the account, which takes
 	// chats now. Whoever chooses for the chat says so, and tells no other daemon.
 	Wished bool `json:"-"`
@@ -595,6 +597,9 @@ func Compare(x, y Offer, now time.Time) int {
 	switch {
 	case x.Wished != y.Wished:
 		return last(y.Wished) - last(x.Wished)
+	case x.Last != y.Last && max(x.Standing, y.Standing) < Crowded:
+		// Its free week goes before one whose chats already use all that it has.
+		return last(x.Last) - last(y.Last)
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
 	case x.Standing == Unread, x.Standing == Credits, x.Standing == Billed, x.Standing == Paid:
@@ -699,6 +704,8 @@ func (o Offer) Why(now time.Time) string {
 		return "the launch of this chat names it"
 	case o.Standing == Spent:
 		return "it has nothing left"
+	case o.Last && o.Standing < Crowded:
+		return "it goes last, and no other account that answers has room"
 	case o.Standing == Unread:
 		return "no current reading says what it has"
 	case o.Standing == Credits:

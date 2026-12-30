@@ -379,7 +379,7 @@ func TestWhatIsWrittenReadsBack(t *testing.T) {
 	dir := t.TempDir()
 	was := Default()
 	was.Token, was.TurnsPerAccount, was.Memory, was.WaitForBoxes.Duration = "own", 12, 2500<<20, 90*time.Second
-	was.Accounts = map[string]Account{"me@example.com": {Keep: 0.05, PinnedOnly: true, Turns: 30}}
+	was.Accounts = map[string]Account{"me@example.com": {Keep: 0.05, PinnedOnly: true, Last: true, Turns: 30}}
 	was.Boxes = []Box{{Name: "one", Address: "https://203.0.113.5:31416", Pin: pin, Near: "100.64.0.7", Token: "peer", AdminToken: "admin", SharesClients: true}}
 	if err := Write(dir, was); err != nil {
 		t.Fatal(err)

@@ -130,6 +130,8 @@ type AccountUsageStatus struct {
 	// Keeps is the share of the week that the account's owner holds back now, which a
 	// peer takes off what the account has.
 	Keeps float64 `json:"keeps,omitempty"`
+	// Last is whether its owner has it go last (budget.Offer.Last).
+	Last bool `json:"last,omitempty"`
 	// scarce is how far each model runs short in the pool of the daemon that reads the
 	// row (Scarcity).
 	scarce map[string]float64

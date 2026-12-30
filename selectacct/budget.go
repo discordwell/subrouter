@@ -43,6 +43,7 @@ func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
 func (s Scheduler) offer(score Score, now time.Time) budget.Offer {
 	offer, _ := score.offer(now)
 	offer.Wished = s.wished == ScoreKey(score.Provider, score.AccountID) && score.gate() == "" && offer.Standing < budget.Crowded
+	offer.Last = score.Last && !offer.First && !offer.Wished // so nobody waits for a box who has said where to begin
 	return offer
 }
 

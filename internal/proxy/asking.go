@@ -35,8 +35,8 @@ import (
 //   - A turn without one waits until each box has answered or is silent. The front says
 //     which is silent: a look has not found it (relay.Front.Ask). Most silences last
 //     seconds, so one that is not yet known to be down is waited for as well. But not by a
-//     turn with an account that nobody has read lately, which may have a full week: once no
-//     box is merely slow and lateBox is over, it goes there.
+//     turn with an account that nobody has read lately, which may have a full week, or with one
+//     that goes last: once no box is merely slow and lateBox is over, it goes there.
 //   - No turn waits longer than relay.AskFor, whatever its kind. The front gives a
 //     connection up after the same minute without a sign of life. A Codex socket has to
 //     get its answer here, since a front holds none. The owner agreed on 2026-12-27 that
@@ -85,12 +85,17 @@ func (h heardBox) String() string {
 	return words
 }
 
-func (h heardBox) hasRoom() bool { return bestStanding(h.Offers) == budget.Open }
+func (h heardBox) hasRoom() bool { return slices.ContainsFunc(h.Offers, accountOffer.room) }
 
-// bestStanding is the best among accounts that take the turn, Spent for none.
+// bestStanding is the best among accounts that take the turn, Spent for none, for how long it waits for the boxes. One that goes
+// last counts as one that nobody has read: the turn goes there only once no box is merely slow. Else each chat on a full line
+// would begin there, and send all of its text over that line.
 func bestStanding(offers []accountOffer) budget.Standing {
 	best := budget.Spent
 	for _, offer := range offers {
+		if offer.Last {
+			offer.Standing = max(offer.Standing, budget.Unread)
+		}
 		if offer.takes() {
 			best = min(best, offer.Standing)
 		}
@@ -368,11 +373,11 @@ func (c *crossPoolRanking) place(scheduler selectacct.Scheduler, local []account
 		return out, len(places), err
 	}
 	out.BestPeer = &places[0]
-	places[0].RoomElsewhere = len(places) > 1 && slices.ContainsFunc(places[1:], func(p crossPoolCandidate) bool { return p.Peer != places[0].Peer && p.Offer.room() })
+	places[0].RoomElsewhere = len(places) > 1 && slices.ContainsFunc(places[1:], func(p crossPoolCandidate) bool { return p.Peer != places[0].Peer && p.Offer.room() && !p.Offer.Last })
 	runnerUp := 1
 	if best := places[0]; out.HasLocal {
 		own := c.server.offerOf(scheduler, out.Account, now).seenFrom(here, true)
-		places[0].RoomElsewhere = places[0].RoomElsewhere || own.room()
+		places[0].RoomElsewhere = places[0].RoomElsewhere || own.room() && !own.Last
 		if compareOffers(own, best.Offer, now) <= 0 {
 			out.Clause, out.RunnerUp = own.Why(now), best.String()
 			return out, len(places), nil
@@ -410,12 +415,16 @@ func attemptOn(r *http.Request, place crossPoolCandidate) *http.Request {
 		attempted{crowded: place.Offer.last(), elsewhere: place.RoomElsewhere}))
 }
 
-// standingHere is what this daemon has for the turn itself.
-func (s Server) standingHere(ctx context.Context, question offerQuestion) budget.Standing {
+// standingHere is what this daemon has for the turn itself. The account that its launch names, which no question says, does not go
+// last for it.
+func (s Server) standingHere(ctx context.Context, question offerQuestion, named string) budget.Standing {
 	turn, err := question.request(ctx, "")
 	if err != nil {
 		return budget.Spent
 	}
 	offers, _, _ := s.offersFor(turn)
+	for i := range offers {
+		offers[i].Last = offers[i].Last && offers[i].ID != named
+	}
 	return bestStanding(offers)
 }

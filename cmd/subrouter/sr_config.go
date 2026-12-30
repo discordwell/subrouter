@@ -141,6 +141,9 @@ func configLines(settings config.Settings) (lines [][2]string) {
 				if field[name].PinnedOnly {
 					said = append(said, "pinned_only")
 				}
+				if field[name].Last {
+					said = append(said, "last")
+				}
 				if field[name].Turns > 0 {
 					said = append(said, "turns "+strconv.Itoa(field[name].Turns))
 				}

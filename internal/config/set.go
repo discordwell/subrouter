@@ -152,7 +152,7 @@ func fieldOf(of reflect.Value, key string) (reflect.Value, bool) {
 }
 
 func unknownKey(key string) error {
-	known := []string{"tailscale_access.users", "tailscale_access.tags", "accounts.<name>.pinned_only"}
+	known := []string{"tailscale_access.users", "tailscale_access.tags", "accounts.<name>.pinned_only", "accounts.<name>.last"}
 	for _, number := range Numbers {
 		known = append(known, number.Key)
 	}
