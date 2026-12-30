@@ -10,6 +10,9 @@ Not released yet.
 - `sr doctor` names a Claude login that lies in a Keychain which does not answer, and says what to do.
 - `sr update --auto` has each release come by itself, once a day at most. It is off until you type it, and `sr update --auto off` ends it. [What it does and does not take](docs/running.md#each-release-by-itself)
 - `sr host attach <ssh-host>` has a machine that you reach by ssh use your pool, with a token of its own and no login. `sr host status`, `watch` and `detach` go with it. [How](docs/machines.md#a-machine-that-you-reach-by-ssh)
+- `sr claude` works on a machine where nobody has signed in to Claude. It said "Not logged in" there.
+- `subrouter relay` takes a new token from its file at once, without a restart.
+- `sr update`, also with `--auto` and `--everywhere`, asks GitHub again when the line breaks for a moment.
 
 ## 0.3.0, December 2026
 

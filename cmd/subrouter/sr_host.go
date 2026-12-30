@@ -314,7 +314,10 @@ func (r srRunner) attachHost(ctx context.Context, args []string) error {
 	if up, silent := relaySays(saidOnce(out, "health")); !up {
 		err := fmt.Errorf("the relay on %s runs, and reaches nobody: %s", host, cmp.Or(silent, "it does not say why"))
 		if next.Route == routeTunnel {
-			err = fmt.Errorf("%w. The tunnel says: %s (%s)", err, cmp.Or(tunnel.lastWords(), "nothing"), tunnel.says())
+			last := cmp.Or(tunnel.lastWords(), "nothing")
+			if err = fmt.Errorf("%w. The tunnel says: %s (%s)", err, last, tunnel.says()); strings.Contains(last, "Permission denied") {
+				err = fmt.Errorf("%w. It runs by itself, without your ssh-agent, so it needs a key that has no passphrase", err)
+			}
 		}
 		return r.goesOn(err, host)
 	}
@@ -599,11 +602,9 @@ rm -rf "$h"`
 // startAttachedRelay starts the relay of a machine that sr host attach has given one, on that machine itself: after a restart there may be
 // nobody else who does. attached is false on any other machine.
 func startAttachedRelay() (attached bool, err error) {
-	home, _ := os.UserHomeDir()
-	if !exists(filepath.Join(home, ".local", "share", "subrouter-host", "run")) {
-		return false, nil
-	}
-	return true, exec.Command("/bin/sh", "-c", hostPlacing+`[ -e "$unit" ] && systemctl --user restart subrouter-host 2>/dev/null || alone`).Run()
+	err = exec.Command("/bin/sh", "-c", hostPlacing+`[ -e "$h/run" ] || exit 9; [ -e "$unit" ] && systemctl --user restart subrouter-host 2>/dev/null || alone`).Run()
+	left := new(exec.ExitError)
+	return err == nil || errors.As(err, &left) && left.ExitCode() != 9, err
 }
 
 // relaySays reads the page of a relay's health.

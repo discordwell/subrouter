@@ -2044,8 +2044,9 @@ func TestGitHubIsAskedOnceADay(t *testing.T) {
 		days := func(n int) (asked int) {
 			hub.asked = nil
 			for range n * 24 {
+				next := time.Now().Add(time.Hour)
 				types(t)
-				time.Sleep(time.Hour)
+				time.Sleep(time.Until(next))
 			}
 			return len(hub.asked)
 		}
@@ -2057,7 +2058,7 @@ func TestGitHubIsAskedOnceADay(t *testing.T) {
 			t.Errorf("in three days it asked %d times, and sr status says %q", asked, says())
 		}
 		hub.away = true
-		if asked := days(1); asked < 2 || asked > 5 || says() != "" {
+		if asked := days(1) / (1 + len(triedAgainAfter)); asked < 2 || asked > 5 || says() != "" { // each time it asks again at once
 			t.Errorf("a day without a network: it asked %d times, and sr status says %q", asked, says())
 		}
 		if days(2); runtime.GOOS == "linux" && !strings.Contains(says(), "no network") {

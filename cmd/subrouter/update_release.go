@@ -274,7 +274,7 @@ func get(ctx context.Context, method, url string) (*http.Response, error) {
 	response.Body = &timedBody{response.Body, ctx, quiet}
 	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
-		if err = fmt.Errorf("%s: %s", url, response.Status); response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
+		if err = fmt.Errorf("%s: %s", url, response.Status); response.StatusCode >= 500 {
 			err = lineFault{err}
 		}
 		return nil, err
