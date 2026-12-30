@@ -34,7 +34,12 @@ func (w *World) passedOver(c *Chat, got *Account, able []string, at time.Time) s
 	}
 	for _, name := range able {
 		a := w.account(name)
-		if a == got || w.leftToFable(c, a, at) || a.Codex != got.Codex || a.Plan != got.Plan || a.Meters != got.Meters || a.waiting || a.Keeps > 0 || got.Keeps > 0 || a.machine != got.machine && (c.from == nil || a.machine != c.from.id) {
+		if got.Last && !a.Last && a.Codex == got.Codex {
+			if room := w.hasRoom(a, c.model, at, c.name); room != "" {
+				return "though its owner has it go last. " + room
+			}
+		}
+		if a == got || a.Last && !got.Last || w.leftToFable(c, a, at) || a.Codex != got.Codex || a.Plan != got.Plan || a.Meters != got.Meters || a.waiting || a.Keeps > 0 || got.Keeps > 0 || a.machine != got.machine && (c.from == nil || a.machine != c.from.id) {
 			continue // another machine may not have said in time what it has
 		}
 		if slices.ContainsFunc(w.calls, func(s Call) bool { return s.Account == name && at.Sub(s.At) < time.Hour }) {

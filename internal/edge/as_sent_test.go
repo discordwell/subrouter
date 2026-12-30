@@ -33,7 +33,7 @@ type sentTurn struct {
 
 func (w *World) sends(turn string, c *Chat, r *http.Request, body string) {
 	sent := sentTurn{turn: turn, size: len(body), sum: sha256.Sum256([]byte(body)),
-		kind: r.Method + " " + r.URL.RequestURI() + " " + strings.Join(slices.Sorted(maps.Keys(r.Header)), " ")}
+		kind: r.Method + " " + r.URL.RequestURI() + " " + strings.Join(slices.Sorted(maps.Keys(r.Header)), " ") + r.Header.Get("X-Claude-Code-Agent-Id")}
 	if _, ok := models.StandIn(c.model); ok {
 		sent.fields = withoutModel([]byte(body))
 	}

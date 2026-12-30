@@ -766,6 +766,16 @@ func (m *Machine) writes(change func(set map[string]any)) {
 	must(os.Rename(path+".new", path))
 }
 
+// goesLast is the owner of an account of this machine who has it go last.
+func (m *Machine) goesLast(a *Account) {
+	name := a.Name
+	if a.Codex {
+		name += "@example.com"
+	}
+	m.says("config", "set", "accounts."+name+".last", "true")
+	m.lab.set(a.Name, func(a *Account) { a.Last = true })
+}
+
 // inTheFile is config.json for the settings that a machine was given as an environment.
 func inTheFile(env map[string]string, public string) map[string]any {
 	set := map[string]any{"start_codex_weeks": env["SUBROUTER_SELF_START_WEEK"] != "0", "public_admin": env["SUBROUTER_PUBLIC_ADMIN"] == "1"}
