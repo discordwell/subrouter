@@ -147,6 +147,7 @@ All settings are in one file, `config.json` in the folder. `sr config` prints ea
 | `memory` | 60% on Linux, no limit on a Mac | how much memory the program may take, such as `2500MiB` |
 | `accounts.<name>.keep` | 0 | the part of the week that you [keep for yourself](accounts.md#keep-a-part-for-yourself) |
 | `accounts.<name>.pinned_only` | `false` | the account serves only chats that name it |
+| `accounts.<name>.last` | `false` | new chats go there [only when no other account has room](accounts.md#an-account-that-goes-last). What is left of its week is lost when it rolls |
 | `accounts.<name>.turns` | `turns_per_account` | the same number for one account |
 | `claude_socket`, `identity` | none | for [Claude Code over a socket](clients.md#claude-code-over-a-socket) |
 | `host_id` | none | the name under which this machine [renews its Codex logins](production.md#who-renews-a-codex-login) |
