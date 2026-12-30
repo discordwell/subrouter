@@ -121,7 +121,7 @@ does "each chat keeps its account" "$CHATS"' | tee /dev/stderr | diff $T/was -'
 does "the login is a private file now, and has left the Keychain" 'ls -l ~/.subrouter/codex/claude/work*/.credentials.json | tee /dev/stderr | grep "^-rw------- " && ! security dump-keychain $CHAIN | grep "Claude Code-credentials"'
 does "Claude Code moves it back, and the Keychain is locked" "$MOVES"' && security lock-keychain $CHAIN'
 does "the daemon starts, and Codex is answered" 'sr daemon restart && '"$UP && $TURN" 90
-for words in status "claude list"; do does "sr $words says that the Keychain does not answer" "sr $words > \$T/words 2>&1; cat \$T/words; grep -qi keychain \$T/words" 60; done
+for words in status "claude list" doctor; do does "sr $words says that the Keychain does not answer" "sr $words > \$T/words 2>&1; cat \$T/words; grep -qi keychain \$T/words" 60; done
 security unlock-keychain -p new-mac "$CHAIN" || exit 2
 does "once it is open the Claude chat goes on" 'for _ in $(seq 50); do '"$CLAUDE"' && exit 0; sleep 3; done; exit 1' 200
 does "the account is still kept" 'grep -A3 owner@example.com ~/.subrouter/config.json | tee /dev/stderr | grep "\"keep\": 0.2"'

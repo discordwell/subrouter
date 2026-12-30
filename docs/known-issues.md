@@ -12,7 +12,7 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 **A Mac with an Intel chip** is set up, updated and cleaned up in a test with made-up providers, each night that GitHub has one. Nobody here works on one. (`ops/deploy/tests/new-mac.sh`)
 
-**A Claude login that Claude Code has put into the Keychain waits until the Keychain is open.** The daemon takes it out at its next start and keeps it in a private file. If the Keychain is locked then, chats go to another account, and with no other one they wait. `sr status` and `sr claude list` say why, and `sr doctor` does not. (`internal/agents/claude/login_file.go`)
+**A Claude login that Claude Code has put into the Keychain waits until the Keychain is open.** The daemon takes it out at its next start and keeps it in a private file. If the Keychain is locked then, chats go to another account, and with no other one they wait. `sr status`, `sr claude list` and `sr doctor` say why. (`internal/agents/claude/login_file.go`)
 
 ## Chats
 
