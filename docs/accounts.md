@@ -20,7 +20,7 @@ Trouble that passes should move nothing: a short "too many requests", an overloa
 
 **What is lost first is spent first.** Budget is lost when the week rolls, or when a saved reset expires. The first line that separates two accounts decides:
 
-1. The one that you named when you started the chat, or that you [put first](#say-it-yourself).
+1. The one that you named when you started the chat, or that you [put first](#say-it-yourself). One that you have [go last](#an-account-that-goes-last) comes after all others with room.
 2. The one that has to be started first. Take the time when its budget is lost. Where there is a five-hour limit, what is left cannot be spent at once, so subtract the hours that it takes. The earliest result goes first.
 3. Of two in the same hour, the one with less left. It reaches its limit, and the other keeps its room.
 
@@ -97,6 +97,15 @@ A Codex week begins with the first request, and not at a fixed time. Until then 
 | Chats that begin on one account | `sr claude home`. They and their subagents begin there for as long as it takes chats. Once it has run out they go on in the pool, and stay where they went |
 | One chat on one account, and nowhere else | `sr claude proxy --account home`. It never moves. When the account is spent, you get the provider's refusal |
 | An account that only such pinned chats use | `sr config set accounts.home.pinned_only true` |
+| New chats on an account only when no other has room | `sr config set accounts.home.last true` |
+
+### An account that goes last
+
+This is for a machine with a thin line up and [boxes](machines.md) beside it. A chat on a box's account sends only what is new over that line. A chat on this machine's own account sends all of its text and pictures to the provider each time a thread begins anew.
+
+With `last`, new chats and subagents go first to every other account that has room, or that nobody has read lately. They go to `home` when no box answers or none has room. Only accounts whose chats already use all that they have come after it. A chat waits for a box that is only slow, up to `wait_for_boxes`. A chat that runs on `home` stays there. An account that you name for a chat, or put first for a time, still goes first.
+
+**The price:** what is left of the week of `home` is lost when it rolls. `sr config unset accounts.home.last` ends it.
 
 ### Keep a part for yourself
 

@@ -12,6 +12,7 @@ Not released yet.
 - `sr host attach <ssh-host>` has a machine that you reach by ssh use your pool, with a token of its own and no login. `sr host status`, `watch` and `detach` go with it. [How](docs/machines.md#a-machine-that-you-reach-by-ssh)
 - `sr claude` works on a machine where nobody has signed in to Claude. It said "Not logged in" there.
 - `subrouter relay` takes a new token from its file at once, without a restart.
+- `sr config set accounts.<name>.last true` has an account of this machine go last, for a line that is thin. New chats go to a box while one has room, and to that account when none has or no box answers. It is off until you type it. What is left of the week of such an account is lost when it rolls. [How](docs/accounts.md#an-account-that-goes-last)
 - `sr update`, also with `--auto` and `--everywhere`, asks GitHub again when the line breaks for a moment.
 
 ## 0.3.0, December 2026
