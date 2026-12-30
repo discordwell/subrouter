@@ -116,6 +116,7 @@ type Account struct {
 	OnHold               bool          // the provider renews no login of it, and serves what it has
 	Keeps                float64       // percent of its week that its owner keeps back
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
+	Last                 bool          // its owner wants new chats there only once no other has room (goesLast)
 	SlowUsage            time.Duration // between looking up its limits or its credits and answering
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
 	MuteAfterClaim       time.Duration // for so long its usage page names no resets

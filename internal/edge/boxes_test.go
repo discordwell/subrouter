@@ -458,6 +458,101 @@ var boxes = []Scenario{
 		s.say("the laptop's account is used up, which nobody has read, and the boxes are away for half a minute")
 		begins("chat", 9, 45*time.Second)
 	}},
+	{"an-account-that-goes-last", virtual, func(s *Stage) {
+		// On a line of 750 KB/s each new chat on the laptop's own account sent all of its text and pictures up at once, and filled the
+		// line for hours. A box that answers late over a full line is no reason to begin there, or the line stays full.
+		mac, one, two := s.macAndTwo(liked("m1"), disliked("b1"), &Account{Name: "c1", Week: 60, WeekRolls: hours(150)})
+		mac.hold(&Account{Name: "mg", Codex: true, Week: 30, WeekRolls: hours(20)})
+		one.hold(&Account{Name: "bg", Codex: true, Week: 60, WeekRolls: hours(140)})
+		two.hold(&Account{Name: "cg", Codex: true, Week: 60, WeekRolls: hours(150)})
+		runs := mac.chat("before", opus)
+		runs.turn()
+		all, n := []string{"chat", "subagent", "codex", "codex-socket"}, 0
+		begin := func(within time.Duration, kinds ...string) {
+			var on []string
+			s.quietly(func() {
+				for _, kind := range kinds {
+					n++
+					c := mac.chat(fmt.Sprint(kind, n), map[bool]string{true: gpt, false: opus}[strings.HasPrefix(kind, "codex")])
+					if kind == "subagent" {
+						c = mac.chat("before", opus, "X-Claude-Code-Agent-Id", fmt.Sprint("agent-", n))
+					}
+					c.sockets = kind == "codex-socket"
+					a := c.turn()
+					where := "a box"
+					if by := s.account(a.By); by == nil || by.machine == mac.id {
+						where = "the laptop"
+					}
+					on = append(on, fmt.Sprintf("%s on %s", kind, where))
+					if a.Took > within {
+						on[len(on)-1] += fmt.Sprintf(" after %v", a.Took.Round(time.Second))
+					}
+				}
+			})
+			s.say("new ones begin within %v: %s", within, strings.Join(on, ", "))
+		}
+		begin(5*time.Second, all...)
+
+		for _, name := range []string{"m1", "mg"} {
+			mac.goesLast(s.account(name))
+		}
+		time.Sleep(3 * time.Second)
+		s.say("he has the laptop's accounts go last\n%s", mac.says("status", "--why"))
+
+		full := func(used float64, names ...string) {
+			for _, name := range names {
+				s.set(name, func(a *Account) { a.Week = used })
+			}
+			one.settle()
+			two.settle()
+		}
+		crawls := func(lag time.Duration) {
+			for _, box := range []string{"one", "two"} {
+				s.lab.closed(Trouble{From: mac.id, To: box, Slow: lag}, 10*time.Minute)
+				s.lab.net.crawls(mac.id, box, lag)
+			}
+			s.say("the line is full: %d seconds pass before a kilobyte of a box's words is here", int(lag.Seconds()))
+		}
+		begin(5*time.Second, all...)
+		runs.turn()
+		crawls(5 * time.Second)
+		begin(15*time.Second, all...)
+		time.Sleep(10 * time.Minute)
+
+		full(100, "c1", "cg")
+		s.say("the accounts of two are used up")
+		begin(5*time.Second, all...)
+		crawls(3 * time.Second)
+		time.AfterFunc(time.Second, func() { s.lab.net.holdsUp(mac.id, "one", 7*time.Second) })
+		s.say("and what the laptop sends after the offer of one is on its way for longer than a box has where another account will do")
+		begin(20*time.Second, "chat")
+		s.lab.net.holdsUp(mac.id, "one", 7*time.Second)
+		named := mac.chat("named", opus, "X-Subrouter-Preferred-Account-ID", "m1").turn()
+		s.say("one whose launch names m1 begins within 3 seconds: %v", named.Took < 3*time.Second)
+		time.Sleep(10 * time.Minute)
+
+		full(100, "b1", "bg")
+		s.say("and those of one")
+		begin(5*time.Second, all...)
+		runs.turn()
+
+		full(60, "b1", "bg", "c1", "cg")
+		s.lab.off(one, 30*time.Minute)
+		s.lab.off(two, 30*time.Minute)
+		s.say("they have room again, and no box answers")
+		begin(15*time.Second, all...)
+		runs.turn()
+
+		time.Sleep(35 * time.Minute)
+		s.say("the boxes are back")
+		begin(5*time.Second, all...)
+		moves := mac.chat("moves", opus)
+		moves.turn()
+		s.set(moves.was, func(a *Account) { a.Week = 100 })
+		s.say("%s is used up", moves.was)
+		moves.turn()
+		runs.turn()
+	}},
 	{"a-box-dies-between-its-offer-and-the-turn", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1"), {Name: "mg", Codex: true, Week: 100, WeekRolls: hours(140)}},
 			[]*Account{liked("b1"), {Name: "bg", Codex: true, Week: 5, WeekRolls: hours(140)}})

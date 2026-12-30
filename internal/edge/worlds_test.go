@@ -257,6 +257,7 @@ var kinds = []Kind{
 			m.hold(l.some(draw, with, []string{"m", "b", "c"}[i], 1+draw.IntN(2))...)
 		}
 		mac.knows(one, two)
+		l.someGoLast()
 		some := func() *Machine { return []*Machine{one, two}[draw.IntN(2)] }
 		if draw.IntN(3) == 0 { // only one of the boxes has room for anybody
 			has := some().id
@@ -310,6 +311,7 @@ var kinds = []Kind{
 		one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(3)), l.some(draw, with, "c", 1+draw.IntN(2)))
 		doors := []*Machine{l.tunnelled("here", one), l.tunnelled("there", one)}
 		time.Sleep(time.Minute) // until the box knows their tokens
+		l.someGoLast()
 		seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 		short, mute, away := seconds(3, 150), seconds(3, 150), seconds(60, 40*60)
 		l.happens(draw, 4+draw.IntN(7), one.deploy, one.deploy, two.deploy, one.pause(draw), one.restart, l.cuts(draw, doors[0], "one"),
@@ -363,6 +365,7 @@ func (l *Lab) thinks(draw *rand.Rand) {
 	} else {
 		door = l.rented("here", one, two)
 	}
+	l.someGoLast()
 	seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 	stall, longer, shut, mute, off, nap := seconds(2, 20), seconds(20, 120), seconds(5, 90), seconds(5, 90), seconds(20, 30*60), seconds(60, 20*60)
 	l.happens(draw, 6+draw.IntN(8), one.deploy, two.deploy, one.pause(draw), two.pause(draw), door.pause(draw), l.cuts(draw, door, "one"), l.cuts(draw, door, "two"),
@@ -397,6 +400,22 @@ func (l *Lab) some(draw *rand.Rand, with Mix, name string, count int) []*Account
 		}
 	}
 	return all
+}
+
+// someGoLast is a world of three in which some accounts go last. The draw is one of its own, so that every other world stays as it was.
+func (l *Lab) someGoLast() {
+	draw := rand.New(rand.NewPCG(uint64(*seed), 15))
+	if draw.IntN(3) > 0 {
+		return
+	}
+	for _, m := range l.machines {
+		for _, a := range l.accounts {
+			if a.machine == m.id && draw.IntN(2) == 0 {
+				m.goesLast(a)
+				l.tape.line("==== %s goes last", a.Name)
+			}
+		}
+	}
 }
 
 // cuts ends the connections from one machine to another at once, with a reset or in silence.
