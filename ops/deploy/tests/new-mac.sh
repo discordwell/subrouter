@@ -113,7 +113,11 @@ does "it answers" "$UP"' && curl -fs $AT/_subrouter/health | grep "\"version\": 
 does "each chat keeps its account" "$CHATS"' | tee /dev/stderr | diff $T/was -'
 does "the account is still kept" 'grep -A3 owner@example.com ~/.subrouter/config.json | tee /dev/stderr | grep "\"keep\": 0.2"'
 does "sr status has nothing to say of the settings" '! sr status | grep "From before"'
-does "release 0.2.0 by the same line, and sr daemon restart" "$(typed latest 0.2.0) && sr daemon restart && sr version | grep ' 0.2.0 '"
+# On an Intel Mac release 0.2.0 serves only without a supervisor, and its own installer sets it up without one.
+BACK="sr daemon restart"; [ "$ARCH" = arm64 ] || BACK="subrouter install-daemon"
+does "sr update to release 0.2.0 changes nothing, and says how to go back" '! sr update $T/web/0.2.0/subrouter_0.2.0_darwin_'"$ARCH > \$T/back 2>&1; cat \$T/back; grep 'and then $BACK\$' \$T/back"
+does "release 0.2.0 by the same line, and $BACK" "$(typed latest 0.2.0) && $BACK && sr version | grep ' 0.2.0 '"
+[ "$ARCH" = arm64 ] || does "with the made-up provider again" 'python3 $T/plist.py && '"$AGAIN"
 does "it answers again" "$UP"
 does "each chat keeps its account there too" "$CHATS"' | tee /dev/stderr | diff $T/was -'
 does "with the settings that it had" 'plutil -p $PLIST | grep "SUBROUTER_RESERVED_ACCOUNTS.*0.2"'
