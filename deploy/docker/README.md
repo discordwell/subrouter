@@ -40,6 +40,8 @@ Run one profile at a time because both publish the same loopback port. Use `comp
 
 `./deploy/docker/new-linux.sh <linux build>` sets up two clean Ubuntu containers with a systemd of their own, one with `sr setup` and one with `sr install-systemd`, up to an answered turn. The second gets another service beside the first, and loses it again. The provider is made up, and the containers have no network. `big.yml` runs it each night.
 
+`./deploy/docker/attach-host.sh <linux build>` plays `sr host` between clean Ubuntu containers with a real sshd, through a tunnel and directly: a cut and a silent line, a new token under running turns, restarts, and nothing left after `sr host detach`. It takes about two minutes. `big.yml` runs it too.
+
 ## Test runner caches
 
 `./deploy/docker/test.sh`, which `make docker-test` runs, keeps two Docker volumes between runs. `subrouter-test-gomod` holds the downloaded modules, and `subrouter-test-gobuild` holds Go's build cache. When the build cache has more than 6 GB, the next run starts it anew and compiles everything once.

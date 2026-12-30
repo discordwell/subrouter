@@ -111,7 +111,7 @@ Whoever can use that machine can use the relay, with no token of their own. So r
 
 `sr host attach devbox` does all of that from here. It puts the program on `devbox`, gives it a token of its own for 90 days, and starts the relay under systemd or launchd, so it goes on when the line closes. No login goes there. Then `ssh -t devbox '~/.local/bin/sr claude'` works on the pool, and so does `sr codex`.
 
-Where `devbox` reaches your boxes itself, it goes to them and does not need this machine. Its token is then made on the first of them, over ssh, by the name that `sr update --everywhere` uses too. If it reaches none, it goes through an ssh tunnel of this machine, to the accounts here or, if there are none, to your first box, and only while this machine is awake. For that the daemon opens an address on `127.0.0.1` that asks for a token. `--url https://<address>:<port>` names an address of this machine or of a box that `devbox` can reach.
+Where `devbox` reaches your boxes itself, it goes to them and does not need this machine. Its token is then made on the first of them, over ssh, by the name that `sr update --everywhere` uses too. If it reaches none, it goes through an ssh tunnel of this machine, to the accounts here or, if there are none, to your first box, and only while this machine is awake. After a change of network the tunnel is back within about a minute. For that the daemon opens an address on `127.0.0.1` that asks for a token. `--url https://<address>:<port>` names an address of this machine or of a box that `devbox` can reach.
 
 | Command | What it does |
 |---|---|
@@ -120,7 +120,15 @@ Where `devbox` reaches your boxes itself, it goes to them and does not need this
 | `sr host watch` | the same every minute, and in cmux beside each workspace there |
 | `sr host detach devbox` | ends the token, and takes the relay and the program away |
 
-`devbox` needs `curl`, and your ssh has to get in without a question.
+`devbox` needs `curl`, and your ssh has to get in without a question. Connect once by hand first, so that your ssh knows its key. A tunnel runs without your ssh-agent, so it needs a key that has no passphrase.
+
+After a restart of `devbox` the relay is back by itself where its user may run services while nobody is logged in. `sr host attach` allows that where it can, and says so. Where it can't, `sr claude` or `sr codex` starts the relay there, or you type there once `sudo loginctl enable-linger <user>` and here the same command again.
+
+A new token takes the place of the old one while turns run, and none of them is cut.
+
+The name of the token holds the names of both machines, as in `host-devbox.laptop`. You see it in `subrouter token list` and in the daemon's log, on the box or the machine that made the token. No provider sees it.
+
+`sr host detach` leaves the chats and settings that Claude Code, Codex and `sr` have written on `devbox`, in `~/.claude`, `~/.codex` and `~/.subrouter`. It also leaves the permission to run services after a logout, since other services may need it by then, and says how to end it. On your side the ended token stays in `subrouter token list`, as `revoked`.
 
 ## Tokens
 

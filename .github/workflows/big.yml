@@ -70,7 +70,7 @@ jobs:
           # only place that names it: change it in the commit after each deploy. While the laptop and the boxes run two
           # builds, name both with a comma, the boxes' first. upstream is the last commit that was merged from there: somebody comes
           # from it to this build, and goes back. release is the commit of the last release before 0.3.0, for the same.
-          - { name: "Every story of the net", test: "-skip TestWorlds", old: "185e4a3e30a726399d2d19e3f3a9a6faf6bf8a59", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
+          - { name: "Every story of the net", test: "-skip TestWorlds", old: "f61e3f51e8d5678079f2037d9c2d0b26d9405680", upstream: "ec86e8cb70df0007d83a477bec1c9d38f476f060", release: "0e9722d170d062580e808c0f75e0b115917c1e91" }
           - { name: "Worlds of boxes", test: "-run 'TestWorlds/(a-box|two-boxes|tunnels)$'" }
           - { name: "Worlds of rented machines, late answers, shared resets", test: "-run 'TestWorlds/(rented|late-answers|shared-resets)$'" }
           # Every kind that the two before do not name, so a new one is played as well.
@@ -143,6 +143,9 @@ jobs:
           done
           go build -o "$RUNNER_TEMP/subrouter" ./cmd/subrouter
           deploy/docker/new-linux.sh "$RUNNER_TEMP/subrouter" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/release"
+      - name: Attach a machine that ssh reaches, by a tunnel and directly
+        if: ${{ !cancelled() }}
+        run: deploy/docker/attach-host.sh "$RUNNER_TEMP/subrouter"
       - name: Build as a release does
         if: ${{ !cancelled() }}
         run: scripts/build-release.sh 0.0.0
