@@ -2,6 +2,13 @@
 
 What changes for somebody who uses Subrouter. Tags that begin with `v0.1.` are those of the [original project](https://github.com/manaflow-ai/subrouter).
 
+## 0.3.1
+
+Not released yet.
+
+- Many chats that start at the same moment use all the room of the account whose budget would be lost first, also through another machine. One of twenty could pass it by. Your boxes need this build for it.
+- `sr doctor` names a Claude login that lies in a Keychain which does not answer, and says what to do.
+
 ## 0.3.0, December 2026
 
 **Coming from 0.2.0 or from upstream?** Run the install line, and then the command that it prints at its end. Your accounts, chats, addresses and tokens come along. [What is taken over, and what you have to do](docs/upgrades.md).
