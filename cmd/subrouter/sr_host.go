@@ -575,7 +575,7 @@ END
     ! launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || by=launchd
   elif [ -n "$keeps" ]; then
     mkdir -p "${unit%%/*}"
-    printf '[Unit]\nDescription=Subrouter relay, put here by sr host attach\nStartLimitIntervalSec=0\n\n[Service]\nExecStart="%%s"\nRestart=always\nRestartSec=5\nKillMode=process\nTimeoutStopSec=1\nSendSIGKILL=no\n\n[Install]\nWantedBy=default.target\n' "$h/run" > "$unit"
+    printf '[Unit]\nDescription=Subrouter relay, put here by sr host attach\nStartLimitIntervalSec=0\n\n[Service]\nExecStart="%%s"\nRestart=always\nRestartSec=5\nKillMode=process\nTimeoutStopSec=300ms\nSendSIGKILL=no\n\n[Install]\nWantedBy=default.target\n' "$h/run" > "$unit"
     systemctl --user daemon-reload; systemctl --user enable subrouter-host 2>/dev/null; systemctl --user restart subrouter-host; by=systemd
   fi
   if [ -z "$by" ]; then

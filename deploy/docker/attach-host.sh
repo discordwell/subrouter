@@ -58,7 +58,9 @@ person "$HOST" "$(turn long 'turn-stream until:/tmp/stop') > /tmp/long; echo end
 person "$HOST" "while [ ! -e /tmp/enough ]; do $QUICK && echo yes || echo no; sleep 0.1; done > /tmp/turns" & TURNS=$!
 person "$POOL" "python3 -c 'import json,os,re; p=os.path.expanduser(\"~/.subrouter/hosts.json\"); s=open(p).read(); open(p,\"w\").write(re.sub(r\"\\\"ends\\\": \\\"\\d+\", \"\\\"ends\\\": \\\"2001\", s))'"
 check "a new token, while turns run" person "$POOL" "$ATTACH && [ \$(subrouter token list | grep -c '^host-.* active') = 1 ]"
-sleep 2; root "$POOL" 'touch /tmp/stop'; root "$HOST" 'touch /tmp/enough'; wait $LONG $TURNS
+sleep 2; root "$HOST" 'touch /tmp/enough'; wait $TURNS
+check "another build, while a turn runs" person "$POOL" "{ cat /opt/subrouter; echo; } > /tmp/next; sr host attach far --version /tmp/next | tee /dev/stderr | grep Putting"
+root "$POOL" 'touch /tmp/stop'; wait $LONG
 check "and none of them is cut or refused" root "$HOST" 'tail -n 3 /tmp/turns /tmp/long; grep -q response.completed /tmp/long && ! grep -q no /tmp/turns && [ $(wc -l < /tmp/turns) -gt 5 ]'
 # As when a laptop wakes up in another network: nobody ends the old connection, and the host's sshd keeps the port of the tunnel for it.
 check "the line goes silent" root "$POOL" 'at=$(ss -tnpH state established "( dport = :22 )" | sed -nE "s/^[^ ]+ +[^ ]+ +[^ ]+:([0-9]+) .*\"ssh\".*/\1/p" | head -1); [ -n "$at" ] && iptables -A OUTPUT -p tcp --sport "$at" -j DROP && iptables -A INPUT -p tcp --dport "$at" -j DROP'
