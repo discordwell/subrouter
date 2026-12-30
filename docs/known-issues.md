@@ -10,7 +10,9 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 **Plain `claude` on the pool loads the description of every tool at its start.** It does that at any address but Anthropic's own. Add `"ENABLE_TOOL_SEARCH": "true"` to `env` in `~/.claude/settings.json` ([why](clients.md#by-hand)). `sr claude` does it by itself. (`cmd/subrouter/clients.go`)
 
-**A Mac with an Intel chip** is set up, updated and cleaned up each night in a test with made-up providers. Nobody here works on one. (`ops/deploy/tests/new-mac.sh`)
+**A Mac with an Intel chip** is set up, updated and cleaned up in a test with made-up providers, each night that GitHub has one. Nobody here works on one. (`ops/deploy/tests/new-mac.sh`)
+
+**A Claude login that Claude Code has put into the Keychain waits until the Keychain is open.** The daemon takes it out at its next start and keeps it in a private file. If the Keychain is locked then, chats go to another account, and with no other one they wait. `sr status` and `sr claude list` say why, and `sr doctor` does not. (`internal/agents/claude/login_file.go`)
 
 ## Chats
 
