@@ -91,6 +91,7 @@ const (
 	long     = "long"     // the same, and over ten seconds to play. Not with -short
 	onAMac   = "on a Mac" // virtual, and needs its Keychain
 	onLinux  = "on Linux" // real, and runs a script with python3, which the fence of a Mac lets nobody do
+	slowly   = "slowly"   // real, on Linux, and over ten seconds, with releases of the program (Stage.release). Not with -short
 	updates  = "updates"  // virtual, and needs an older version of the program: EDGE_OLD=<commit>
 	forked   = "forked"   // real, on Linux, and needs the program that this one was forked from: EDGE_UPSTREAM=<commit>
 	released = "released" // the same, with that of the last release: EDGE_RELEASE=<commit>
@@ -113,6 +114,8 @@ func (s Scenario) playedAs() string {
 		return virtual
 	case s.runs == forked && exists(filepath.Join(workFolder, "upstream")) || s.runs == released && exists(filepath.Join(workFolder, "release")):
 		return real
+	case s.runs == slowly && runtime.GOOS == "linux":
+		return real
 	case s.runs == onLinux && runtime.GOOS != "darwin" && exists("/usr/bin/python3"):
 		return real
 	}
@@ -131,7 +134,7 @@ func TestScenarios(t *testing.T) {
 				continue
 			}
 			t.Run(s.name+"/"+runner, func(t *testing.T) {
-				if s.runs == long && testing.Short() {
+				if (s.runs == long || s.runs == slowly) && testing.Short() {
 					t.Skip("not with -short: over ten seconds")
 				}
 				t.Parallel()

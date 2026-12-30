@@ -321,7 +321,11 @@ any time.
 --on <ssh destination>   do it on that machine alone
 --version VERSION        the same as the version alone
 --yes                    with --everywhere: go on without the machines that can't be reached, and ask nobody
+--auto                   have each release come by itself from now on
 
+sr update --auto looks for a release now, and then once a day through launchd or systemd. It never takes a trial release or a commit,
+never goes back, and never tries one again that was no good here. --check says that it is on, and sr update --auto off ends it.
+On a server both need sudo.
 Without a word it is the newest release: v0.4.0 names one. main is the newest commit whose tests are green, as GitHub built it, and
 a commit that is named is taken whatever its tests say. ./subrouter is a file from here, for one machine.
 previous is the build before. sr update previous --name says which one that is, and sr update previous <name> goes back to that one

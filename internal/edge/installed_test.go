@@ -3,8 +3,10 @@
 package edge
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -94,6 +98,47 @@ var installed = []Scenario{
 			}
 		}
 	}},
+	{"a-release-comes-by-itself", slowly, func(s *Stage) {
+		p := s.daemon("box").(*Proc)
+		p.hold(liked("a1"), disliked("a2"))
+		must(p.down())
+		hub := s.releases()
+		hub.release(p.worker(), numbered, "")
+		p.program = p.worker()
+		p.args = append([]string{"supervise", "--control-socket", filepath.Join(p.home, "supervisor.sock"), "--worker-bin", p.worker(), "--drain-timeout", "20s", "--"}, p.args[3:]...)
+		p.up()
+		chat, turns, broken := p.chat(background+"it", opus), atomic.Int32{}, atomic.Int32{}
+		var over atomic.Bool
+		var works sync.WaitGroup
+		works.Go(func() { // somebody works all the while
+			for ; !over.Load(); time.Sleep(20 * time.Millisecond) {
+				if turns.Add(1); !chat.turn().Whole {
+					broken.Add(1)
+				}
+			}
+		})
+		aDayLater := func(words string) {
+			file := filepath.Join(p.home, ".subrouter/auto-update.json")
+			if known, err := os.ReadFile(file); err == nil { // it says when GitHub is asked again
+				must(os.WriteFile(file, regexp.MustCompile(`"next": "[^"]*"`).ReplaceAll(known, []byte(`"next": "2020-01-01T00:00:00Z"`)), 0o600))
+			}
+			hub.asked = nil
+			_, code := p.runs("update", "--auto")
+			s.say("%s: sr leaves with %d, GitHub was asked for %q, and %s serves", words, code, hub.asked, p.version())
+		}
+		hub.newest = hub.release("", "v9.9.100002", "#!/bin/sh\n[ \"$1\" = version ] && echo 'subrouter v9.9.100002 (commit 0123456789ab, built today, go)'\n")
+		aDayLater("a release that does not start")
+		aDayLater("the same a day later")
+		hub.newest = hub.release("", "v9.9.100003", "")
+		aDayLater("the next release")
+		hub.newest = hub.release("", "v9.9.100004", "")
+		aDayLater("another one, while that is on trial")
+		over.Store(true)
+		works.Wait()
+		if s.say("of the turns meanwhile, %d broke", broken.Load()); broken.Load() > 0 || turns.Load() < 100 {
+			s.judge.broke(updateWithoutAGap, "%d of %d turns broke while releases came by themselves", broken.Load(), turns.Load())
+		}
+	}},
 	{"a-new-daemon-serves-before-anybody-is-pointed-at-it", onLinux, func(s *Stage) {
 		p := s.daemon("mac").(*Proc)
 		p.has("claude", claudeByHand)
@@ -136,6 +181,53 @@ var installed = []Scenario{
 	}},
 }
 
+// numbered is the version that the file of that name in workFolder says of itself (build_test.go), as long as the others that a story makes.
+const (
+	numbered = "v9.9.100001"
+	github   = "github.com"
+)
+
+func init() { providers = append(providers, github) }
+
+// releases is a GitHub with a folder of them. Nothing else of it is there.
+type releases struct {
+	folder string
+	newest string
+	asked  []string
+}
+
+func (s *Stage) releases() *releases {
+	h := &releases{folder: filepath.Join(s.dir, "releases")}
+	const at = "/discordwell/subrouter/releases/"
+	s.hub = func(w http.ResponseWriter, r *http.Request) {
+		what := strings.TrimPrefix(r.URL.Path, at)
+		if !strings.HasPrefix(what, "tag/") {
+			h.asked = append(h.asked, filepath.Base(what))
+		}
+		switch {
+		case what == "latest":
+			http.Redirect(w, r, at+"tag/"+h.newest, http.StatusFound)
+		case strings.HasPrefix(what, "download/"):
+			http.ServeFile(w, r, filepath.Join(h.folder, strings.TrimPrefix(what, "download/")))
+		}
+	}
+	return h
+}
+
+// release puts a build of that version there, or at file: this program, or a script in its place.
+func (h *releases) release(file, version, script string) string {
+	name := fmt.Sprintf("subrouter_%s_linux_%s", strings.TrimPrefix(version, "v"), runtime.GOARCH)
+	folder := filepath.Join(h.folder, version)
+	must(os.MkdirAll(folder, 0o700))
+	program := []byte(script)
+	if script == "" {
+		program = bytes.ReplaceAll(must1(os.ReadFile(filepath.Join(workFolder, "numbered"))), []byte(numbered), []byte(version))
+	}
+	must(os.WriteFile(cmp.Or(file, filepath.Join(folder, name)), program, 0o700))
+	must(os.WriteFile(filepath.Join(folder, "SHA256SUMS"), fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(program), name), 0o600))
+	return version
+}
+
 // runs is a command as somebody gives it, with what it printed and how it left.
 func (p *Proc) runs(args ...string) (string, int) {
 	c := exec.Command(cmp.Or(p.program, filepath.Join(workFolder, "subrouter")), args...)
@@ -145,6 +237,14 @@ func (p *Proc) runs(args ...string) (string, int) {
 		panic(fmt.Sprintf("%v: %s", err, out))
 	}
 	return string(out), c.ProcessState.ExitCode()
+}
+
+// version is the build that serves.
+func (p *Proc) version() string {
+	var health struct{ Build struct{ Version string } }
+	_, body := p.call("GET", "/_subrouter/health", nil)
+	must(json.Unmarshal(body, &health))
+	return health.Build.Version
 }
 
 // quickstart runs the script's last steps, which prove a turn and then point Claude Code at the daemon. Those before them are for macOS.

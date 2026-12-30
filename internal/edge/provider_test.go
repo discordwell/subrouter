@@ -64,6 +64,7 @@ type World struct {
 	// comesNow is whether a connection to a machine went on just now that had stood still since then. What was on it comes, and
 	// nobody can call it back. w.mu is held.
 	comesNow func(machine int32, since, now time.Time) bool
+	hub      http.HandlerFunc         // GitHub, for a story of releases
 	keys     keyBook                  // what its turns by key are answered
 	pictures atomic.Int64             // that its chats have seen
 	bodies   []sentTurn               // what agents sent, as they sent it
@@ -599,6 +600,11 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		host = r.Host
 	}
 	path := host + r.URL.Path
+	if host == github && w.hub != nil {
+		w.mu.Unlock()
+		w.hub(rw, r)
+		return
+	}
 	w.byItself(r, path, came, body)
 	if path == "platform.claude.com/v1/oauth/token" || path == "auth.openai.com/oauth/token" {
 		if w.busyRenewals != 0 {

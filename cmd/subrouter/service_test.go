@@ -426,6 +426,30 @@ func TestARestartWaitsForTheOldDaemon(t *testing.T) {
 	}
 }
 
+// sr update --auto on a Mac, where nobody can try launchd on GitHub's Linux: a job of its own beside the daemon's, loaded once, which finds
+// the folder of that daemon, and gone after off. What runs already is left alone, since it may be the one that asks.
+func TestTheJobOfAMacStandsBesideItsDaemon(t *testing.T) {
+	mac := aMac(t)
+	putFile(t, mac.plist(), bodyOf(t, mac))
+	daemon, runner := bodyOf(t, mac), mac.runner.(*recordingRunner)
+	auto := autoOf(mac)
+	runner.fail = map[string]error{"launchctl print": errors.New("no such job")}
+	if err := auto.start(); err != nil || !runner.sawContaining("launchctl bootstrap "+mac.domain()+" "+launchAgentPath(mac.home, auto.called())) {
+		t.Errorf("%v, and launchd was asked %q", err, runner.calls)
+	}
+	words, env, err := readPlist(launchAgentPath(mac.home, auto.called()))
+	if err != nil || !slices.Equal(words, []string{mac.program(), "update", "--auto"}) || env["SUBROUTER_STATE_DIR"] != mac.places().stateDir {
+		t.Errorf("the job runs %q with %q (%v)", words, env, err)
+	}
+	runner.fail, runner.calls = nil, nil
+	if err := auto.start(); err != nil || len(runner.calls) != 1 {
+		t.Errorf("a second start: %v, and launchd was asked %q", err, runner.calls)
+	}
+	if err := auto.stop(); err != nil || auto.installed() || bodyOf(t, mac) != daemon || !mac.installed() {
+		t.Errorf("after off (%v) the job is there: %t, and the daemon: %t", err, auto.installed(), mac.installed())
+	}
+}
+
 // The task of a person on Windows runs the program that an install put there, and never at an address that others reach.
 func TestAWindowsTaskRunsWhatWasInstalled(t *testing.T) {
 	stateDir := settingsHome(t)

@@ -194,6 +194,7 @@ func (r srRunner) printSettingsNotes(ctx context.Context) {
 	if old := now.old(report); old != nil && old.NeedsRenewal {
 		now.Says = append(now.Says, old.Note)
 	}
+	now.Says = append(now.Says, autoHere().wrong(report, now, r.programOrSubrouter())...)
 	if len(now.Says) > 0 {
 		fmt.Fprintf(r.out, "\n%s\n", strings.Join(now.Says, "\n"))
 	}

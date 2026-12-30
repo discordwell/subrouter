@@ -79,6 +79,12 @@ No answer is cut, and a build that is no good is taken back by itself. [Updates]
 
 `sr daemon restart` does cut agents: the daemon is away for a moment. You hardly need it.
 
+### Each release by itself
+
+`sr update --auto` has each release come without you, from now on. On a server it is `sudo sr update --auto`. launchd or systemd looks once a day whether there is one, and brings it as `sr update` does: no answer is cut, and one that is no good is taken back. It never takes a trial release or a commit of `main`, never goes back to an older one, and waits while another build is on trial. A release that was no good here, or that you went back from, does not come again by itself.
+
+`sr update --check` says that it is on, and when it looks next. `sr status` speaks of it only when something went wrong. `sr update --auto off` ends it, and so does `sr cleanup`. A build from source stays until you go to a release yourself. On a Mac the log is `~/.subrouter/logs/auto-update.log`, and on Linux `journalctl -u subrouter-update`, with `--user` for your own.
+
 ## When something is away
 
 A chat that moves loses its cache, and an error can end an agent's work. So Subrouter waits first.
