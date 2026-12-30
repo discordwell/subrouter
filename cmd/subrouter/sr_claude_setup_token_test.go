@@ -310,4 +310,10 @@ func TestDisplayClaudeProfilesShowsSetupTokenExpiry(t *testing.T) {
 	if !strings.Contains(out.String(), "setup token, expires 2027-09-02") || strings.Contains(out.String(), "not logged in") {
 		t.Fatalf("list output:\n%s", out.String())
 	}
+	// So does a browser login. Until 2026-12-30 a server without Claude Code called each of them "not logged in".
+	out.Reset()
+	displayClaudeProfiles(&out, []claude.ProfileInfo{{Name: "browser", Credential: &claude.CredentialInfo{AccessToken: "sk-ant-oat01-b", RefreshToken: "sk-ant-ort01-b", ExpiresAt: now.Add(time.Hour).UnixMilli()}}, {Name: "none"}}, false)
+	if has, none, _ := strings.Cut(out.String(), "none"); !strings.Contains(has, "  logged in.") || !strings.Contains(none, "not logged in") {
+		t.Fatalf("list output:\n%s", out.String())
+	}
 }

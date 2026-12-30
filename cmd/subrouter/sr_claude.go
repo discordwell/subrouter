@@ -2416,6 +2416,8 @@ func displayClaudeProfiles(out io.Writer, infos []claude.ProfileInfo, numbered b
 				// A setup-token profile needs no Claude Code login state; the
 				// stored credential and its expiry are the whole story.
 				fmt.Fprintln(out, "  "+tokenLine)
+			} else if info.Auth == nil && info.Credential != nil && info.Credential.AccessToken != "" {
+				fmt.Fprintln(out, "  "+style(colored, ansiDim, "logged in. Its email and plan are not known, since Claude Code does not answer here"))
 			} else {
 				fmt.Fprintln(out, "  "+style(colored, ansiDim, "not logged in"))
 			}
