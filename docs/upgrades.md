@@ -101,15 +101,14 @@ The log has one line about it at that start. `sr config` and `sr doctor` say for
 | `sr rollback`, `--list`, `--to` | one of the last three releases | the build before, since one is kept. An older release comes by `sr update v0.3.0` |
 | `sr update` | asks before it goes on, unless `--yes` | asks nothing. `--check` and `--version` are the same |
 | `sr update --auto` | one update, once a day at most, which each command of `sr` also starts by itself. The variable `SUBROUTER_NO_AUTO_UPDATE` ends that | off until you type it. Then [each release comes by itself](running.md#each-release-by-itself), once a day at most. The variable has none come |
+| `sr host attach`, `status`, `watch`, `detach` | that machine signs in to your team, or gets your server's address and key | it gets [a token of its own and a relay](machines.md#a-machine-that-you-reach-by-ssh), and no login. So `--route team` is refused. `--version` takes a release, `main` or a commit that GitHub built, and builds nothing there. A tunnel works from Linux too. A machine that upstream's `sr` attached: attach it once more |
 | `sr switch` to a login | gives it to Codex, OpenCode and pi | gives it to Codex alone, since the first of them to renew it would sign the others out. An API key goes to all three, but where OpenCode or pi has a login of its own |
 | `sr help` | every command | those of every day. `sr help all` has each one |
 | Codex at capacity, a short chat | stays on its account | goes to another one. `sr config set codex_moves_at_capacity off` has it stay |
 
 ### What is not there yet
 
-| What | Until then |
-|---|---|
-| `sr host attach` and the rest of `sr host`, which have a machine that you reach by ssh use the pool | `subrouter relay` on that machine ([how](machines.md#a-machine-without-accounts)) |
+Nothing that we know of. `sr update --auto` and `sr host attach` were missing in 0.3.0, and have come since. If you miss something, please [tell us](https://github.com/discordwell/subrouter/issues).
 
 ### What has another name
 

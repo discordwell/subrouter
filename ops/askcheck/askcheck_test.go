@@ -31,7 +31,7 @@ var asked = map[string]string{
 	"internal/proxy/provider_health.go":     "1 asks a provider whether a key works, while somebody looks",
 	"internal/proxy/self_start_week.go":     "1 starts the week of a Codex account with one word",
 	"cmd/subrouter/standby_policy.go":       "1 asks Anthropic through the daemon what a starting Claude Code asks, to have the answer while the daemon is away",
-	"cmd/subrouter":                         "21 ask the daemon, its supervisor, its boxes and this program's releases, and no provider",
+	"cmd/subrouter":                         "23 ask the daemon, its supervisor, its boxes, this program's releases and whose certificate the address of sr host attach --url has, and no provider",
 }
 
 func TestEachRequestStandsOnTheList(t *testing.T) {

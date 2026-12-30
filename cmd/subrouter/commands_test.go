@@ -138,8 +138,8 @@ func typedOut(c *command) []string {
 // in the folder where it is typed: it finds none, and leaves a file there. `sr why <email>` did (2026-12-29).
 func TestEveryCommandKnowsTheAccountsOfThisMachine(t *testing.T) {
 	for _, c := range rows() {
-		if c.run == nil || c.is(launch|ownFlags) || slices.Contains([]string{"agent", "login", "setup", "update"}, c.words) {
-			continue // starts an agent, a service or a browser
+		if c.run == nil || c.is(launch|ownFlags) || slices.Contains([]string{"agent", "login", "setup", "update", "host watch"}, c.words) {
+			continue // starts an agent, a service or a browser, or goes on until somebody ends it
 		}
 		t.Run(c.words, func(t *testing.T) {
 			seedEndedSessionHome(t)
@@ -274,7 +274,7 @@ func TestAWordThatIsGoneIsRefusedByName(t *testing.T) {
 	for line, now := range map[string]string{
 		"server default home": "SUBROUTER_SERVER=<box>", "remote current": "SUBROUTER_SERVER=<box>", "server sync home --yes": "sr claude move",
 		"server install home": "install-systemd", "shove work": "sr claude move", "rename a b": "sr claude rename",
-		"claude shove work": "sr claude move", "codex shove work": "sr claude move", "codex -m o3 host": "sr box",
+		"claude shove work": "sr claude move", "codex shove work": "sr claude move", "codex -m o3 peer": "sr box",
 		// An option of a service that did what a setting does now.
 		"install-daemon --addr 0.0.0.0:31415": "sr config set listen",
 	} {
