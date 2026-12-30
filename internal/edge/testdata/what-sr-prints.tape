@@ -23,10 +23,10 @@ $ sr list   [exit 0]
 $ sr claude list   [exit 0]
 
     a1 (active)
-      not logged in
+      logged in. Its email and plan are not known, since Claude Code does not answer here
 
     a2
-      not logged in
+      logged in. Its email and plan are not known, since Claude Code does not answer here
 $ sr codex list   [exit 0]
 
       c1@example.com  plus (added DATE)
@@ -41,16 +41,16 @@ $ sr claude rename a1 work   [exit 0]
 $ sr claude list   [exit 0]
 
     a2
-      not logged in
+      logged in. Its email and plan are not known, since Claude Code does not answer here
 
     work (active)
-      not logged in
+      logged in. Its email and plan are not known, since Claude Code does not answer here
 $ sr claude remove a2   [exit 0]
     Removed Claude profile: a2
 $ sr claude list   [exit 0]
 
     work (active)
-      not logged in
+      logged in. Its email and plan are not known, since Claude Code does not answer here
 $ sr token mint laptop --role membership   [exit 0]
     KEY
     minted access token "laptop" (membership, KEY) in $HOME/.subrouter/access-tokens.json, expires TIME. It is shown once: store it now.
