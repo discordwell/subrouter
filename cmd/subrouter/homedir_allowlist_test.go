@@ -53,7 +53,11 @@ var homeDirCallers = map[string]bool{
 	"cmd/subrouter/sr_native_proxy.go":  true,
 	"cmd/subrouter/sr_setup.go":         true,
 	"internal/accounts/codex_switch.go": true,
-	"internal/agents/claude/store.go":   true,
+	// Google's program has its settings in HOME alone. agy.go only READS the rules that somebody gave it there, and never the login, and
+	// gemini.go only names ~/.ssh in a rule that closes it.
+	"internal/agentrun/gemini.go":     true,
+	"internal/agy/agy.go":             true,
+	"internal/agents/claude/store.go": true,
 	// Upstream merge 2026-09: honours KIMI_CODE_HOME first.
 	"internal/agents/kimi/store.go":   true,
 	"internal/broker/config.go":       true,
