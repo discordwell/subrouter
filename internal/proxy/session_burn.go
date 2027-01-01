@@ -92,7 +92,7 @@ func poolBurned(rows []AccountUsageStatus, burned map[string]budget.Burned) budg
 
 func accountBurned(row AccountUsageStatus, burned map[string]budget.Burned) budget.Burned {
 	b := burned[selectacct.ScoreKey(accounts.ProviderClaude, row.ID)]
-	b.Spent *= planSize(row.Provider, row.PlanType)
+	b.Spent *= PlanSize(row.Provider, row.PlanType)
 	return b
 }
 

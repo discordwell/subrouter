@@ -76,6 +76,8 @@ With no daemon there is no table. `sr status` says so and how to start it (`sr d
 
 `sr status --why` lists every account of the pool in the router's order: its machine, its chats of the most it takes, whether it takes new ones, and why or why not in a sentence.
 
+`sr plot` draws how far each provider's pool is with its weeks: 1.00× is on course to end them at exactly 100%. Each account counts by the size of its plan (§178), a Codex Pro 200 as 15 Plus accounts. Gemini is there by the last answer of Google's own program, with its week for Google's models.
+
 `sr plot --json` says what is lost at the present pace, and what an hour would save it, for each group of accounts that the same agents reach: this machine's own, unless other machines send turns here, and those of the boxes. An account's page has its own line. A saved reset counts as a week, which has to be spent before the reset can give another. The pace is by the last six hours. It does not know that a five-hour window slows an account down. The JSON has every loss and its time, and what each provider's whole pool spent an hour over the last hour, six and 24, in weeks of the standard plan.
 
 `sr status <chat id>` says which account a chat was sent to last, since when, why, and where it was before. The first eight characters of the id are enough. `sr status --chat` is the chat of the agent that runs it. The daemon that chose the account keeps the record, and this machine's daemon asks the boxes for theirs. Where the one that chose can't be asked, the page says "not recorded here", as for a chat that was placed before the records.
@@ -245,7 +247,7 @@ burn.json also says, for each meter, whether the pool needs its saved resets (§
 - burn.json has it as `need` of each meter: `answer`, `window`, `pressure` per window (a number, `"all_at_limit"` or null), `trend`, `why`, and `held: true` on a held `yes`.
 - Automatic resets read it. Outside a reset's expiry window, its last chance and its last hour (§142), an automatic claim needs `yes` on the meter the reset gives back (§94.2, [Automatic resets](#automatic-resets)).
 
-What the figures cannot say. Each account weighs the same, because plan sizes are not known. A pool figure is only as good as each daemon's history: a daemon that was down has a gap, and the rise across it is spread evenly. A meter that reads in whole percents makes the 1-hour figure move in steps of about 1.7.
+What the figures cannot say. Each account weighs the same here, whatever its plan. `sr plot` weighs them by size. A pool figure is only as good as each daemon's history: a daemon that was down has a gap, and the rise across it is spread evenly. A meter that reads in whole percents makes the 1-hour figure move in steps of about 1.7.
 
 The history is `usage-history.jsonl`, beside `token-usage.jsonl` and `sessions.json` in the folder of the daemon's `--sessions` file (by default the state folder: `~/.subrouter`, or what `SUBROUTER_STATE_DIR` names), kept for 35 days. It loads at start, so a restart or a deploy keeps the figures. Each `usage-status` row carries its account's figures as `burn`, outside `normalized`, and `GET /_subrouter/burn.json` gives the pool figure with each account's figures. Nothing ranks or routes on any of it.
 

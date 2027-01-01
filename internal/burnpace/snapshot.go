@@ -101,7 +101,9 @@ type Row struct {
 	AuthValid   bool
 	SweepCut    bool
 	Error       string
-	Windows     []Window
+	// Size is the plan's week in weeks of its provider's standard plan; 0 counts as 1.
+	Size    float64
+	Windows []Window
 }
 
 // Window is one quota window of a Row, in the daemon's own units.

@@ -7776,3 +7776,15 @@ The owner, 2027-01-01, of a Pro 200 in a pool with Plus accounts: "it doesn't se
 - Knobs: none.
 - Code: `internal/gemini`, `internal/proxy/by_model.go`, `Wire` in `internal/providers/providers.go`
 - Tests: the net's `a-chat-of-claude-code-goes-to-gemini-and-back`
+
+## 178. `sr plot` counts an account by the size of its plan, and has Gemini
+
+- What: an account weighs in its provider's pace and ceiling as much as its plan's week holds, by the sizes that the router goes by (§146.1): a Codex Pro 200 as 15 Plus accounts, a Claude Max 5x as a quarter of a Max 20x. A pool whose accounts have one plan reads as before.
+- Why: the owner, 2027-01-01: "If we have accounts with different limits, SR Plot should weight those based on the limit". On that day a pool of one Pro 200 and eight Plus accounts read 2.14× and was at 1.04×, since the Pro was hardly used.
+- The owner named ten times for the Pro, which is what it costs against a Plus plan. Its week was measured at 13 to 15.5 times as much.
+- What: Gemini has a line of its own, by the week that Google's program gives for Google's models. What is left there for Claude and GPT is another limit and not in it. Like `sr status`, the page has the next answer fetched behind it when somebody looks at a terminal.
+- Not changed: the pool's figures in `/_subrouter/burn.json` (§92.2), by which saved resets are judged (§94.1). There each account still weighs the same.
+- Knobs: none.
+- Code: `internal/burnpace/model.go` (`weight`), `internal/burnpace/week.go`, `internal/proxy/budget.go` (`PlanSize`)
+- Tests: the page `plans-of-two-sizes`
+- Amends: §92.2 (what the picture of the pace counts)

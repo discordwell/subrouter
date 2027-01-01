@@ -167,6 +167,7 @@ type Account struct {
 	Used         float64 // share of the week's limit spent; not clamped
 	ElapsedHours float64 // of its 168 h window; negative when the reset is over a week out
 	ResetHours   float64 // until the window rolls; always > 0
+	Size         float64 // of its plan's week, as Row.Size; always > 0
 }
 
 // Name is what the page calls the account: its label, else its ID. A Codex
@@ -174,21 +175,36 @@ type Account struct {
 // its login email as its label.
 func (a Account) Name() string { return cmp.Or(a.Label, a.ID) }
 
-// Drawn is the sum of Used across the pool.
-func (p Provider) Drawn() float64 {
-	return pySum(p.Accounts, func(a Account) float64 { return a.Used })
+// weight is how much an account counts: its plan's week against the largest one in
+// the pool. The owner, 2027-01-01: "If we have accounts with different limits, SR Plot
+// should weight those based on the limit", so that a large plan which nobody uses pulls
+// the pool's pace down as far as it should.
+func (p Provider) weight(a Account) float64 {
+	largest := a.Size
+	for _, other := range p.Accounts {
+		largest = max(largest, other.Size)
+	}
+	return a.Size / largest
 }
 
-// Share is the pool's elapsed window time in window-weeks.
+// Weight is how many accounts of the pool's largest plan its accounts come to.
+func (p Provider) Weight() float64 { return pySum(p.Accounts, p.weight) }
+
+// Drawn is what the pool has used, in weeks of its largest plan.
+func (p Provider) Drawn() float64 {
+	return pySum(p.Accounts, func(a Account) float64 { return p.weight(a) * a.Used })
+}
+
+// Share is the pool's elapsed window time, in the same weeks.
 func (p Provider) Share() float64 {
-	return pySum(p.Accounts, func(a Account) float64 { return a.ElapsedHours }) / weekHours
+	return pySum(p.Accounts, func(a Account) float64 { return p.weight(a) * a.ElapsedHours }) / weekHours
 }
 
 // Signal reports whether Pace means anything: enough window has run, and the
 // mean draw is well above the meter's step.
 func (p Provider) Signal() bool {
 	drawn := p.Drawn()
-	return p.Share() >= minShare && drawn > 0 && float64(len(p.Accounts))*meterStep/drawn <= maxStepShare
+	return p.Share() >= minShare && drawn > 0 && p.Weight()*meterStep/drawn <= maxStepShare
 }
 
 // Pace is Drawn over Share: 1.00 is on course to end the week at exactly
@@ -202,11 +218,11 @@ func (p Provider) CeilingAt(hours float64) (ceiling float64, ok bool) {
 	if len(p.Accounts) == 0 {
 		return 0, false
 	}
-	run := pySum(p.Accounts, func(a Account) float64 { return floorMod(a.ElapsedHours+hours, weekHours) })
+	run := pySum(p.Accounts, func(a Account) float64 { return p.weight(a) * floorMod(a.ElapsedHours+hours, weekHours) })
 	if run < 1e-9 {
 		return 0, false
 	}
-	return float64(len(p.Accounts)) * weekHours / run, true
+	return p.Weight() * weekHours / run, true
 }
 
 // LeftOut is a row that is named on the page and is not in the numbers.
@@ -500,7 +516,7 @@ func mergeScopes(m *Model, scopes []scope) {
 			}
 		}
 		if len(accounts) > 0 {
-			m.Providers = append(m.Providers, Provider{Name: rule.provider, Accounts: accounts})
+			m.Providers = append(m.Providers, Provider{Name: cmp.Or(rule.word, rule.provider), Accounts: accounts})
 		}
 	}
 

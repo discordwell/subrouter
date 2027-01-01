@@ -97,7 +97,7 @@ func TestAWindowIsKnownByItsLength(t *testing.T) {
 		{"the names changed over", "plus", "", []accounts.UsageWindow{week("primary"), short("secondary")}, []float64{0.75, plus}},
 		{"Claude's", "max 20x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75, max20}},
 		{"of a quarter of that plan", "max 5x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75 / 4, max20 / 4}},
-		{"of a big plan", "pro", "", []accounts.UsageWindow{week("primary")}, []float64{0.75 * planSize(accounts.ProviderCodex, "pro")}},
+		{"of a big plan", "pro", "", []accounts.UsageWindow{week("primary")}, []float64{0.75 * PlanSize(accounts.ProviderCodex, "pro")}},
 		{"of a plan that nobody knows", "team", "", []accounts.UsageWindow{week("primary")}, []float64{0.75}},
 		{"beside another model's", "plus", "gpt5", []accounts.UsageWindow{week("primary"), budgetWindow("secondary", spark, 100, oneWeek, 50*time.Hour)}, []float64{0.75}},
 		{"of that model itself", "plus", selectacct.ModelKey(spark), []accounts.UsageWindow{week("primary"), budgetWindow("secondary", spark, 90, oneWeek, 50*time.Hour)}, []float64{0.1}},
@@ -116,7 +116,7 @@ func TestAWindowIsKnownByItsLength(t *testing.T) {
 			t.Errorf("%s: left %.4f, want %.4f", c.name, got, c.want)
 		}
 	}
-	if planSize(accounts.ProviderCodex, "pro") < 5 {
+	if PlanSize(accounts.ProviderCodex, "pro") < 5 {
 		t.Error("a Codex Pro week is no bigger than one of Plus")
 	}
 }
@@ -306,7 +306,7 @@ func TestPaceGoesByWhoReachesTheAccounts(t *testing.T) {
 	if lent := paces(pool(), true, budgetNow); len(lent) != 1 || lent[0].HereOnly || len(lent[0].Accounts) != 4 {
 		t.Errorf("on a machine that lends them: %+v", lent)
 	}
-	if pro := paces([]BudgetedEntry{entry("box", "big", "pro", 50, 100, 1.68)}, false, budgetNow)[0]; !near(pro.Spends["6h"], 0.01*planSize(accounts.ProviderCodex, "pro")) {
+	if pro := paces([]BudgetedEntry{entry("box", "big", "pro", 50, 100, 1.68)}, false, budgetNow)[0]; !near(pro.Spends["6h"], 0.01*PlanSize(accounts.ProviderCodex, "pro")) {
 		t.Errorf("a big plan spends %+v", pro.Spends)
 	}
 }

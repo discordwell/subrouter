@@ -21,10 +21,10 @@ import (
 // other plans are taken to hold the same share of their own weeks.
 var fiveHourShare = map[accounts.Provider]float64{accounts.ProviderCodex: 0.159, accounts.ProviderClaude: 0.22}
 
-// planSize is a plan's week in weeks of its provider's standard plan, Claude
+// PlanSize is a plan's week in weeks of its provider's standard plan, Claude
 // Max 20x or Codex Plus. Claude's plans are sized by their names, and Codex Pro
 // was measured at 13 to 15.5. Any other plan counts as the standard one.
-func planSize(provider accounts.Provider, plan string) float64 {
+func PlanSize(provider accounts.Provider, plan string) float64 {
 	switch {
 	case provider == accounts.ProviderClaude && plan == "max 5x":
 		return 0.25
@@ -61,7 +61,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 		row.scarce = nil
 	}
 	windows, ownPool := budgetWindows(row, pool)
-	size := planSize(row.Provider, row.PlanType)
+	size := PlanSize(row.Provider, row.PlanType)
 	var week *budget.Meter
 	var others []budget.Meter
 	for _, window := range windows {
