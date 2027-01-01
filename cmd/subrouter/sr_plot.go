@@ -51,6 +51,9 @@ func (r srRunner) plot(ctx context.Context, args []string) error {
 	if err := burnpace.Render(r.out, model, plotPage(r.out)); err != nil {
 		return err
 	}
+	if isTerminalWriter(r.out) {
+		renewAgyUsage()
+	}
 	if !model.Drawn() {
 		return errPlotNoNumbers
 	}
@@ -129,6 +132,7 @@ func plotRows(statuses []proxy.AccountUsageStatus) []burnpace.Row {
 			AuthValid:   status.AuthValid,
 			SweepCut:    status.SweepCut,
 			Error:       status.Error,
+			Size:        proxy.PlanSize(status.Provider, status.PlanType),
 			Windows:     windows,
 		})
 	}

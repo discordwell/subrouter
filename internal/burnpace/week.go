@@ -1,6 +1,7 @@
 package burnpace
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -12,6 +13,11 @@ type weekRule struct {
 	// isLongerMeter matches an account-wide window longer than a week. nil
 	// when the provider has none.
 	isLongerMeter func(Window) bool
+	// hasNotBegun matches a week that is given no end before its first use. nil
+	// when the provider always names one.
+	hasNotBegun func(Window) bool
+	// word is what the page calls the provider; "" is its own name.
+	word string
 }
 
 // weekRules is the whole definition of the week. It also decides which
@@ -34,6 +40,12 @@ var weekRules = []weekRule{
 		provider:      "codex",
 		isWeek:        func(w Window) bool { return w.Feature == "" && w.LimitSeconds == weekSeconds },
 		isLongerMeter: func(w Window) bool { return w.Feature == "" && w.LimitSeconds > weekSeconds },
+	},
+	{
+		// The week for Google's own models. The one for Claude and GPT in its program is another limit.
+		provider: "google", word: "gemini",
+		isWeek:      func(w Window) bool { return w.Name == "gemini-weekly" },
+		hasNotBegun: func(w Window) bool { return w.UsedPercent <= 0 && w.ResetAfterSeconds <= 0 },
 	},
 }
 
@@ -116,6 +128,9 @@ func judgeRow(row Row, shift float64) rowVerdict {
 		}
 	}
 	rs := float64(week.ResetAfterSeconds) - shift
+	if rule, _ := weekRuleFor(row.Provider); rule.hasNotBegun != nil && rule.hasNotBegun(week) {
+		rs = weekSeconds
+	}
 	if rs <= 0 {
 		return rowVerdict{kind: rowLeftOut, why: LeftRolled, stale: row.SweepCut}
 	}
@@ -128,6 +143,7 @@ func judgeRow(row Row, shift float64) rowVerdict {
 			Used:         week.UsedPercent / 100,
 			ElapsedHours: (weekSeconds - rs) / 3600,
 			ResetHours:   rs / 3600,
+			Size:         cmp.Or(row.Size, 1),
 		},
 	}
 }

@@ -120,7 +120,7 @@ With `last`, new chats and subagents go first to every other account that has ro
 | What is left, and until when? | `sr status` |
 | Which account is next, and why? | `sr status --why` |
 | Where is this chat, and why? | `sr status <the first eight characters of its id>` |
-| Do I spend fast enough? | `sr plot` |
+| Do I spend fast enough? | `sr plot`. 1× ends the week at exactly 100%. A large plan counts by its size there: a Codex Pro 200 as much as 15 Plus accounts |
 | What did each account give, and what was lost? | `sr stats` |
 
 [How several machines choose one account](design/offers.md) goes on where this page ends.

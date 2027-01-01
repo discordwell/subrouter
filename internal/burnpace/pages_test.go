@@ -31,6 +31,12 @@ func week(name string, usedPercent, resetHours float64) Window {
 	return Window{Name: name, UsedPercent: usedPercent, LimitSeconds: weekSeconds, ResetAfterSeconds: int64(math.Round(resetHours * 3600))}
 }
 
+// sized is a row of a plan whose week is so many times the usual one.
+func sized(times float64, r Row) Row {
+	r.Size = times
+	return r
+}
+
 // unread is a row that the daemon's sweep never reached, and cut one that it did not reach again.
 func unread(provider, id string) Row { return cut(Row{Provider: provider, ID: id, AuthMode: "oauth"}) }
 
@@ -66,6 +72,10 @@ func pages() map[string]Snapshot {
 			BoxCurrent("cellar", ago(10*time.Minute), claude("c-one", 60, 0.1), claude("c-two", 20, 3), claude("l-one", 90, 40)),
 			BoxBodiless("barn", "dial tcp: connection refused"),
 		}},
+		// The owner, 2027-01-01: a large plan that is hardly used has to pull the pace of its pool down. Google's week has no end
+		// before its first use.
+		"plans-of-two-sizes": {Local: Answered(sized(15, codex("large", 5, 100)), codex("small-one", 80, 100), codex("small-two", 70, 100),
+			row("google", "google:agy", week("gemini-weekly", 20, 84)), row("google", "google:new", week("gemini-weekly", 0, 0)))},
 		// Its ceiling goes up to 168× at its roll, and the page had a line for each half (2026-12-29).
 		"one-account":      {Local: Answered(claude("only", 40, 60))},
 		"no-signal":        {Local: Answered(claude("a", 3, 100), claude("b", 2, 100), claude("just-begun", 0, 167))},
@@ -155,8 +165,8 @@ func TestAnAccountCountsByItsOwnWeek(t *testing.T) {
 		row("codex", "a-models-month", sparkMonth), row("codex", "five-hours-only", fiveHours), row("codex", "no-windows"), dead, cut(row("codex", "month-cut", month)),
 	)}, thursday0701)
 	want := []Provider{
-		{Name: "claude", Accounts: []Account{{ID: "beside-a-models-week", Used: 0.3, ElapsedHours: 108, ResetHours: 60}}},
-		{Name: "codex", Accounts: []Account{{ID: "in-the-first-slot", Used: 0.02, ElapsedHours: 7, ResetHours: 161}, {ID: "in-the-second-slot", Used: 0.78, ElapsedHours: 73, ResetHours: 95}}},
+		{Name: "claude", Accounts: []Account{{ID: "beside-a-models-week", Used: 0.3, ElapsedHours: 108, ResetHours: 60, Size: 1}}},
+		{Name: "codex", Accounts: []Account{{ID: "in-the-first-slot", Used: 0.02, ElapsedHours: 7, ResetHours: 161, Size: 1}, {ID: "in-the-second-slot", Used: 0.78, ElapsedHours: 73, ResetHours: 95, Size: 1}}},
 	}
 	if fmt.Sprint(m.Providers) != fmt.Sprint(want) {
 		t.Errorf("counted %v\nwant %v", m.Providers, want)
