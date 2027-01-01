@@ -29,8 +29,11 @@ type Model struct {
 // before. A short cache write is Claude's of 5 minutes and OpenAI's of 30, a long one Claude's of an hour. OpenAI's of 12 hours is
 // not told apart, so both columns of its models have the short price.
 //
+// Google's are from ai.google.dev/gemini-api/docs/pricing, read on 2027-01-01. What it writes into its cache costs what any new token
+// does, and a quarter more from 2027-01-12 on.
+//
 // Not applied, since the records are sums and no single prompts: the higher price of Claude Haiku 5.5 above 100,000 tokens of
-// prompt, and of OpenAI's models above 272,000. Bedrock and Azure are counted at the list price too, and bill their own.
+// prompt, of OpenAI's models above 272,000 and of Gemini 3.1 Pro above 200,000. Bedrock and Azure are counted at the list price too, and bill their own.
 var table = []Model{
 	{ID: "claude-fable-5-2", From: "2026-11-09", Price: Price{8, 0.20, 10, 16, 40}, Quota: "L-7358FD01"},
 	{ID: "claude-fable-5-1", From: "2026-09-01", Price: Price{10, 0.25, 12.5, 20, 50}, Quota: "L-E8940935"},
@@ -87,6 +90,22 @@ var table = []Model{
 	{ID: "o1", Price: Price{15, 7.5, 15, 15, 60}},
 	{ID: "o4-mini", Price: Price{1.10, 0.275, 1.10, 1.10, 4.40}},
 	{ID: "o3-mini", Price: Price{1.10, 0.55, 1.10, 1.10, 4.40}},
+
+	{ID: "gemini-4-carbon", Price: Price{4, 0.20, 4, 4, 20}},
+	{ID: "gemini-4-carbon", From: "2027-01-12", Price: Price{4, 0.20, 5, 5, 20}},
+	{ID: "gemini-4-neon", Price: Price{3, 0.15, 3, 3, 15}},
+	{ID: "gemini-4-neon", From: "2027-01-12", Price: Price{3, 0.15, 3.75, 3.75, 15}},
+	{ID: "gemini-helium", Price: Price{1.5, 0.075, 1.5, 1.5, 7.5}},
+	{ID: "gemini-helium", From: "2027-01-12", Price: Price{1.5, 0.075, 1.875, 1.875, 7.5}},
+	{ID: "gemini-4-hydrogen", Price: Price{1.5, 0.075, 1.5, 1.5, 7.5}},
+	{ID: "gemini-4-hydrogen", From: "2027-01-12", Price: Price{1.5, 0.075, 1.875, 1.875, 7.5}},
+	{ID: "gemini-3.8-flash", From: "2027-01-01", Price: Price{1.5, 0.15, 1.5, 1.5, 7.5}},
+	{ID: "gemini-3.8-flash", Price: Price{0.75, 0.075, 0.75, 0.75, 3.75}},
+	{ID: "gemini-3.6-flash", From: "2027-01-01", Price: Price{1.5, 0.15, 1.5, 1.5, 7.5}},
+	{ID: "gemini-3.6-flash", Price: Price{0.75, 0.075, 0.75, 0.75, 3.75}},
+	{ID: "gemini-3.5-flash-lite", Price: Price{0.30, 0.03, 0.30, 0.30, 2.5}},
+	{ID: "gemini-3.1-flash-lite", Price: Price{0.25, 0.025, 0.25, 0.25, 1.5}},
+	{ID: "gemini-3.1-pro-preview", Price: Price{2, 0.20, 2, 2, 12}},
 }
 
 // What the program asks for by itself. Of a family it takes the model in use, and the one before that when a provider has
@@ -101,6 +120,8 @@ const (
 	ForWeek = "gpt-sol"
 	// ForAzure is what sr az test sends.
 	ForAzure = "gpt-sol"
+	// ForGemini is what sr try-key gemini asks, one of the two cheapest of Gemini 4.
+	ForGemini = "gemini-helium"
 	// Kimi's and Qwen's programs start with these where nobody names a model. Their other models, and those of every other
 	// provider, pass by their names.
 	ForKimi, KimiContext = "kimi-for-coding", "262144"

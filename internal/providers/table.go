@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bytes"
 	"net/http"
 	"strings"
 	"time"
@@ -80,6 +81,9 @@ func kimiRead(a Answer) Reading {
 func geminiRead(a Answer) Reading {
 	r, _, words := common(a)
 	if has(words, "api key not valid", "api key expired", "reported as leaked", "project has been denied access") {
+		r.Says = LoginEnded
+	}
+	if a.Status == http.StatusForbidden && bytes.Contains(a.Body, []byte("FREE_TIER_VERIFICATION_REQUIRED")) { // until its owner has shown a phone or paid
 		r.Says = LoginEnded
 	}
 	if _, in, ok := strings.Cut(words, "please retry in "); ok && a.Status == http.StatusTooManyRequests {

@@ -56,6 +56,7 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 		{"gemini 400", LoginEnded, `[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]`, ""},
 		{"gemini 400", Yours, `[{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}]`, ""},
 		{"gemini 403", LoginEnded, `[{"error":{"code":403,"message":"Your API key was reported as leaked. Please use another API key.","status":"PERMISSION_DENIED"}}]`, ""},
+		{"gemini 403", LoginEnded, `[{"error":{"code":403,"message":"The caller does not have permission","status":"PERMISSION_DENIED","details":[{"reason":"FREE_TIER_VERIFICATION_REQUIRED"}]}}]`, ""},
 		{"gemini 429", Burst, `[{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. Please retry in 45.06576809s.","status":"RESOURCE_EXHAUSTED"}}]`, ""},
 		{"zai 429", Burst, `{"error":{"code":"1302","message":"Rate limit reached for requests"}}`, ""},
 		{"zai 429", Overloaded, `{"error":{"code":"1305","message":"The service may be temporarily overloaded, please try again later"}}`, ""},
