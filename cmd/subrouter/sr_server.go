@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agy"
@@ -233,7 +234,9 @@ func (r srRunner) addKeyToServer(ctx context.Context, server srServerConfig, arg
 	return nil
 }
 
-func parseAPIKeyProvider(value string) (accounts.Provider, error) {
+// parseAPIKeyProvider takes a name that this build does not know too, since a daemon can have been told of it (--openai-compatible).
+// One that looks like a known one and a slip is taken only when the person says that it is new: its key would never be used.
+func parseAPIKeyProvider(value string, isNew bool) (accounts.Provider, error) {
 	normalized := strings.ToLower(strings.TrimSpace(value))
 	switch normalized {
 	case "", string(accounts.ProviderCodex), "openai":
@@ -244,11 +247,34 @@ func parseAPIKeyProvider(value string) (accounts.Provider, error) {
 		if owner, _, ok := providers.Find(normalized); ok {
 			return owner.Name, nil
 		}
+		if meant, near := providerNearMiss(normalized); near && !isNew {
+			return "", fmt.Errorf("there is no provider %q: did you mean %s? For one that you have declared under this name yourself, add --new", value, meant)
+		}
 		if providers.MayDeclare(normalized) {
 			return accounts.Provider(normalized), nil
 		}
 		return "", fmt.Errorf("unsupported API-key provider %q, expected %s", value, proxy.APIKeyProviderList())
 	}
+}
+
+// providerNearMiss is the known provider that a name is one sign at its end, or one letter, away from.
+func providerNearMiss(name string) (string, bool) {
+	known := []string{"codex", "openai", "claude", "anthropic"}
+	for _, p := range providers.All() {
+		known = append(append(known, string(p.Name)), p.Also...)
+		for _, door := range p.Doors {
+			known = append(append(known, door.Path), door.Also...)
+		}
+	}
+	bare := strings.TrimRightFunc(name, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })
+	if bare != name && slices.Contains(known, bare) {
+		return bare, true
+	}
+	closest := closestNames(name, known, func(distance, letters int) bool { return distance == 1 && letters > 3 })
+	if len(closest) == 0 {
+		return "", false
+	}
+	return closest[0], true
 }
 
 func (r srRunner) pickRemoteAccount(ctx context.Context, server srServerConfig) error {

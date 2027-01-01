@@ -45,7 +45,7 @@ What a key has left is shown only where the provider tells it. For most of them 
 
 Each provider's address can be changed with a word for `serve`, such as `--qwen-upstream`, for another region or a gateway. For Beijing, Qwen's are `https://coding.dashscope.aliyuncs.com/v1` (`--qwen-upstream`), `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` (`--qwen-token-upstream`) and `https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic` (`--qwen-anthropic-upstream`).
 
-**A provider that is not in the list** needs no new version, if it speaks as OpenAI does: `subrouter serve --openai-compatible acme=https://gateway.acme.test/v1`. On a server that goes into `SUBROUTER_EXTRA_ARGS` in `/etc/default/subrouter`. After `sr setup`, add it behind `--` in the file of the service, the LaunchAgent or the systemd service. A later `sr setup` leaves it there. To add one to the program itself, see [Add a provider](provider-adapters.md).
+**A provider that is not in the list** needs no new version, if it speaks as OpenAI does: `subrouter serve --openai-compatible acme=https://gateway.acme.test/v1`. On a server that goes into `SUBROUTER_EXTRA_ARGS` in `/etc/default/subrouter`. After `sr setup`, add it behind `--` in the file of the service, the LaunchAgent or the systemd service. A later `sr setup` leaves it there. Its key goes in with `sr add-key --provider acme`, and with `--new` as well when the name is one letter from a provider of the list. To add one to the program itself, see [Add a provider](provider-adapters.md).
 
 ## Kimi, Qwen and Grok with a subscription
 

@@ -123,7 +123,7 @@ func (r srRunner) setup(ctx context.Context, args []string) error {
 		return quietFailure{what: "sr setup", code: 1}
 	case s.person != nil && s.changes:
 		fmt.Fprint(r.out, "\nEnter to start, q to leave everything as it is: ")
-		if line, err := bufio.NewReader(s.person).ReadString('\n'); err != nil || strings.TrimSpace(line) != "" {
+		if line, err := bufio.NewReader(s.person).ReadString('\n'); err != nil || asTyped(line) != "" {
 			fmt.Fprintln(r.out, "\nNothing was changed.")
 			return nil
 		}

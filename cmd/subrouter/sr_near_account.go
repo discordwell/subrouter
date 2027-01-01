@@ -85,7 +85,7 @@ func askDidYouMean(in io.Reader, out io.Writer, provider, typed string, near nea
 		fmt.Fprintln(out)
 		return false, false, nil
 	}
-	switch strings.TrimSpace(line) {
+	switch asTyped(line) {
 	case "", "y", "Y":
 		return true, true, nil
 	case "n", "N":

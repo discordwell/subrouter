@@ -108,7 +108,7 @@ func TestTheDaemonHearsOfEachAccountThatComesOrGoes(t *testing.T) {
 	if err := (srRunner{program: "sr", out: &help, errOut: &help}).run(t.Context(), []string{"add-key", "--help"}); err != nil {
 		t.Fatal(err)
 	}
-	keys := map[string]string{"add-key": "apikey", "add-key --provider open-router": "openrouter", "add-key --provider qwen-anthropic": "qwen-token", "add-key --provider acme-relay": "acme-relay"}
+	keys := map[string]string{"add-key": "apikey", "add-key --provider open-router": "openrouter", "add-key --provider qwen-anthropic": "qwen-token", "add-key --provider acme-relay": "acme-relay", "add-key --provider groq --new": "groq"}
 	for _, provider := range providers.All() {
 		if keys["add-key --provider "+string(provider.Name)] = string(provider.Name); !strings.Contains(help.String(), string(provider.Name)) {
 			t.Errorf("sr add-key --help does not name %s", provider.Name)
@@ -205,6 +205,8 @@ func TestARefusedCommandChangesNoAccount(t *testing.T) {
 		"add-key --provider deepseek":   {"work\n\n", "API key is required"},
 		"add-key":                       {"work\nnot-an-api-key\n", "sk-"},
 		"add-key --provider not/a/one":  {"work\nsk-test\n", "openrouter"},
+		"add-key --provider grok":       {"work\nxai-\x1btest\n", "no key has"},
+		"add-key --provider gemini.":    {"work\nsk-test\n", "did you mean gemini"}, // copied out of a sentence on 2027-01-01, and saved for a provider of that name
 		"import":                        {"", "no active Codex OAuth auth"},
 		"add":                           {"", "sr add claude"}, // without a terminal nobody can say whose, and it is not guessed
 		"add gemini":                    {"", "sr agy login"},
