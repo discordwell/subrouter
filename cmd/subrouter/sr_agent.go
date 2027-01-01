@@ -53,6 +53,7 @@ Google's limit is used up: the error says until when.
 Claude and Codex use the pool, never your own login. Gemini is Google's own
 program, agy, on the login that it has itself and past the pool. agy models
 lists its models: -m gemini-4-neon -e high. Google may keep what it is sent.
+Its shell can write to temporary folders at every level of access.
 Inside a sandbox, type the command alone on its line: no <, | or &&.
 For another agent of your own kind, your own subagent tool is cheaper.`
 

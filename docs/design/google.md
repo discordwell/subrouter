@@ -53,10 +53,11 @@ So Subrouter does nothing of its own accord: no timer, no try after a limit, no 
 
   | | `read` | `write` | `full` |
   |---|---|---|---|
-  | A command of its shell | sees the disk read-only, and no network | writes in the folder and its git folders, and has no network | as you |
+  | A command of its shell | sees the disk read-only, but for temporary folders, and no network | writes in the folder, its git folders and temporary ones, and has no network | as you |
   | Its tools for files | read | write in the folder | as you |
   | MCP servers and web pages | no | no | as you |
 
+  Google's sandbox leaves `/tmp` open at every level. The run's own folder is closed to one that may only read, also where it lies in `/tmp`.
 - **Rules of yours that are wider.** Those of `settings.json` do not count in a run. Those that you gave Antigravity for every session (`~/.gemini/config/config.json`) or for a project (`~/.gemini/config/projects`) are added to the run's, and nothing takes them back. With `unsandboxed(*)` among them, a run that may only read wrote where it liked. So `sr agent gemini` does not start below `full` while one of them allows commands, or, for `write`, files.
 - **What `agy` would have to ask you** ends its turn without an answer. The result then says `failed` and names what was refused, and `sr agent resume` goes on.
 
