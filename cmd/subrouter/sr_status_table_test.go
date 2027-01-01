@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -200,7 +201,7 @@ func TestStatusJSONOfTheTableFixtureIsUnchanged(t *testing.T) {
 		statuses = append(statuses, pool...)
 	}
 	var out bytes.Buffer
-	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), nil, ""); err != nil {
+	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), nil, "", agy.Usage{}); err != nil {
 		t.Fatal(err)
 	}
 	requireGolden(t, "sr_status_grid_status.json", out.String())

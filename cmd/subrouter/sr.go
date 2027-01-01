@@ -25,6 +25,7 @@ import (
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
+	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
@@ -215,6 +216,9 @@ func (r srRunner) addProvider(ctx context.Context, args []string) error {
 		if email := strings.TrimPrefix(word, "--email="); isBareEmail(email) {
 			return fmt.Errorf("unknown provider %q; a Codex account is added with '%s codex add %s'", email, program, email)
 		}
+	}
+	if c := index[args[0]]; c != nil && c.words == agy.Program {
+		return fmt.Errorf("Google's login stays in its own program: '%[1]s agy login'. An API key for Gemini goes into the pool: '%[1]s add-key --provider gemini'", program)
 	}
 	return fmt.Errorf("unknown provider %q; use '%[2]s add codex', '%[2]s add claude', '%[2]s add kimi', '%[2]s add grok', or '%[2]s add-key' for an API key", args[0], program)
 }
@@ -738,7 +742,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	if opts.json {
 		// The accounts of this machine alone, as one JSON document, and whether
 		// each box answers.
-		boxes, budget := r.startBoxReads(ctx), r.startBudgetRead(ctx)
+		boxes, budget, google := r.startBoxReads(ctx), r.startBudgetRead(ctx), startAgyRead(ctx)
 		rows, notice, err := r.localRows(ctx)
 		if err != nil {
 			return err
@@ -754,9 +758,9 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 			now := supervisorNow(ctx, report)
 			supervisor, trial = now.old(report), now.onTrial()
 		}
-		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, boxes.boxes...)
+		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, google(), boxes.boxes...)
 	}
-	boxes := r.startBoxReads(ctx)
+	boxes, google := r.startBoxReads(ctx), startAgyRead(ctx)
 	rows, notice, err := r.localRows(ctx)
 	if err != nil {
 		return err
@@ -764,6 +768,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	r.printLocalTable(boxes, rows, notice, false)
 	// One total across every pool.
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
+	printAgyUsage(r.out, google(), time.Now())
 	r.printNeeds(ctx)
 	r.printSettingsNotes(ctx)
 	return nil

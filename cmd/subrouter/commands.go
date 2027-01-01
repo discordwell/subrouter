@@ -10,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agentrun"
+	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -151,8 +152,14 @@ as a prompt what would be read as a command.`,
 			run: func(r srRunner, _ context.Context, args []string) error {
 				return codexLauncher(r.programOrSubrouter(), args)
 			}},
-		{words: "agent", args: "claude|codex|resume|wait|stop|list", about: "Start another agent and print its answer as JSON", marks: daily,
+		{words: "agent", args: "claude|codex|gemini|resume|wait|stop|list", about: "Start another agent and print its answer as JSON", marks: daily,
 			more: agentHelp, run: func(r srRunner, _ context.Context, args []string) error { return r.agent(args) }},
+		{words: "agy", also: "gemini|antigravity", args: "[<agy's own words>...]", about: "Start Google's Antigravity CLI on its own login, past the pool", marks: launch,
+			more: `It is Google's program as it is. Sign in with sr agy login, once. Google allows that login in this program alone, so the pool never
+has it. sr status shows what is left of its limits. An API key for Gemini is for the pool: sr add-key --provider gemini`,
+			run: func(_ srRunner, _ context.Context, args []string) error {
+				return naked(append([]string{agy.Program}, args...))
+			}},
 		{words: "kimi", args: "[<kimi's own words>...]", about: "Start Kimi Code on the pool. Plain kimi stays direct", marks: launch,
 			more: pinnedHelp + `
 
@@ -518,7 +525,6 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		{words: "rename", gone: "sr claude rename <account> <new>"},
 		{words: "install-launchd", gone: "sr install-daemon, and sr config set listen <address> for one that others reach"},
 		{words: "front", also: "listener-transfer", gone: "sr supervise, which holds the sockets, and sr relay on a machine without accounts"},
-		{words: "gemini", also: "agy|antigravity", gone: "sr naked gemini or sr naked agy, on your own login. The pool takes an API key: sr add-key --provider gemini"},
 		{words: "chatgpt", also: "anthropic", gone: "sr codex and sr claude"},
 	}}}
 	for i := range table {

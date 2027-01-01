@@ -49,6 +49,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -105,6 +106,8 @@ type poolBoard struct {
 	Spill       []poolSpill   `json:"spill"`
 	Rollup      poolRollup    `json:"rollup"`
 	Sessions    []poolSession `json:"sessions"`
+	// Google is what Google's own program told a command on this machine last. The daemon asks nobody for it.
+	Google *agy.Usage `json:"google,omitempty"`
 	// ScopedModel names the model pool this board's ORDERING was computed
 	// against, empty for the account-wide view. It is published because the
 	// rank column is only interpretable next to it: with a model pool active,
@@ -591,7 +594,7 @@ func (s Server) liveSessionKeys() map[string]bool {
 
 func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poolBoard {
 	now := time.Now()
-	board := poolBoard{GeneratedAt: now}
+	board := poolBoard{GeneratedAt: now, Google: agy.Last().Known()}
 
 	// The page shows what is known, of this machine's accounts and of the boxes', and has it
 	// read anew behind the answer: an open page asks again in five seconds. Only what nobody
