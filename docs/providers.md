@@ -67,7 +67,10 @@ There are two ways, and they have nothing to do with each other.
 sr agy login
 sr agy                     # Google's program as it is. sr gemini is the same
 sr agent gemini -m gemini-4-neon -e high -f brief.md
+sr image a hover tank on sand, seen from above -o tank.png
 ```
+
+`sr image` has that program make a picture of your words, in about half a minute, and puts it where `-o` says, as `.png` or `.jpg`. Without `-o` it goes into the folder that you are in. It counts on the same limits.
 
 The login stays in that program. Subrouter never reads it, and nothing of it goes through the daemon. `sr status` shows what is left of Google's limits, as `agy` said it last, and asks anew behind a look at a terminal. So the first look shows nothing of it. [One agent starts another](clients.md#one-agent-starts-another) has the rest, and [What Google allows](design/google.md) the reasons. One login is all it knows, since Google's terms do not say that one person may change between several.
 
