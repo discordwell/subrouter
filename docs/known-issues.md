@@ -52,11 +52,13 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 ## Providers other than Claude and Codex plans
 
-Nobody here has had a real answer from any of them, Google's program with a real login among them. [Providers](providers.md) says what has been shown for each, and [Add a provider](provider-adapters.md) where one begins.
+Nobody here has had a real answer from any of them, but for Google's own program. [Providers](providers.md) says what has been shown for each, and [Add a provider](provider-adapters.md) where one begins.
 
 **A run of `sr agent gemini` that meets Google's limit on its way sits still.** Google's program tries again and says nothing of it. Before a run the limit is looked at, so this hits only one that uses the last of it. `--limit 30m` ends such a run, and its answer then says until when the limit is used up. (`geminiEnded` in `internal/agentrun/gemini.go`)
 
-**Gemini's answer can be `failed` though it has worked.** What Google's program would have to ask a person ends its turn, such as a command that wants the network. The answer names it. `sr agent resume <id>` goes on, with a word on how to do without. (`readGemini` there)
+**A run of `sr agent gemini` whose command never ends goes on for ever.** Google's program waits for each command and each helper of the run, also for a server that Gemini forgot to declare as one. `--limit 30m` or `sr agent stop <id>` ends it.
+
+**Gemini's answer can be `failed` though it has worked.** What Google's program would have to ask a person ends its turn, such as a command that is to run outside the sandbox. The error names it, and `answer` has Gemini's last words, which may be a remark on the way. If a helper of Gemini's was refused, they can also be the whole answer: Google's program does not say which. `sr agent resume <id>` goes on, with a word on how to do without. (`readGemini` there)
 
 **The first `sr status` shows nothing of Google's limits, and the next one does.** It waits for nobody and asks for the next look, and only at a terminal. (`renewAgyUsage` in `cmd/subrouter/sr_agy.go`)
 

@@ -14,7 +14,12 @@ import (
 
 // gemini is Google's own program. Its login serves in it alone, so a run goes past the pool (docs/design/google.md).
 var gemini = vendor{args: geminiArgs, read: readGemini, threadUsage: true,
-	own: &own{program: agy.Program, ready: geminiReady, ended: geminiEnded}}
+	told: map[Access]string{Read: "You may change no file here" + geminiAlone, Write: "You may change files in this folder alone" + geminiAlone},
+	own:  &own{program: agy.Program, ready: geminiReady, ended: geminiEnded}}
+
+// geminiAlone: agy tells its model to run a command that the sandbox stopped once more with BypassSandbox, for a person to permit it.
+const geminiAlone = ", and you have no network. Nobody can permit more: a command with BypassSandbox ends your turn before you can answer. " +
+	"Do without, have your helpers do without, and say what was not possible.\n\n"
 
 // geminiArgs gives read and write agy's own sandbox, in which a command runs without asking, sees Dir as far as the rules allow and has
 // no network. What agy would have to ask about ends its turn with no answer, so the rules name what can be foreseen. They replace those
@@ -60,6 +65,10 @@ func readGemini(line []byte, r *Result) {
 			Index        int    `json:"step_index"`
 			Type         string `json:"step_type"`
 			Text         string `json:"text_delta"`
+			Tool         string `json:"tool_name"`
+			Info         struct {
+				Parameters struct{ CommandLine, Path string }
+			} `json:"tool_info"`
 		} `json:"step_update"`
 		Result struct {
 			Conversation            string `json:"conversation_id"`
@@ -79,28 +88,37 @@ func readGemini(line []byte, r *Result) {
 	case "init":
 		r.Conversation, r.Model = e.Conversation, cmp.Or(e.Init.Model, r.Model)
 	case "step_update":
-		if e.Step.Type != "agent_response" || e.Step.Text == "" || e.Step.Conversation != r.Conversation {
-			return
+		switch {
+		case e.Step.Conversation != r.Conversation:
+		case e.Step.Type == "tool" && e.Step.Index > r.step:
+			r.tool = cmp.Or(e.Step.Info.Parameters.CommandLine, e.Step.Info.Parameters.Path, e.Step.Tool)
+		case e.Step.Type == "agent_response" && e.Step.Text != "":
+			if e.Step.Index != r.step {
+				r.Answer, r.step, r.tool = "", e.Step.Index, ""
+			}
+			r.Answer += e.Step.Text
 		}
-		if e.Step.Index != r.step {
-			r.Answer, r.step = "", e.Step.Index
-		}
-		r.Answer += e.Step.Text
 	case "result":
 		end := e.Result
 		r.Conversation = cmp.Or(end.Conversation, r.Conversation)
 		r.Usage = &Usage{Input: end.Usage.Fresh + end.Usage.Cached, Cached: end.Usage.Cached, Output: end.Usage.Output}
-		r.Denied = nil
+		r.Answer, r.Denied = strings.TrimSpace(r.Answer), nil
 		for _, denied := range end.Denied {
 			r.Denied = append(r.Denied, denied.Name)
 		}
-		answer := strings.TrimSpace(end.Response)
+		answer := strings.TrimSpace(end.Response) // all that it said in the turn, its remarks on the way too
 		switch {
+		case end.Status == "SUCCESS" && len(r.Denied) > 0:
+			// Whoever asked for it is not heard again. After a helper the agent itself may still have given a whole answer, or only a
+			// remark such as "Waiting for it", and the stream does not say which. What it said stands in Answer.
+			wanted := ", which a helper of it wanted" // the stream has no steps of a helper
+			if command, _, _ := strings.Cut(r.tool, "\n"); command != "" {
+				wanted = ": " + command
+			}
+			r.Status, r.Error = Failed, "agy ended the turn because --access "+string(r.Access)+" does not allow "+strings.Join(r.Denied, ", ")+wanted+
+				". Resume it and say how to go on without, or start it with a wider access"
 		case end.Status == "SUCCESS" && answer != "":
 			r.Status, r.Error, r.Answer = Done, "", answer
-		case end.Status == "SUCCESS" && len(r.Denied) > 0:
-			r.Status, r.Error = Failed, "agy ended the turn because --access "+string(r.Access)+" does not allow "+strings.Join(r.Denied, ", ")+
-				". Resume it and say how to go on without, or start it with a wider access"
 		default:
 			r.Status, r.Error = Failed, cmp.Or(end.Error, end.Status)
 		}

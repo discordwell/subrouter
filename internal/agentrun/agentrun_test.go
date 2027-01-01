@@ -182,7 +182,7 @@ func TestARunAnswersAndGoesOnWithTheSameSettings(t *testing.T) {
 				if !strings.Contains(args, test.settings) || strings.Contains(args, test.resume) != (n == 1) {
 					t.Errorf("turn %d was called with %s", n+1, args)
 				}
-				if got := call(t, n+1, "brief"); got != brief {
+				if got := call(t, n+1, "brief"); !strings.HasSuffix(got, brief) || test.cli != Gemini && got != brief { // Gemini hears of its access first
 					t.Errorf("turn %d was asked %q, want %q", n+1, got, brief)
 				}
 				if got := call(t, n+1, "dir"); got != dir {
@@ -211,7 +211,8 @@ func TestHowATurnEnds(t *testing.T) {
 		{name: "claude on an empty pool", stream: "claude-empty-pool.jsonl", cli: Claude, status: Failed, code: ExitNoPool, err: "API Error: 503 no non-exhausted accounts"},
 		{name: "codex on an empty pool", stream: "codex-empty-pool.jsonl", cli: Codex, status: Failed, code: ExitNoPool, err: "unexpected status 503"},
 		{name: "a CLI that dies in the middle", stream: cut, cli: Codex, status: Failed, code: ExitFailed, answer: "I will look.", err: "out of memory"},
-		{name: "gemini asks for what its access forbids", stream: "gemini-refused.jsonl", cli: Gemini, status: Failed, code: ExitFailed, err: "agy ended the turn because --access read", denied: []string{"Bash"}},
+		{name: "gemini asks for what its access forbids", stream: "gemini-refused.jsonl", cli: Gemini, status: Failed, code: ExitFailed,
+			answer: "Waiting for step 3 to finish.", err: "agy ended the turn because --access read does not allow Bash: touch ../outside", denied: []string{"Bash"}}, // 2027-01-01: its remark on the way passed for the answer
 		{name: "gemini needs no daemon", stream: "gemini-first.jsonl", pool: "down", cli: Gemini, status: Done, code: ExitDone, answer: "marmot"},
 		{name: "a daemon that dies in the middle", stream: cut, pool: "down", cli: Codex, status: Failed, code: ExitNoPool, answer: "I will look.", err: "subrouter is not answering: out of memory"},
 	} {

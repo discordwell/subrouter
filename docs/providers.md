@@ -18,7 +18,7 @@ Claude and Codex plans are what Subrouter is made for and used with. It can do m
 | Grok, a key | `/grok/v1` | Made-up only | 403, from memory |
 | Grok, a subscription | `/grok/v1` | Made-up only. One login, and on its own machine alone | nobody has seen it |
 | Gemini, a key | `/gemini/v1` | Made-up only. Its words for a refused key are from Google's forum and its pages of 2027-01-01 | 402 |
-| Gemini, a Google AI plan | none: `sr agy` and `sr agent gemini` start Google's own program | Google's program led by a made-up model. No real login yet | |
+| Gemini, a Google AI plan | none: `sr agy` and `sr agent gemini` start Google's own program | Some runs on a real login, on a Mac on 2027-01-01. Otherwise Google's program led by a made-up model | |
 | OpenRouter | `/openrouter/v1` | Made-up only | 402, and 403 for the key's own limit |
 | DeepSeek | `/deepseek/v1` | Made-up only | 402 |
 | Together | `/together/v1` | Made-up only | 402 |

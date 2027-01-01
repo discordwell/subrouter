@@ -189,7 +189,7 @@ func (r Runner) begin(s Spec, brief []byte, limit time.Duration) error {
 	if err := os.Mkdir(turn, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(turn, "brief.md"), brief, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(turn, "brief.md"), append([]byte(vendors[s.CLI].told[s.Access]), brief...), 0o600); err != nil {
 		return err
 	}
 	stderr, err := os.OpenFile(filepath.Join(turn, "stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
