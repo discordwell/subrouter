@@ -41,6 +41,11 @@ type Account struct {
 	// Hours is how long one that runs on it is still expected to go on, zero when
 	// nobody has measured it.
 	Hours float64
+	// Takes is how long a full week of it is taken to last though no short window of its
+	// own says so, zero for none (Loss.StartBy). Once there is less time than that it
+	// counts no more, since such a week can still be spent at once, unless the week
+	// behind a saved reset is to be spent as well.
+	Takes time.Duration
 	// Cap is the most sessions that can be served on it at once now, by what the
 	// provider refused lately and by how many turns its daemon lets run on it, zero
 	// for no such limit.
@@ -143,10 +148,23 @@ func (b Burned) PerSession(assumed float64) float64 {
 	return (b.Spent + evidence*assumed) / (b.Hours + evidence)
 }
 
-// use is what a running session is still expected to spend of the meter before
-// it refills.
-func (a *Account) use(m Meter, now time.Time) float64 {
+// use is what a running session of model is still expected to spend of the meter
+// before it refills.
+//
+// Of a short window that is all until then, as long as enough of them are left to use
+// up the week: so chats go elsewhere before the window is empty and not when it is.
+// Once the week needs each of them, or somebody has put the account first, a window
+// may run out. The owner, 2027-01-01:
+// "if it looks like we're going to hit the 5h limit and we have a lot of the week
+// left, we want to be slamming into" the account without one, and "we should decide
+// how much to care about the 5h limit and how much to care about the 7d based on: how
+// many 5h are left (if we have enough to hit the 7d before 5h then it doesn't matter
+// at all) & how much of the week is left".
+func (a *Account) use(model string, m Meter, now time.Time) float64 {
 	hours := float64(sessionHours)
+	if m.Window < a.week().Window && !a.First && a.Loss(model, now).StartBy.After(now) {
+		hours = m.Window.Hours()
+	}
 	if !m.Refills.IsZero() {
 		hours = min(hours, m.Refills.Sub(now).Hours())
 	}
@@ -259,7 +277,7 @@ func (a *Account) most(model string, spared float64, now time.Time) int {
 		if m == endless || a.First && m == w && !ends || !m.counts(model) {
 			continue
 		}
-		if use := a.use(m, now); use > 0 {
+		if use := a.use(model, m, now); use > 0 {
 			most = min(most, m.Left/use)
 		}
 	}
@@ -306,6 +324,9 @@ func (a *Account) Loss(model string, now time.Time) Loss {
 	l.StartBy = l.At
 	if !l.At.IsZero() {
 		l.StartBy = l.At.Add(-time.Duration(l.Share * float64(a.throttled(model))))
+		if early := l.At.Add(-time.Duration(l.Share * float64(a.Takes))); early.Before(l.StartBy) && (early.After(now) || l.Expiry || l.Share > 1) {
+			l.StartBy = early
+		}
 	}
 	return l
 }
@@ -746,7 +767,7 @@ func (a *Account) Full(model string, now time.Time) string {
 		chats = fmt.Sprintf("its %d chats are", a.Sessions)
 	}
 	for _, m := range a.Meters[1:] {
-		if m.counts(model) && m.Window < a.week().Window && m.Left <= float64(a.Sessions)*a.use(m, now) {
+		if m.counts(model) && m.Window < a.week().Window && m.Left <= float64(a.Sessions)*a.use(model, m, now) {
 			return fmt.Sprintf("%s expected to use what its %d-hour window has left", chats, int(m.Window.Hours()))
 		}
 	}

@@ -177,8 +177,11 @@ func (w *World) hasRoom(a *Account, model string, at time.Time, but string) stri
 			}
 			continue
 		}
-		usual := takes * size
-		if float64(on+1) > 0.75*usual || hours < each*min(2, toFive) || fable < each*2 || week < each*toRoll && week < 2*clearly*a.spends()*usual {
+		usual, lasts := takes*size, min(2, toFive)
+		if 5*week/(fiveHeld*size) < 1.1*toRoll {
+			lasts = toFive // enough windows are left to use up the week, so this one is not emptied before it refills
+		}
+		if float64(on+1) > 0.75*usual || hours < each*lasts || fable < each*2 || week < each*toRoll && week < 2*clearly*a.spends()*usual {
 			return ""
 		}
 	}

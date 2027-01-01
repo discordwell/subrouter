@@ -7730,3 +7730,31 @@ The owner, 2026-12-31, about `sr claude addr`.
 - Knobs: none.
 - Code: `cmd/subrouter/sr.go` (`asTyped`, `secretAsTyped`), `cmd/subrouter/sr_server.go` (`providerNearMiss`)
 - Tests: `TestWhatATerminalSaysByItselfIsNoPartOfAKey`, lines in `TestARefusedCommandChangesNoAccount`
+
+## 175. A Codex Pro is used beside Plus accounts, before they meet their five-hour limits
+
+The owner, 2027-01-01, of a Pro 200 in a pool with Plus accounts: "it doesn't seem to be weighting accounts by their capacity", and "we should *already* be routing to that account".
+
+- What: a Codex Pro has no five-hour window. It now gets the head start that such a window gives a Plus account (§146.1), 31 hours for a full week, so the two are spent in step: whichever has the larger part of its week left goes first. Once less time is left than that, the head start counts no more, since a Pro can be used up at any time, unless it holds a saved reset with a second week behind it. Its size stays what it was, 15 Plus weeks.
+- What: how much a five-hour window counts goes by the windows that are left until the week is lost and by what is left of the week. While there are enough of them to use up the week, an account takes as many sessions as its window carries until it refills. Once the week needs each of them, it takes as many as end by themselves inside the window, as before, and goes first. So does one that somebody has put first. The owner: "if it looks like we're going to hit the 5h limit and we have a lot of the week left, we want to be slamming into" the Pro, and "how many 5h are left (if we have enough to hit the 7d before 5h then it doesn't matter at all) & how much of the week is left".
+- Why: OpenAI reset every Codex week at once about every 2.5 days in December 2026, and from then on all weeks end together. The head start alone decided then, so the Pro came last for as long as the weeks lasted, and got what the others refused. In four weeks in a row it served next to nothing, while each Plus account was used between a tenth and a half and ran into its five-hour limit.
+- Claude's accounts with no five-hour window are placed as before.
+- Measured with the router as it runs (`go run ./cmd/poolsim -policy '^today$' -seeds 1`), one Pro 200 and six Plus accounts:
+
+  | Scenario | Plus weeks lost, before | after | Sessions forced to move, before | after |
+  |---|---|---|---|---|
+  | `live 1x`, last week's demand | 5.1 | 4.9 | 49 | 18 |
+  | `live 2x` | 0.3 | 0.4 | 96 | 93 |
+  | `live 4x`, more than the pool holds | 0.3 | 0.7 | 108 | 222 |
+  | `early restart`, OpenAI resets all weeks after a day | 21.2 | 15.0 | 86 | 15 |
+  | `codex restarts 1x`, every 60 hours | 0.0 | 0.0 | 97 | 9 |
+  | `codex restarts 2x` | 0.0 | 0.0 | 188 | 42 |
+  | `codex restarts 4x` | 0.9 | 1.6 | 385 | 594 |
+
+- The trade: where there is more work than the pool holds, all accounts run dry at about the same time, and more sessions move then.
+- Tried and left out: sharing the sessions of weeks that end in the same hour by the size of the plan. It did as well, needed a new field between machines, and changed the order of Claude's weeks too. A head start of 24 hours for the Pro, so that the Plus accounts go a little ahead, moved two to four times as many sessions.
+- Not measured: whether a Pro 100 or a Pro 500 has a five-hour window. One that has goes by it.
+- Knobs: none.
+- Code: `internal/budget/budget.go` (`Account.Takes`, `use`), `internal/proxy/budget.go` (`budgetAccount`)
+- Tests: the net's `a-codex-pro-is-used-beside-plus-accounts`. The lab's Pro had a five-hour window before, so no story showed the fault.
+- Amends: §146.1 (when an account is started, and how many sessions a five-hour window takes), §156

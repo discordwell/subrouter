@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -156,6 +157,48 @@ var places = []Scenario{
 				busy.Wait()
 			})
 			s.say("%s, used alike. Of twenty-four chats that work at once the first takes %d and the second %d", c.words, on[a.Name], on[b.Name])
+			m.leaves()
+		}
+	}},
+	{"a-codex-pro-is-used-beside-plus-accounts", virtual, func(s *Stage) {
+		// The owner, 2027-01-01: a Pro 200, which has no five-hour window, stood unused for weeks, and the Plus accounts beside it
+		// ran into their limits. OpenAI resets them all at once, so their weeks end together. "if it looks like we're going to hit
+		// the 5h limit and we have a lot of the week left, we want to be slamming into the" Pro.
+		s.table = true
+		s.mu.Lock()
+		s.fault = func(string, int) Answer { return Answer{Slow: 3 * time.Minute} }
+		s.mu.Unlock()
+		for n, c := range []struct {
+			words            string
+			pro, plus, rolls float64
+		}{
+			{"all weeks have just begun", 0, 0, 167},
+			{"15% of each Plus week are used and nothing of the Pro's", 0, 15, 150},
+			{"a day is left, nobody has used much, and the Plus accounts need every window to use up their week", 0, 5, 26},
+		} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			pro := &Account{Name: fmt.Sprintf("pro%d", n), Codex: true, Plan: "pro", Meters: weekFirst, Week: c.pro, WeekRolls: hours(c.rolls)}
+			m.hold(pro)
+			for i := range 3 {
+				m.hold(&Account{Name: fmt.Sprintf("plus%d-%d", n, i), Codex: true, Plan: "plus", Week: c.plus, WeekRolls: hours(c.rolls), Five: 10, FiveRolls: hours(3)})
+			}
+			time.Sleep(3 * time.Minute)
+			var onPro atomic.Int64
+			s.quietly(func() {
+				var busy sync.WaitGroup
+				for i := range 12 {
+					chat := m.chat(fmt.Sprintf("m%d-s%d", n, i), gpt)
+					busy.Go(func() {
+						time.Sleep(time.Duration(i) * 3 * time.Second)
+						if chat.turn().By == pro.Name {
+							onPro.Add(1)
+						}
+					})
+				}
+				busy.Wait()
+			})
+			s.say("%s. Of twelve chats that work at once the Pro takes %d, and three Plus accounts the others", c.words, onPro.Load())
 			m.leaves()
 		}
 	}},
