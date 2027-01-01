@@ -8,7 +8,10 @@ usage)
 	cat "$FAKE_LIMITS"
 	exit
 	;;
-login) exit 1 ;;
+login)
+	echo "Error: not signed in; run 'agy login' to sign in" >&2
+	exit 1
+	;;
 esac
 notes="$FAKE_CALLS.$$"
 mkdir "$notes"
