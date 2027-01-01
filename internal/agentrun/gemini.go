@@ -135,7 +135,7 @@ func geminiReady(s Spec) error {
 	case errors.Is(err, agy.ErrSignedOut):
 		return &Refusal{ExitOwner, err.Error(), "agy login"}
 	}
-	if limit, is := usage.Spent(s.Model); is {
+	if limit, is := usage.Spent(s.Model); is && err == nil { // without a new answer the old one has been looked at above
 		return &Refusal{ExitNoPool, geminiSpent(limit), ""}
 	}
 	return nil
