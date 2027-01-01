@@ -7793,6 +7793,27 @@ The owner, 2027-01-01, of `sr` and `sr plot`: "include Gemini accounts".
 - Tests: the net's `the-login-of-googles-program-takes-no-turn`, `TestThePageWaitsForNobodyAtGoogle`
 - Amends: §173.1 (where `sr status` shows Google's limits)
 
+### 177.2. Several Google accounts, each through Google's own program
+
+- What: `sr google add [<name>]` (also `sr add google`) has `agy` sign another Google account in, in a folder of its own. From then on `sr gemini`, `sr agent gemini` and `sr image` begin on the account that the scheduler chooses. `sr google remove <name>` takes one out and keeps its conversations. The login that `agy` has is the first account, `agy`, as it is and where it is. `sr agy` stays Google's program on that login.
+- Why: a login inside subrouter is refused by Google, and Google's program can keep several apart.
+- How: the undocumented option `--app_data_dir` and the undocumented variable `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` of `agy` 1.6.7, measured on Linux with made-up logins. Each start with more than one account first asks for the login of a folder that nobody has signed in. Any answer but "not signed in" with exit status 1 means that the accounts are not kept apart. Then only `agy`'s own login is used, it is said once, and no sign-in begins.
+- Measured beside that: `-c` goes by `cache/last_conversations.json` of the folder, so `sr gemini --continue` takes the account with the newest conversation in this folder of the person. A conversation of another folder is not found. The shared server of `agy` is one for each folder. A setting that is changed in a further folder is written through the link into the first. `agy login --status` gives 1 without a network too, so that nobody is signed in goes by its words now and not by the status alone. With an API key in the person's settings `agy login` and its `--status` end well though nobody has signed in, so an account counts only once its login file is there.
+- The choice is `selectacct`'s, with a row of `usage-status` for each account (`PickGoogle`). `fiveHourShare` is 0.2 for Google, a guess. An account without figures is neither empty nor full. All spent is exit status 75 with the time when the first is back, and nobody is asked before that.
+- Chats, runs and pictures under way count for the ranking: a file for each in `agy-chats`, with the number of the process in its name. The process holds a lock on it, so a number that the system gives away again counts for nobody.
+- The ID of an account on `usage-status` has a word that its machine drew (`google:work@1f3c9a02`, `here` in `google-accounts.json`), and no longer the name alone. `agy` on two machines may be two Google accounts, and `sr plot` counts two rows with one ID once. One Google account that is signed in on two machines counts twice.
+- A conversation stays in its account: `run.json` has it (`account`), and a run without one belongs to `agy`. `sr gemini --conversation ID` looks which folder has it.
+- An account that Google has closed is out until it is signed in again. All further ones stand still until `sr google resume`, and the stop outlives the account's removal.
+- The logins of further accounts are files, where a Mac has `agy`'s own in the Keychain. So a run below `--access full` may not read them.
+- The variable is taken away again from a process on `agy`'s own login: an agent on another account may start one, which would then look for its login in a file.
+- Shown with the real `agy` 1.6.7 on Linux, without a network and led by a made-up Gemini: its sign-in page for a second account, a run, a resumed run, `sr gemini` and `-c`, each in the folder of the account that was chosen, and that a run may not read the login of another account.
+- Not shown on a real Google: a second sign-in on a Mac, what `agy` says of a closed account, and whether the ranking spends the weeks well.
+- Left out: accounts of other machines as places to begin. Their rows are shown.
+- Knobs: none.
+- Code: `internal/agy/accounts.go`, `internal/agentrun/google.go`, `internal/proxy/google.go`, `cmd/subrouter/sr_google.go`
+- Tests: the net's `a-second-google-account-is-added`, `google-accounts-take-turns`, `google-closes-an-account` and `an-agy-that-mixes-its-accounts`, on Linux, with a made-up `agy`
+- Amends: §173.1 (several Google logins are no longer left out), §173.2, §173.4
+
 ## 178. `sr plot` counts an account by the size of its plan, and has Gemini
 
 - What: an account weighs in its provider's pace and ceiling as much as its plan's week holds, by the sizes that the router goes by (§146.1): a Codex Pro 200 as 15 Plus accounts, a Claude Max 5x as a quarter of a Max 20x. A pool whose accounts have one plan reads as before.
