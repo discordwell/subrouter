@@ -10,7 +10,7 @@ A login is what an account signs in with. Subrouter knows three kinds:
 
 For a plan take the browser login. `sr setup` makes the first one for each program by itself.
 
-**Two plans, one browser.** The browser may be signed in to one of them already, and then takes that one again. Sign out there first, or open the address in a private window. At its end `sr claude addr` prints the email address of the account. Two names with the same address are one plan.
+**Two plans, one browser.** The browser may be signed in to one of them already, and then takes that one again. Sign out there first, or open the address in a private window. At its end `sr claude addr` prints the email address of the account. Under a name that you have already it takes no other account: it says which one you signed in to, and changes nothing. Where it does not know yet whose account the old one is, or where you have the account under another name, it asks you first. `sr status <name>` shows the address.
 
 **No browser on the machine,** as over ssh? For Claude, open the address that is printed on any other machine, and paste the code that you get. For Codex, `sr codex add <email> --device-auth` gives you a code to type in elsewhere.
 
@@ -20,7 +20,7 @@ For a plan take the browser login. `sr setup` makes the first one for each progr
 
 Each account in the pool has a sign-in of its own. Subrouter does not use or change the login that Claude Code has for itself, nor the one in `~/.codex`. It looks at the second only to see whether the pool has the same one. You can add the plan that you use yourself: it then has two sign-ins, and both use the same week.
 
-Three commands do change the login in `~/.codex`: `sr switch`, `sr g` and `sr pick`. They make a pool account your own Codex login. From then on the pool does not serve that account. You need them only if you want just that. Bare `sr` with no word ends in a question that does it too: Enter alone changes nothing.
+Three commands do change the login in `~/.codex`: `sr switch`, `sr g` and `sr pick`. They make a pool account your own Codex login. From then on the pool does not serve that account. You need them only if you want just that. Without an address the first two show the accounts and ask which one: Enter alone changes nothing.
 
 ## One login, one place
 

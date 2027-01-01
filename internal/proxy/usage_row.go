@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/models"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -68,6 +69,8 @@ type AccountUsageStatus struct {
 	// LoginEndsAt is the latest a Claude login ends (PATCHES §159), absent
 	// when nobody said.
 	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
+	// Owner is whose login a Claude account of this daemon has, as far as that is known.
+	Owner agentclaude.LoginOwner `json:"owner,omitzero"`
 	// AutoReset is this daemon's automatic resets for one of its own
 	// accounts (PATCHES §93.3): the mode, the owner's condition, a claim in
 	// flight and the last decision.

@@ -72,8 +72,8 @@ type claudeRunner struct {
 	// that name and reports moved. nil without server support.
 	settleOAuthAdd func(ctx context.Context, name string) (moved bool, err error)
 	// serverClaudeNames reads every configured server's Claude account names
-	// before an add, for confirmNewProfileName. nil without server support.
-	serverClaudeNames func(ctx context.Context) []serverClaudeNames
+	// for confirmNewProfileName and confirmSameAccount. nil without server support.
+	serverClaudeNames func(ctx context.Context, bound time.Duration) []serverClaudeNames
 	// ephemeral is used by hosted account onboarding. OAuth runs in a
 	// temporary store, the credential is uploaded, and no local profile or
 	// trajectory directory survives the command.
@@ -1583,6 +1583,10 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 	if existing, ok := existingClaudeProfile(r.store, profileName); ok {
 		profileName = existing
 	}
+	owner := claude.LoginOwner{Email: status.Email, Organization: status.OrgID}
+	if err := r.confirmSameAccount(ctx, profileName, owner); err != nil {
+		return discard(err)
+	}
 	// The login is made and its only copy is here, so a Ctrl-C no longer counts.
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeProfileReconcileTimeout)
 	defer cancel()
@@ -1600,6 +1604,9 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 		return fmt.Errorf("the new login of %q is stored, and a running daemon may not have heard of it: %w", profileName, err)
 	case err != nil:
 		return fmt.Errorf("the new login of %q could not be stored: %w. It was kept in %s, and nothing else was changed", profileName, err, claudeConfigDir)
+	}
+	if err := r.store.NoteLoginOwner(storeCtx, profileName, credential.Version(), owner); err != nil {
+		fmt.Fprintf(r.errOut, "Warning: whose login %q is could not be written down, so the next sign-in to it asks you: %v\n", profileName, err)
 	}
 	if known {
 		if err := r.store.CleanupInstance(tempDir); err != nil {
@@ -1870,18 +1877,22 @@ func claudeSupportsAuthLogin(ctx context.Context, claudePath string) bool {
 
 // runClaudeAuthLogin drives the OAuth login for one profile's config directory.
 // Claude prints an authorization URL and opens a browser, then waits on stdin
-// for the code the callback page hands back; it binds no local listener, so
-// unlike `codex login` the flow cannot self-complete and stdin has to stay
+// for the code the callback page hands back. A browser on this machine ends the
+// sign-in by itself, and from any other the code has to come, so stdin stays
 // connected to whoever is driving the login.
 func (r claudeRunner) runClaudeAuthLogin(ctx context.Context, claudePath, claudeConfigDir string) error {
-	fmt.Fprintln(r.out, "Opening Claude OAuth login...")
-	fmt.Fprintln(r.out, "Authorize in the browser, then paste the code back here.")
+	fmt.Fprintln(r.out, "Sign in in the browser. If it shows you a code at the end, paste that here and press Return.")
 	fmt.Fprintln(r.out)
 
-	echo := &claudeLoginURLEcho{out: r.out}
 	cmd := exec.CommandContext(ctx, claudePath, "auth", "login", "--claudeai")
 	cmd.Stdin = r.in
-	cmd.Stdout = echo
+	// Claude Code turns the terminal's own echo off and draws what is typed by itself, but only on a terminal. With a pipe for its
+	// words a pasted code could not be seen, nor that Return had sent it.
+	// 2026-12-31, the owner: "I should see the code that I'm pasting and when I press return make it clear that I pasted a code in!"
+	cmd.Stdout = r.out
+	if !writerIsTerminal(r.out) {
+		cmd.Stdout = &claudeLoginURLEcho{out: r.out}
+	}
 	cmd.Stderr = r.errOut
 	// EnvForConfigDir (upstream) also strips inherited Claude routing selectors
 	// and SUBROUTER_* variables, so an exported ANTHROPIC_BASE_URL or a stale

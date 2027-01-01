@@ -269,7 +269,7 @@ func (r srRunner) addClaudeToServer(ctx context.Context, server srServerConfig, 
 }
 
 func (r srRunner) uploadServerClaudeProfile(ctx context.Context, server srServerConfig, _ claude.Store, profile claude.Profile, credential claude.CredentialInfo) error {
-	return r.uploadServerClaudeAccount(ctx, server, profile.Name, credential)
+	return r.uploadServerClaudeAccount(ctx, server, profile.Name, credential, profile.Owner)
 }
 
 // defaultClaudeConfigDir is the directory `sr setup` configures. It honors

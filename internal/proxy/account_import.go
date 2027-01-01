@@ -34,6 +34,7 @@ type accountImportRequest struct {
 type claudeAccountImport struct {
 	Name       string                     `json:"name"`
 	Credential agentclaude.CredentialInfo `json:"credential"`
+	Owner      agentclaude.LoginOwner     `json:"owner,omitzero"`
 }
 
 func (s Server) handleAccountImport(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +324,13 @@ func (s Server) installImportedAccount(ctx context.Context, input accountImportR
 					return "", nil, err
 				}
 				return canonicalName, func() error {
-					return s.AccountRef.claudeStore.ImportProfileCredential(canonicalName, credential)
+					if err := s.AccountRef.claudeStore.ImportProfileCredential(canonicalName, credential); err != nil {
+						return err
+					}
+					if err := s.AccountRef.claudeStore.NoteLoginOwner(ctx, canonicalName, credential.Version(), input.Claude.Owner); err != nil && s.Logger != nil {
+						s.Logger.Warn("the owner of a new login was not written down; its first turn tells the organization again", "account", canonicalName, "error", err)
+					}
+					return nil
 				}, nil
 			}
 			if input.Codex == nil || input.Claude != nil || input.Kimi != nil {
@@ -610,6 +617,9 @@ func validateClaudeAccountImport(input claudeAccountImport) (string, agentclaude
 	}
 	if err := agentclaude.ValidateProfileNameAllowEmail(name); err != nil {
 		return "", input.Credential, invalidAccountImport("Claude profile name is invalid")
+	}
+	if owner := input.Owner; len(owner.Email)+len(owner.Organization) > 640 || containsTerminalControl(owner.Email+owner.Organization) {
+		return "", input.Credential, invalidAccountImport("Claude login owner is invalid")
 	}
 	if err := input.Credential.Validate(); err != nil {
 		// A refreshable OAuth pair or a long-lived setup token with a future

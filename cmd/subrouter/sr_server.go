@@ -483,6 +483,7 @@ func usageRowsFromServerUsageStatuses(statuses []proxy.AccountUsageStatus, box .
 			email:                 email,
 			accountID:             status.ID,
 			loginEmail:            strings.TrimSpace(status.Email),
+			owner:                 status.Owner,
 			displayAccount:        serverUsageDisplayAccount(status),
 			active:                status.Active,
 			authMode:              status.AuthMode,

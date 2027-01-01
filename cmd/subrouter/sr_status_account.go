@@ -148,7 +148,7 @@ func findAccount(places []accountPlace, selector string) (found []accountPlace, 
 		var out []accountPlace
 		for _, place := range places {
 			place.rows = slices.DeleteFunc(slices.Clone(place.rows), func(row srUsageRow) bool {
-				names := []string{displayUsageAccountName(row), row.email, row.loginEmail}
+				names := []string{displayUsageAccountName(row), row.email, row.loginEmail, row.owner.Email}
 				return !slices.ContainsFunc(names, func(name string) bool { return match(strings.ToLower(name)) })
 			})
 			if len(place.rows) > 0 {
@@ -164,6 +164,9 @@ func findAccount(places []accountPlace, selector string) (found []accountPlace, 
 }
 
 func printAccountDetails(out io.Writer, row srUsageRow) {
+	if row.owner.Email != "" {
+		fmt.Fprintf(out, "Signed in as %s\n\n", row.owner.Email)
+	}
 	if len(row.resets) > 0 {
 		fmt.Fprintln(out, style(colorEnabled(out), ansiBold+ansiDim, "Saved resets"))
 		for _, reset := range row.resets {

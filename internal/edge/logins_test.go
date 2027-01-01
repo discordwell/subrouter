@@ -180,7 +180,9 @@ const nothingToDo = "nothing says what to do now"
 func (m *Machine) tried(command string, first bool) (next string) {
 	m.has("claude")
 	m.has("codex")
-	m.signing, _, _ = strings.Cut(strings.Fields(command)[2], "@")
+	if m.signing, _, _ = strings.Cut(strings.Fields(command)[2], "@"); m.browserHas != "" {
+		m.signing = m.browserHas
+	}
 	said, err := m.tries(strings.Fields(command)...)
 	m.notes("somebody runs %s, and it says %q, %v", command, said, err)
 	told := toldToRun.FindAllString(fmt.Sprint(said, "\n", err), -1)
@@ -220,7 +222,11 @@ func (m *Machine) browser(c *exec.Cmd) (int, error) {
 	case args == "auth login --claudeai", args == "login":
 		time.Sleep(20 * time.Second)
 	case args == "auth status" && exists(filepath.Join(home, ".credentials.json")):
-		_, err := fmt.Fprint(c.Stdout, `{"loggedIn":true}`)
+		who := ""
+		if a := m.lab.account(m.signing); a != nil {
+			who = fmt.Sprintf(`,"email":"%s@example.com","orgId":"%s"`, a.owner(), a.organization())
+		}
+		_, err := fmt.Fprintf(c.Stdout, `{"loggedIn":true%s}`, who)
 		return 0, err
 	case args == "setup-token":
 		m.lab.set(m.signing, func(a *Account) { a.Setup += "again"; a.issue(time.Now()) })
@@ -968,6 +974,31 @@ var logins = []Scenario{
 		s.say("he runs %s", mac.runs("codex add copper@example.com", true))
 		c.turn()
 		x.turn()
+		s.say("%s", mac.states())
+	}},
+	// The owner, 2026-12-31, on sr claude addr: "if there's a matching account I'd like it to reject if the account I'm adding isn't the
+	// same email". Nobody has told the box whose account harbor is, which it held before that was kept.
+	{"the-browser-is-signed-in-to-another-account", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box", "SUBROUTER_PUBLIC_ADMIN=1").box()
+		mac.up()
+		box.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		box.hold(harbor)
+		mac.hold(meadow)
+		mac.knows(box)
+		mac.servedBy(true, false, box)
+		mac.has("claude")
+		c := mac.chat("s1", opus)
+		c.turn()
+		time.Sleep(time.Minute)
+		for _, mac.browserHas = range []string{"meadow", "harbor"} {
+			s.say("the browser is signed in to %s, and he signs in to harbor again", mac.browserHas)
+			mac.signing = mac.browserHas
+			said, err := mac.tries("claude", "addr", "harbor")
+			s.say("%s %v", said, err)
+			s.say("the box goes by %s login of harbor", box.goesBy(harbor))
+			c.turn()
+		}
 		s.say("%s", mac.states())
 	}},
 	{"somebody-signs-in-again-into-the-keychain", onAMac, func(s *Stage) {

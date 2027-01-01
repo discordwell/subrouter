@@ -189,15 +189,17 @@ func TestAnOlderServerStillGetsTheLogin(t *testing.T) {
 	for _, older := range []bool{false, true} {
 		server := newImportServer(t, httptest.NewServer)
 		server.refuses = func(w http.ResponseWriter, body []byte) bool {
-			refuses := older && bytes.Contains(body, []byte("refreshTokenExpiresAt"))
-			if refuses {
-				http.Error(w, `invalid account import body: unknown field "refreshTokenExpiresAt" (client and server versions differ; update the older side)`, http.StatusBadRequest)
+			for _, field := range []string{"owner", "refreshTokenExpiresAt"} {
+				if older && bytes.Contains(body, []byte(`"`+field+`"`)) {
+					http.Error(w, `invalid account import body: unknown field "`+field+`" (client and server versions differ; update the older side)`, http.StatusBadRequest)
+					return true
+				}
 			}
-			return refuses
+			return false
 		}
 		err := srRunner{client: server.client, out: io.Discard, errOut: io.Discard}.uploadServerClaudeAccount(t.Context(), server.srServerConfig, "work",
-			agentclaude.CredentialInfo{AccessToken: "fake-access", RefreshToken: "fake-refresh", RefreshTokenExpiresAt: 1798456746577})
-		if sent := fmt.Sprint(server.imports); err != nil || !strings.Contains(sent, "fake-refresh") || strings.Contains(sent, "refreshTokenExpiresAt") == older {
+			agentclaude.CredentialInfo{AccessToken: "fake-access", RefreshToken: "fake-refresh", RefreshTokenExpiresAt: 1798456746577}, agentclaude.LoginOwner{Email: "work@example.com"})
+		if sent := fmt.Sprint(server.imports); err != nil || !strings.Contains(sent, "fake-refresh") || strings.Contains(sent, "refreshTokenExpiresAt") == older || strings.Contains(sent, "work@example.com") == older {
 			t.Errorf("older=%v: it has %s, %v", older, sent, err)
 		}
 	}

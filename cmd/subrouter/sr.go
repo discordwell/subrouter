@@ -114,7 +114,9 @@ type srUsageRow struct {
 	// displayAccount may carry a workspace, or a server's when it reports one;
 	// email may instead hold a stable ID or profile name.
 	loginEmail string
-	first      *proxy.First
+	// owner is whose login a Claude account has. Its name stays the one that its commands take.
+	owner agentclaude.LoginOwner
+	first *proxy.First
 	// budget is the daemon's word on new chats, nil when it was not asked.
 	budget *proxy.BudgetedEntry
 	// accountID is the server's routing ID for the row, when known.
@@ -829,11 +831,6 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 	r.printNeeds(ctx)
 	r.printSettingsNotes(ctx)
 	if allOAuthRowsBlockedForNewSession(rows) || !hasSwitchableUsageRows(rows) {
-		return nil
-	}
-	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), "switch"); err != nil {
-		// The table is the daemon's and right in any shell. A switch is not.
-		fmt.Fprintln(r.out, err)
 		return nil
 	}
 	r.recommendOverExhaustedActive(rows)

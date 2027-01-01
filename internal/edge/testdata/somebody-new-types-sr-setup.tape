@@ -11,8 +11,7 @@ $ sr setup --no-background
     Enter to start, q to leave everything as it is:
     
     Subrouter runs at http://127.0.0.1:PORT.
-    Opening Claude OAuth login...
-    Authorize in the browser, then paste the code back here.
+    Sign in in the browser. If it shows you a code at the end, paste that here and press Return.
     
     Opening the browser
     

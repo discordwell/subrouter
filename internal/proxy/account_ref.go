@@ -70,6 +70,8 @@ type AccountRef struct {
 	// questions is when a model was last asked about an account for one token, by
 	// pageKey with loginQuestion or limitsQuestion (claimQuestion).
 	questions map[string]time.Time
+	// ownersLearned is the version of each Claude login whose organization is known (learnLoginOwner).
+	ownersLearned sync.Map
 	// claudeUsageScopeDenied holds credentials the Claude usage endpoint has
 	// refused for lacking its scope (setup tokens). Guarded by usageWindowsMu.
 	claudeUsageScopeDenied map[string]struct{}

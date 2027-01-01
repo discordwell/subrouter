@@ -688,14 +688,14 @@ early    Max              50%  3%  1d     ?
 Total: 2 Claude profiles (2 accounts)`)
 }
 
-// Bare sr shows the daemon's rows, numbered, and asks. In a shell whose login
-// has ended a switch would be made blind, so it shows them and does not ask.
-func TestBareSRAsksOnlyWhereASwitchWorks(t *testing.T) {
+// sr switch without a name shows the daemon's rows, numbered, and asks. Bare sr shows them and asks nothing, also in a shell whose login
+// has ended.
+func TestOnlySwitchAsks(t *testing.T) {
 	runner, out := statusMachine(t)
 	(&daemonPages{own: plotRowsBody(t, someAccounts()...)}).serve(t)
 	runner.in = strings.NewReader("\n")
-	if err := runner.run(t.Context(), nil); err != nil {
-		t.Fatalf("sr: %v\n%s", err, out)
+	if err := runner.run(t.Context(), []string{"switch"}); err != nil {
+		t.Fatalf("sr switch: %v\n%s", err, out)
 	}
 	if !strings.Contains(out.String(), "1    c@example.com") || !strings.HasSuffix(out.String(), "Switch to (#): ") {
 		t.Errorf("no numbered table with its question:\n%s", out)
@@ -707,8 +707,8 @@ func TestBareSRAsksOnlyWhereASwitchWorks(t *testing.T) {
 	if err := runner.run(t.Context(), nil); err != nil {
 		t.Fatalf("sr in an ended login: %v\n%s", err, out)
 	}
-	if !strings.Contains(out.String(), "1    c@example.com") || !strings.Contains(out.String(), "sr switch: refused") || !strings.Contains(out.String(), "login session that has ended") {
-		t.Errorf("want the table and why there is no question:\n%s", out)
+	if !strings.Contains(out.String(), "c@example.com") || strings.Contains(out.String(), "Switch") {
+		t.Errorf("want the table and no question:\n%s", out)
 	}
 }
 

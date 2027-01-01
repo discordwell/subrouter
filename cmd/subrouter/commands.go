@@ -74,10 +74,9 @@ var table []section
 
 func init() {
 	table = []section{{"Accounts and what they have left", []command{
-		{words: "", about: "Show every account, then ask which one to switch to", marks: daily | loggedOut,
-			run: func(r srRunner, ctx context.Context, _ []string) error {
-				return r.defaultInteractive(ctx, srSwitchOptions{})
-			}, team: teamPage},
+		// It asks nothing. 2026-12-31, the owner: "when I type sr I don't like it forcing me onto the 'switch to this account'".
+		{words: "", about: "Show every account, as sr status does", marks: daily | loggedOut,
+			run: func(r srRunner, ctx context.Context, _ []string) error { return r.status(ctx, srStatusOptions{}) }, team: teamPage},
 		{words: "status", args: "[<account>|<chat>]", about: "Show every account, or one account or chat", marks: daily | loggedOut | either,
 			more: `--json   print it as JSON
 --why    every account in the router's order, and why it takes new chats or not
