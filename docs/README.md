@@ -33,4 +33,5 @@ New here? The [front page](../README.md) has a start in four steps.
 - [What Subrouter promises](design/promises.md): the rules that hold whatever changes inside, each with its test.
 - [The front](design/front.md): how a request finds the machine of its chat.
 - [How several machines choose one account](design/offers.md).
+- [Google's models, and what Google allows](design/google.md): why its login is not in the pool.
 - [Inside an update](design/updates.md): what a new build is judged by, and how the supervisor holds the service together.

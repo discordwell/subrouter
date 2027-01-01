@@ -7663,3 +7663,44 @@ The owner, 2026-12-31, about `sr claude addr`.
 - Knobs: none.
 - Code: `cmd/subrouter/commands.go`
 - Tests: `TestWhoseLoginASwitchLeavesInCodex`
+
+## 173. Gemini through Google's own program, past the pool
+
+`docs/design/google.md` has Google's terms of 2027-01-01 in a table, with what each sentence means here.
+
+### 173.1. `sr agy` starts Google's program, and `sr status` shows its limits
+
+- What: `sr agy`, `sr gemini` and `sr antigravity` start the unchanged Antigravity CLI on the login that it has itself. `sr naked agy` and `sr naked gemini` stay as they were. `sr status`, its `--json` (`google`) and the pool page show what is left of Google's limits and when that was read.
+- Why: since 2026-12-01 Google's terms permit the unchanged program without a window and as a helper of another agent. Using its login anywhere else is still forbidden, so nothing of §140 comes back.
+- The figures are those of `agy usage --json`, and nothing else of Google's is read. Only a command that somebody typed asks for them: `sr status` every five minutes at most, for two seconds at most and while the daemon is asked. Then it shows the last answer. The daemon reads the file `agy-usage.json` and starts nothing. Without `agy`, or with nobody signed in, there is no line.
+- A figure that `agy` leaves out is unknown and not zero. A limit whose time has come is no longer shown.
+- Left out: several Google logins. The terms do not say that one person may change between them, and what Google's people say does not agree.
+- Tests no longer find a developer's `agy`: it would find the login in the Keychain, whatever HOME says (`testenv.IsolateHome`).
+- Knobs: none.
+- Code: `internal/agy`, `cmd/subrouter/sr_agy.go`, `internal/proxy/pool_ui.go`
+- Tests: `TestThePageWaitsForNobodyAtGoogle`
+- Amends: §140 (`sr agy`, `sr antigravity` and `sr gemini` are commands again, and do something else)
+
+### 173.2. `sr agent gemini`
+
+- What: the third agent of `sr agent`, with the words, results and exit codes of the other two. It needs no shim and no daemon.
+- Before a run the limits are read. One that is used up refuses it with exit code 75 and the time at which it is back, and Google is not asked again before that. They are read after the run too, since `agy` tries a refused turn again in silence.
+- `--access read` and `write` are `agy`'s sandbox with rules given by `--settings`, which replace those of the person's `settings.json`. Rules in Antigravity's shared file or in a project's are added to them, and none takes them back: with `unsandboxed(*)` there, a run with `--access read` wrote where it liked. So a run below `full` does not start while such a rule is there, and exit code 4 names it.
+- `agy` ends a turn without an answer when it would have to ask a person. The result is then `failed`, with what was refused.
+- The state folder and `~/.ssh` are out of a run's reach below `full`, and AI credits, which cost money, are off.
+- Measured with agy 1.6.7 on Linux without a login, led by a made-up Gemini, in a network of its own. A run with a real login has not been seen, nor one on a Mac.
+- Not in `big.yml`: the nightly would have to install `agy`, and Ubuntu's AppArmor keeps its sandbox from starting without a profile.
+- Knobs: none.
+- Code: `internal/agentrun/gemini.go`, `internal/agy` (`Loose`, `Spent`)
+- Tests: `internal/agentrun` with recorded streams of the real program, `TestASpentLimitOfGoogleIsLeftAlone`, `TestNoRunStartsThatARuleOfThePersonWidens`, and `TestARealAgyKeepsToItsAccess` where `SUBROUTER_TEST_AGY_BINARY` names the program
+- Amends: §144 (Google's `agy` is built)
+
+### 173.3. A Gemini API key, held against Google's pages of 2027-01-01
+
+- What: `sr try-key <provider> [<model>]` asks one short question through the daemon and prints the answer, the tokens and their list price. The price table has Google's models, with the price of a cache write from 2027-01-12 on. A 403 that wants the project verified first (`FREE_TIER_VERIFICATION_REQUIRED`) hands the turn to the next key.
+- The address, 402 for a key without money, the 429 of a day's limit and the refusals were right as they stood.
+- Why: nobody has tried a real key, and this makes it one command.
+- Not known: whether Google's count of the tokens that came out holds the thinking, which is paid as output. `sr try-key` takes the larger of the two readings. `sr stats` counts what Google calls `completion_tokens`.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_try_key.go`, `internal/models/table.go`, `internal/providers/table.go` (`geminiRead`)
+- Tests: a line in `internal/providers/providers_test.go`, and the net's `what-each-answer-does-to-a-turn-by-key`

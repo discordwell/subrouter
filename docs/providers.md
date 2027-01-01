@@ -17,7 +17,8 @@ Claude and Codex plans are what Subrouter is made for and used with. It can do m
 | Qwen Coding Plan | `/qwen/v1` | Made-up only | the same |
 | Grok, a key | `/grok/v1` | Made-up only | 403, from memory |
 | Grok, a subscription | `/grok/v1` | Made-up only. One login, and on its own machine alone | nobody has seen it |
-| Gemini, a key | `/gemini/v1` | Made-up only. Its words for a refused key are from Google's forum | 402 |
+| Gemini, a key | `/gemini/v1` | Made-up only. Its words for a refused key are from Google's forum and its pages of 2027-01-01 | 402 |
+| Gemini, a Google AI plan | none: `sr agy` and `sr agent gemini` start Google's own program | Google's program led by a made-up model. No real login yet | |
 | OpenRouter | `/openrouter/v1` | Made-up only | 402, and 403 for the key's own limit |
 | DeepSeek | `/deepseek/v1` | Made-up only | 402 |
 | Together | `/together/v1` | Made-up only | 402 |
@@ -28,7 +29,7 @@ Claude and Codex plans are what Subrouter is made for and used with. It can do m
 | Azure OpenAI, when no Codex account can answer | none | Upstream reports | |
 | Amazon Bedrock | `/bedrock` | Upstream reports | |
 
-Google logins are not supported: Google allows them in its own programs alone. A key for Gemini is (`sr add-key --provider gemini`). Subscriptions of Cursor and GitHub Copilot are not supported either.
+A Google login is never in the pool, since Google allows it in its own programs alone: see [Gemini](#gemini). Subscriptions of Cursor and GitHub Copilot are not supported.
 
 ## A provider with a key
 
@@ -55,6 +56,34 @@ Each provider's address can be changed with a word for `serve`, such as `--qwen-
 With both, `--account <name>` stays on one account, and then nothing goes to another one. `sr kimi --help` and `sr qwen --help` say the rest. Plain `kimi` and `qwen` go past Subrouter.
 
 `sr grok add` signs a Grok subscription in. It has no program of its own here: point one at `/grok/v1`.
+
+## Gemini
+
+There are two ways, and they have nothing to do with each other.
+
+**With a Google AI plan**, through Google's own program, the [Antigravity CLI](https://antigravity.google/docs/install/). Sign in there once:
+
+```bash
+sr agy login
+sr agy                     # Google's program as it is. sr gemini is the same
+sr agent gemini -m gemini-4-neon -e high -f brief.md
+```
+
+The login stays in that program. Subrouter never reads it, and nothing of it goes through the daemon. `sr status` shows what is left of Google's limits, as `agy` says it. [One agent starts another](clients.md#one-agent-starts-another) has the rest, and [What Google allows](design/google.md) the reasons. One login is all it knows, since Google's terms do not say that one person may change between several.
+
+**With an API key** from [Google AI Studio](https://aistudio.google.com/apikey), on the pool. **Each question then costs money**, whatever plan you have:
+
+```bash
+sr add-key --provider gemini
+sr try-key gemini          # one short question, for a fraction of a cent
+```
+
+Then point your program at `http://127.0.0.1:31415/gemini/v1`. It speaks as OpenAI's chat completions do.
+
+- **Models:** `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium` and `gemini-4-hydrogen`, and the older ones. Any name goes through as it is.
+- **Thinking:** `reasoning_effort` `low`, `medium` or `high`. Google refuses `minimal` with a 400, but for `gemini-helium`. Thinking is paid as output.
+- **Cache:** Google keeps the beginning of a chat by itself, and reading it costs a twentieth. From 2027-01-12 on, writing it costs a quarter more than other input.
+- **A key without money** gets 402, one over its day's limit 429 with the time to wait, and a refused one 400, 401 or 403. Each hands the turn to the next key.
 
 ## A paid way out
 

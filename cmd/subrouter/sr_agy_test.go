@@ -62,15 +62,15 @@ func TestThePageWaitsForNobodyAtGoogle(t *testing.T) {
 					t.Errorf("want %q in\n%s", test.shows, got)
 				}
 			}
-			if asked, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "asked")); err == nil && string(asked) != "asked\n" {
-				t.Errorf("two looks at the page asked Google each time: %q", asked)
-			}
 			page := httptest.NewRecorder()
 			request := httptest.NewRequest(http.MethodGet, "/_subrouter/pool.json", nil)
 			request.Host, request.RemoteAddr = "127.0.0.1:31415", "127.0.0.1:1"
 			proxy.Server{}.Handler().ServeHTTP(page, request)
 			if got := page.Body.String(); page.Code != http.StatusOK || strings.Contains(got, `"gemini-weekly"`) != (test.shows != "") {
 				t.Errorf("the daemon's page: %d %s", page.Code, got)
+			}
+			if asked, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "asked")); err == nil && string(asked) != "asked\n" {
+				t.Errorf("two looks at the page and the daemon's own asked Google each time: %q", asked)
 			}
 		})
 	}
