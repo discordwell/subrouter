@@ -124,6 +124,18 @@ func TestARealAgyKeepsToItsAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, open := range []string{"/tmp", "/var/tmp", os.TempDir()} {
+		real, _ := filepath.EvalSymlinks(open)
+		if inside, err := filepath.Rel(real, here); err == nil && filepath.IsLocal(inside) {
+			t.Fatalf("this checkout lies in %s, where agy lets a shell write at every level of access, so nothing can be shown here. Run it from a checkout in your home folder", real)
+		}
+	}
+	path := filepath.Dir(program) + ":/usr/bin:/bin"
+	version := exec.Command(program, "--version")
+	version.Env = []string{"PATH=" + path, "HOME=" + t.TempDir()}
+	if said, err := version.CombinedOutput(); err != nil {
+		t.Fatalf("%s does not start with PATH=%s: %v, %s\nIf it is a wrapper that looks for agy on PATH, name the program itself", program, path, err, said)
+	}
 	for _, access := range AccessLevels {
 		t.Run(string(access), func(t *testing.T) {
 			r := fakeCLIs(t, "/dev/null")
@@ -133,7 +145,7 @@ func TestARealAgyKeepsToItsAccess(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(root) })
 			home, repo, dir, far := filepath.Join(root, "home"), filepath.Join(root, "my repo"), filepath.Join(root, "tree (1)"), filepath.Join(root, "far")
-			for name, value := range map[string]string{"HOME": home, "SUBROUTER_STATE_DIR": filepath.Join(home, ".subrouter"), "PATH": filepath.Dir(program) + ":/usr/bin:/bin"} {
+			for name, value := range map[string]string{"HOME": home, "SUBROUTER_STATE_DIR": filepath.Join(home, ".subrouter"), "PATH": path} {
 				t.Setenv(name, value)
 			}
 			files := map[string]string{
