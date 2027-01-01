@@ -55,7 +55,7 @@ func (r Runner) Start(s Spec, brief []byte, limit time.Duration) (id string, err
 	unique := make([]byte, 3)
 	_, _ = rand.Read(unique)
 	s.ID = string(s.CLI) + "-" + hex.EncodeToString(unique)
-	s.ParentSession = cmp.Or(os.Getenv("CODEX_THREAD_ID"), os.Getenv("CLAUDE_CODE_SESSION_ID"))
+	s.ParentSession = cmp.Or(os.Getenv("CODEX_THREAD_ID"), os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
 	s.Created = time.Now().UTC().Truncate(time.Second)
 	if err := os.MkdirAll(r.Dir, 0o700); err != nil {
 		return "", err
@@ -148,9 +148,12 @@ func (r Runner) ready(s Spec) error {
 	if os.Getenv("SANDBOX_RUNTIME") != "" { // Claude Code's
 		return &Refusal{ExitOwner, blocked, `add to ~/.claude/settings.json: "sr agent *" in sandbox.excludedCommands and "Bash(sr agent *)" in permissions.allow`}
 	}
+	if own := vendors[s.CLI].own; own != nil {
+		return own.ready(s)
+	}
 	// A shim from before pool-only goes by its mode file, which can say the
 	// owner's own login.
-	path := filepath.Join(r.Shims, string(s.CLI))
+	path := r.program(s.CLI)
 	if shim, err := os.ReadFile(path); err != nil || !bytes.Contains(shim, []byte("pool-only")) {
 		return &Refusal{ExitOwner, path + " is missing or older than this sr, so nothing would hold " + string(s.CLI) + " to the pool", "claude-route install"}
 	}
@@ -158,6 +161,14 @@ func (r Runner) ready(s Spec) error {
 		return &Refusal{ExitNoPool, poolDown + ". Nothing was started: a run never falls back to your own login", ""}
 	}
 	return nil
+}
+
+// program is what starts a CLI.
+func (r Runner) program(cli CLI) string {
+	if own := vendors[cli].own; own != nil {
+		return own.program
+	}
+	return filepath.Join(r.Shims, string(cli))
 }
 
 // begin claims the run's next turn and starts its supervisor.

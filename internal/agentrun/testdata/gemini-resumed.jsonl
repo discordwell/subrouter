@@ -1,0 +1,5 @@
+{"event":"init","conversation_id":"22222222-3333-4444-8555-666666666666","init":{"model":"gemini-4-neon","cwd":"/work","tools":["ask_custom_permission","ask_permission","ask_question"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-3333-4444-8555-666666666666","step_index":4,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-3333-4444-8555-666666666666","step_index":5,"state":"DONE","step_type":"system_message","duration_seconds":0.00019287}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-3333-4444-8555-666666666666","step_index":6,"state":"DONE","step_type":"agent_response","text_delta":"marmot\n","duration_seconds":0.004634059,"usage":{"input_tokens":60,"output_tokens":13,"thinking_tokens":3,"cache_read_tokens":40,"total_tokens":73}}}
+{"event":"result","result":{"conversation_id":"22222222-3333-4444-8555-666666666666","status":"SUCCESS","response":"marmot\n","duration_seconds":0.948238044,"num_turns":2,"usage":{"input_tokens":180,"output_tokens":39,"thinking_tokens":9,"cache_read_tokens":120,"total_tokens":219}}}

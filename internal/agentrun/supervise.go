@@ -72,7 +72,9 @@ func (r Runner) supervise(s Spec, n int, limit time.Duration) error {
 	turn := r.path(s.ID, strconv.Itoa(n))
 	res := r.result(s, n, cut, cmp.Or(tail(filepath.Join(turn, "stderr.log")),
 		fmt.Sprintf("%s ended with no answer (%s)", s.CLI, child.ProcessState)))
-	if res.Status == Failed && !r.Healthy() {
+	if own := vendors[s.CLI].own; own != nil {
+		own.ended(s, &res)
+	} else if res.Status == Failed && !r.Healthy() {
 		res.Error = poolDown + ": " + res.Error
 	}
 	res.Accounts, res.Seconds = accounts, math.Round(time.Since(started).Seconds()*10)/10
@@ -82,7 +84,7 @@ func (r Runner) supervise(s Spec, n int, limit time.Duration) error {
 // launch starts the CLI in a session of its own, so that it can be stopped
 // with everything it started.
 func (r Runner) launch(s Spec, n int) (*exec.Cmd, error) {
-	child := exec.Command(filepath.Join(r.Shims, string(s.CLI)), vendors[s.CLI].args(s, r.conversation(s, n-1))...)
+	child := exec.Command(r.program(s.CLI), vendors[s.CLI].args(s, r.conversation(s, n-1))...)
 	turn := r.path(s.ID, strconv.Itoa(n))
 	brief, err := os.Open(filepath.Join(turn, "brief.md"))
 	if err != nil {
@@ -114,6 +116,9 @@ func (r Runner) watch(s Spec, n int, child *exec.Cmd, limit time.Duration) (cut 
 	}
 	conversation := ""
 	note := func() {
+		if vendors[s.CLI].own != nil {
+			return
+		}
 		if conversation == "" {
 			conversation = r.observe(s, n).Conversation
 		}
@@ -152,7 +157,7 @@ func (r Runner) watch(s Spec, n int, child *exec.Cmd, limit time.Duration) (cut 
 // token, route or terminal, and machine the few of them that say where this
 // machine keeps the pool.
 var (
-	parents = regexp.MustCompile(`^(ANTHROPIC_|CLAUDE_CODE_|CLAUDE_ROUTE|CODEX_ROUTE|CODEX_SANDBOX|PARADEV_|SUBROUTER_|SUPERSET_)|` +
+	parents = regexp.MustCompile(`^(ANTHROPIC_|ANTIGRAVITY_|CLAUDE_CODE_|CLAUDE_ROUTE|CODEX_ROUTE|CODEX_SANDBOX|PARADEV_|SUBROUTER_|SUPERSET_)|` +
 		`^(CLAUDECODE|CLAUDE_EFFORT|CLAUDE_PID|CODEX_CI|CODEX_PERMISSION_PROFILE|CODEX_SESSION_ID|CODEX_THREAD_ID|CODEX_TOOL_CALL_ID)$`)
 	machine = regexp.MustCompile(`^(CLAUDE_ROUTE_(HOME|PLIST|SOCKET|TCP)|SUBROUTER_STATE_DIR)$`)
 )
