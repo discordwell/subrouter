@@ -7688,14 +7688,16 @@ The owner, 2026-12-31, about `sr claude addr`.
 - What: the third agent of `sr agent`, with the words, results and exit codes of the other two. It needs no shim and no daemon.
 - Before a run the limits are read. One that is used up refuses it with exit code 75 and the time at which it is back, and Google is not asked again before that. They are read after the run too, since `agy` tries a refused turn again in silence.
 - `--access read` and `write` are `agy`'s sandbox with rules given by `--settings`, which replace those of the person's `settings.json`. Rules in Antigravity's shared file or in a project's are added to them, and none takes them back: with `unsandboxed(*)` there, a run with `--access read` wrote where it liked. So a run below `full` does not start while such a rule is there, and exit code 4 names it.
-- `agy` ends a turn without an answer when it would have to ask a person. The result is then `failed`, with what was refused.
+- `agy` ends a turn without an answer when it would have to ask a person. The result is then `failed`, with what was refused. `agy` says `SUCCESS` there, and its `response` is every word of the turn: on 2027-01-01 a run on a real login whose last command was refused counted as `done`, with a remark from before as its answer. So each turn with a `denied_actions` is `failed`, also when it was a helper that was refused.
+- Each brief begins with what the run may not do and that nobody can permit more (`told` in `agentrun.go`), since `agy` tells its model to ask for it. Nothing of that kind goes to Claude Code and Codex, which tell their models themselves.
+- `agy` waits for each command and helper that still runs, without a limit, and wakes the model when it ends (200 s seen). So no turn ends too early, and one whose command never ends has to be stopped.
 - `agy`'s sandbox leaves temporary folders open to the shell at every level, but not the run's own folder to one that may only read.
 - The state folder and `~/.ssh` are out of a run's reach below `full`, and AI credits, which cost money, are off.
-- Measured with agy 1.6.7 on Linux without a login, led by a made-up Gemini, in a network of its own. A run with a real login has not been seen, nor one on a Mac.
+- Measured with agy 1.6.7 on Linux without a login, led by a made-up Gemini, in a network of its own. With a real login on a Mac on 2027-01-01: a run, its resume, its stop, and what `read` and `write` may do.
 - Not in `big.yml`: the nightly would have to install `agy`, and Ubuntu's AppArmor keeps its sandbox from starting without a profile.
 - Knobs: none.
 - Code: `internal/agentrun/gemini.go`, `internal/agy` (`Loose`, `Spent`)
-- Tests: `internal/agentrun` with recorded streams of the real program, `TestASpentLimitOfGoogleIsLeftAlone`, `TestNoRunStartsThatARuleOfThePersonWidens`, and `TestARealAgyKeepsToItsAccess` where `SUBROUTER_TEST_AGY_BINARY` names the program
+- Tests: `internal/agentrun` with recorded streams of the real program (`TestHowATurnEnds` has the refusal after a remark), `TestASpentLimitOfGoogleIsLeftAlone`, `TestNoRunStartsThatARuleOfThePersonWidens`, and `TestARealAgyKeepsToItsAccess` where `SUBROUTER_TEST_AGY_BINARY` names the program
 - Amends: §144 (Google's `agy` is built)
 
 ### 173.3. A Gemini API key, held against Google's pages of 2027-01-01

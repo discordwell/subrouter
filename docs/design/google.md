@@ -61,12 +61,14 @@ So Subrouter does nothing of its own accord: no timer, no try after a limit, no 
 
   Google's sandbox leaves `/tmp` open at every level. The run's own folder is closed to one that may only read, also where it lies in `/tmp`.
 - **Rules of yours that are wider.** Those of `settings.json` do not count in a run. Those that you gave Antigravity for every session (`~/.gemini/config/config.json`) or for a project (`~/.gemini/config/projects`) are added to the run's, and nothing takes them back. With `unsandboxed(*)` among them, a run that may only read wrote where it liked. So `sr agent gemini` does not start below `full` while one of them allows commands, or, for `write`, files.
-- **What `agy` would have to ask you** ends its turn without an answer. The result then says `failed` and names what was refused, and `sr agent resume` goes on.
+- **What `agy` would have to ask you** ends its turn without an answer. The result then says `failed` and names what was refused, and `sr agent resume` goes on. `agy` itself says `SUCCESS`, and gives as its `response` all that the model said on the way, such as "Waiting for step 3". So the list `denied_actions` decides and not the words. The same happens when a helper (a subagent) is refused.
+- **The brief begins with what the run may not do.** `agy` tells its model of the sandbox, and also to ask for a way around it, which ends the turn. Claude Code and Codex tell theirs enough, so their briefs go as they are.
+- **A command or a helper that still runs** does not end a turn: `agy` waits for it, however long that takes, and then wakes the model. Only a server that the model declared as one (`IsDaemon`) ends with the turn.
 
-All of this was measured with `agy` 1.6.7 on Linux, without a login: its documented settings for an API key and an address led it to a made-up Gemini. `TestARealAgyKeepsToItsAccess` does that again for any version:
+All of this was measured with `agy` 1.6.7 on Linux, without a login: its documented settings for an API key and an address led it to a made-up Gemini. With a real login on a Mac, a run, its resume, its stop, `read` and `write` did the same on 2027-01-01. `TestARealAgyKeepsToItsAccess` does that again for any version:
 
 ```bash
 SUBROUTER_TEST_AGY_BINARY="$(command -v agy)" go test ./internal/agentrun -run TestARealAgy -v
 ```
 
-On a Mac the sandbox is another one (`sandbox-exec`), so run it there as well.
+On a Mac the sandbox is another one (`sandbox-exec`), so run it there as well, from a checkout that lies in no temporary folder. Name the program itself and not a wrapper that looks for it on `PATH`.

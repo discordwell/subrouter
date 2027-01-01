@@ -43,6 +43,8 @@ type vendor struct {
 	// threadUsage marks a CLI that counts the tokens of the whole conversation
 	// and not of the turn.
 	threadUsage bool
+	// told goes before each brief: what the agent has to know of its access and its CLI does not tell it. Claude Code and Codex do.
+	told map[Access]string
 	// own is set for a CLI that runs on the login that it has itself, past the pool.
 	own *own
 }
@@ -128,7 +130,8 @@ type Result struct {
 	Files        string   `json:"files"`
 	Next         string   `json:"next,omitempty"` // the line to type next
 
-	step int // Gemini: the message that Answer is a part of
+	step int    // Gemini: the message that Answer is a part of
+	tool string // Gemini: what it called last since that message
 }
 
 // The exit codes of sr agent.
