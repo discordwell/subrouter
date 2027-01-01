@@ -97,7 +97,17 @@ echo '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining
 		t.Errorf("for two looks at once agy was asked for %q", asked)
 	}
 
-	agy("exit 1") // nobody is signed in any more
+	// Without a network agy's exit status is the one of nobody being signed in (1.6.7).
+	agy(`echo "$1" >> "$HOME/tried"; echo "Error: could not verify saved credentials: no such host" >&2; exit 1`)
+	answered(time.Hour)
+	shows(s.atATerminal(t, "", "status"), before, true)
+	for until := time.Now().Add(setupWaitTimeout); s.file("tried") != "usage\nlogin\n" && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond) // for what it writes then
+	shows(look(), before, true)
+
+	agy(`echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1`)
 	answered(time.Hour)
 	shows(s.atATerminal(t, "", "status"), before, true)
 	becomes("")

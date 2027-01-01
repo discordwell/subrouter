@@ -122,11 +122,11 @@ func Ask() (Usage, error) {
 	return u, err
 }
 
-// signedOut goes by the exit status that Google documents for it: 1 when nobody is signed in.
+// signedOut goes by agy's words. Its exit status is 1 then, as Google documents it, and 1 as well when it can't reach Google (1.6.7).
 func signedOut(ctx context.Context) bool {
 	_, err := say(ctx, "login", "--status")
 	var ended *exec.ExitError
-	return errors.As(err, &ended) && ended.ExitCode() == 1
+	return errors.As(err, &ended) && ended.ExitCode() == 1 && strings.Contains(string(ended.Stderr), "not signed in")
 }
 
 func say(ctx context.Context, words ...string) ([]byte, error) {
