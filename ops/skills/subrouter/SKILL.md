@@ -183,7 +183,7 @@ When Claude Code itself says "Fable requires usage credits" and moves a pool ses
 
 ## Start another vendor's agent (§144)
 
-To give work to a Codex agent from Claude, or to a Claude agent from Codex, run `sr agent codex|claude -m MODEL -e EFFORT -f BRIEF.md`. It prints one JSON object with `status`, `answer` and `next`, the line to type next. Exit code 3 means that the agent still works after 9 minutes: run `sr agent wait ID`. It changes nothing unless you pass `--access write`, and it keeps working if your tool call is stopped, so use `sr agent stop ID` to end it. Read `fix` when the exit code is 4: it is a line for the operator, not for you. For an agent of your own kind, use your own subagent tool.
+To give work to a Codex agent from Claude, or to a Claude agent from Codex, run `sr agent codex|claude -m MODEL -e EFFORT -f BRIEF.md`. It prints one JSON object with `status`, `answer` and `next`, the line to type next. Exit code 3 means that the agent still works after 9 minutes: run `sr agent wait ID`. It changes nothing unless you pass `--access write`, and it keeps working if your tool call is stopped, so use `sr agent stop ID` to end it. Read `fix` when the exit code is 4: it is a line for the operator, not for you. For Gemini it is `sr agent gemini -m gemini-4-neon -e high -f BRIEF.md` (`agy models` lists the models). That runs on the operator's Google login, and Google may read the brief and the files. Exit code 75 names the time until which Google's limit is used up: do not try again before. For an agent of your own kind, use your own subagent tool.
 
 ## Add an account
 
