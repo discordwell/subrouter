@@ -271,7 +271,7 @@ person 'cp /srv/0.2.0/subrouter_0.2.0_linux_amd64 ~/.local/bin/new && chmod 755 
 goes "release 0.2.0 put back"
 person "$FRESH; systemctl --user reset-failed; systemctl --user start subrouter"
 check "this build by the line that a person types, which names the next one" person "systemctl --user reset-failed; $(typed latest 0.3.0) | tee /dev/stderr | grep -A1 'The daemon goes on in the build of before' | grep 'subrouter setup'"
-check "no older one answers to sr" person '[ "$(readlink -f ~/bin/sr)" = "$(readlink -f ~/.local/bin/subrouter)" ] && ~/bin/sr version | grep -v 0.2.0'
+check "no older one answers to sr" person '[ "$(readlink -f ~/bin/sr)" = "$(readlink -f ~/.local/bin/subrouter)" ] && ~/bin/sr version | grep -vF 0.2.0'
 check "and that one" person 'subrouter setup --yes | tee /dev/stderr | grep "has these settings of before now"'
 goes "this build by sr setup"
 check "the box, kept accounts, turns and resets are taken over again" person "$TAKEN"
