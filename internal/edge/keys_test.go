@@ -160,7 +160,7 @@ func (w *World) byKey(rw http.ResponseWriter, r *http.Request, path string, body
 	w.leaks(path, r.Header)
 	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if key == "" {
-		key = r.Header.Get("X-Api-Key")
+		key = cmp.Or(r.Header.Get("X-Api-Key"), r.Header.Get("X-Goog-Api-Key"))
 	}
 	if r.Method != "POST" {
 		w.mu.Unlock()
@@ -178,6 +178,10 @@ func (w *World) byKey(rw http.ResponseWriter, r *http.Request, path string, body
 	}
 	if host == azureAt || byUse {
 		w.costsMoney(key, turnID.FindString(string(body)), says)
+	}
+	if strings.Contains(path, "/models/") {
+		w.byGemini(rw, r, path, says, body)
+		return true
 	}
 	w.mu.Unlock()
 	if says == "drop" {

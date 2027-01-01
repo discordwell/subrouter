@@ -31,6 +31,8 @@ type Provider struct {
 	Prepare func(h http.Header, a account.Account, model string)
 	// Read says what an answer means. nil: Common.
 	Read func(Answer) Reading
+	// Wire changes each try and its answer where the provider wants another form than a client of it speaks. nil: nothing.
+	Wire func(http.RoundTripper) http.RoundTripper
 }
 
 // NotAsked is the KeyPage of a provider to which the daemon sends nothing but its clients' turns.

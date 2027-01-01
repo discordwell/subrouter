@@ -18,6 +18,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/models"
+	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
@@ -890,6 +891,9 @@ func (s Server) proxyHandler() http.Handler {
 			// It waits only for the first body bytes and leaves the body byte
 			// for byte. Fork, PATCHES section 27, fix-up 389-2.
 			transport = codexLimitTransport{base: sniffContentTypeTransport{base: transport}}
+		}
+		if p, _, ok := providers.Find(requestProvider); ok && p.Wire != nil {
+			transport = p.Wire(transport)
 		}
 		keyedRequestProvider := isKeyedProvider(requestProvider)
 		localUsageFailover := account.AuthMode == accounts.AuthModeOAuth &&

@@ -17,7 +17,7 @@ Claude and Codex plans are what Subrouter is made for and used with. It can do m
 | Qwen Coding Plan | `/qwen/v1` | Made-up only | the same |
 | Grok, a key | `/grok/v1` | Made-up only | 403, from memory |
 | Grok, a subscription | `/grok/v1` | Made-up only. One login, and on its own machine alone | nobody has seen it |
-| Gemini, a key | `/gemini/v1` | Made-up only. Its words for a refused key are from Google's forum and its pages of 2027-01-01 | 402 |
+| Gemini, a key | `/gemini/v1`, and `/` for Claude Code with one of its models | Neon on a real key, on 2027-01-01: a short answer, and a chat of four turns with tools in Claude Code. The change to another key: made-up only. Its words for a refused key are from Google's forum and its pages of 2027-01-01 | 402 |
 | Gemini, a Google AI plan | none: `sr agy` and `sr agent gemini` start Google's own program | Some runs on a real login, on a Mac on 2027-01-01. Otherwise Google's program led by a made-up model | |
 | OpenRouter | `/openrouter/v1` | Made-up only | 402, and 403 for the key's own limit |
 | DeepSeek | `/deepseek/v1` | Made-up only | 402 |
@@ -81,7 +81,22 @@ sr add-key --provider gemini
 sr try-key gemini          # one short question, for a fraction of a cent
 ```
 
-Then point your program at `http://127.0.0.1:31415/gemini/v1`. It speaks as OpenAI's chat completions do.
+Google AI Pro and Ultra include credits for such a key each month. They are spent before your own money, and only who [claims them](https://aistudio.google.com/learn/claim-google-ai-plan-credits-in-ai-studio) gets them. [AI Studio](https://aistudio.google.com/billing) shows what is left.
+
+**In Claude Code** such a model works like one of Claude's:
+
+```bash
+sr claude --model gemini-4-neon
+```
+
+In a chat that is open, `/model gemini-4-neon` goes over to it, and `/model opus` back. Plain `claude` does the same after `sr setup`. Naming such a model is what lets it cost money: nothing goes over to it by itself.
+
+- **Thinking, tools, pictures and PDFs** work as with Claude, and `/effort` counts. `max` is Google's `xhigh`. A model without that level gets `high`.
+- **The window.** Claude Code says at the start that it does not know the model, and takes it to have a million tokens (2.1.358). That is right for Gemini 4.
+- **After a change of model** the other one reads the whole chat anew, and not what the first one thought.
+- **What is missing:** Claude Code's own web search, which Anthropic runs. Claude Code's price counts the model as one that it does not know. `sr stats` goes by Google's list.
+
+**Any other program** that speaks as OpenAI's chat completions do goes to `http://127.0.0.1:31415/gemini/v1`.
 
 - **Models:** `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium` and `gemini-4-hydrogen`, and the older ones. Any name goes through as it is.
 - **Thinking:** `reasoning_effort` `low`, `medium` or `high`. Google refuses `minimal` with a 400, but for `gemini-helium`. Thinking is paid as output.

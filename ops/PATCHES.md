@@ -7758,3 +7758,21 @@ The owner, 2027-01-01, of a Pro 200 in a pool with Plus accounts: "it doesn't se
 - Code: `internal/budget/budget.go` (`Account.Takes`, `use`), `internal/proxy/budget.go` (`budgetAccount`)
 - Tests: the net's `a-codex-pro-is-used-beside-plus-accounts`. The lab's Pro had a five-hour window before, so no story showed the fault.
 - Amends: §146.1 (when an account is started, and how many sessions a five-hour window takes), §156
+
+## 176. Claude Code on a Gemini model
+
+- What: a turn of Claude Code (`/v1/messages`) that names a model of Google's goes to the key for Gemini, if this machine or a box has one, and its answer comes back in Anthropic's form: thinking, calls of tools, pictures, a stream or one piece, and the tokens with those from Google's cache. So `/model` changes between Claude and Gemini within one chat.
+- Why: Claude Code speaks Anthropic's Messages alone, and Google has no address for those. Until now it got to no model of Google's.
+- The turn goes to Google's own form (`generateContent`) and not to its address for OpenAI's, which shows no thoughts there. Google signs them and refuses a turn in which the signature of a call is missing. Claude Code has no place for one at a call, but keeps the signatures of blocks of thinking. So Google's goes into the block before the call, behind `gemini:`, and back onto the call.
+- Between the two: what Claude signed is left out for Google, and a call without a signature gets the word that Google's documents name for it. What Google signed is taken out of a turn for Claude, which answers it with a 400.
+- Results of several calls are put into the order of the calls. Claude Code sends them as they came in.
+- A chat that is too long gets Anthropic's words for it, by which Claude Code makes it shorter. Google's other errors keep their fields beside Anthropic's, and the rule for keys (`geminiRead`) reads them as before.
+- Money: whoever names such a model has named whose key pays, as at the door `/gemini/v1`. Nothing goes there by itself, also when every plan is spent.
+- Without a key for Gemini nothing changes: the turn goes to Anthropic, which does not know the model.
+- `sr add-key --provider gemini` says that Google AI Pro and Ultra include credits for a key, and where they are claimed. Google's help says that its developer site is not needed for that.
+- Left out: web search, which Anthropic runs itself, and the signature at the end of a text, which Google does not insist on. Claude Code would take a block of thinking at the end of an answer for its last word.
+- `count_tokens` for such a model is answered here, with a quarter of the bytes.
+- Shown on 2027-01-01 with Claude Code 2.1.358 and Google itself, on a key: a file written, then read and counted in two calls at once, with the thoughts signed, no 400, and a good half of the input from Google's cache. A picture as a result, a resumed chat and the refusals were played against a made-up Google that goes by Google's documents.
+- Knobs: none.
+- Code: `internal/gemini`, `internal/proxy/by_model.go`, `Wire` in `internal/providers/providers.go`
+- Tests: the net's `a-chat-of-claude-code-goes-to-gemini-and-back`
