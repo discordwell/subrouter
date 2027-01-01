@@ -56,6 +56,7 @@ var homeDirCallers = map[string]bool{
 	// Google's program has its settings in HOME alone. agy.go only READS the rules that somebody gave it there, and never the login, and
 	// gemini.go only names ~/.ssh in a rule that closes it.
 	"internal/agentrun/gemini.go":     true,
+	"internal/agy/accounts.go":        true, // the folders that agy has there, and links into its own
 	"internal/agy/agy.go":             true,
 	"internal/agents/claude/store.go": true,
 	// Upstream merge 2026-09: honours KIMI_CODE_HOME first.

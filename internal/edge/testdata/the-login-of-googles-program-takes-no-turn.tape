@@ -23,7 +23,7 @@ Gemini · % left
 Account               Week    5h  Rolls  Status
 ────────────────────  ────  ────  ─────  ───────────
 agy                    70%        3d17h  as of 00:01
-agy · Claude and GPT   90%  100%  3d17h  as of 00:01
+agy · Claude and GPT   90%  100%  3d17h
 
 Server: box (https://198.51.100.2:8443)
 
@@ -36,7 +36,7 @@ Gemini · % left
 Account               Week    5h  Rolls  Status
 ────────────────────  ────  ────  ─────  ───────────
 agy                    70%        3d17h  as of 00:01
-agy · Claude and GPT   90%  100%  3d17h  as of 00:01
+agy · Claude and GPT   90%  100%  3d17h
 
 Total: 1 Claude profile, 2 Google accounts, 1 Codex (4 accounts)
 $ sr status agy
@@ -44,7 +44,7 @@ Gemini · % left
 Account               Week    5h  Rolls  Status
 ────────────────────  ────  ────  ─────  ───────────
 agy                    70%        3d17h  as of 00:01
-agy · Claude and GPT   90%  100%  3d17h  as of 00:01
+agy · Claude and GPT   90%  100%  3d17h
 
 It is the login of Google's own program, for subrouter gemini, subrouter agent gemini and subrouter image. Chats of Claude Code and Codex don't go there.
 Server: box (https://198.51.100.2:8443)
@@ -53,7 +53,7 @@ Gemini · % left
 Account               Week    5h  Rolls  Status
 ────────────────────  ────  ────  ─────  ───────────
 agy                    70%        3d17h  as of 00:01
-agy · Claude and GPT   90%  100%  3d17h  as of 00:01
+agy · Claude and GPT   90%  100%  3d17h
 
 It is the login of Google's own program, for subrouter gemini, subrouter agent gemini and subrouter image. Chats of Claude Code and Codex don't go there.
 $ sr plot
@@ -64,9 +64,9 @@ subrouter · 7d burn pace · local + box                                       D
   codex    1.95×  ▕█████████████████╎██████████████▍                         ▏  ceil 2.16×
   gemini   0.64×  ▕██████████▊      ╎                                        ▏  ceil 2.15×
                    0×               1×                                   3.5×
-                   3 accounts across local + box · 1 held on both, counted once
+                   4 accounts across local + box
 
-  ceiling · next 168h   claude, 1 accounts
+  ceiling · next 168h   gemini, 2 accounts
     (a line of the plot)
     (a line of the plot)
     (a line of the plot)
@@ -79,13 +79,13 @@ subrouter · 7d burn pace · local + box                                       D
     (a line of the plot)
   1.0×└───────────────────────────────────────────────────────────────────────────────────
         Sat                    Mon                    Wed                    Fri
+  (claude ceiling not charted)
   (codex ceiling not charted)
-  (gemini ceiling not charted)
 
   unspent · expiring soonest
   agy                              70%  in  89.8h
+  agy                              70%  in  89.8h
   b1@example.com                   10%  in  90.3h
-  m1                                0%  in  90.3h
 $ sr reset
 No saved resets.
 read usage: b1 m1

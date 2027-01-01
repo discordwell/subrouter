@@ -18,7 +18,10 @@ import (
 
 // naked runs a coding agent without subrouter, preserving every argument and
 // everything that the person set.
-func naked(args []string) error {
+func naked(args []string) error { return nakedIn(os.Environ(), args) }
+
+// nakedIn is the same with other variables than this process has.
+func nakedIn(variables, args []string) error {
 	agent := "codex"
 	if len(args) > 0 {
 		switch args[0] {
@@ -31,7 +34,7 @@ func naked(args []string) error {
 		return fmt.Errorf("%s is not installed or is not on PATH; install it before running `sr naked %s`", agent, agent)
 	}
 	env := map[string]string{}
-	for _, item := range os.Environ() {
+	for _, item := range variables {
 		if name, value, ok := strings.Cut(item, "="); ok && !strings.HasPrefix(name, "SUBROUTER_") && !strings.HasPrefix(name, "CODEROUTER_") {
 			env[name] = value
 		}

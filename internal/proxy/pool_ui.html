@@ -334,10 +334,12 @@ function renderHeader(){
     : '<div class="reason">no peer configured</div>';
 
   // Google's own program is past the pool: these are figures to read and no account of it.
-  $("google").innerHTML = b.google ? '<div class="reason" style="margin-top:8px"><b>Google</b> (sr agy), as of '
-    + esc(new Date(b.google.read_at).toLocaleString()) + '</div>' + b.google.limits.map(l =>
-      '<div class="reason">' + esc(l.id) + ' ' + (l.left_pct===undefined ? '?' : Math.round(l.left_pct)+'% left')
-      + (l.back_at ? ', full again ' + esc(new Date(l.back_at).toLocaleString()) : '') + '</div>').join("") : "";
+  const when = t => esc(new Date(t).toLocaleString());
+  $("google").innerHTML = (b.google||[]).map(a =>
+    '<div class="reason" style="margin-top:8px"><b>Google</b> ' + esc(a.label) + (a.usage_fetched_at ? ', as of ' + when(a.usage_fetched_at) : '')
+    + (a.active_sessions ? ', chats now: ' + a.active_sessions : '') + (a.error ? ' <span class="bad">' + esc(a.error) + '</span>' : '') + '</div>'
+    + (a.windows||[]).map(w => '<div class="reason">' + esc(w.Name) + ' ' + Math.round(100-w.UsedPercent) + '% left'
+      + (w.reset_at ? ', full again ' + when(w.reset_at) : '') + '</div>').join("")).join("");
 
   const age = (Date.now()-BOARD._recv)/1000;
   $("c-age").textContent = "⟳ "+Math.round(age)+"s";

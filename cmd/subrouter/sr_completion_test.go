@@ -105,7 +105,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 	}{
 		{"stat", "stats status", ""}, {"comp", "completion", ""}, {"completion _", "zsh bash", ""}, {"claude mo", "move", "-"},
 		{"claude re", "remove rename reset", ""}, {"codex re", "remove reset", ""}, {"codex isolation", "isolation-check", ""},
-		{"add _", "claude codex grok kimi", ""}, {"addr _", "claude", ""}, {"agent _", "claude codex gemini resume wait stop list", ""},
+		{"add _", "claude codex google grok kimi", ""}, {"addr _", "claude", ""}, {"agent _", "claude codex gemini resume wait stop list", ""},
 		{"box _", "add remove status", ""}, {"tenant key _", "create revoke", ""}, {"daemon re", "restart", ""},
 		// Claude logins, this machine's and its daemon's.
 		{"claude remove _", "CLAUDE", ""}, {"claude rm w", "work", ""}, {"claude addr _", "CLAUDE", ""}, {"add claude _", "CLAUDE", ""},

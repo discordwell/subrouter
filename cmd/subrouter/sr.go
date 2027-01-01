@@ -165,7 +165,9 @@ type srUsageRow struct {
 	// latest read failed or its sweep was cut, and these are its last good ones.
 	stale bool
 	// readAt is when the provider said these figures, zero where nobody knows.
-	readAt       time.Time
+	readAt time.Time
+	// running is the chats, runs and pictures of Google's program that are under way on the account.
+	running      int
 	revokedSince time.Time
 	// revokedKind is the server's death kind: "revoked" or
 	// "org_oauth_disallowed".
@@ -220,8 +222,8 @@ func (r srRunner) addProvider(ctx context.Context, args []string) error {
 			return fmt.Errorf("unknown provider %q; a Codex account is added with '%s codex add %s'", email, program, email)
 		}
 	}
-	if c := index[args[0]]; c != nil && c.words == agy.Program {
-		return fmt.Errorf("Google's login stays in its own program: '%[1]s agy login'. An API key for Gemini goes into the pool: '%[1]s add-key --provider gemini'", program)
+	if c := index[args[0]]; c != nil && (c.words == agy.Program || c.words == "gemini") {
+		return fmt.Errorf("Google's login stays in its own program: '%[1]s agy login', and '%[1]s google add' for another account. An API key for Gemini goes into the pool: '%[1]s add-key --provider gemini'", program)
 	}
 	return fmt.Errorf("unknown provider %q; use '%[2]s add codex', '%[2]s add claude', '%[2]s add kimi', '%[2]s add grok', or '%[2]s add-key' for an API key", args[0], program)
 }
@@ -766,7 +768,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 			now := supervisorNow(ctx, report)
 			supervisor, trial = now.old(report), now.onTrial()
 		}
-		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, agy.Last(), boxes.boxes...)
+		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, agy.Own.Last(), boxes.boxes...)
 	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
@@ -1985,7 +1987,7 @@ func usageRowErrorHint(row srUsageRow, program string) string {
 	if claudeAccountOnHold(row.err) {
 		return " (restricted by Anthropic; use another account)"
 	}
-	if row.err == nil || !authErrorNeedsReadd(row.err) {
+	if row.err == nil || !authErrorNeedsReadd(row.err) || usageProvider(row) == proxy.ProviderGoogle { // whose error names it
 		return ""
 	}
 	switch provider := usageProvider(row); {
@@ -2295,11 +2297,24 @@ var usageGridCells = map[string]func(srUsageRow) usageGridCell{
 	"Weekly":  windowCell(isClaudeWeeklyWindow),
 	"Credits": usageGridCreditsCell,
 	// The Claude and Codex table's cells (sr_status_table.go).
-	"Reset":           usageGridResetCell,
-	"ResetShort":      usageGridResetCellUndated,
-	"Detail":          usageGridClaudeDetailCell,
-	"Week":            percentCell(accountWideWindow(isLongQuotaWindow)),
-	"Short":           percentCell(accountWideWindow(isShortQuotaWindow)),
+	"Reset":      usageGridResetCell,
+	"ResetShort": usageGridResetCellUndated,
+	"Detail":     usageGridClaudeDetailCell,
+	"Week":       percentCell(accountWideWindow(isLongQuotaWindow)),
+	"Short":      percentCell(accountWideWindow(isShortQuotaWindow)),
+	"ShortBack": func(row srUsageRow) usageGridCell {
+		cell := meterCell(row, accountWideWindow(isShortQuotaWindow))
+		if window, _ := firstUsageWindow(row.windows, accountWideWindow(isShortQuotaWindow)); window.UsedPercent <= 0 {
+			cell.Note = "" // it is full now
+		}
+		return cell
+	},
+	"Chats": func(row srUsageRow) usageGridCell {
+		if row.running == 0 {
+			return usageGridCell{}
+		}
+		return usageGridCell{Text: strconv.Itoa(row.running)}
+	},
 	"Rolls":           usageTableRollsCell,
 	"Spend":           usageTableSpendCell,
 	"Extra":           usageGridClaudeExtraCell,

@@ -546,6 +546,7 @@ func usageRowsFromServerUsageStatuses(statuses []proxy.AccountUsageStatus, box .
 			headroom:              leastLeft(status.Windows),
 			stale:                 status.SweepCut,
 			readAt:                status.UsageFetchedAt,
+			running:               status.ActiveSessions,
 			tokenomics:            status.Tokenomics,
 		}
 		if status.AutoReset != nil {
