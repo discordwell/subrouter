@@ -2,9 +2,11 @@ package agentrun
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -43,6 +45,9 @@ func geminiArgs(s Spec, conversation string) []string {
 			}
 		} else {
 			deny = append(deny, "write_file(*)")
+		}
+		if s.Access == picture {
+			deny = append(deny, "command(*)", "unsandboxed(*)")
 		}
 		settings = map[string]any{"useG1Credits": false, "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox", "agentMode": mode,
 			"allowNonWorkspaceAccess": false, "permissions": map[string]any{"allow": allow, "deny": deny}}
@@ -125,6 +130,34 @@ func readGemini(line []byte, r *Result) {
 	}
 }
 
+// picture is the access of a turn that has its tool for pictures and nothing else. What a rule denies does not end a turn, as what agy
+// would have to ask for does, and no wider rule of the person's goes before it.
+const picture Access = "picture"
+
+const pictureBrief = "Make one picture with your tool for pictures, and do nothing else: run no command, use no tool for files and convert nothing. " +
+	"Answer with the path of the picture alone. This is what it has to show:\n\n"
+
+// Picture has Gemini make one and returns the file, which lies in agy's own folder. agy leads to that tool through a model only, so this
+// takes its smallest. What the model says is no sign: the picture itself is.
+func Picture(ctx context.Context, words string) (file string, err error) {
+	s := Spec{CLI: Gemini, Model: "gemini-4-hydrogen", Effort: "low", Access: picture}
+	if err := geminiServes(s.Model); err != nil {
+		return "", err
+	}
+	if s.Dir, err = os.MkdirTemp("", "sr-image-"); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(s.Dir)
+	child := exec.Command(agy.Program, geminiArgs(s, "")...)
+	child.Dir, child.Env, child.Stdin = s.Dir, childEnv(""), strings.NewReader(pictureBrief+words)
+	r := Once(ctx, Gemini, child, func() string { return "" })
+	geminiEnded(s, &r)
+	if file = agy.Picture(r.Conversation); file != "" {
+		return file, nil
+	}
+	return "", &Refusal{Code: max(ExitFailed, r.ExitCode()), Why: cmp.Or(r.Error, "Gemini made no picture, and said: "+r.Answer)}
+}
+
 func geminiReady(s Spec) error {
 	if s.Access != Full {
 		actions := []string{"command", "unsandboxed"}
@@ -136,7 +169,12 @@ func geminiReady(s Spec) error {
 				"take that rule out in agy, with /permissions, or start the run with --access full"}
 		}
 	}
-	if limit, is := agy.Last().Spent(s.Model); is && !limit.BackAt.IsZero() {
+	return geminiServes(s.Model)
+}
+
+// geminiServes refuses a model that could not answer now.
+func geminiServes(model string) error {
+	if limit, is := agy.Last().Spent(model); is && !limit.BackAt.IsZero() {
 		return &Refusal{ExitNoPool, geminiSpent(limit), ""} // nobody asks again before that
 	}
 	usage, err := agy.Ask()
@@ -146,7 +184,7 @@ func geminiReady(s Spec) error {
 	case errors.Is(err, agy.ErrSignedOut):
 		return &Refusal{ExitOwner, err.Error(), "agy login"}
 	}
-	if limit, is := usage.Spent(s.Model); is && err == nil { // without a new answer the old one has been looked at above
+	if limit, is := usage.Spent(model); is && err == nil { // without a new answer the old one has been looked at above
 		return &Refusal{ExitNoPool, geminiSpent(limit), ""}
 	}
 	return nil

@@ -185,6 +185,27 @@ func (u Usage) Spent(model string) (spent Limit, is bool) {
 	return spent, is
 }
 
+// Picture is the last one that a conversation has made, or "": agy tries again when one is not as it was wanted, and keeps all. They lie
+// in the folder that it has for the conversation, which no document of Google's names (1.6.7, 2027-01-01).
+func Picture(conversation string) (file string) {
+	home, err := os.UserHomeDir()
+	if err != nil || conversation == "" || filepath.Base(conversation) != conversation {
+		return ""
+	}
+	folder := filepath.Join(home, ".gemini", "antigravity-cli", "brain", conversation)
+	entries, _ := os.ReadDir(folder)
+	var last time.Time
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() && pictures[strings.ToLower(filepath.Ext(entry.Name()))] && info.ModTime().After(last) {
+			file, last = filepath.Join(folder, entry.Name()), info.ModTime()
+		}
+	}
+	return file
+}
+
+var pictures = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true}
+
 // Loose is a rule that allows agy one of these actions in every session or in those of a project, and the file that has it. The
 // rules that a session is given replace those of settings.json and are added to these two, and none takes one of these back (agy
 // 1.6.7, 2027-01-01): with unsandboxed(*) among them a session that may change nothing wrote where it liked.

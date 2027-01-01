@@ -130,7 +130,7 @@ func runBuild() bool {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(max(1, commandExit(io.Discard, "", err)))
 	}
 	return true
 }

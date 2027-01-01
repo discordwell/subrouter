@@ -14,6 +14,7 @@ Not released yet.
 - `subrouter relay` takes a new token from its file at once, without a restart.
 - `sr config set accounts.<name>.last true` has an account of this machine go last, for a line that is thin. New chats go to a box while one has room, and to that account when none has or no box answers. It is off until you type it. What is left of the week of such an account is lost when it rolls. [How](docs/accounts.md#an-account-that-goes-last)
 - `sr agent gemini` gives a job to Gemini, through Google's own program on the login that it has itself. `sr agy` and `sr gemini` start that program, and `sr status` shows what is left of Google's limits. The pool never has that login. [What Google allows](docs/design/google.md)
+- `sr image a hover tank, seen from above -o tank.png` has Google's own program make a picture.
 - A key or a label no longer begins with what the terminal says by itself, for example that you left its window to copy the key. `sr add-key` refuses a key with a sign in it that no key has, and a provider whose name is a slip of a known one, such as `gemini.`.
 - `sr try-key gemini` asks one short question on an API key and says what it cost.
 - `sr update`, also with `--auto` and `--everywhere`, asks GitHub again when the line breaks for a moment.

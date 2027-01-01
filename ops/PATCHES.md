@@ -7710,6 +7710,17 @@ The owner, 2026-12-31, about `sr claude addr`.
 - Code: `cmd/subrouter/sr_try_key.go`, `internal/models/table.go`, `internal/providers/table.go` (`geminiRead`)
 - Tests: a line in `internal/providers/providers_test.go`, and the net's `what-each-answer-does-to-a-turn-by-key`
 
+### 173.4. `sr image`
+
+- What: `sr image <words> [-o FILE.png|jpg]` starts `agy` without a window, with the model `gemini-4-hydrogen` at effort low and a fixed brief, and puts the picture that it made into FILE. It prints the path, the size and the time. Without `-o` the name is made of the words, and no file is written over.
+- Why: a picture should need one line and no agent to talk to. `agy` leads to its tool for pictures only through a model, so this is as direct as Google's program allows.
+- The run may use no shell, no tool for files, no MCP server and no web page. Those are rules (`deny`) and not questions, so a try of one ends nothing, and no wider rule of the person's goes before them: shown with the real agy and `command(*)` and `unsandboxed(*)` allowed for every session.
+- The picture is found by the conversation and not by the answer, which held a remark and a path. Of several tries the last one counts.
+- A limit that is used up gives exit status 75 and the time, as with `sr agent gemini`.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_image.go`, `Picture` in `internal/agentrun/gemini.go` and in `internal/agy/agy.go`
+- Tests: `TestAPictureGoesWhereThePersonSaid`
+
 ## 174. What a terminal says by itself is no part of a key
 
 - What: each prompt leaves out the escape sequences of the terminal: that its window was left and is back (ESC [ O, ESC [ I), what stands around a paste (ESC [ 200~, ESC [ 201~), and late answers to an earlier program. A key that still has a space, a control character or a sign beyond ASCII in it is refused and not saved.

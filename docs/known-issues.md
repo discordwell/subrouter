@@ -60,6 +60,8 @@ Nobody here has had a real answer from any of them, but for Google's own program
 
 **Gemini's answer can be `failed` though it has worked.** What Google's program would have to ask a person ends its turn, such as a command that is to run outside the sandbox. The error names it, and `answer` has Gemini's last words, which may be a remark on the way. If a helper of Gemini's was refused, they can also be the whole answer: Google's program does not say which. `sr agent resume <id>` goes on, with a word on how to do without. (`readGemini` there)
 
+**`sr image` rests on a place that Google has not written down.** `agy` 1.6.7 puts its pictures into `~/.gemini/antigravity-cli/brain/<conversation>`. If another version puts them elsewhere, the command says that Gemini made none. `sr agy` shows then where it is. (`Picture` in `internal/agy/agy.go`)
+
 **The first `sr status` shows nothing of Google's limits, and the next one does.** It waits for nobody and asks for the next look, and only at a terminal. (`renewAgyUsage` in `cmd/subrouter/sr_agy.go`)
 
 **What OpenAI answers a Codex account that goes on with its credits** has not been seen either. The daemon logs the first answer of that kind. (`CreditsInfo.Left` in `internal/accounts/codex_usage.go`)

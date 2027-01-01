@@ -160,6 +160,11 @@ has it. sr status shows what is left of its limits. An API key for Gemini is for
 			run: func(_ srRunner, _ context.Context, args []string) error {
 				return naked(append([]string{agy.Program}, args...))
 			}},
+		{words: "image", args: "<words>... [-o <file>.png|jpg]", about: "Have Google's Antigravity CLI make a picture of these words, on its own login",
+			more: `-o FILE   where it goes, as the kind that its name says. Without it: into this folder, with a name made of the words
+
+It takes about half a minute and counts on the same limits of Google's as sr agy. Exit status 75: one is used up, and the error says
+until when. Google may keep what it is sent.`, run: srRunner.image},
 		{words: "kimi", args: "[<kimi's own words>...]", about: "Start Kimi Code on the pool. Plain kimi stays direct", marks: launch,
 			more: pinnedHelp + `
 
