@@ -516,6 +516,7 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		}},
 		{words: sessionNotifyCommand, marks: hidden | launch | loggedOut, run: plain(runSessionNotify)},
 		{words: agentrun.HiddenCommand, marks: hidden | launch | loggedOut, run: func(r srRunner, _ context.Context, args []string) error { return runAgentStep(r.program, args) }},
+		{words: agyCommand, marks: hidden | launch | loggedOut | quiet, run: func(srRunner, context.Context, []string) error { _, _ = agy.Ask(); return nil }},
 	}}, {"Words that are gone", []command{
 		// Each is a command of upstream's, or was one here.
 		{words: "server current", also: "server default|server clear-default|server unset|remote current|remote default",

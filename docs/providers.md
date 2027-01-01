@@ -69,7 +69,7 @@ sr agy                     # Google's program as it is. sr gemini is the same
 sr agent gemini -m gemini-4-neon -e high -f brief.md
 ```
 
-The login stays in that program. Subrouter never reads it, and nothing of it goes through the daemon. `sr status` shows what is left of Google's limits, as `agy` says it. [One agent starts another](clients.md#one-agent-starts-another) has the rest, and [What Google allows](design/google.md) the reasons. One login is all it knows, since Google's terms do not say that one person may change between several.
+The login stays in that program. Subrouter never reads it, and nothing of it goes through the daemon. `sr status` shows what is left of Google's limits, as `agy` said it last, and asks anew behind a look at a terminal. So the first look shows nothing of it. [One agent starts another](clients.md#one-agent-starts-another) has the rest, and [What Google allows](design/google.md) the reasons. One login is all it knows, since Google's terms do not say that one person may change between several.
 
 **With an API key** from [Google AI Studio](https://aistudio.google.com/apikey), on the pool. **Each question then costs money**, whatever plan you have:
 

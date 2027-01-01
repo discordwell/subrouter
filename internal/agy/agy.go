@@ -1,6 +1,7 @@
 // Package agy asks Google's own program, the Antigravity CLI, what is left of its limits. Google allows its login in that program
 // alone (docs/design/google.md). So nothing here opens the login, the Keychain or a folder of it, and nothing reaches Google but what
-// agy sends. Only a command that a person or an agent typed calls Ask. The daemon reads Last, and asks nobody.
+// agy sends. Only a command that somebody typed asks: sr agent gemini before and after a run, and sr status at a terminal, which
+// leaves it to a process of its own (Claim). The daemon reads Last, and asks nobody.
 package agy
 
 import (
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +21,9 @@ import (
 
 // Program is what Google calls it on PATH.
 const Program = "agy"
+
+// Patience is how long agy may take to say what is left. With a real login it took 2.4 s (1.6.7 on a Mac, 2027-01-01).
+const Patience = 20 * time.Second
 
 var (
 	ErrNotHere   = errors.New("agy is not installed or not on PATH")
@@ -65,8 +70,38 @@ func (u Usage) Known() *Usage {
 	return &u
 }
 
-// Ask starts agy for its answer and writes that down. When none comes it returns the last one, with the error.
-func Ask(ctx context.Context) (Usage, error) {
+// Claim is whether the caller is to ask anew, since nobody has for that long. It writes down that somebody does, so of several
+// looks at once one gets it, and after a try without an answer nobody does before that time is over.
+func Claim(every time.Duration) bool {
+	if _, err := exec.LookPath(Program); err != nil {
+		_ = os.Remove(file())
+		return false
+	}
+	lock, err := fsutil.TryLockFile(file() + ".lock")
+	if err != nil {
+		return false
+	}
+	defer lock.Close()
+	u := Last()
+	if time.Since(u.AskedAt) < every {
+		return false
+	}
+	u.AskedAt = time.Now().UTC().Truncate(time.Second)
+	return u.keep() == nil
+}
+
+func (u Usage) keep() error {
+	body, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	return fsutil.ReplaceFile(file(), body, 0o600)
+}
+
+// Ask starts agy for its answer and writes that down. When none comes in Patience it returns the last one, with the error.
+func Ask() (Usage, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), Patience)
+	defer cancel()
 	u := Last()
 	u.AskedAt = time.Now().UTC().Truncate(time.Second)
 	answer, err := say(ctx, "usage", "--json")
@@ -83,9 +118,7 @@ func Ask(ctx context.Context) (Usage, error) {
 	case ctx.Err() == nil && signedOut(ctx):
 		u, err = Usage{AskedAt: u.AskedAt}, ErrSignedOut
 	}
-	if body, failed := json.Marshal(u); failed == nil {
-		_ = fsutil.ReplaceFile(file(), body, 0o600) // without it the next command asks again
-	}
+	_ = u.keep() // without it the next command asks again
 	return u, err
 }
 
@@ -100,6 +133,10 @@ func say(ctx context.Context, words ...string) ([]byte, error) {
 	child := exec.CommandContext(ctx, Program, words...)
 	child.Dir = os.TempDir()                 // not in a project, whose own settings and tools it would load
 	child.WaitDelay = 200 * time.Millisecond // what a wrapper of it has started may hold the pipe
+	Apart(child)
+	child.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { // by them a wrapper of agy tells the terminal that an agent works there
+		return strings.HasPrefix(entry, "PARADEV_") || strings.HasPrefix(entry, "SUPERSET_")
+	})
 	return child.Output()
 }
 

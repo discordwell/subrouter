@@ -58,6 +58,8 @@ Nobody here has had a real answer from any of them, Google's program with a real
 
 **Gemini's answer can be `failed` though it has worked.** What Google's program would have to ask a person ends its turn, such as a command that wants the network. The answer names it. `sr agent resume <id>` goes on, with a word on how to do without. (`readGemini` there)
 
+**The first `sr status` shows nothing of Google's limits, and the next one does.** It waits for nobody and asks for the next look, and only at a terminal. (`renewAgyUsage` in `cmd/subrouter/sr_agy.go`)
+
 **What OpenAI answers a Codex account that goes on with its credits** has not been seen either. The daemon logs the first answer of that kind. (`CreditsInfo.Left` in `internal/accounts/codex_usage.go`)
 
 ## Is it none of these?

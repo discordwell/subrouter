@@ -2,13 +2,11 @@ package agentrun
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -17,9 +15,6 @@ import (
 // gemini is Google's own program. Its login serves in it alone, so a run goes past the pool (docs/design/google.md).
 var gemini = vendor{args: geminiArgs, read: readGemini, threadUsage: true,
 	own: &own{program: agy.Program, ready: geminiReady, ended: geminiEnded}}
-
-// geminiPatience is how long agy may take to say what is left, before a turn and after it.
-const geminiPatience = 20 * time.Second
 
 // geminiArgs gives read and write agy's own sandbox, in which a command runs without asking, sees Dir as far as the rules allow and has
 // no network. What agy would have to ask about ends its turn with no answer, so the rules name what can be foreseen. They replace those
@@ -126,9 +121,7 @@ func geminiReady(s Spec) error {
 	if limit, is := agy.Last().Spent(s.Model); is && !limit.BackAt.IsZero() {
 		return &Refusal{ExitNoPool, geminiSpent(limit), ""} // nobody asks again before that
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), geminiPatience)
-	defer cancel()
-	usage, err := agy.Ask(ctx)
+	usage, err := agy.Ask()
 	switch {
 	case errors.Is(err, agy.ErrNotHere):
 		return &Refusal{ExitOwner, err.Error(), "install Google's Antigravity CLI (antigravity.google/docs/install), then agy login"}
@@ -144,9 +137,7 @@ func geminiReady(s Spec) error {
 // geminiEnded reads the limits once more, for sr status too. agy tries again in silence when it meets a limit, so a turn that was cut
 // short there says nothing of it.
 func geminiEnded(s Spec, r *Result) {
-	ctx, cancel := context.WithTimeout(context.Background(), geminiPatience)
-	defer cancel()
-	usage, _ := agy.Ask(ctx)
+	usage, _ := agy.Ask()
 	if limit, is := usage.Spent(s.Model); is && (r.Status == Failed || r.Status == OutOfTime) {
 		r.Error = geminiSpent(limit) + ". " + r.Error
 	}
