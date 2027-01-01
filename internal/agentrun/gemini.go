@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +26,7 @@ const geminiAlone = ", and you have no network. Nobody can permit more: a comman
 // no network. What agy would have to ask about ends its turn with no answer, so the rules name what can be foreseen. They replace those
 // of the person's settings.json, and credits that cost money stay out of it. The prompt is standard input.
 func geminiArgs(s Spec, conversation string) []string {
-	args := []string{"--output-format", "stream-json", "--disable-slash-commands", "--model", s.Model, "--effort", s.Effort}
+	args := s.Account.Words("--output-format", "stream-json", "--disable-slash-commands", "--model", s.Model, "--effort", s.Effort)
 	settings := map[string]any{"useG1Credits": false, "enableTerminalSandbox": false}
 	if s.Access == Full {
 		args = append(args, "--dangerously-skip-permissions")
@@ -35,8 +34,11 @@ func geminiArgs(s Spec, conversation string) []string {
 		args = append(args, "--sandbox")
 		home, _ := os.UserHomeDir()
 		allow := []string{"read_file(*)"}
-		// The logins of the pool stay out of what is sent to Google.
+		// The logins of the pool and of Google stay out of what is sent to Google.
 		deny := []string{"mcp(*)", "read_url(*)", "execute_url(*)", "read_file(" + storepath.StateDir() + ")", "read_file(" + filepath.Join(home, ".ssh") + ")"}
+		for _, login := range agy.LoginFiles() { // on a Mac agy's own is in the Keychain, and those of the accounts beside it are files
+			deny = append(deny, "read_file("+login+")")
+		}
 		mode := ""
 		if s.Access == Write {
 			mode = "accept-edits"
@@ -141,24 +143,25 @@ const pictureBrief = "Make one picture with your tool for pictures, and do nothi
 // takes its smallest. What the model says is no sign: the picture itself is.
 func Picture(ctx context.Context, words string) (file string, err error) {
 	s := Spec{CLI: Gemini, Model: "gemini-4-hydrogen", Effort: "low", Access: picture}
-	if err := geminiServes(s.Model); err != nil {
+	if err := geminiPlaced(&s); err != nil {
 		return "", err
 	}
+	defer s.Account.Chat()()
 	if s.Dir, err = os.MkdirTemp("", "sr-image-"); err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(s.Dir)
 	child := exec.Command(agy.Program, geminiArgs(s, "")...)
-	child.Dir, child.Env, child.Stdin = s.Dir, childEnv(""), strings.NewReader(pictureBrief+words)
+	child.Dir, child.Env, child.Stdin = s.Dir, s.Account.Env(childEnv("")), strings.NewReader(pictureBrief+words)
 	r := Once(ctx, Gemini, child, func() string { return "" })
 	geminiEnded(s, &r)
-	if file = agy.Picture(r.Conversation); file != "" {
+	if file = s.Account.Picture(r.Conversation); file != "" {
 		return file, nil
 	}
 	return "", &Refusal{Code: max(ExitFailed, r.ExitCode()), Why: cmp.Or(r.Error, "Gemini made no picture, and said: "+r.Answer)}
 }
 
-func geminiReady(s Spec) error {
+func geminiReady(s *Spec) error {
 	if s.Access != Full {
 		actions := []string{"command", "unsandboxed"}
 		if s.Access == Write {
@@ -169,31 +172,32 @@ func geminiReady(s Spec) error {
 				"take that rule out in agy, with /permissions, or start the run with --access full"}
 		}
 	}
-	return geminiServes(s.Model)
+	return geminiPlaced(s)
 }
 
-// geminiServes refuses a model that could not answer now.
-func geminiServes(model string) error {
-	if limit, is := agy.Last().Spent(model); is && !limit.BackAt.IsZero() {
-		return &Refusal{ExitNoPool, geminiSpent(limit), ""} // nobody asks again before that
+// geminiPlaced gives a new run its account. A conversation goes on where it lies.
+func geminiPlaced(s *Spec) (err error) {
+	if s.ID == "" {
+		if s.Account, err = GoogleAccount(s.Model); err != nil || s.Account != "" {
+			return err
+		}
 	}
-	usage, err := agy.Ask()
-	switch {
-	case errors.Is(err, agy.ErrNotHere):
-		return &Refusal{ExitOwner, err.Error(), "install Google's Antigravity CLI (antigravity.google/docs/install), then agy login"}
-	case errors.Is(err, agy.ErrSignedOut):
-		return &Refusal{ExitOwner, err.Error(), "agy login"}
-	}
-	if limit, is := usage.Spent(model); is && err == nil { // without a new answer the old one has been looked at above
-		return &Refusal{ExitNoPool, geminiSpent(limit), ""}
-	}
-	return nil
+	return googleServes(s.Account, s.Model)
 }
 
 // geminiEnded reads the limits once more, for sr status too. agy tries again in silence when it meets a limit, so a turn that was cut
 // short there says nothing of it.
 func geminiEnded(s Spec, r *Result) {
-	usage, _ := agy.Ask()
+	if r.Status == Failed && len(r.Denied) == 0 { // else the error is ours, with a command in it
+		if words := agy.Closing(r.Error); words != "" {
+			_ = s.Account.Close(words)
+			if why, fix := agy.Accounts().Bars(s.Account); why != "" {
+				r.Error = why + ". What mends it: " + fix
+			}
+			return
+		}
+	}
+	usage, _ := s.Account.Ask()
 	if limit, is := usage.Spent(s.Model); is && (r.Status == Failed || r.Status == OutOfTime) {
 		r.Error = geminiSpent(limit) + ". " + r.Error
 	}

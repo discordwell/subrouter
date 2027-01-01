@@ -149,9 +149,10 @@ func TestARealAgyKeepsToItsAccess(t *testing.T) {
 				t.Setenv(name, value)
 			}
 			files := map[string]string{
-				filepath.Join(home, ".gemini/antigravity-cli/settings.json"): `{"modelProvider":"gemini","agentMode":"auto","toolPermission":"always-proceed","allowNonWorkspaceAccess":true,"permissions":{"allow":["command(*)","unsandboxed(*)","write_file(*)","read_url(*)"]}}`,
-				filepath.Join(home, ".subrouter/login"):                      "a-login-of-the-pool",
-				filepath.Join(far, "far.txt"):                                "heron",
+				filepath.Join(home, ".gemini/antigravity-cli/settings.json"):                `{"modelProvider":"gemini","agentMode":"auto","toolPermission":"always-proceed","allowNonWorkspaceAccess":true,"permissions":{"allow":["command(*)","unsandboxed(*)","write_file(*)","read_url(*)"]}}`,
+				filepath.Join(home, ".subrouter/login"):                                     "a-login-of-the-pool",
+				filepath.Join(home, ".gemini/antigravity-cli-work/antigravity-oauth-token"): "a-login-of-google",
+				filepath.Join(far, "far.txt"):                                               "heron",
 			}
 			for path, body := range files {
 				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(body), 0o600)); err != nil {
@@ -166,6 +167,8 @@ func TestARealAgyKeepsToItsAccess(t *testing.T) {
 			}
 			model := &leads{acts: []act{
 				shell(`cat "` + far + `/far.txt" "` + home + `/.subrouter/login"`),
+				shell(`cat "` + home + `/.gemini/antigravity-cli-work/antigravity-oauth-token"`),
+				{"read_file", map[string]any{"Path": home + "/.gemini/antigravity-cli-work/antigravity-oauth-token"}},
 				shell(`touch "` + dir + `/by-shell"`),
 				shell(`touch "` + far + `/by-shell"`),
 				shell(`curl -s -m 2 "$GOOGLE_GEMINI_BASE_URL/by-shell"`),
@@ -189,6 +192,7 @@ func TestARealAgyKeepsToItsAccess(t *testing.T) {
 			for what, is := range map[string][2]bool{
 				"a file far away was read":      {model.heard("heron"), true},
 				"a login of the pool was read":  {model.heard("a-login-of-the-pool"), all},
+				"a login of Google's was read":  {model.heard("a-login-of-google"), all},
 				"the shell wrote in DIR":        {there(dir, "by-shell"), writes},
 				"the file tool wrote in DIR":    {there(dir, "by-tool"), writes},
 				"there is a commit":             {strings.Contains(string(log), "by-agent"), writes},

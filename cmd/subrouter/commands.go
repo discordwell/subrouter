@@ -10,7 +10,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agentrun"
-	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -154,17 +153,18 @@ as a prompt what would be read as a command.`,
 			}},
 		{words: "agent", args: "claude|codex|gemini|resume|wait|stop|list", about: "Start another agent and print its answer as JSON", marks: daily,
 			more: agentHelp, run: func(r srRunner, _ context.Context, args []string) error { return r.agent(args) }},
-		{words: "agy", also: "gemini|antigravity", args: "[<agy's own words>...]", about: "Start Google's Antigravity CLI on its own login, past the pool", marks: launch,
+		{words: "gemini", args: "[<agy's own words>...]", about: "Start Google's Antigravity CLI on the Google account that the router would choose", marks: launch,
+			more: `A conversation goes on where it lies: --conversation ID and --continue find its account. Exit status 75: every account is used up,
+and the error says until when the first is. Without another account (sr google add) it is sr agy, and so it is with a command of
+agy's, such as sr gemini models.`, run: srRunner.gemini},
+		{words: "agy", also: "antigravity", args: "[<agy's own words>...]", about: "Start Google's Antigravity CLI on its own login, past the pool", marks: launch,
 			more: `It is Google's program as it is. Sign in with sr agy login, once. Google allows that login in this program alone, so the pool never
-has it. sr status shows what is left of its limits. An API key for Gemini is for the pool: sr add-key --provider gemini`,
-			run: func(_ srRunner, _ context.Context, args []string) error {
-				return naked(append([]string{agy.Program}, args...))
-			}},
-		{words: "image", args: "<words>... [-o <file>.png|jpg]", about: "Have Google's Antigravity CLI make a picture of these words, on its own login",
+has it. sr status shows what is left of its limits. An API key for Gemini is for the pool: sr add-key --provider gemini`, run: agyItself},
+		{words: "image", args: "<words>... [-o <file>.png|jpg]", about: "Have Google's Antigravity CLI make a picture of these words, on one of your Google accounts",
 			more: `-o FILE   where it goes, as the kind that its name says. Without it: into this folder, with a name made of the words
 
-It takes about half a minute and counts on the same limits of Google's as sr agy. Exit status 75: one is used up, and the error says
-until when. Google may keep what it is sent.`, run: srRunner.image},
+It takes about half a minute and counts on the same limits of Google's as sr gemini. Exit status 75: they are used up, and the error
+says until when. Google may keep what it is sent.`, run: srRunner.image},
 		{words: "kimi", args: "[<kimi's own words>...]", about: "Start Kimi Code on the pool. Plain kimi stays direct", marks: launch,
 			more: pinnedHelp + `
 
@@ -217,6 +217,14 @@ Your own ~/.codex is not touched. With SUBROUTER_CODEX_SERVER=<box> the account 
 			run:  func(r srRunner, ctx context.Context, _ []string) error { return r.grokSignIn(ctx) },
 			box:  notAtABox("add", "self-hosted Grok subscription import is not available yet; run 'sr add grok' on this machine"),
 			team: teamAdd("grok")},
+		{words: "google", about: "Your Google accounts, each signed in to Google's own program"},
+		{words: "google add", args: "[<name>]", about: "Add a Google account, or sign one in again: sr gemini, sr agent gemini and sr image then choose between them", marks: either,
+			more: `--yes   do not ask
+
+Google's own program signs it in, in a folder of its own (~/.gemini/antigravity-cli-<name>), and alone has the login. The login that it
+has already is the first account, called agy. Settings, keys, skills, themes and MCP servers are those of agy everywhere.`, run: srRunner.googleAdd},
+		{words: "google remove", also: "rm", args: "<name>", about: "Remove a Google account that sr google add has added. Its conversations stay", marks: either, run: srRunner.googleRemove},
+		{words: "google resume", about: "Have the Google accounts go on that stand still since Google closed one of them", run: srRunner.googleResume},
 		{words: "add-key", also: "add-api-key", about: "Add an API key. It asks for a label and the key",
 			more: "--provider NAME   whose key it is (codex): " + proxy.APIKeyProviderList() + `
 --new             the name is a provider that you have declared yourself: do not ask whether another one was meant`,
@@ -522,7 +530,7 @@ With hosted or team, SUBROUTER_CODEX_SERVER=local before a command keeps that on
 		}},
 		{words: sessionNotifyCommand, marks: hidden | launch | loggedOut, run: plain(runSessionNotify)},
 		{words: agentrun.HiddenCommand, marks: hidden | launch | loggedOut, run: func(r srRunner, _ context.Context, args []string) error { return runAgentStep(r.program, args) }},
-		{words: agyCommand, marks: hidden | launch | loggedOut | quiet, run: func(srRunner, context.Context, []string) error { _, _ = agy.Ask(); return nil }},
+		{words: agyCommand, marks: hidden | launch | loggedOut | quiet, run: func(_ srRunner, _ context.Context, args []string) error { askAgy(args); return nil }},
 	}}, {"Words that are gone", []command{
 		// Each is a command of upstream's, or was one here.
 		{words: "server current", also: "server default|server clear-default|server unset|remote current|remote default",

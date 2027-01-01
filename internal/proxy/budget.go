@@ -18,8 +18,9 @@ import (
 // fiveHourShare is the share of its account's week a full five-hour window
 // holds. Codex: 18 windows of a Plus account, 2026-12. Claude: one window of a
 // Max 20x account, of which 33% was 7 to 8 points of the week, 2026-12-22. The
-// other plans are taken to hold the same share of their own weeks.
-var fiveHourShare = map[accounts.Provider]float64{accounts.ProviderCodex: 0.159, accounts.ProviderClaude: 0.22}
+// other plans are taken to hold the same share of their own weeks. Google: a guess,
+// between the two others. Nobody has measured it.
+var fiveHourShare = map[accounts.Provider]float64{accounts.ProviderCodex: 0.159, accounts.ProviderClaude: 0.22, ProviderGoogle: 0.2}
 
 // PlanSize is a plan's week in weeks of its provider's standard plan, Claude
 // Max 20x or Codex Plus. Claude's plans are sized by their names, and Codex Pro

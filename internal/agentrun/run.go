@@ -48,7 +48,7 @@ func (r Runner) Start(s Spec, brief []byte, limit time.Duration) (id string, err
 			return "", misuse("you are %d runs deep already (%s). Do this part yourself, or report that it needs another agent", maxDepth, parent.ID)
 		}
 	}
-	if err := r.ready(s); err != nil {
+	if err := r.ready(&s); err != nil {
 		return "", err
 	}
 	r.expire()
@@ -75,7 +75,7 @@ func (r Runner) Resume(id string, brief []byte, limit time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := r.ready(s); err != nil {
+	if err := r.ready(&s); err != nil {
 		return err
 	}
 	return r.begin(s, brief, limit)
@@ -137,8 +137,8 @@ func (parent Spec) allows(s Spec) bool {
 
 // ready refuses a turn that its caller may not have, or that could not reach
 // the pool.
-func (r Runner) ready(s Spec) error {
-	if parent, err := r.spec(os.Getenv(parentEnv)); err == nil && !parent.allows(s) {
+func (r Runner) ready(s *Spec) error {
+	if parent, err := r.spec(os.Getenv(parentEnv)); err == nil && !parent.allows(*s) {
 		return misuse("you run with --access %s in %s, so what you start may not have a wider one, write elsewhere, or take words after --", parent.Access, parent.Dir)
 	}
 	const blocked = "this shell is inside a sandbox that blocks the pool. With the fix in place, type sr agent alone on its line: -f brief.md, and no <, | or &&"

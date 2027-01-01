@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/agy"
 )
 
 // CLI is an agent program this package can start.
@@ -51,8 +53,9 @@ type vendor struct {
 
 type own struct {
 	program string
-	// ready refuses a turn that could not be served now, or that could do more than its access says.
-	ready func(s Spec) error
+	// ready refuses a turn that could not be served now, or that could do more than its access says. For a new run it chooses the
+	// account.
+	ready func(s *Spec) error
 	// ended adds to the result of a turn what the CLI does not say itself.
 	ended func(s Spec, r *Result)
 }
@@ -87,17 +90,19 @@ const (
 // because the CLIs forget: Codex drops the sandbox, model and effort, and
 // Claude Code the effort.
 type Spec struct {
-	ID            string    `json:"id"` // "codex-632989"
-	CLI           CLI       `json:"cli"`
-	Model         string    `json:"model"`
-	Effort        string    `json:"effort"`
-	Access        Access    `json:"access"`
-	Dir           string    `json:"dir"`                      // absolute, with no symlink in it
-	Extra         []string  `json:"extra,omitempty"`          // more words for the CLI, passed as they are
-	Parent        string    `json:"parent,omitempty"`         // the run that started this one
-	ParentSession string    `json:"parent_session,omitempty"` // the Claude session or Codex thread that did
-	Depth         int       `json:"depth"`
-	Created       time.Time `json:"created"`
+	ID     string `json:"id"` // "codex-632989"
+	CLI    CLI    `json:"cli"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+	Access Access `json:"access"`
+	Dir    string `json:"dir"` // absolute, with no symlink in it
+	// Account is Gemini's, whose folder has the conversation. It is "" for agy's own login where there was no other.
+	Account       agy.Account `json:"account,omitempty"`
+	Extra         []string    `json:"extra,omitempty"`          // more words for the CLI, passed as they are
+	Parent        string      `json:"parent,omitempty"`         // the run that started this one
+	ParentSession string      `json:"parent_session,omitempty"` // the Claude session or Codex thread that did
+	Depth         int         `json:"depth"`
+	Created       time.Time   `json:"created"`
 }
 
 // Usage counts a turn's tokens the same way for every vendor: Input holds the

@@ -135,6 +135,17 @@ var codexTableColumns = []usageTableColumn{
 	{Key: "Status", Title: "Status", capWidth: 30, shown: usageGridRowsHaveValue},
 }
 
+// geminiTableColumns is the table of the accounts of Google's own program. Its five hours have their own time beside them, since nobody
+// but a look at the page says when they are full again.
+var geminiTableColumns = []usageTableColumn{
+	{Key: "Account", Title: "Account", capWidth: 48},
+	{Key: "Week", Title: "Week", percent: true, shown: usageGridRowsHaveValue},
+	{Key: "ShortBack", Title: "5h", percent: true, shown: usageGridRowsHaveValue},
+	{Key: "Rolls", Title: "Rolls", shown: usageGridRowsHaveValue},
+	{Key: "Chats", Title: "Chats", shown: usageGridRowsHaveValue},
+	{Key: "Status", Title: "Status", capWidth: 30, shown: usageGridRowsHaveValue},
+}
+
 // usageTableSharedPlan is the plan label every row that read its plan
 // shares, and whether they share one. A row whose read failed says nothing
 // about its plan, so it neither breaks the share nor sets it.
@@ -204,8 +215,11 @@ func usageTableTitle(rows []srUsageRow) string {
 }
 
 func usageTableSpec(rows []srUsageRow) []usageTableColumn {
-	if usageProvider(rows[0]) != accounts.ProviderClaude {
+	switch usageProvider(rows[0]) {
+	case accounts.ProviderCodex:
 		return codexTableColumns
+	case proxy.ProviderGoogle:
+		return geminiTableColumns
 	}
 	for _, row := range rows {
 		for _, window := range row.windows {
@@ -377,6 +391,9 @@ func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 	throttled := row.usageThrottled || (row.err != nil && serverUsageThrottleError(row.err.Error()))
 	spentState, spent := spentMeterStatus(row)
 	if usageProvider(row) == proxy.ProviderGoogle {
+		if row.err != nil {
+			return srStatusStateError, usageGridCell{Text: row.quotaStatus, Style: ansiRed}
+		}
 		return cmp.Or(spentState, srStatusStateReady), withAge(row, spent)
 	}
 	switch {

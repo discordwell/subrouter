@@ -104,6 +104,8 @@ type srStatusAccountJSON struct {
 	Why        string `json:"why,omitempty"`
 	Chats      *int   `json:"chats,omitempty"`
 	Most       *int   `json:"most,omitempty"`
+	// ReadAt is from when the figures of an account of Google's program are: nobody asks for them but a command.
+	ReadAt string `json:"read_at,omitempty"`
 	// Pace is in weeks of the provider's standard plan.
 	Pace  *proxy.AccountPace `json:"pace,omitempty"`
 	First *proxy.First       `json:"first,omitempty"`
@@ -320,6 +322,14 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 	if told := row.budget; told != nil {
 		out.TakesChats, out.Why, out.Chats, out.Most, out.Pace = &told.TakesChats, told.Why, &told.Sessions, &told.Most, told.Pace
 		out.First = told.First
+	}
+	if usageProvider(row) == proxy.ProviderGoogle {
+		if out.Chats = &row.running; !row.readAt.IsZero() {
+			out.ReadAt = row.readAt.UTC().Format(time.RFC3339)
+		}
+		if row.err != nil {
+			out.Why = row.err.Error()
+		}
 	}
 	if usable, why, known := resetUsableNow(row); known {
 		if out.ResetUsableNow = &usable; !usable {

@@ -51,7 +51,8 @@ Exit codes: 0 done, 1 failed or stopped, 2 wrong use, 3 still running,
 Google's limit is used up: the error says until when.
 
 Claude and Codex use the pool, never your own login. Gemini is Google's own
-program, agy, on the login that it has itself and past the pool. agy models
+program, agy, past the pool: on the login that it has itself, or on the one of
+your Google accounts (sr google add) that the router would choose. agy models
 lists its models: -m gemini-4-neon -e high. Google may keep what it is sent.
 Its shell can write to temporary folders at every level of access.
 Inside a sandbox, type the command alone on its line: no <, | or &&.

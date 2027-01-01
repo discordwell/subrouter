@@ -63,6 +63,9 @@ func (r Runner) supervise(s Spec, n int, limit time.Duration) error {
 	started := time.Now()
 	var cut Status
 	var accounts []string
+	if vendors[s.CLI].own != nil {
+		defer s.Account.Chat()()
+	}
 	child, err := r.launch(s, n)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -74,6 +77,9 @@ func (r Runner) supervise(s Spec, n int, limit time.Duration) error {
 		fmt.Sprintf("%s ended with no answer (%s)", s.CLI, child.ProcessState)))
 	if own := vendors[s.CLI].own; own != nil {
 		own.ended(s, &res)
+		if s.Account != "" {
+			accounts = []string{s.Account.String()}
+		}
 	} else if res.Status == Failed && !r.Healthy() {
 		res.Error = poolDown + ": " + res.Error
 	}
@@ -96,7 +102,7 @@ func (r Runner) launch(s Spec, n int) (*exec.Cmd, error) {
 		return child, err
 	}
 	defer events.Close()
-	child.Dir, child.Env = s.Dir, childEnv(s.ID)
+	child.Dir, child.Env = s.Dir, s.Account.Env(childEnv(s.ID))
 	child.Stdin, child.Stdout, child.Stderr = brief, events, os.Stderr
 	inOwnSession(child)
 	return child, child.Start()
