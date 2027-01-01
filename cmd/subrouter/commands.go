@@ -213,8 +213,9 @@ Your own ~/.codex is not touched. With SUBROUTER_CODEX_SERVER=<box> the account 
 			box:  notAtABox("add", "self-hosted Grok subscription import is not available yet; run 'sr add grok' on this machine"),
 			team: teamAdd("grok")},
 		{words: "add-key", also: "add-api-key", about: "Add an API key. It asks for a label and the key",
-			more: "--provider NAME   whose key it is (codex): " + proxy.APIKeyProviderList(),
-			run:  srRunner.addKey, box: srRunner.addKeyToServer, team: teamAddKey},
+			more: "--provider NAME   whose key it is (codex): " + proxy.APIKeyProviderList() + `
+--new             the name is a provider that you have declared yourself: do not ask whether another one was meant`,
+			run: srRunner.addKey, box: srRunner.addKeyToServer, team: teamAddKey},
 		{words: "try-key", args: "<provider> [<model>]", about: "Ask one short question on an API key, to see that it works. It costs a fraction of a cent",
 			more: `It goes through the daemon as a program's turn does, and says what the provider answered, the tokens and their list price.
 Each question on a key costs money, this one too. For gemini a model need not be named.`, run: srRunner.tryKey},

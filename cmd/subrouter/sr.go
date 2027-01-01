@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -276,17 +277,18 @@ func (r srRunner) promptProvider() (string, error) {
 	}
 	fmt.Fprintf(r.out, "Which account do you want to add?\n\n  1) Codex   (ChatGPT subscription or API key)\n  2) Claude  (Anthropic subscription or API key)\n\nChoice [1]: ")
 	line, err := bufio.NewReader(r.in).ReadString('\n')
-	if err != nil && strings.TrimSpace(line) == "" {
+	line = asTyped(line)
+	if err != nil && line == "" {
 		return "", fmt.Errorf("no provider selected")
 	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
+	switch strings.ToLower(line) {
 	case "", "1", "codex":
 		return "codex", nil
 	case "2", "claude":
 		return "claude", nil
 	default:
 		return "", fmt.Errorf("unrecognised choice %q; run '%s add codex' or '%s add claude'",
-			strings.TrimSpace(line), r.program, r.program)
+			line, r.program, r.program)
 	}
 }
 
@@ -477,10 +479,11 @@ func (r srRunner) addKey(ctx context.Context, args []string) error {
 func parseAddKeyProviderArgs(args []string) (accounts.Provider, error) {
 	flags := optionsOf("add-key")
 	provider := flags.String("provider", string(accounts.ProviderCodex), "")
+	isNew := flags.Bool("new", false, "")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
 		return "", err
 	}
-	return parseAPIKeyProvider(*provider)
+	return parseAPIKeyProvider(*provider, *isNew)
 }
 
 func (r srRunner) importActive(ctx context.Context) error {
@@ -2998,13 +3001,29 @@ func parseSRSwitchArgs(args []string, defaults srSwitchOptions) (string, srSwitc
 	return selector, opts, nil
 }
 
+// terminalWords are what a terminal sends by itself: that somebody left its window or came back (ESC [ O, ESC [ I), what stands around
+// a paste (ESC [ 200~, ESC [ 201~), and its answers to questions of an earlier program.
+var terminalWords = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]P][^\x07\x1b]*(\x07|\x1b\\)`)
+
+// asTyped is what a person typed in a line. Everything that asks a person reads through it.
+func asTyped(line string) string { return strings.TrimSpace(terminalWords.ReplaceAllString(line, "")) }
+
+// secretAsTyped refuses what can be in no key: it would be saved, and each request with it would fail with words that do not say why.
+func secretAsTyped(line string) (string, error) {
+	secret := asTyped(line)
+	if strings.ContainsFunc(secret, func(c rune) bool { return c <= ' ' || c > '~' }) {
+		return "", errors.New("the key has a character in it that no key has; paste it again")
+	}
+	return secret, nil
+}
+
 func promptLine(out io.Writer, reader *bufio.Reader, prompt string) (string, error) {
 	fmt.Fprint(out, prompt)
 	line, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
-	return strings.TrimSpace(line), nil
+	return asTyped(line), nil
 }
 
 func promptSecret(
@@ -3017,7 +3036,11 @@ func promptSecret(
 	if !interactive ||
 		reader.Buffered() != 0 ||
 		!term.IsTerminal(int(file.Fd())) {
-		return promptLine(out, reader, prompt)
+		line, err := promptLine(out, reader, prompt)
+		if err != nil {
+			return "", err
+		}
+		return secretAsTyped(line)
 	}
 	fmt.Fprint(out, prompt)
 	value, err := term.ReadPassword(int(file.Fd()))
@@ -3025,7 +3048,7 @@ func promptSecret(
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(value)), nil
+	return secretAsTyped(string(value))
 }
 
 func restartCodexGUI(ctx context.Context) (string, error) {

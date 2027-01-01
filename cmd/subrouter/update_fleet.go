@@ -180,7 +180,7 @@ func (r srRunner) askWhile(ctx context.Context, g *going, ready func(*fleetMachi
 	go func() {
 		defer close(typed)
 		for lines := bufio.NewScanner(r.in); lines.Scan(); {
-			typed <- strings.ToLower(strings.TrimSpace(lines.Text()))
+			typed <- strings.ToLower(asTyped(lines.Text()))
 		}
 	}()
 	question := func() string { return g.says() + "\n" + g.others + " Y/N? " }

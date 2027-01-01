@@ -7709,3 +7709,13 @@ The owner, 2026-12-31, about `sr claude addr`.
 - Knobs: none.
 - Code: `cmd/subrouter/sr_try_key.go`, `internal/models/table.go`, `internal/providers/table.go` (`geminiRead`)
 - Tests: a line in `internal/providers/providers_test.go`, and the net's `what-each-answer-does-to-a-turn-by-key`
+
+## 174. What a terminal says by itself is no part of a key
+
+- What: each prompt leaves out the escape sequences of the terminal: that its window was left and is back (ESC [ O, ESC [ I), what stands around a paste (ESC [ 200~, ESC [ 201~), and late answers to an earlier program. A key that still has a space, a control character or a sign beyond ASCII in it is refused and not saved.
+- Why: on 2027-01-01 somebody left the terminal to copy a key for Gemini. The three signs of that were saved as its beginning, and each request failed with 502, "invalid header field value for Authorization". The Enter of `sr setup` and the Y/N of other questions had the same fault.
+- `sr add-key --provider` refuses a name that is one sign at its end or one letter from a known one, and names that. A name that nobody here knows is taken as before, since a daemon may have been told of it. `--new` takes one like `groq`, which is one letter from `grok`.
+- A key that was saved with such signs stays as it is: add it again under its label.
+- Knobs: none.
+- Code: `cmd/subrouter/sr.go` (`asTyped`, `secretAsTyped`), `cmd/subrouter/sr_server.go` (`providerNearMiss`)
+- Tests: `TestWhatATerminalSaysByItselfIsNoPartOfAKey`, lines in `TestARefusedCommandChangesNoAccount`
