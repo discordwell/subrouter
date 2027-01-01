@@ -22,6 +22,14 @@ Read on 2027-01-01. The binding text is the terms. The documents explain them, a
 
 [Google One's terms](https://one.google.com/terms-of-service), under which the Ultra plan is sold, say nothing of programs or agents. They leave that to the terms of each service.
 
+## The login in another program was tried, and Google refuses it
+
+On 2027-01-01 somebody signed their own account, with a Google AI Ultra plan, in to a build of Subrouter that said its own name in each request. Google took the sign-in and gave a token. Then it was asked for the account's project, which every turn has to name (`v1internal:loadCodeAssist`), and answered:
+
+> Client is not eligible for Gemini Code Assist for individuals. Client does not support Google TOS.
+
+So Google goes by the program that asks. Only one that passes for Antigravity would get further, and Subrouter does not do that. There is nothing left to try here.
+
 ## Several accounts of one person
 
 | Day | What somebody answered in [Google's forum](https://discuss.ai.google.dev/c/antigravity/64) |
