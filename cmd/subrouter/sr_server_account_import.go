@@ -32,6 +32,7 @@ type serverAccountImportRequest struct {
 type serverClaudeAccountImport struct {
 	Name       string                     `json:"name"`
 	Credential agentclaude.CredentialInfo `json:"credential"`
+	Owner      agentclaude.LoginOwner     `json:"owner,omitzero"`
 }
 
 type serverKimiAccountImport struct {
@@ -99,7 +100,7 @@ func (r srRunner) uploadServerAccount(ctx context.Context, server srServerConfig
 	})
 }
 
-func (r srRunner) uploadServerClaudeAccount(ctx context.Context, server srServerConfig, name string, credential agentclaude.CredentialInfo) error {
+func (r srRunner) uploadServerClaudeAccount(ctx context.Context, server srServerConfig, name string, credential agentclaude.CredentialInfo, owner agentclaude.LoginOwner) error {
 	if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 		// Only the POST below carries the login (requestDidNothing).
 		return newServerAdminError(server, err, true)
@@ -109,9 +110,15 @@ func (r srRunner) uploadServerClaudeAccount(ctx context.Context, server srServer
 		Claude: &serverClaudeAccountImport{
 			Name:       name,
 			Credential: credential,
+			Owner:      owner,
 		},
 	}
 	err := r.postServerAccountImport(ctx, server, input)
+	if err != nil && strings.Contains(err.Error(), `unknown field "owner"`) {
+		// A server from before 2027. It installed nothing.
+		input.Claude.Owner = agentclaude.LoginOwner{}
+		err = r.postServerAccountImport(ctx, server, input)
+	}
 	if err != nil && !r.credentialUploadDated && strings.Contains(err.Error(), `unknown field "refreshTokenExpiresAt"`) {
 		// A server from before §159. It installed nothing, and a browser
 		// sign-in is not to be lost over its date.

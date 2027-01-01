@@ -445,6 +445,8 @@ func (a *Account) owner() string {
 	return name
 }
 
+func (a *Account) organization() string { return "org-" + a.owner() + "-0001" }
+
 func (a *Account) jwt(now time.Time) string {
 	e := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
 	return e(map[string]string{"alg": "none", "typ": "JWT"}) + "." + e(map[string]any{"exp": a.expires.Unix(), "iat": now.Add(-time.Minute).Unix(), "jti": fmt.Sprintf("%s-%d", a.Name, a.generation),
@@ -687,7 +689,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		reply(200, seen)
 	case path == "api.anthropic.com/api/oauth/profile":
 		w.tape.read("profile", a.Name)
-		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.owner() + "-0001", "email_address": a.owner() + "@example.com"}, "organization": map[string]string{"uuid": "org-" + a.owner() + "-0001"}})
+		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.owner() + "-0001", "email_address": a.owner() + "@example.com"}, "organization": map[string]string{"uuid": a.organization()}})
 	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"), path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
 		if w.refusedClaims > 0 {
 			w.refusedClaims--
@@ -1233,6 +1235,7 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		if limit != "" {
 			state = "rejected"
 		}
+		h.Set("Anthropic-Organization-Id", a.organization())
 		h.Set("Anthropic-Ratelimit-Unified-Overage-In-Use", fmt.Sprint(answer.Extra != ""))
 		h.Set("Anthropic-Ratelimit-Unified-Status", state)
 		type meter struct {

@@ -118,10 +118,9 @@ func readAnswerLine(in io.Reader) (line string, ended bool, err error) {
 }
 
 // claudeNamesOnServers is the Claude account names of every configured server,
-// read before a login within claudeNearNameReadTimeout. A server that does not
-// answer is left out.
-func (r srRunner) claudeNamesOnServers(ctx context.Context) []serverClaudeNames {
-	held, _, err := r.claudeServerAccounts(ctx, claudeNearNameReadTimeout)
+// each read within bound. A server that does not answer is left out.
+func (r srRunner) claudeNamesOnServers(ctx context.Context, bound time.Duration) []serverClaudeNames {
+	held, _, err := r.claudeServerAccounts(ctx, bound)
 	if err != nil {
 		return nil
 	}
@@ -190,7 +189,7 @@ func (r claudeRunner) refuseNewOnAServersName(ctx context.Context, typed string)
 		return nil
 	}
 	var holders []string
-	for _, server := range r.serverClaudeNames(ctx) {
+	for _, server := range r.serverClaudeNames(ctx, claudeNearNameReadTimeout) {
 		if slices.Contains(server.names, typed) {
 			holders = append(holders, server.server)
 		}
@@ -216,7 +215,7 @@ func (r claudeRunner) nearClaudeName(ctx context.Context, typed string) (nearNam
 	// In the order in which the settings list the boxes.
 	var servers []serverClaudeNames
 	if r.serverClaudeNames != nil {
-		servers = r.serverClaudeNames(ctx)
+		servers = r.serverClaudeNames(ctx, claudeNearNameReadTimeout)
 	}
 	for _, server := range servers {
 		if slices.Contains(server.names, typed) {

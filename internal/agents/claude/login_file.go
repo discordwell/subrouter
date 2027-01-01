@@ -553,6 +553,7 @@ func (s Store) importInto(ctx context.Context, folder, name string, credential C
 			// old it is.
 			profile.Dir, profile.LastUsed = folder, now
 			profile.MovingTo, profile.MovingSince, profile.MovingPlace, profile.Supersedes = "", "", "", nil
+			profile.Owner = LoginOwner{}
 			data.Profiles[name] = profile
 			if data.Active == "" {
 				data.Active = name

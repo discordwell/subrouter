@@ -7630,3 +7630,36 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Code: `internal/proxy/usage_fetch.go` (`fetchCodexPage`), `internal/proxy/usage_cache.go` (`fetchUsageWindowsShared`), `internal/proxy/claim_follow_up.go` (`usageHold`, `holdUsageReads`)
 - Tests: the net's `a-provider-says-when-its-usage-page-answers-again`, `TestAfterAClaimTheAccountIsReadAsSoonAsItMayBe`
 - Amends: §102.2 (whose hold-off is kept). Its residual that the Codex sweep reads whatever a hold-off is resolved.
+
+## 172. A Claude account keeps its name, a sign-in shows what is pasted, and bare `sr` asks nothing
+
+The owner, 2026-12-31, about `sr claude addr`.
+
+### 172.1. No login of another account goes under a name that is taken
+
+- What: once the browser is done, and before anything is stored, `sr claude addr` compares the account that it signed in to with the one that the pool has under that name, on this machine and on each box. Another one is refused, with both addresses and what to do. Where it cannot be told, or where the pool has the account under another name, somebody at a terminal is asked `[y/N]`, and only a yes goes on. Without a terminal it is said and goes on, as before. `sr claude move` refuses the same.
+- Why: a browser that is signed in to one account takes that one without a word, whatever name was typed, and the login then replaced the other account's on its box. The owner: "if there's a matching account I'd like it to reject if the account I'm adding isn't the same email (or at the very least it should make me press a Y/N key)".
+- Whose login it is stands beside the name in the list of Claude logins (`owner`: address and organization), goes along with a move, and is on the row of `/_subrouter/usage-status`. `sr status <account>` shows the address.
+- Of a login from before this a daemon learns the organization from the header `anthropic-organization-id` on the next answer to a turn. It asks nobody for it. The address decides where both are known, since the members of a team share their organization.
+- Not covered: a one-year token (`sr claude add`), which does not say whose it is.
+- A box from before this takes no `owner`: the login is then sent without it.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_same_account.go`, `internal/agents/claude/login_owner.go`, `internal/proxy/login_owner.go`
+- Tests: the net's `the-browser-is-signed-in-to-another-account`, `TestASignInThatMayBeAnotherAccountNeedsAYes`
+- Amends: §109 (when a new login moves to the box that has its name), §136, §162
+
+### 172.2. The pasted code of a sign-in is seen
+
+- What: Claude Code's sign-in gets the terminal itself. It draws what is typed or pasted, and says `Finishing sign-in` after Return.
+- Why: it turns the terminal's echo off and draws the code by itself, but not into a pipe, and `sr` gave it one to print the address a second time. The owner: "I just don't see anything! I should see the code that I'm pasting and when I press return make it clear that I pasted a code in!" Only a sign-in whose words go to a file or a program still has the pipe and the address on a line of its own.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_claude.go` (`runClaudeAuthLogin`)
+- Tests: `TestThePastedCodeOfASignInIsSeen`
+
+### 172.3. Bare `sr` is `sr status`
+
+- What: it shows the accounts and ends. The question `Switch to (#):` stands at `sr switch` and `sr g` without a name, as it did there before.
+- Why: the owner: "when I type sr I don't like it forcing me onto the 'switch to this account'".
+- Knobs: none.
+- Code: `cmd/subrouter/commands.go`
+- Tests: `TestWhoseLoginASwitchLeavesInCodex`

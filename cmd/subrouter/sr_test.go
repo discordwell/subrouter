@@ -560,7 +560,8 @@ func TestTheTraceOfALoginShowsNoToken(t *testing.T) {
 	}
 }
 
-// Whose login ~/.codex has after sr, sr pick and sr switch. To look changes nothing: a switch takes the account out of the pool, so
+// Whose login ~/.codex has after sr, sr pick and sr switch. Bare sr only shows (the owner, 2026-12-31: "I don't like it forcing me onto the
+// 'switch to this account'"). To look changes nothing: a switch takes the account out of the pool, so
 // it needs a word for it, typed or chosen. None goes to an account that is spent, nor to one whose address has the digits of a number
 // that is not in the list. OpenCode and pi are here too, and get no login: a refresh token works once, and the first of three that
 // renewed it signed the others out. A key they get, unless they have a login of their own.
@@ -584,21 +585,22 @@ func TestWhoseLoginASwitchLeavesInCodex(t *testing.T) {
 		"pick takes the one that the daemon recommends": {"pick", "", page(codexRow(alice, true, 0, 80), codexRow(bob, false, 0, 1)), alice, bob, bob, alice},
 		"pick stays on it":                               {"pick", "", page(codexRow(bob, true, 20, 20)), bob, bob, "Already", ""},
 		"pick finds none with anything left":             {"pick", "", page(codexRow(bob, true, 100, 100)), bob, bob, "no recommended account has quota", ""},
-		"to look at a spent login":                       {"", "", page(codexRow(alice, true, 100, 100), half, codexRow(bob, false, 1, 1)), alice, alice, recommends + ": " + bob, "Switched to"},
-		"a name is the answer to the question":           {"", bob + "\n", page(codexRow(alice, true, 100, 100), codexRow(bob, false, 1, 1)), alice, bob, "Switched to " + bob, ""},
-		"the active login of another vendor is spent":    {"", "", page(spent(true), codexRow(bob, false, 0, 1)), alice, alice, "Switch to", recommends},
-		"a key and another vendor are left":              {"", "", page(fresh, codexRow(alice, true, 0, 100), proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}), alice, alice, "Switch to", recommends},
-		"one login here, with its week out":              {"", "", page(codexRow(alice, true, 0, 100)), alice, alice, "week out", "Switch to (#)"},
-		"one login here, with its 5h out":                {"", "", page(codexRow(alice, true, 100, 55)), alice, alice, "5h out, back ", "Switch to (#)"},
+		"bare sr asks nothing, whatever is typed":        {"", "2\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, bob, "Switch"},
+		"to look at a spent login":                       {"switch", "", page(codexRow(alice, true, 100, 100), half, codexRow(bob, false, 1, 1)), alice, alice, recommends + ": " + bob, "Switched to"},
+		"a name is the answer to the question":           {"switch", bob + "\n", page(codexRow(alice, true, 100, 100), codexRow(bob, false, 1, 1)), alice, bob, "Switched to " + bob, ""},
+		"the active login of another vendor is spent":    {"switch", "", page(spent(true), codexRow(bob, false, 0, 1)), alice, alice, "Switch to", recommends},
+		"a key and another vendor are left":              {"switch", "", page(fresh, codexRow(alice, true, 0, 100), proxy.AccountUsageStatus{AccountStatus: proxy.AccountStatus{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}), alice, alice, "Switch to", recommends},
+		"one login here, with its week out":              {"switch", "", page(codexRow(alice, true, 0, 100)), alice, alice, "week out", "Switch to (#)"},
+		"one login here, with its 5h out":                {"switch", "", page(codexRow(alice, true, 100, 55)), alice, alice, "5h out, back ", "Switch to (#)"},
 		"by name to one with its week out":               {"switch " + bob, "", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
-		"by number to one with its week out":             {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
-		"by number to one with its 5h out":               {"", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 100, 20)), alice, alice, "temporarily cooked", ""},
-		"a number that is not in the list, but in names": {"", "12\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
-		"nought":                {"", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", recommends},
+		"by number to one with its week out":             {"switch", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 0, 100)), alice, alice, "account is cooked", ""},
+		"by number to one with its 5h out":               {"switch", "2\n", page(codexRow(alice, true, 0, 0), codexRow(bob, false, 100, 20)), alice, alice, "temporarily cooked", ""},
+		"a number that is not in the list, but in names": {"switch", "12\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
+		"nought":                {"switch", "0\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 5)), alice, alice, "out of range", recommends},
 		"a key":                 {"switch paid", "", nil, alice, key, "Switched to", ""},
 		"by a part of its name": {"switch user1", "", page(codexRow(bob, false, 0, 1)), alice, bob, "Switched to", ""},
 		"from a key":            {"switch " + bob, "", page(codexRow(bob, false, 0, 1)), key, bob, "Switched to", ""},
-		"one more":              {"", "3\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
+		"one more":              {"switch", "3\n", page(codexRow(alice, true, 0, 20), codexRow(bob, false, 0, 20)), alice, alice, "out of range", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := sandboxHostConfig(t)

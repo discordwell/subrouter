@@ -1202,6 +1202,9 @@ func (s Server) proxyHandler() http.Handler {
 				}
 			}
 			response.Header.Set(subrouterPoolHeader, "local")
+			if response.StatusCode >= 200 && response.StatusCode < 300 {
+				s.AccountRef.learnLoginOwner(responseAccount, response.Header)
+			}
 			// A fallback stage (the peer) leaves its own stamp, so this
 			// deletes rather than skips.
 			hideServingAccount(r, response.Header)

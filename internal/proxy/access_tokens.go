@@ -233,5 +233,6 @@ func hideServingAccount(r *http.Request, header http.Header) {
 	if servingAccountHidden(r) {
 		header.Del(subrouterAccountHeader)
 		header.Del(subrouterPeerHeader)
+		header.Del(claudeOrganizationHeader)
 	}
 }

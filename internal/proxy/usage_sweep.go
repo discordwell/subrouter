@@ -786,6 +786,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			},
 			Active:   profile.Name == activeClaude,
 			PlanType: "unknown",
+			Owner:    profile.Owner,
 		}
 		credential, current := r.claudeLogin(ctx, profile)
 		status.LoginEndsAt = current.LoginEndsAt()

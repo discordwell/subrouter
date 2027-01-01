@@ -198,9 +198,16 @@ func (r srRunner) settleClaudeOAuthAdd(ctx context.Context, name string) (bool, 
 		fmt.Fprintf(r.errOut, "Warning: could not read %s, so it was not checked for an account named %q.\n", server, name)
 	}
 	program := r.programOrSubrouter()
-	if len(holders) > 0 {
+	store := agentclaude.DefaultStore()
+	for _, held := range holders {
+		// A box that did not answer when the sign-in was compared (confirmSameAccount) may answer now.
+		if profile, ok := store.FindProfile(name); ok {
+			if err := notItsAccount(profile, held); err != nil {
+				return false, err
+			}
+		}
 		// For a move that somebody has to run after this one.
-		if err := agentclaude.DefaultStore().MarkProfileSupersedes(name, holders...); err != nil {
+		if err := store.MarkProfileSupersedes(name, held.server); err != nil {
 			fmt.Fprintf(r.errOut, "Warning: could not note that this login of %q is newer than the servers': %v\n", name, err)
 		}
 	}
@@ -209,7 +216,7 @@ func (r srRunner) settleClaudeOAuthAdd(ctx context.Context, name string) (bool, 
 		fmt.Fprintf(r.out, "Kept on this machine only (it holds a refresh token). To move it to a server: sr claude move %s\n", name)
 		return false, nil
 	case 1:
-		server := holders[0]
+		server := holders[0].server
 		fmt.Fprintf(r.out, "%s already holds an account named %q, so this login moves there.\n", server, name)
 		r.signedInNow = true
 		if err := r.moveClaudeProfile(ctx, name, server); err != nil {
@@ -220,7 +227,7 @@ func (r srRunner) settleClaudeOAuthAdd(ctx context.Context, name string) (bool, 
 	}
 	fmt.Fprintf(r.out, "Several servers hold an account named %q, so nothing was sent and this login stays here. Move it to one:\n", name)
 	for _, server := range holders {
-		fmt.Fprintf(r.out, "  %s claude move %s %s\n", program, name, server)
+		fmt.Fprintf(r.out, "  %s claude move %s %s\n", program, name, server.server)
 	}
 	return false, nil
 }
@@ -242,23 +249,24 @@ var claudeHolderReadTimeout = 15 * time.Second
 // match exactly, as that check does. A server's import matches a name without
 // case, so a login sent under another case would land there and then fail
 // the check, with the chain in both places.
-func (r srRunner) claudeServersHolding(ctx context.Context, name string) (holders, unread []string, err error) {
+func (r srRunner) claudeServersHolding(ctx context.Context, name string) (holders []heldClaude, unread []string, err error) {
 	held, unread, err := r.claudeServerAccounts(ctx, claudeHolderReadTimeout)
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, server := range held {
 		if slices.Contains(server.names, name) {
-			holders = append(holders, server.server)
+			holders = append(holders, heldClaude{name: name, server: server.server, owner: server.owners[name]})
 		}
 	}
 	return holders, unread, nil
 }
 
-// serverClaudeNames is the IDs of one server's Claude accounts.
+// serverClaudeNames is the IDs of one server's Claude accounts, and whose they are.
 type serverClaudeNames struct {
 	server string
 	names  []string
+	owners map[string]agentclaude.LoginOwner
 }
 
 // claudeServerAccounts reads every configured server's Claude accounts, at
@@ -270,17 +278,17 @@ func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration)
 		return nil, nil, err
 	}
 	answered := make([]bool, len(servers))
-	names := make([][]string, len(servers))
+	names, owners := make([][]string, len(servers)), make([]map[string]agentclaude.LoginOwner, len(servers))
 	var wg sync.WaitGroup
 	for i, server := range servers {
 		wg.Go(func() {
 			readCtx, cancel := context.WithTimeout(ctx, bound)
 			defer cancel()
 			statuses, ok, err := r.fetchServerUsageStatuses(readCtx, server)
-			answered[i] = ok && err == nil
+			answered[i], owners[i] = ok && err == nil, map[string]agentclaude.LoginOwner{}
 			for _, status := range statuses {
 				if status.Provider == accounts.ProviderClaude {
-					names[i] = append(names[i], status.ID)
+					names[i], owners[i][status.ID] = append(names[i], status.ID), status.Owner
 				}
 			}
 		})
@@ -291,7 +299,7 @@ func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration)
 			unread = append(unread, server.Name)
 			continue
 		}
-		held = append(held, serverClaudeNames{server: server.Name, names: names[i]})
+		held = append(held, serverClaudeNames{server: server.Name, names: names[i], owners: owners[i]})
 	}
 	return held, unread, nil
 }
@@ -485,6 +493,9 @@ func (r srRunner) compareFirstMove(ctx context.Context, store agentclaude.Store,
 		return false, nil
 	}
 	there, row, why := r.loginOnServer(ctx, server, name, here)
+	if err := notItsAccount(profile, heldClaude{name: name, server: server.Name, owner: row.Owner}); err != nil {
+		return false, err
+	}
 	endedThere := !row.RevokedSince.IsZero() || row.AuthChecked && !row.AuthValid && proxy.LoginEnded(row.Error)
 	switch {
 	case there == loginNone, there == loginOlder, endedThere:

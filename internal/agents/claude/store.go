@@ -102,6 +102,8 @@ type Profile struct {
 	// this one was signed in, or were sent this one before it was replaced
 	// here. ops/PATCHES.md §162.
 	Supersedes []string `json:"supersedes,omitempty"`
+	// Owner is whose login it is. A new login of the name has an owner of its own.
+	Owner LoginOwner `json:"owner,omitzero"`
 }
 
 // ErrProfileMoving is a refresh, or a new name, refused because the profile is
@@ -742,6 +744,7 @@ func (s Store) RegisterProfile(name, dir string) error {
 			profile.Dir = dir
 			// A login registered into the profile supersedes an unfinished move.
 			profile.MovingTo, profile.MovingSince, profile.MovingPlace = "", "", ""
+			profile.Owner = LoginOwner{}
 		} else {
 			profile = Profile{
 				Name:      name,

@@ -1,6 +1,6 @@
 ---
 name: subrouter
-description: This skill should be used when an agent inspects, debugs, or operates a subrouter install, for example "which account is serving this session", "why did the router pick that account", pool quota or exhaustion, a "503 no non-exhausted accounts" error, a turn that goes silent during a network outage, a saved usage-limit reset, adding a Claude or Codex account, or any use of `sr` or the `/_subrouter/*` routes. Read it before running `sr`, because bare `sr` is interactive and switches accounts on a stray digit, and `sr status` shows only what the daemon knows.
+description: This skill should be used when an agent inspects, debugs, or operates a subrouter install, for example "which account is serving this session", "why did the router pick that account", pool quota or exhaustion, a "503 no non-exhausted accounts" error, a turn that goes silent during a network outage, a saved usage-limit reset, adding a Claude or Codex account, or any use of `sr` or the `/_subrouter/*` routes. Read it before running `sr`, because `sr switch` without a name is interactive and switches accounts on a stray digit, and `sr status` shows only what the daemon knows.
 ---
 
 # Subrouter
@@ -25,9 +25,9 @@ A new session goes to the account whose budget is lost first, when its week roll
 
 So an account at 8% that rolls tonight comes before every full one, except one whose weekly window has not started, which takes the next new session first (§86). Never report the table as the routing decision. The router's own order is `rank` and `reason` on `/_subrouter/pool.json`. Each account's verdict is `normalized.new_session` on `/_subrouter/usage-status`, with `eligible`, `reason`, `at_cap`, `live_sessions`, and `allowed_sessions`. `sr status --why` says it in words.
 
-### 2. Bare `sr` and bare `sr claude` are interactive
+### 2. `sr switch` and bare `sr claude` are interactive
 
-Bare `sr` prints the usage table and ends at `Switch to (#):`. A stray digit switches the active account. Escape, Ctrl-C, or Ctrl-D on an empty line dismisses the prompt. Use `sr status` or `sr status --json`, which never prompt, or read the JSON routes below.
+Bare `sr` is `sr status` and asks nothing. `sr switch` and `sr g` without a name print the same table and end at `Switch to (#):`, as bare `sr` did in builds from before 2026-12-31. A stray digit switches the active account. Escape, Ctrl-C, or Ctrl-D on an empty line dismisses the prompt. Use `sr status` or `sr status --json`, which never prompt, or read the JSON routes below.
 
 Bare `sr claude` is a launcher. It starts an interactive Claude Code session through this machine's pool, and the daemon first when that is not running. Never run it. Read the profiles with `sr claude list`.
 
@@ -192,7 +192,7 @@ Give these commands to the operator to run. Each sign-in needs a person at a bro
 | Goal | Command |
 |---|---|
 | A Codex account into the pool | `sr codex add [<email>] [--device-auth]`. The email pins who must sign in, and it is the address alone. It signs in through a throwaway `CODEX_HOME`, then names the account, its plan, and the pool it went to. Over a record the daemon refused, it adds `It was not serving the pool before, and now it is.` An email one character from a stored login of that pool asks which was meant; without a terminal it prints a `warning:` line and keeps the email. |
-| A Claude account with browser OAuth (a refresh token) | `sr claude addr [<name>] [--new]`. It prints a URL and waits for a pasted code. |
+| A Claude account with browser OAuth (a refresh token) | `sr claude addr [<name>] [--new]`. It prints a URL and waits for the browser, or for a pasted code. Under a name that the pool has it takes no login of another account, and asks where it cannot tell (§172). |
 | A Claude account from a 1-year setup token | `sr claude add <name> [--new]`. |
 | A dead Claude account on the box, signed in again | `sr claude addr <name>` on a machine that knows the box. When exactly one box holds a Claude account of that name, the new login moves there. With two or more it sends nothing and prints the move to each (§109). |
 | A Claude account onto the box | `sr claude move <name> [<server>]` on a machine that knows the box. With no box named it goes to the only one. With several it sends nothing and names them (§108). |
