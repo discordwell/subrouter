@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -84,10 +85,10 @@ func planLabel(provider accounts.Provider, plan string) string {
 	return plan
 }
 
-// usesUsageTable reports a row the Claude or Codex table prints.
+// usesUsageTable reports a row that the table of Claude, Codex or Gemini prints.
 func usesUsageTable(row srUsageRow) bool {
 	provider := usageProvider(row)
-	return provider == accounts.ProviderClaude || provider == accounts.ProviderCodex
+	return provider == accounts.ProviderClaude || provider == accounts.ProviderCodex || provider == proxy.ProviderGoogle
 }
 
 // usageTableColumn is one column of the Claude or Codex table: the cell it
@@ -187,6 +188,9 @@ func claudeExtraUsageMatters(rows []srUsageRow, _ string) bool {
 // printed.
 func usageTableTitle(rows []srUsageRow) string {
 	parts := []string{providerDisplayName(usageProvider(rows[0]))}
+	if usageProvider(rows[0]) == proxy.ProviderGoogle {
+		parts[0] = "Gemini" // the owner, 2027-01-01: "include Gemini accounts"
+	}
 	if plan, shared := usageTableSharedPlan(rows); shared && plan != "" && !strings.EqualFold(plan, "unknown") {
 		parts = append(parts, plan)
 	}
@@ -372,6 +376,9 @@ func compactDuration(seconds int64) string {
 func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 	throttled := row.usageThrottled || (row.err != nil && serverUsageThrottleError(row.err.Error()))
 	spentState, spent := spentMeterStatus(row)
+	if usageProvider(row) == proxy.ProviderGoogle {
+		return cmp.Or(spentState, srStatusStateReady), withAge(row, spent)
+	}
 	switch {
 	case row.servingRefusal != "":
 		return srStatusStateError, usageGridCell{Text: "not serving", Style: ansiRed}

@@ -56,7 +56,7 @@ Subrouter never writes, renews or spends the login that you use yourself, and a 
 
 Held by `your-own-codex-login`, `two-logins-of-one-codex-account` and `a-login-of-the-pool-is-copied-by-hand`, for the login of Codex, and by `your-own-claude-login`, also while the pool has no room.
 
-The login of Google's own program is not even read. The daemon starts nothing of Google's and asks nobody there: `TestThePageWaitsForNobodyAtGoogle`.
+The login of Google's own program is not even read. The daemon starts nothing of Google's and asks nobody there: `TestThePageWaitsForNobodyAtGoogle`. What is left of its limits stands among the accounts, and no turn goes there: `the-login-of-googles-program-takes-no-turn`.
 
 ### Logins stay here
 

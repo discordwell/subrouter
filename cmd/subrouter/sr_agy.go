@@ -1,14 +1,12 @@
 package main
 
 import (
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/agy"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 const (
@@ -34,25 +32,34 @@ func renewAgyUsage() {
 	_ = child.Start()
 }
 
-// printAgyUsage prints nothing where agy is missing or nobody is signed in to it.
-func printAgyUsage(out io.Writer, usage agy.Usage, now time.Time) {
-	if len(usage.Limits) == 0 {
-		return
-	}
-	fmt.Fprintf(out, "Google's own program (sr agy), as of %s:\n", clockWords(usage.ReadAt, now))
-	for _, limit := range usage.Limits {
-		left := "it does not say"
-		if limit.LeftPct != nil {
-			left = fmt.Sprintf("%.0f%% left", *limit.LeftPct)
+// withOthersInAgy gives the other models that Google's program offers, Claude's and GPT's, a line of their own below the account: they
+// have limits of their own there.
+func withOthersInAgy(rows []srUsageRow) (lines []srUsageRow) {
+	for _, row := range rows {
+		lines = append(lines, row)
+		if usageProvider(row) != proxy.ProviderGoogle {
+			continue
 		}
-		if !limit.BackAt.IsZero() && (limit.LeftPct == nil || *limit.LeftPct < 100) {
-			left += ", full again " + clockWords(limit.BackAt, now)
+		others := row
+		others.displayAccount, others.windows = displayUsageAccountName(row)+" · Claude and GPT", nil
+		for _, window := range row.windows {
+			if window.Feature != "" {
+				window.Feature = ""
+				others.windows = append(others.windows, window)
+			}
 		}
-		fmt.Fprintf(out, "  %-27s%s\n", agyLimitWords(limit.ID), left)
+		if others.windows != nil {
+			lines = append(lines, others)
+		}
 	}
-	fmt.Fprintln(out)
+	return lines
 }
 
-func agyLimitWords(id string) string {
-	return strings.NewReplacer("gemini-", "Gemini, ", "3p-", "Claude and GPT, ", "weekly", "the week", "5h", "5 hours").Replace(id)
+// withAge says from when the figures of Google's program are, once they are older than a look at a terminal lets them get. A limit that
+// is used up is so until it is back, however old the figure is.
+func withAge(row srUsageRow, spent usageGridCell) usageGridCell {
+	if spent.Text != "" || row.readAt.IsZero() || time.Since(row.readAt) < agyEvery {
+		return spent
+	}
+	return usageGridCell{Text: "as of " + clockWords(row.readAt, time.Now()), Style: ansiDim}
 }

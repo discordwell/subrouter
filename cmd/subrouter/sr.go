@@ -163,7 +163,9 @@ type srUsageRow struct {
 	headroom float64
 	// stale is a row whose figures are not a present reading: the daemon's
 	// latest read failed or its sweep was cut, and these are its last good ones.
-	stale        bool
+	stale bool
+	// readAt is when the provider said these figures, zero where nobody knows.
+	readAt       time.Time
 	revokedSince time.Time
 	// revokedKind is the server's death kind: "revoked" or
 	// "org_oauth_disallowed".
@@ -774,7 +776,6 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	r.printLocalTable(boxes, rows, notice, false)
 	// One total across every pool.
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
-	printAgyUsage(r.out, agy.Last(), time.Now())
 	r.printNeeds(ctx)
 	r.printSettingsNotes(ctx)
 	if isTerminalWriter(r.out) {
@@ -1699,8 +1700,10 @@ func usageProviderOrder(row srUsageRow) int {
 		return 0
 	case accounts.ProviderClaude:
 		return 1
-	default:
+	case proxy.ProviderGoogle:
 		return 2
+	default:
+		return 3
 	}
 }
 
@@ -1718,6 +1721,8 @@ func usageProviderLabel(row srUsageRow) string {
 		return "Claude profiles"
 	case accounts.ProviderQwenToken:
 		return "Qwen accounts"
+	case proxy.ProviderGoogle:
+		return "Gemini in Google's own program" // keys for Gemini have a heading of their own
 	default:
 		return providerDisplayName(usageProvider(row)) + " accounts"
 	}
@@ -1817,6 +1822,7 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 	var columns []usageGridColumn
 	accountRowIndex := 0
 	groupRowIndex := 0
+	rows = withOthersInAgy(rows)
 	for i, row := range rows {
 		group := usageProviderLabel(row)
 		if group != currentGroup {
@@ -1962,6 +1968,11 @@ func providerCountNoun(provider accounts.Provider, n int) string {
 			return "Claude profile"
 		}
 		return "Claude profiles"
+	case proxy.ProviderGoogle:
+		if n == 1 {
+			return "Google account"
+		}
+		return "Google accounts"
 	default:
 		return strings.Title(string(provider))
 	}

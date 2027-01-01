@@ -31,13 +31,14 @@ func TestThePageWaitsForNobodyAtGoogle(t *testing.T) {
 		at := time.Now().Add(-before).UTC().Format(time.RFC3339)
 		s.put(t, ".subrouter/agy-usage.json", fmt.Sprintf(`{"read_at":"%[1]s","asked_at":"%[1]s","limits":[{"id":"gemini-weekly","left_pct":77},{"id":"gemini-5h","left_pct":3,"back_at":"%[1]s"}]}`, at))
 	}
-	right := func(page, limit string) bool {
-		return strings.Contains(page, "Google") == (limit != "") && strings.Contains(page, limit) && !strings.Contains(page, "3% left")
+	// How old a figure is stands there only once a look gets a new one.
+	right := func(page, left string, old bool) bool {
+		return strings.Contains(page, "Gemini") == (left != "") && strings.Contains(page, left) && strings.Contains(page, "as of") == old && !strings.Contains(page, " 3%")
 	}
-	shows := func(page, limit string) {
+	shows := func(page, left string, old bool) {
 		t.Helper()
-		if !right(page, limit) {
-			t.Errorf("want %q in\n%s", limit, page)
+		if !right(page, left, old) {
+			t.Errorf("want %q, old %v, in\n%s", left, old, page)
 		}
 	}
 	look := func() (page string) { // of a script
@@ -48,25 +49,25 @@ func TestThePageWaitsForNobodyAtGoogle(t *testing.T) {
 		}
 		return page
 	}
-	becomes := func(limit string) {
+	becomes := func(left string) {
 		t.Helper()
 		page := look()
-		for until := time.Now().Add(setupWaitTimeout); !right(page, limit) && time.Now().Before(until); page = look() {
+		for until := time.Now().Add(setupWaitTimeout); !right(page, left, false) && time.Now().Before(until); page = look() {
 			time.Sleep(20 * time.Millisecond)
 		}
-		shows(page, limit)
+		shows(page, left, false)
 	}
-	const before, after = "Gemini, the week           77% left", "Gemini, the week           41% left"
+	const before, after = "  77%", "  41%"
 
 	// It hangs until the test lets it go.
 	agy(`echo "$1" >> "$HOME/asked"; while [ ! -e "$HOME/go" ]; do sleep 0.1; done
 echo '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.41,"reset_time":"` + time.Now().Add(49*time.Hour).UTC().Format(time.RFC3339) + `"},{"id":"3p-5h"}]}]}}}'`)
 	answered(time.Minute)
 	began := time.Now()
-	shows(s.atATerminal(t, "", "status"), before) // a fresh answer serves
+	shows(s.atATerminal(t, "", "status"), before, false) // a fresh answer serves
 	usual := time.Since(began)
 	answered(time.Hour)
-	shows(look(), before)
+	shows(look(), before, true)
 	if page, err := s.sr("status", "--json"); err != nil || !strings.Contains(page, `"left_pct": 77`) {
 		t.Errorf("as JSON: %v\n%s", err, page)
 	}
@@ -85,7 +86,7 @@ echo '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining
 		go func() { pages <- s.atATerminal(t, "", "status") }()
 	}
 	for range cap(pages) {
-		shows(<-pages, before)
+		shows(<-pages, before, true)
 	}
 	if took := time.Since(began); took > 2*usual+time.Second {
 		t.Errorf("with an agy that hangs a look took %s, and %s without", took, usual)
@@ -98,13 +99,13 @@ echo '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining
 
 	agy("exit 1") // nobody is signed in any more
 	answered(time.Hour)
-	shows(s.atATerminal(t, "", "status"), before)
+	shows(s.atATerminal(t, "", "status"), before, true)
 	becomes("")
 
 	if err := os.Remove(program); err != nil {
 		t.Fatal(err)
 	}
 	answered(time.Hour)
-	shows(s.atATerminal(t, "", "status"), before)
+	shows(s.atATerminal(t, "", "status"), before, true)
 	becomes("")
 }
