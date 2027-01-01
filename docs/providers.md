@@ -65,14 +65,25 @@ There are two ways, and they have nothing to do with each other.
 
 ```bash
 sr agy login
-sr agy                     # Google's program as it is. sr gemini is the same
+sr agy                     # Google's program as it is
+sr gemini                  # the same, on the account that is next once you have several
 sr agent gemini -m gemini-4-neon -e high -f brief.md
 sr image a hover tank on sand, seen from above -o tank.png
 ```
 
 `sr image` has that program make a picture of your words, in about half a minute, and puts it where `-o` says, as `.png` or `.jpg`. Without `-o` it goes into the folder that you are in. It counts on the same limits.
 
-The login stays in that program. Subrouter never reads it, and nothing of it goes through the daemon. `sr status` has a table for Gemini with what is left of Google's limits, as `agy` said it last, and asks anew behind a look at a terminal. Claude's and GPT's models in `agy` have limits of their own, and a line of their own there. So the first look shows nothing of it. [One agent starts another](clients.md#one-agent-starts-another) has the rest, and [What Google allows](design/google.md) the reasons. One login is all it knows, since Google's terms do not say that one person may change between several.
+The login stays in that program. Subrouter never reads it, and nothing of it goes through the daemon. `sr status` has a table for Gemini with what is left of Google's limits, as `agy` said it last, and asks anew behind a look at a terminal. Claude's and GPT's models in `agy` have limits of their own, and a line of their own there. So the first look shows nothing of it. [One agent starts another](clients.md#one-agent-starts-another) has the rest, and [What Google allows](design/google.md) the reasons.
+
+**Another Google account** is one command, and a sign-in on Google's page:
+
+```bash
+sr google add work
+```
+
+From then on `sr gemini`, `sr agent gemini` and `sr image` each begin on the account that the router would choose, as chats of Claude Code and Codex do: the one that loses most, and none that is used up. When all are, they say until when the first is, with exit code 75. A conversation goes on in the account where it began, also by `sr gemini --continue` and `--conversation <id>`. `sr` has a row for each account. The login that `agy` has already is the first, called `agy`.
+
+`sr google add work` also signs an account in again, and `sr google remove work` takes it out. If Google closes one, the others beside `agy`'s own stand still until `sr google resume`. Whether Google's terms allow you several accounts is your own decision.
 
 **With an API key** from [Google AI Studio](https://aistudio.google.com/apikey), on the pool. **Each question then costs money**, whatever plan you have:
 

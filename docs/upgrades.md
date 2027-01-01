@@ -128,7 +128,7 @@ Nothing that we know of. `sr update --auto` and `sr host attach` were missing in
 
 | What | Why, and what there is now |
 |---|---|
-| Google's logins in the pool, with the daemon's route `/antigravity` | Google allows them in its own programs alone. `sr agy`, `sr antigravity` and `sr gemini` start its program on the login that it has, past the pool, and `sr agent gemini` gives it a job. A key for Gemini works on the pool: `sr add-key --provider gemini`. [Gemini](providers.md#gemini) |
+| Google's logins in the pool, with the daemon's route `/antigravity` | Google allows them in its own programs alone. `sr agy` and `sr antigravity` start its program on the login that it has, past the pool, `sr gemini` on any of several (`sr google add`), and `sr agent gemini` gives it a job. A key for Gemini works on the pool: `sr add-key --provider gemini`. [Gemini](providers.md#gemini) |
 | The ways of installing: the deploy to Google Cloud, the Cloudflare worker, the scripts for a Mac, the npm and PyPI packages, and of the [recipe for Fly](../deploy/fly-egress/README.md) the steps for upstream's own Mac server | `install.sh`, `sr install-systemd`, `sr update` |
 | The prepaid balance of a Claude account, read with a browser's cookies | nothing |
 

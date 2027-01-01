@@ -13,7 +13,7 @@ Read on 2027-01-01. The binding text is the terms. The documents explain them, a
 | use its login in another program | No. The terms, 6 (a): not "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime" | Subrouter reads no token, no Keychain and no file of the login, and no turn of `agy` goes through the daemon |
 | make a model of it for another agent's loop | No. The terms, 6 (b): not "repurposing the Antigravity harness to act as a raw model proxy for an external agent loop or inference backend" | There is no address at the daemon that leads to `agy`. A run gets a brief and gives back what the agent did |
 | share it | No. The terms, 6 (c): not "sharing, pooling, or reselling individual entitlements across multiple users" | The login stays out of the pool, and no box or other person gets to it |
-| have several accounts as one person, and change between them | **The terms are silent.** What Google's people say does not agree: see below | Left out |
+| have several accounts as one person, and change between them | **The terms are silent.** What Google's people say does not agree: see below | `sr google add`, for the accounts of one person |
 | use a Google AI Ultra plan in other programs | Only in the seven that [Google lists](https://ai.google.dev/gemini-api/docs/google-ai-plan-in-other-apps), in a trial until 2027-01-09: "Using your subscription in unlisted apps, unofficial plugins, or proxies may result in permanent loss of access to this feature" | Subrouter is none of them, and does not try |
 | buy more when a limit is used up | [Plans](https://antigravity.google/docs/plans/): yes, with AI credits, where somebody turned them on | `sr agent gemini` turns them off for its runs, since they cost money |
 | use a Gemini API key in any program | [The API's terms](https://ai.google.dev/gemini-api/terms): yes, for people of 18 or more, "for professional or business purposes, not for consumer use" | `sr add-key --provider gemini` |
@@ -42,7 +42,7 @@ So Google goes by the program that asks. Only one that passes for Antigravity wo
 | 2026-12-09 | "automated account-switching launchers are not supported", and may set off the checks for abuse ([211347](https://discuss.ai.google.dev/t/211347)) |
 | 2026-12-16 | There is "no published confirmation permitting that setup" ([212418](https://discuss.ai.google.dev/t/212418)). On 12-18 and 12-30 two more who ask get no ruling either ([215376](https://discuss.ai.google.dev/t/215376), [219600](https://discuss.ai.google.dev/t/219600)) |
 
-A Subrouter that chooses in which home `agy` starts would be such a launcher. So it knows one login, the one that `agy` has. It will stay so until Google's terms say that one person may have several and choose between them.
+Subrouter knows the one login that `agy` has, until somebody adds another with `sr google add`. Whether Google's terms allow them several accounts is that person's own decision, and the command asks once.
 
 ## A risk that is left
 
@@ -50,12 +50,18 @@ Two people write that Google shut them out of Antigravity after a few runs of th
 
 Before the terms of 2026-12-01 somebody of Google's wrote that an outside program may not hand tasks to Antigravity "as a backend worker" on a personal plan ([200536](https://discuss.ai.google.dev/t/200536)). The terms and the FAQ of today permit it, and they count.
 
-So Subrouter does nothing of its own accord: no timer, no try after a limit, no second account. Each run is one that somebody asked for.
+So Subrouter does nothing of its own accord: no timer, and no try after a limit. Each run is one that somebody asked for, and stays on one account from its beginning to its end.
 
 ## How it is built
 
-- **`sr agy`**, also `sr gemini`, is `agy` with your words.
-- **What is left** comes from `agy usage --json`, and from nowhere else. The last answer lies in `agy-usage.json` in the state folder. The daemon shows that file on its page, and as the account `google:agy` of `/_subrouter/usage-status`, where `sr status` takes it from. It starts nothing.
+- **`sr agy`** is `agy` with your words, on the login that it has itself. `sr gemini` is the same until somebody adds an account.
+- **What is left** comes from `agy usage --json`, and from nowhere else. The last answer lies in `agy-usage.json` in the state folder, and that of another account in `agy-usage-work.json`. The daemon shows that file on its page, and as accounts of the provider `google` on `/_subrouter/usage-status`, where `sr status` takes it from. It starts nothing.
+- **Several accounts** are several folders of `agy`'s own. `sr google add work` starts `agy --app_data_dir=antigravity-cli-work login` with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, in your terminal, and `agy` keeps login, conversations and logs of that account in `~/.gemini/antigravity-cli-work`. Subrouter makes links there to what you have set for `agy` (`settings.json`, `keybindings.json`, `skills`, `themes`, `mcp`), writes the name into `google-accounts.json` in the state folder, and reads no login. So it does not know whose login it is, and `agy` on two machines counts as two accounts (`google:agy@1f3c9a02`). A run may not read one either, below `--access full`.
+  - **Which one is next** the router's own ranking says (`PickGoogle`), by the answers of `agy usage --json` for each account and by the chats that are under way. Where a figure is missing or older than a quarter of an hour, the account comes after those with room and before the spent ones. Before a run only accounts whose figures are older than five minutes are asked, all at once. How much of a week five hours hold is a guess (`fiveHourShare`).
+  - **A conversation stays** in the folder of its account, and goes on there or not at all.
+  - **Neither the option nor the variable is documented.** So each start with more than one account first asks for the login of a folder that nobody has signed in (`antigravity-cli-look`). Unless `agy` says that nobody is, the accounts are not kept apart, and only its own login is used.
+  - **When Google closes an account**, by its own words in an error of `agy` (`TOS_VIOLATION`, or a violation of the Terms of Service), that account is out until it is signed in again, and the others beside `agy`'s own stand still until `sr google resume`.
+  - **A chat under way** is a file in `agy-chats` in the state folder, held for as long as its process lives.
 - **`sr status` never waits for `agy`**, which needs more than two seconds. It shows the last answer, with its time. When nobody has asked for five minutes and a person looks, so at a terminal alone, it leaves a process behind that asks anew for the next look, for 20 seconds at most. So the first look ever shows nothing of Google, and the second one does. With `--json`, and where its words go into a pipe or a file, as those of a script or an agent do, it starts nothing. Bare `sr` shows the same page. `sr agent gemini` asks before a run and after it, and waits for that.
 - Where `agy` leaves out how much is left, that is unknown and not zero.
 - **A limit that is used up** refuses a run with exit code 75 and the time at which it is back. Nobody asks Google again before that. `agy` itself tries a refused turn again and says nothing of it, so the look before the run is what saves the wait.

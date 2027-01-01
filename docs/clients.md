@@ -122,14 +122,14 @@ sr agent codex -m gpt-6.2-sol -e low -f brief.md
 
 The agent may change nothing, unless you say `--access write` or `--access full`. It goes on when the command that started it ends: `sr agent wait <id>` prints the answer later, and `sr agent resume <id>` asks something more. `sr agent --help` has the rest. For Claude and Codex it needs `claude-route install` from a clone of this repository, and so a Mac.
 
-**Gemini** is Google's own program on the login that it has itself, so it needs neither the pool nor `claude-route`, and runs on Linux too:
+**Gemini** is Google's own program, on the login that it has itself or on [another account](providers.md#gemini) of yours that is next, so it needs neither the pool nor `claude-route`, and runs on Linux too:
 
 ```bash
 sr agent gemini -m gemini-4-neon -e high -f brief.md
 ```
 
 - `agy models` lists the models. Those of Claude and GPT among them count on another of Google's limits.
-- When a limit is used up, the run does not start, and the answer says when it is back. Credits that cost money are never used.
+- When a limit is used up on every account, the run does not start, and the answer says when the first is back. `accounts` names the one that was used, and a resumed run goes on there. Credits that cost money are never used.
 - Google may read what it is sent, unless you turned that off in Antigravity's settings. Two people wrote that Google shut them out of Antigravity after such runs, though its terms permit them. [What Google allows](design/google.md) has both.
 - It does not start below `--access full` while you have given Antigravity a wider rule for every session. It names the rule.
 

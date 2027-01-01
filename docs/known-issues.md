@@ -62,6 +62,10 @@ Nobody here has had a real answer from any of them, but for Google's own program
 
 **`sr image` rests on a place that Google has not written down.** `agy` 1.6.7 puts its pictures into `~/.gemini/antigravity-cli/brain/<conversation>`. If another version puts them elsewhere, the command says that Gemini made none. `sr agy` shows then where it is. (`Picture` in `internal/agy/agy.go`)
 
+**Several Google accounts rest on two switches that Google has not written down.** They are the option `--app_data_dir` and the variable `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` of `agy` 1.6.7. If a version has lost one, `sr gemini`, `sr agent gemini` and `sr image` say so and use the login that `agy` has itself, no account can be added, and conversations of the others wait. (`KeptApart` in `internal/agy/accounts.go`)
+
+**The first chat on another Google account begins with the welcome of Google's program.** It asks for the colours, whether Google may use what you send, and whether you trust the folder. That was seen with a made-up login on Linux.
+
 **The first `sr status` shows nothing of Google's limits, and the next one does.** It waits for nobody and asks for the next look, and only at a terminal. (`renewAgyUsage` in `cmd/subrouter/sr_agy.go`)
 
 **What OpenAI answers a Codex account that goes on with its credits** has not been seen either. The daemon logs the first answer of that kind. (`CreditsInfo.Left` in `internal/accounts/codex_usage.go`)
