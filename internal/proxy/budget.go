@@ -78,6 +78,14 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 		return nil
 	}
 	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Hours: row.SessionHours, Cap: row.SessionCap}
+	if row.Provider == accounts.ProviderCodex && strings.HasPrefix(row.PlanType, "pro") {
+		// A Codex Pro has no five-hour window, and its week is that of many Plus accounts. It
+		// begins as early as one of them does, so they are spent in step. The owner,
+		// 2027-01-01, of a Pro 200 that stood unused beside Plus accounts for weeks: "it doesn't
+		// seem to be weighting accounts by their capacity", and "we should *already* be routing
+		// to that account".
+		out.Takes = time.Duration(float64(5*time.Hour) / fiveHourShare[row.Provider])
+	}
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
 		out.ResetNext = row.ResetNext && len(out.Resets) > 0

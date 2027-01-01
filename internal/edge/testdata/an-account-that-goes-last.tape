@@ -5,9 +5,9 @@
 turn before claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
 new ones begin within Ns: chat on the laptop, subagent on the laptop, codex on the laptop, codex-socket on the laptop
 he has the laptop's accounts go last
-b1              one           0/15  yes  loses 40% of a week in 140h, when its week rolls
-c1              two           0/15  yes  loses 40% of a week in 150h, when its week rolls
-m1              this machine  0/15  yes  set to go last, once no other account has room: loses 70% of a week in 20h, when its week rolls
+b1              one           0/10  yes  loses 40% of a week in 140h, when its week rolls
+c1              two           0/10  yes  loses 40% of a week in 150h, when its week rolls
+m1              this machine  0/10  yes  set to go last, once no other account has room: loses 70% of a week in 20h, when its week rolls
 
 bg@example.com  one           0/1   yes  loses 40% of a week in 140h, when its week rolls
 cg@example.com  two           0/1   yes  loses 40% of a week in 150h, when its week rolls

@@ -186,6 +186,8 @@ func (b *Budget) account(p *Pool, a *Reading) *budget.Account {
 	out := &budget.Account{ID: a.ID, Sessions: a.Live, Burn: b.burn(p, a)}
 	if a.Provider == claude { // nobody measures Codex
 		out.Hours = a.Hours
+	} else if a.Week().Size > 1 { // a Pro, which has no five-hour window
+		out.Takes = time.Duration(float64(fiveHour) / fiveHourShare[codex])
 	}
 	if a.keepsBack(p.Now) {
 		out.Kept = a.Reserve * a.Week().Size

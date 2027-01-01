@@ -21,7 +21,7 @@ Trouble that passes should move nothing: a short "too many requests", an overloa
 **What is lost first is spent first.** Budget is lost when the week rolls, or when a saved reset expires. The first line that separates two accounts decides:
 
 1. The one that you named when you started the chat, or that you [put first](#say-it-yourself). One that you have [go last](#an-account-that-goes-last) comes after all others with room.
-2. The one that has to be started first. Take the time when its budget is lost. Where there is a five-hour limit, what is left cannot be spent at once, so subtract the hours that it takes. The earliest result goes first.
+2. The one that has to be started first. Take the time when its budget is lost. Where there is a five-hour limit, what is left cannot be spent at once, so subtract the hours that it takes. The earliest result goes first. A Codex Pro has no such limit and counts as if it had a Plus account's, so the two are spent in step.
 3. Of two in the same hour, the one with less left. It reaches its limit, and the other keeps its room.
 
 Weeks that end in the same half of their last day are one group. Their accounts share the new chats by what each has left, so fewer chats have to move when one is spent.
@@ -38,6 +38,8 @@ After every plan come the credits of a Codex account, then a Codex seat that is 
 | Claude Max 5x | 4 | 16 |
 | Claude Pro | 1 | 4 |
 | Codex Pro 200 | 15 times as many as Plus | |
+
+Where there is a five-hour limit, two things decide how much it counts: how many five-hour windows are left until the week ends, and how much of the week is left. With enough windows to use up the week, an account takes only as many chats as its window carries until it refills, and the others go to an account with more room, such as a Codex Pro, before the limit is met. Once the week needs every window, the account goes first and may run into it.
 
 The rule holds until it would leave some of the week unused, or would spend it too early. Then the number becomes a target: as many as use up what is left just before the week ends, and one at least. A chat counts from the moment it is placed, so twenty that start together spread out.
 

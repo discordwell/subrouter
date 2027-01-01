@@ -1,6 +1,6 @@
   provider renews a0
   provider renews b0
-a Codex Pro and a Plus, used alike. Of twenty-four chats that work at once the first takes 20 and the second 4
+a Codex Pro and a Plus, used alike. Of twenty-four chats that work at once the first takes 21 and the second 3
   provider renews a1
   provider renews b1
 two Codex Plus, used alike. Of twenty-four chats that work at once the first takes 12 and the second 12

@@ -251,6 +251,17 @@ func Scenarios() []Scenario {
 		at("two waves", "a second Claude week reset after 12 h, lasting to the fifth day", 2,
 			Event{12 * hour, grant(claude, accounts.ResetKindClaudeWeek, 108*hour, false)}),
 	}
+	for _, load := range []float64{1, 2, 4} {
+		sc := at(fmt.Sprintf("codex restarts %gx", load), "every Codex week starts anew every 60 h, as OpenAI had it in December 2026, and no account holds a reset", load)
+		sc.Length, sc.Demand, sc.Accounts = 3*week, sc.Demand.repeated(3), slices.Clone(sc.Accounts)
+		for i := range sc.Accounts {
+			sc.Accounts[i].Resets = nil
+		}
+		for after := time.Duration(0); after < sc.Length; after += 60 * hour {
+			sc.Events = append(sc.Events, Event{after, restartAll(codex)})
+		}
+		table = append(table, sc)
+	}
 	for _, load := range []float64{1, 2, 3} {
 		sc := at(fmt.Sprintf("live %gx small", load), "sessions spend 0.004 of a week an hour, as measured on 2026-12-22", load)
 		sc.Burns = []float64{smallRate}
