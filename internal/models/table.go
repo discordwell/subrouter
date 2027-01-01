@@ -2,6 +2,11 @@
 // family or by what it is for (models.go). TestNothingElseNamesAModel holds that.
 package models
 
+import (
+	"slices"
+	"strings"
+)
+
 // Price is a model's API list price, in US dollars per million tokens.
 type Price struct {
 	New, Read, ShortWrite, LongWrite, Output float64
@@ -127,6 +132,14 @@ const (
 	ForKimi, KimiContext = "kimi-for-coding", "262144"
 	ForQwen              = "qwen3.7-plus"
 )
+
+// harder are Google's models that think at the level xhigh. The others end at high and refuse it (aistudio.google.com/docs/thinking.md, 2027-01-01).
+var harder = []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"}
+
+// ThinksHarder is whether a model of Google's has a level above high.
+func ThinksHarder(model string) bool {
+	return slices.ContainsFunc(harder, func(name string) bool { return strings.HasPrefix(model, name) })
+}
 
 // asked is the model of a family that the daemon's own question goes to. The question says that it is Claude Code 2.1.199, and to that
 // version Anthropic refuses the newer models with a 400: Fable 5.1 wants 2.1.257 and Fable 5.2 wants 2.1.321 (2026-12-29). The version

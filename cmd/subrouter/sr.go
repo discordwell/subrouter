@@ -437,6 +437,9 @@ func (r srRunner) askForAPIKey(args []string) (provider accounts.Provider, label
 	if label == "" {
 		return "", "", "", errors.New("label is required")
 	}
+	if provider == "gemini" {
+		fmt.Fprintln(r.out, "Google AI Pro and Ultra include monthly credits for such a key, and only who claims them gets them:\nhttps://aistudio.google.com/learn/claim-google-ai-plan-credits-in-ai-studio. They show in https://aistudio.google.com/billing")
+	}
 	keyPrompt := "API key: "
 	if provider == accounts.ProviderCodex {
 		keyPrompt = "API key (sk-...): "

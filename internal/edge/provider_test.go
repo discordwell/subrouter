@@ -660,6 +660,10 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if strings.Contains(path, "/messages") {
 		a.shutOut = false
 	}
+	if strings.Contains(string(body), `"signature":"gemini:`) {
+		reply(400, map[string]any{"type": "error", "error": map[string]string{"type": "invalid_request_error", "message": "messages.1.content.0: Invalid `signature` in `thinking` block"}})
+		return
+	}
 	defer w.waitsFor(a, path, r, now)()
 	a.roll(now)
 	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {

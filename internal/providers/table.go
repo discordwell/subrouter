@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/gemini"
 )
 
 // Table is every provider that is not Claude or Codex, in the order in which messages name them.
@@ -22,7 +23,7 @@ var Table = []Provider{
 	{Name: account.ProviderOpenCodeZen, Also: []string{"zen"}, Pays: "credits, per request", Doors: door("opencode-zen", "https://opencode.ai/zen/v1")},
 	{Name: account.ProviderGrok, Also: []string{"xai", "x-ai"}, Models: "grok-", Pays: "api key, per token", Prepare: grokPrepare,
 		Doors: []Door{{Path: "grok", Key: "https://api.x.ai/v1", Login: "https://cli-chat-proxy.grok.com/v1"}}}, // a login is served by the proxy of Grok's own program
-	{Name: "gemini", Models: "gemini-", Pays: "api key, per token", KeyPage: NotAsked, Read: geminiRead, Doors: door("gemini", "https://generativelanguage.googleapis.com/v1beta/openai")},
+	{Name: "gemini", Models: "gemini-", Pays: "api key, per token", KeyPage: NotAsked, Read: geminiRead, Wire: gemini.Messages, Doors: door("gemini", "https://generativelanguage.googleapis.com/v1beta/openai")},
 	{Name: account.ProviderQwen, Also: []string{"dashscope", "modelstudio"}, Models: "qwen", Pays: "coding plan, per invocation", Doors: door("qwen", "https://coding-intl.dashscope.aliyuncs.com/v1")},
 	// One plan with two doors.
 	{Name: account.ProviderQwenToken, Also: []string{"tokenplan", "qwen-tokenplan"}, Pays: "token plan", Prepare: withVersion, Doors: []Door{

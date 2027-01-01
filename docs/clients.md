@@ -38,6 +38,10 @@ What you type behind that goes to the agent: `sr claude --resume <id>`, `sr code
 
 **Your settings come along.** Hooks, permissions and status line of your own Claude Code count in a pooled one too. Skills, commands, output styles, `CLAUDE.md` and trusted folders do so in `sr claude proxy` alone, since `sr claude` runs in the folder of an account. Plain `claude` after `sr setup` has all of them. They are handed over for that start, and your files are only read. What names another address or login is left out. `SUBROUTER_CLAUDE_USER_SETTINGS=0` leaves your settings out.
 
+### Claude Code on a Gemini model
+
+With an [API key for Gemini](providers.md#gemini) in the pool, `sr claude --model gemini-4-neon` and `/model gemini-4-neon` work. Each turn then costs money.
+
 ### Wait longer for room
 
 When a provider has no room for a model, a turn is tried again for some seconds, or some minutes for a long Codex chat, and then the agent hears of it. To have the turns of one start wait at their account for longer:

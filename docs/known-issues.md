@@ -52,7 +52,7 @@ What does not work, surprises, or has not been shown, and what to do about it. T
 
 ## Providers other than Claude and Codex plans
 
-Nobody here has had a real answer from any of them, but for Google's own program. [Providers](providers.md) says what has been shown for each, and [Add a provider](provider-adapters.md) where one begins.
+Nobody here has had a real answer from any of them, but for Google's own program and a key for Gemini. [Providers](providers.md) says what has been shown for each, and [Add a provider](provider-adapters.md) where one begins.
 
 **A run of `sr agent gemini` that meets Google's limit on its way sits still.** Google's program tries again and says nothing of it. Before a run the limit is looked at, so this hits only one that uses the last of it. `--limit 30m` ends such a run, and its answer then says until when the limit is used up. (`geminiEnded` in `internal/agentrun/gemini.go`)
 

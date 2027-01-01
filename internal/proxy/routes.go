@@ -227,7 +227,7 @@ func (s Server) routeTable() []serverRoute {
 	// body once for all of it (§152), and
 	// the client-boundary transcript (PATCHES §71) records what the
 	// client sent and received, whoever served it.
-	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.fronted(s.answersFronts(s.proxyHandler())))), public: true})
+	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.byModel(s.fronted(s.answersFronts(s.proxyHandler()))))), public: true})
 	return routes
 }
 
