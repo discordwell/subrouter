@@ -75,6 +75,11 @@ func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) e
 			continue
 		}
 		for _, row := range place.rows {
+			if usageProvider(row) == proxy.ProviderGoogle {
+				displayUsageRows(r.out, program, []srUsageRow{row}, false)
+				fmt.Fprintf(r.out, "It is the login of Google's own program, for %[1]s gemini, %[1]s agent gemini and %[1]s image. Chats of Claude Code and Codex don't go there.\n", program)
+				continue
+			}
 			r.printAnswers(row)
 			displayUsageRows(r.out, program, []srUsageRow{row}, false)
 			printRowNotes(r.out, program, []srUsageRow{row})

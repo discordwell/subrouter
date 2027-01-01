@@ -239,7 +239,7 @@ func (r srRunner) localRows(ctx context.Context) (rows []srUsageRow, notice stri
 func lastFiguresNotice(statuses []proxy.AccountUsageStatus, now time.Time) string {
 	var oldest time.Time
 	for _, status := range statuses {
-		if at := status.UsageFetchedAt; !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
+		if at := status.UsageFetchedAt; status.Provider != proxy.ProviderGoogle && !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
 			oldest = at
 		}
 	}

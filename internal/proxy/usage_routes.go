@@ -82,7 +82,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 		if parseBoolParam(r, "detail") {
 			statuses = s.withTokenomics(statuses)
 		}
-		writeLargeJSON(w, r, statuses)
+		writeLargeJSON(w, r, s.withGoogle(statuses))
 		return
 	}
 	accounts := s.accountListContext(r.Context())

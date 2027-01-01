@@ -79,7 +79,7 @@ Loopback callers need no token. Routes are hyphenated, and a guessed route such 
 
 | Route | Answers |
 |---|---|
-| `/_subrouter/usage-status` | Each account's windows, its `normalized` capacity, and its new-session verdict (§13). This is the authoritative source. |
+| `/_subrouter/usage-status` | Each account's windows, its `normalized` capacity, and its new-session verdict (§13). This is the authoritative source. Provider `google` is the login of Google's own program, which is not in the pool and takes no turn (§177). |
 | `/_subrouter/sessions` | Each `session_id` with its `account_id` and `served_by`, plus `served_peer` and `served_account` for a session that a peer serves (§49). A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `/_subrouter/pool.json` | The router's own ranking, as `rank` and `reason`. |
 | `/_subrouter/peers/usage-status` | Each peer's usage-status as this daemon's peer link last read it, with `reachable` and `as_of`. Loopback only (§32). |

@@ -55,7 +55,7 @@ So Subrouter does nothing of its own accord: no timer, no try after a limit, no 
 ## How it is built
 
 - **`sr agy`**, also `sr gemini`, is `agy` with your words.
-- **What is left** comes from `agy usage --json`, and from nowhere else. The last answer lies in `agy-usage.json` in the state folder. The daemon shows that file on its page and starts nothing.
+- **What is left** comes from `agy usage --json`, and from nowhere else. The last answer lies in `agy-usage.json` in the state folder. The daemon shows that file on its page, and as the account `google:agy` of `/_subrouter/usage-status`, where `sr status` takes it from. It starts nothing.
 - **`sr status` never waits for `agy`**, which needs more than two seconds. It shows the last answer, with its time. When nobody has asked for five minutes and a person looks, so at a terminal alone, it leaves a process behind that asks anew for the next look, for 20 seconds at most. So the first look ever shows nothing of Google, and the second one does. With `--json`, and where its words go into a pipe or a file, as those of a script or an agent do, it starts nothing. Bare `sr` shows the same page. `sr agent gemini` asks before a run and after it, and waits for that.
 - Where `agy` leaves out how much is left, that is unknown and not zero.
 - **A limit that is used up** refuses a run with exit code 75 and the time at which it is back. Nobody asks Google again before that. `agy` itself tries a refused turn again and says nothing of it, so the look before the run is what saves the wait.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,8 +200,8 @@ func (k *usagePage) take(body []byte, err error) {
 	}
 }
 
-// pageRows is the accounts of a usage page. A field that a box of another build writes in
-// another way counts as absent, and costs no account.
+// pageRows is the accounts of a usage page that take turns, so none of Google's own program. A
+// field that a box of another build writes in another way counts as absent, and costs no account.
 func pageRows(page []byte) (rows []AccountUsageStatus, err error) {
 	if json.Unmarshal(page, &rows) != nil {
 		var fields []map[string]json.RawMessage
@@ -217,7 +218,7 @@ func pageRows(page []byte) (rows []AccountUsageStatus, err error) {
 			}
 		}
 	}
-	return rows, nil
+	return slices.DeleteFunc(rows, func(row AccountUsageStatus) bool { return row.Provider == ProviderGoogle }), nil
 }
 
 // budgetRow is a row of a box's page as budgetAccount takes one. A daemon that does not date

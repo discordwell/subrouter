@@ -7777,6 +7777,22 @@ The owner, 2027-01-01, of a Pro 200 in a pool with Plus accounts: "it doesn't se
 - Code: `internal/gemini`, `internal/proxy/by_model.go`, `Wire` in `internal/providers/providers.go`
 - Tests: the net's `a-chat-of-claude-code-goes-to-gemini-and-back`
 
+## 177. Google's accounts beside the others
+
+### 177.1. The login of Google's program is a row among the accounts
+
+The owner, 2027-01-01, of `sr` and `sr plot`: "include Gemini accounts".
+
+- What: `/_subrouter/usage-status` has the login of `agy` on that machine as provider `google`, ID `google:agy`, label `agy`, with the windows `gemini-weekly`, `gemini-5h`, `3p-weekly` and `3p-5h`. `sr`, `sr status` and its `--json` show it as they show Claude's and Codex's accounts, in a table titled Gemini, and count it. That table takes the place of the four lines of §173.1.
+- The figures are `agy`'s last answer on the disk, with its time (`usage_fetched_at`). The daemon still asks nobody. Once they are older than the five minutes after which a look at a terminal gets new ones, Status says from when they are.
+- A figure that `agy` leaves out has no window, since a window without a figure would be a full one. The two limits on the models of Claude and GPT in `agy` have the feature `3p`, so they don't count for the account, and a line of their own in the table.
+- Where `agy` has given figures the login counts as one that works, so `sr plot` has it in its line for Gemini (§178).
+- The row takes no turn and is in no pool, reset or burn figure. It is added when the page leaves the daemon, after everything that chooses by the rows, and a daemon that reads the page of a box drops it there (`pageRows`). A tenant does not see it.
+- Knobs: none.
+- Code: `internal/proxy/google.go`, `internal/proxy/remote_pool.go` (`pageRows`), `cmd/subrouter/sr_agy.go` (`withOthersInAgy`, `withAge`), `cmd/subrouter/sr_status_table.go`
+- Tests: the net's `the-login-of-googles-program-takes-no-turn`, `TestThePageWaitsForNobodyAtGoogle`
+- Amends: §173.1 (where `sr status` shows Google's limits)
+
 ## 178. `sr plot` counts an account by the size of its plan, and has Gemini
 
 - What: an account weighs in its provider's pace and ceiling as much as its plan's week holds, by the sizes that the router goes by (§146.1): a Codex Pro 200 as 15 Plus accounts, a Claude Max 5x as a quarter of a Max 20x. A pool whose accounts have one plan reads as before.
