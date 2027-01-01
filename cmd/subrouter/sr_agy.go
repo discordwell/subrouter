@@ -1,9 +1,10 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -11,25 +12,26 @@ import (
 )
 
 const (
-	// agyWait is how long a page waits for agy, from the start of the command: the daemon is asked meanwhile.
-	agyWait = 2 * time.Second
+	// agyCommand is the hidden command that asks Google's program what is left.
+	agyCommand = "__agy-usage"
 	// agyEvery is how long an answer of agy serves, and how long nobody asks it again when none came. It is about as often as a person looks.
 	agyEvery = 5 * time.Minute
 )
 
-// startAgyRead asks Google's program what is left, while the command does the rest. What it returns waits for the answer.
-func startAgyRead(ctx context.Context) (answer func() agy.Usage) {
-	if last := agy.Last(); time.Since(last.AskedAt) < agyEvery {
-		return func() agy.Usage { return last }
+// renewAgyUsage has a process of its own ask Google's program, for the next look: agy takes seconds to answer. Only a page that is
+// printed at a terminal calls it, so nobody asks Google while no person looks.
+func renewAgyUsage() {
+	if !agy.Claim(agyEvery) {
+		return
 	}
-	read := make(chan agy.Usage, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(ctx, agyWait)
-		defer cancel()
-		usage, _ := agy.Ask(ctx) // the last answer, when none comes
-		read <- usage
-	}()
-	return func() agy.Usage { return <-read }
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	child := exec.Command(self, agyCommand)
+	child.Dir = os.TempDir() // not in the folder of the person, who may want it gone
+	agy.Apart(child)
+	_ = child.Start()
 }
 
 // printAgyUsage prints nothing where agy is missing or nobody is signed in to it.

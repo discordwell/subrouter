@@ -742,7 +742,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	if opts.json {
 		// The accounts of this machine alone, as one JSON document, and whether
 		// each box answers.
-		boxes, budget, google := r.startBoxReads(ctx), r.startBudgetRead(ctx), startAgyRead(ctx)
+		boxes, budget := r.startBoxReads(ctx), r.startBudgetRead(ctx)
 		rows, notice, err := r.localRows(ctx)
 		if err != nil {
 			return err
@@ -758,9 +758,9 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 			now := supervisorNow(ctx, report)
 			supervisor, trial = now.old(report), now.onTrial()
 		}
-		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, google(), boxes.boxes...)
+		return writeSRStatusJSON(r.out, rows, time.Now(), supervisor, trial, agy.Last(), boxes.boxes...)
 	}
-	boxes, google := r.startBoxReads(ctx), startAgyRead(ctx)
+	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
 	if err != nil {
 		return err
@@ -768,9 +768,12 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	r.printLocalTable(boxes, rows, notice, false)
 	// One total across every pool.
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
-	printAgyUsage(r.out, google(), time.Now())
+	printAgyUsage(r.out, agy.Last(), time.Now())
 	r.printNeeds(ctx)
 	r.printSettingsNotes(ctx)
+	if isTerminalWriter(r.out) {
+		renewAgyUsage()
+	}
 	return nil
 }
 
