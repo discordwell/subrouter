@@ -29,6 +29,7 @@ type CLI string
 const (
 	Claude CLI = "claude"
 	Codex  CLI = "codex"
+	Gemini CLI = "gemini" // Google's program is called agy
 )
 
 // vendor is everything that differs between the CLIs.
@@ -42,10 +43,20 @@ type vendor struct {
 	// threadUsage marks a CLI that counts the tokens of the whole conversation
 	// and not of the turn.
 	threadUsage bool
+	// own is set for a CLI that runs on the login that it has itself, past the pool.
+	own *own
+}
+
+type own struct {
+	program string
+	// ready refuses a turn that could not be served now, or that could do more than its access says.
+	ready func(s Spec) error
+	// ended adds to the result of a turn what the CLI does not say itself.
+	ended func(s Spec, r *Result)
 }
 
 // vendors is where another CLI joins: a file like claude.go, and a line here.
-var vendors = map[CLI]vendor{Claude: claude, Codex: codex}
+var vendors = map[CLI]vendor{Claude: claude, Codex: codex, Gemini: gemini}
 
 // Access is what the agent's shell commands and edit tools may change.
 type Access string
@@ -111,11 +122,13 @@ type Result struct {
 	Accounts     []string `json:"accounts,omitempty"`      // in serving order, as sr status names them
 	Usage        *Usage   `json:"usage,omitempty"`         // this turn's own
 	Seconds      float64  `json:"seconds,omitempty"`       // how long the turn took
-	Denied       []string `json:"denied,omitempty"`        // Claude only: the tools it was refused
+	Denied       []string `json:"denied,omitempty"`        // Claude and Gemini: the tools it was refused
 	Waiting      string   `json:"waiting,omitempty"`       // the CLI's last word is that it retries, and why
 	QuietSeconds int      `json:"quiet_seconds,omitempty"` // while it runs: since its last event
 	Files        string   `json:"files"`
 	Next         string   `json:"next,omitempty"` // the line to type next
+
+	step int // Gemini: the message that Answer is a part of
 }
 
 // The exit codes of sr agent.
@@ -125,15 +138,18 @@ const (
 	ExitUsage   = 2  // the caller's mistake
 	ExitRunning = 3  // still running
 	ExitOwner   = 4  // the owner must do something first
-	ExitNoPool  = 75 // the pool is down or empty: try later
+	ExitNoPool  = 75 // the pool is down or empty, or Google's limit is used up: try later
 )
 
-const poolDown = "subrouter is not answering"
+const (
+	poolDown = "subrouter is not answering"
+	usedUp   = "limit is used up"
+)
 
-// noPool are the words of an error that the pool caused: the daemon's when no
-// account has quota left, and the route shims' for no daemon and for no Codex
-// account.
-var noPool = []string{poolDown, "no non-exhausted", "subrouter has no Codex account"}
+// noPool are the words of an error that passes: the daemon's when no account
+// has quota left, the route shims' for no daemon and for no Codex account, and
+// ours for Google's limits.
+var noPool = []string{poolDown, "no non-exhausted", "subrouter has no Codex account", usedUp}
 
 func (r Result) ExitCode() int {
 	switch {

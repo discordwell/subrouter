@@ -1,0 +1,192 @@
+// Package agy asks Google's own program, the Antigravity CLI, what is left of its limits. Google allows its login in that program
+// alone (docs/design/google.md). So nothing here opens the login, the Keychain or a folder of it, and nothing reaches Google but what
+// agy sends. Only a command that a person or an agent typed calls Ask. The daemon reads Last, and asks nobody.
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/storepath"
+)
+
+// Program is what Google calls it on PATH.
+const Program = "agy"
+
+var (
+	ErrNotHere   = errors.New("agy is not installed or not on PATH")
+	ErrSignedOut = errors.New("nobody is signed in to agy")
+)
+
+// Limit is one of Google's: on its own models or on the others that it offers, for five hours or for a week.
+type Limit struct {
+	ID      string    `json:"id"`                 // gemini-5h, gemini-weekly, 3p-5h or 3p-weekly
+	LeftPct *float64  `json:"left_pct,omitempty"` // nil where agy does not say, which is not zero
+	BackAt  time.Time `json:"back_at,omitzero"`   // when it is full again
+}
+
+// Usage is the last answer. It has no limits where agy is missing or signed out.
+type Usage struct {
+	ReadAt  time.Time `json:"read_at,omitzero"`
+	AskedAt time.Time `json:"asked_at,omitzero"` // the last try, also one without an answer
+	Limits  []Limit   `json:"limits,omitempty"`
+}
+
+func file() string { return filepath.Join(storepath.StateDir(), "agy-usage.json") }
+
+// Last is what the last answer still says: a limit that has come back since is left out.
+func Last() (u Usage) {
+	body, err := os.ReadFile(file())
+	if err != nil || json.Unmarshal(body, &u) != nil {
+		return Usage{}
+	}
+	var still []Limit
+	for _, l := range u.Limits {
+		if l.BackAt.IsZero() || l.BackAt.After(time.Now()) {
+			still = append(still, l)
+		}
+	}
+	u.Limits = still
+	return u
+}
+
+// Known is nil without limits, so that a page leaves it out.
+func (u Usage) Known() *Usage {
+	if len(u.Limits) == 0 {
+		return nil
+	}
+	return &u
+}
+
+// Ask starts agy for its answer and writes that down. When none comes it returns the last one, with the error.
+func Ask(ctx context.Context) (Usage, error) {
+	u := Last()
+	u.AskedAt = time.Now().UTC().Truncate(time.Second)
+	answer, err := say(ctx, "usage", "--json")
+	var limits []Limit
+	if err == nil {
+		limits, err = read(answer)
+	}
+	switch {
+	case err == nil:
+		u.ReadAt, u.Limits = u.AskedAt, limits
+	case errors.Is(err, exec.ErrNotFound):
+		_ = os.Remove(file())
+		return Usage{}, ErrNotHere
+	case ctx.Err() == nil && signedOut(ctx):
+		u, err = Usage{AskedAt: u.AskedAt}, ErrSignedOut
+	}
+	if body, failed := json.Marshal(u); failed == nil {
+		_ = fsutil.ReplaceFile(file(), body, 0o600) // without it the next command asks again
+	}
+	return u, err
+}
+
+// signedOut goes by the exit status that Google documents for it: 1 when nobody is signed in.
+func signedOut(ctx context.Context) bool {
+	_, err := say(ctx, "login", "--status")
+	var ended *exec.ExitError
+	return errors.As(err, &ended) && ended.ExitCode() == 1
+}
+
+func say(ctx context.Context, words ...string) ([]byte, error) {
+	child := exec.CommandContext(ctx, Program, words...)
+	child.Dir = os.TempDir()                 // not in a project, whose own settings and tools it would load
+	child.WaitDelay = 200 * time.Millisecond // what a wrapper of it has started may hold the pipe
+	return child.Output()
+}
+
+func read(answer []byte) (limits []Limit, err error) {
+	var a struct {
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Buckets []struct {
+						ID    string
+						Left  *float64 `json:"remaining_fraction"`
+						Reset string   `json:"reset_time"`
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(answer, &a); err != nil {
+		return nil, err
+	}
+	for _, group := range a.Command.Data.Groups {
+		for _, bucket := range group.Buckets {
+			limit := Limit{ID: bucket.ID}
+			limit.BackAt, _ = time.Parse(time.RFC3339, bucket.Reset)
+			if bucket.Left != nil {
+				left := *bucket.Left * 100
+				limit.LeftPct = &left
+			}
+			limits = append(limits, limit)
+		}
+	}
+	return limits, nil
+}
+
+// Spent is the limit that keeps a model from answering, the one that comes back last.
+func (u Usage) Spent(model string) (spent Limit, is bool) {
+	group := "3p-"
+	if strings.HasPrefix(strings.ToLower(model), "gemini") {
+		group = "gemini-"
+	}
+	for _, l := range u.Limits {
+		if strings.HasPrefix(l.ID, group) && l.LeftPct != nil && *l.LeftPct <= 0 && (!is || l.BackAt.After(spent.BackAt)) {
+			spent, is = l, true
+		}
+	}
+	return spent, is
+}
+
+// Loose is a rule that allows agy one of these actions in every session or in those of a project, and the file that has it. The
+// rules that a session is given replace those of settings.json and are added to these two, and none takes one of these back (agy
+// 1.6.7, 2027-01-01): with unsandboxed(*) among them a session that may change nothing wrote where it liked.
+func Loose(actions ...string) (rule, file string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", ""
+	}
+	config := filepath.Join(home, ".gemini", "config")
+	projects, _ := filepath.Glob(filepath.Join(config, "projects", "*.json"))
+	for _, file := range append([]string{filepath.Join(config, "config.json")}, projects...) {
+		body, _ := os.ReadFile(file)
+		var settings any
+		_ = json.Unmarshal(body, &settings) // what agy can't read allows nothing
+		if rule := allowed(settings, actions); rule != "" {
+			return rule, file
+		}
+	}
+	return "", ""
+}
+
+// allowed looks at every list of that name: Google keeps the two in different places of their files.
+func allowed(settings any, actions []string) string {
+	fields, _ := settings.(map[string]any)
+	for name, value := range fields {
+		if rule := allowed(value, actions); rule != "" {
+			return rule
+		}
+		rules, _ := value.([]any)
+		for _, rule := range rules {
+			rule, _ := rule.(string)
+			if action, _, ok := strings.Cut(rule, "("); ok && name == "allow" {
+				for _, a := range actions {
+					if a == action {
+						return rule
+					}
+				}
+			}
+		}
+	}
+	return ""
+}

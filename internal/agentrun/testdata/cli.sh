@@ -2,6 +2,14 @@
 # Stands in for claude-route's shim, in a version that knows pool-only, and for
 # the CLI behind it: it notes how it was called, replays a recorded stream, and
 # ends or hangs as the test asks.
+case "$1" in # Google's program is asked for its limits and its login too
+usage)
+	echo asked >> "$FAKE_LIMITS.asked"
+	cat "$FAKE_LIMITS"
+	exit
+	;;
+login) exit 1 ;;
+esac
 notes="$FAKE_CALLS.$$"
 mkdir "$notes"
 printf '%s\n' "$@" > "$notes/args"

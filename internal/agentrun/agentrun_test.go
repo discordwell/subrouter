@@ -53,7 +53,7 @@ func replay(t *testing.T, stream string) {
 	t.Setenv("FAKE_STREAM", stream)
 }
 
-// fakeCLIs is a runner whose claude and codex are testdata/cli.sh.
+// fakeCLIs is a runner whose claude, codex and agy are testdata/cli.sh.
 func fakeCLIs(t *testing.T, stream string) Runner {
 	t.Helper()
 	replay(t, stream)
@@ -68,11 +68,15 @@ func fakeCLIs(t *testing.T, stream string) Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for cli := range vendors {
-		if err := os.WriteFile(filepath.Join(root, "SHIMS", string(cli)), script, 0o700); err != nil {
+	for _, program := range []string{"claude", "codex", "agy"} {
+		if err := os.WriteFile(filepath.Join(root, "SHIMS", program), script, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("PATH", filepath.Join(root, "SHIMS")+":"+os.Getenv("PATH"))
+	t.Setenv("HOME", root)
+	t.Setenv("SUBROUTER_STATE_DIR", root)
+	googleSays(t, `{"id":"gemini-5h","remaining_fraction":0.5}`)
 	// The variables of an agent that runs these tests are not under test.
 	for _, name := range []string{parentEnv, "CODEX_SANDBOX", "SANDBOX_RUNTIME"} {
 		t.Setenv(name, "")
@@ -126,20 +130,27 @@ func TestARunAnswersAndGoesOnWithTheSameSettings(t *testing.T) {
 	for _, test := range []struct {
 		cli                 CLI
 		model, conversation string
+		accounts            []string
 		first, resumed      Usage // the resumed turn's own, whatever the CLI counts
 		settings, resume    string
 	}{
 		{
-			cli: Claude, model: "claude-haiku-5-5", conversation: "11111111-2222-4333-8444-555555555555",
+			cli: Claude, model: "claude-haiku-5-5", conversation: "11111111-2222-4333-8444-555555555555", accounts: []string{"work@example.com"},
 			first: Usage{Input: 81558, Cached: 40646, Output: 226}, resumed: Usage{Input: 40962, Cached: 40908, Output: 5},
 			settings: "--model small --effort low --permission-mode default --disallowedTools Edit,Write,NotebookEdit",
 			resume:   "--resume 11111111-2222-4333-8444-555555555555 --add-dir /refs",
 		},
 		{
-			cli: Codex, model: "small", conversation: "01900000-0000-7000-8000-000000000001",
+			cli: Codex, model: "small", conversation: "01900000-0000-7000-8000-000000000001", accounts: []string{"work@example.com"},
 			first: Usage{Input: 22794, Cached: 15202, Output: 42}, resumed: Usage{Input: 11458, Cached: 11426, Output: 7},
 			settings: `exec --add-dir /refs -m small -c model_reasoning_effort="low" -c approval_policy="never" -s read-only`,
 			resume:   "resume 01900000-0000-7000-8000-000000000001 -",
+		},
+		{
+			cli: Gemini, model: "gemini-4-neon", conversation: "22222222-3333-4444-8555-666666666666",
+			first: Usage{Input: 200, Cached: 80, Output: 26}, resumed: Usage{Input: 100, Cached: 40, Output: 13},
+			settings: "--disable-slash-commands --model small --effort low --sandbox --settings ",
+			resume:   "--conversation 22222222-3333-4444-8555-666666666666 --add-dir /refs",
 		},
 	} {
 		t.Run(string(test.cli), func(t *testing.T) {
@@ -151,7 +162,7 @@ func TestARunAnswersAndGoesOnWithTheSameSettings(t *testing.T) {
 			got := wait(t, r, id, patience)
 			want := Result{
 				ID: id, Turn: 1, Status: Done, Answer: "marmot", CLI: test.cli, Model: test.model, Effort: "low", Access: Read, Dir: dir,
-				Conversation: test.conversation, Accounts: []string{"work@example.com"}, Usage: &test.first,
+				Conversation: test.conversation, Accounts: test.accounts, Usage: &test.first,
 				Seconds: got.Seconds, Files: filepath.Join(r.Dir, id, "1"), Next: "sr agent resume " + id,
 			}
 			if !reflect.DeepEqual(got, want) {
@@ -200,6 +211,8 @@ func TestHowATurnEnds(t *testing.T) {
 		{name: "claude on an empty pool", stream: "claude-empty-pool.jsonl", cli: Claude, status: Failed, code: ExitNoPool, err: "API Error: 503 no non-exhausted accounts"},
 		{name: "codex on an empty pool", stream: "codex-empty-pool.jsonl", cli: Codex, status: Failed, code: ExitNoPool, err: "unexpected status 503"},
 		{name: "a CLI that dies in the middle", stream: cut, cli: Codex, status: Failed, code: ExitFailed, answer: "I will look.", err: "out of memory"},
+		{name: "gemini asks for what its access forbids", stream: "gemini-refused.jsonl", cli: Gemini, status: Failed, code: ExitFailed, err: "agy ended the turn because --access read", denied: []string{"Bash"}},
+		{name: "gemini needs no daemon", stream: "gemini-first.jsonl", pool: "down", cli: Gemini, status: Done, code: ExitDone, answer: "marmot"},
 		{name: "a daemon that dies in the middle", stream: cut, pool: "down", cli: Codex, status: Failed, code: ExitNoPool, answer: "I will look.", err: "subrouter is not answering: out of memory"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

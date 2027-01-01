@@ -60,6 +60,12 @@ func IsolateHome() (remove func()) {
 	if err := os.Setenv("HOME", home); err != nil {
 		panic(err)
 	}
+	// Google's own program finds the developer's login in the Keychain, whatever HOME says, and would ask Google.
+	bin := filepath.Join(home, "no-agy")
+	if err := errors.Join(os.Mkdir(bin, 0o700), os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\nexit 1\n"), 0o700),
+		os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))); err != nil {
+		panic(err)
+	}
 	return func() { _ = os.RemoveAll(home) }
 }
 

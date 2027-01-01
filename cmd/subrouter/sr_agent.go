@@ -25,7 +25,7 @@ import (
 // prints one JSON object. internal/agentrun does the work; this file is its
 // flags, its help and its two questions to the daemon.
 
-const agentHelp = `sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md [options] [-- CLI words]
+const agentHelp = `sr agent claude|codex|gemini -m MODEL -e EFFORT -f BRIEF.md [options] [-- CLI words]
 sr agent resume ID -f NEXT.md     go on with the same conversation and settings
 sr agent wait ID [--for 9m]       wait for it, then print the result
 sr agent stop ID                  stop it, and any agent it started
@@ -47,9 +47,12 @@ A run goes on when your tool call ends or is stopped. After 9 minutes the
 command returns "status": "running" with exit code 3. Then: sr agent wait ID
 
 Exit codes: 0 done, 1 failed or stopped, 2 wrong use, 3 still running,
-4 the owner must do something first, 75 the pool is down or empty.
+4 the owner must do something first, 75 the pool is down or empty, or
+Google's limit is used up: the error says until when.
 
-Both use the pool, never your own login.
+Claude and Codex use the pool, never your own login. Gemini is Google's own
+program, agy, on the login that it has itself and past the pool. agy models
+lists its models: -m gemini-4-neon -e high. Google may keep what it is sent.
 Inside a sandbox, type the command alone on its line: no <, | or &&.
 For another agent of your own kind, your own subagent tool is cheaper.`
 
@@ -89,7 +92,7 @@ func (r srRunner) agent(args []string) error {
 // agentCommand is a parsed command line.
 type agentCommand struct {
 	verb     string
-	spec     agentrun.Spec // claude and codex: the new run
+	spec     agentrun.Spec // claude, codex and gemini: the new run
 	id       string        // resume, wait and stop: the run
 	brief    string        // a file, or empty for standard input
 	limit    time.Duration // stop the agent after it
@@ -106,7 +109,7 @@ func parseAgentCommand(args []string) (agentCommand, error) {
 	flags.SetOutput(io.Discard)
 
 	switch c.verb {
-	case "claude", "codex":
+	case "claude", "codex", "gemini":
 		c.spec = agentrun.Spec{CLI: agentrun.CLI(c.verb), Access: agentrun.Read}
 		if i := slices.Index(args, "--"); i >= 0 {
 			args, c.spec.Extra = args[:i], args[i+1:]
@@ -132,7 +135,7 @@ func parseAgentCommand(args []string) (agentCommand, error) {
 	switch c.verb {
 	case "wait":
 		flags.DurationVar(&c.patience, "for", c.patience, "")
-	case "claude", "codex", "resume":
+	case "claude", "codex", "gemini", "resume":
 		flags.StringVar(&c.brief, "f", "", "")
 		flags.DurationVar(&c.limit, "limit", 0, "")
 		flags.BoolFunc("detach", "", func(string) error { c.patience = 0; return nil })
@@ -162,7 +165,7 @@ func (r srRunner) runAgentCommand(runs agentrun.Runner, c agentCommand) (agentru
 		}
 	}
 	switch c.verb {
-	case "claude", "codex":
+	case "claude", "codex", "gemini":
 		// The sandboxes compare real paths.
 		if c.spec.Dir, err = filepath.Abs(c.spec.Dir); err == nil {
 			c.spec.Dir, err = filepath.EvalSymlinks(c.spec.Dir)
