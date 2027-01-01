@@ -7687,6 +7687,7 @@ The owner, 2026-12-31, about `sr claude addr`.
 - Before a run the limits are read. One that is used up refuses it with exit code 75 and the time at which it is back, and Google is not asked again before that. They are read after the run too, since `agy` tries a refused turn again in silence.
 - `--access read` and `write` are `agy`'s sandbox with rules given by `--settings`, which replace those of the person's `settings.json`. Rules in Antigravity's shared file or in a project's are added to them, and none takes them back: with `unsandboxed(*)` there, a run with `--access read` wrote where it liked. So a run below `full` does not start while such a rule is there, and exit code 4 names it.
 - `agy` ends a turn without an answer when it would have to ask a person. The result is then `failed`, with what was refused.
+- `agy`'s sandbox leaves temporary folders open to the shell at every level, but not the run's own folder to one that may only read.
 - The state folder and `~/.ssh` are out of a run's reach below `full`, and AI credits, which cost money, are off.
 - Measured with agy 1.6.7 on Linux without a login, led by a made-up Gemini, in a network of its own. A run with a real login has not been seen, nor one on a Mac.
 - Not in `big.yml`: the nightly would have to install `agy`, and Ubuntu's AppArmor keeps its sandbox from starting without a profile.
