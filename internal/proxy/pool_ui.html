@@ -216,6 +216,7 @@ input.filter:focus{border-color:rgba(59,233,199,.5)}
   <div class="card">
     <h3>SPILL &mdash; where the next request goes</h3>
     <div id="spill"></div>
+    <div id="google"></div>
   </div>
 </div>
 
@@ -331,6 +332,12 @@ function renderHeader(){
     '<span class="verdict '+(s.prefer_peer?"peer":"local")+'">'+(s.prefer_peer?"PEER":"LOCAL")+'</span>'+
     '<span class="reason">'+esc(s.reason)+'</span></div>').join("")
     : '<div class="reason">no peer configured</div>';
+
+  // Google's own program is past the pool: these are figures to read and no account of it.
+  $("google").innerHTML = b.google ? '<div class="reason" style="margin-top:8px"><b>Google</b> (sr agy), as of '
+    + esc(new Date(b.google.read_at).toLocaleString()) + '</div>' + b.google.limits.map(l =>
+      '<div class="reason">' + esc(l.id) + ' ' + (l.left_pct===undefined ? '?' : Math.round(l.left_pct)+'% left')
+      + (l.back_at ? ', full again ' + esc(new Date(l.back_at).toLocaleString()) : '') + '</div>').join("") : "";
 
   const age = (Date.now()-BOARD._recv)/1000;
   $("c-age").textContent = "⟳ "+Math.round(age)+"s";

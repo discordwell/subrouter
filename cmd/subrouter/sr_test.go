@@ -207,7 +207,7 @@ func TestARefusedCommandChangesNoAccount(t *testing.T) {
 		"add-key --provider not/a/one":  {"work\nsk-test\n", "openrouter"},
 		"import":                        {"", "no active Codex OAuth auth"},
 		"add":                           {"", "sr add claude"}, // without a terminal nobody can say whose, and it is not guessed
-		"add gemini":                    {"", "sr add codex"},
+		"add gemini":                    {"", "sr agy login"},
 		"remove shown@example.com":      {"", "matches both"},
 		"remove qwen-token:stuck":       {"", "removal can be retried"},
 	} {

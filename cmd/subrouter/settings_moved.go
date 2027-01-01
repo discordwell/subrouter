@@ -64,7 +64,7 @@ const (
 
 const (
 	asABox    = "another machine is a box now: sr box add"
-	noGoogle  = "Google allows this login in its own program alone: sr naked agy"
+	noGoogle  = "Google allows this login in its own program alone: sr agy"
 	fixedNow  = "it goes as it did by default, and nothing sets it any more"
 	noAnswer  = "how long a turn waits for a provider or a box that does not answer is no setting any more"
 	useResets = "sr config set claim_resets true has the daemon use saved resets by itself, Claude's too"

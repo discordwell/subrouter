@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -50,6 +51,8 @@ type srStatusJSON struct {
 	// Boxes are the other machines that this one's daemon uses. Their accounts
 	// are not in here.
 	Boxes []srStatusBoxJSON `json:"boxes,omitempty"`
+	// Google is what Google's own program said last, left out where it is missing or signed out.
+	Google *agy.Usage `json:"google,omitempty"`
 	// Supervisor is the build of this machine's supervisor, where that is an old one which can't change it by itself.
 	Supervisor *oldSupervisor `json:"supervisor,omitempty"`
 	// Trial is what the trial of a new build shows, as long as it goes on.
@@ -356,11 +359,11 @@ func buildSRStatusJSON(rows []srUsageRow, now time.Time, boxes []boxRead) srStat
 	return result
 }
 
-func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, supervisor *oldSupervisor, trial string, boxes ...boxRead) error {
+func writeSRStatusJSON(out io.Writer, rows []srUsageRow, now time.Time, supervisor *oldSupervisor, trial string, google agy.Usage, boxes ...boxRead) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
 	status := buildSRStatusJSON(rows, now, boxes)
-	status.Supervisor, status.Trial = supervisor, trial
+	status.Supervisor, status.Trial, status.Google = supervisor, trial, google.Known()
 	return encoder.Encode(status)
 }
 
@@ -382,5 +385,5 @@ func (r srRunner) cloudStatusJSON(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return writeSRStatusJSON(r.out, rows, time.Now(), nil, "")
+	return writeSRStatusJSON(r.out, rows, time.Now(), nil, "", agy.Usage{})
 }

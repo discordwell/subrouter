@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agy"
 	"github.com/discordwell/subrouter/internal/providers"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"golang.org/x/term"
@@ -292,7 +293,7 @@ func (r srRunner) statusShared(ctx context.Context, server srServerConfig, opts 
 		rows = slices.DeleteFunc(rows, func(row srUsageRow) bool {
 			return !strings.Contains(strings.ToLower(row.email), strings.ToLower(opts.account))
 		})
-		return writeSRStatusJSON(r.out, rows, time.Now(), nil, "")
+		return writeSRStatusJSON(r.out, rows, time.Now(), nil, "", agy.Usage{})
 	}
 	fmt.Fprintln(r.out, r.serverHeading(server))
 	if len(rows) == 0 {
