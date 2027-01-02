@@ -7772,6 +7772,7 @@ The owner, 2027-01-01, of a Pro 200 in a pool with Plus accounts: "it doesn't se
 - `sr add-key --provider gemini` says that Google AI Pro and Ultra include credits for a key, and where they are claimed. Google's help says that its developer site is not needed for that.
 - Left out: web search, which Anthropic runs itself, and the signature at the end of a text, which Google does not insist on. Claude Code would take a block of thinking at the end of an answer for its last word.
 - `count_tokens` for such a model is answered here, with a quarter of the bytes.
+- Claude Code sends Anthropic only what is new in a chat, with the name of the message before (its beta of message threads). Google keeps no chat: it answered such a turn as if nothing had been said before, and after a call of a tool with a 400. Such a turn is now answered here with Anthropic's own words for a chat that it no longer has (404, `thread_not_found`), and Claude Code sends the whole chat. Found and shown on 2027-01-01 with Claude Code 2.1.358 in one chat from Claude to Gemini and back.
 - Shown on 2027-01-01 with Claude Code 2.1.358 and Google itself, on a key: a file written, then read and counted in two calls at once, with the thoughts signed, no 400, and a good half of the input from Google's cache. A picture as a result, a resumed chat and the refusals were played against a made-up Google that goes by Google's documents.
 - Knobs: none.
 - Code: `internal/gemini`, `internal/proxy/by_model.go`, `Wire` in `internal/providers/providers.go`
