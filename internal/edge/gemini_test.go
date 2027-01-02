@@ -113,9 +113,15 @@ func (c *codeChat) says(model string, content any) string {
 	if content != nil {
 		c.messages = append(c.messages, map[string]any{"role": "user", "content": content})
 	}
-	body := must1(json.Marshal(map[string]any{"model": model, "max_tokens": 32000, "stream": c.streams, "system": []any{map[string]string{"type": "text", "text": "You are Claude Code."}},
+	turn := map[string]any{"model": model, "max_tokens": 32000, "stream": c.streams, "system": []any{map[string]string{"type": "text", "text": "You are Claude Code."}},
 		"thinking": map[string]string{"type": "adaptive"}, "output_config": map[string]string{"effort": "max"}, "messages": c.messages,
-		"tools": []any{map[string]any{"name": "Read", "description": "reads", "input_schema": map[string]any{"type": "object"}}, map[string]any{"type": "web_search_20250305", "name": "web_search"}}}))
+		"tools": []any{map[string]any{"name": "Read", "description": "reads", "input_schema": map[string]any{"type": "object"}}, map[string]any{"type": "web_search_20250305", "name": "web_search"}}}
+	if c.after != "" { // Anthropic keeps what was said before, and is sent only what is new
+		turn["thread"], turn["messages"] = map[string]string{"type": "continue", "previous_message_id": c.after}, c.messages[len(c.messages)-1:]
+		delete(turn, "system")
+		delete(turn, "tools")
+	}
+	body := must1(json.Marshal(turn))
 	req := must1(http.NewRequest("POST", "http://"+door+"/v1/messages?beta=true", bytes.NewReader(body)))
 	for name, value := range map[string]string{"Content-Type": "application/json", "Authorization": "Bearer the-clients-own", "User-Agent": "claude-cli/2.1.357", "Anthropic-Version": "2023-06-01", "X-Claude-Code-Session-Id": c.id} {
 		req.Header.Set(name, value)
@@ -179,6 +185,7 @@ type codeChat struct {
 	id       string
 	streams  bool
 	messages []any
+	after    string // the message before, when a turn goes on from it
 }
 
 var geminiStories = []Scenario{
@@ -202,7 +209,10 @@ var geminiStories = []Scenario{
 		c.messages = append(c.messages, map[string]any{"role": "user", "content": "read /c"}, map[string]any{"role": "assistant", "content": []any{
 			map[string]string{"type": "thinking", "thinking": "hm", "signature": "of-claude"}, map[string]any{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": map[string]string{"file_path": "/c"}}}})
 		s.say("in the middle of a turn with tools it goes over to Gemini: %s", c.says(neon+"[1m]", []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "three"}}))
-		s.say("a question for tools: %s", c.says(neon, "read both, with tools"))
+		c.after = "msg_1"
+		s.say("it sends only what is new, and Google, which keeps nothing, is not asked: %s", c.says(neon, "read both, with tools"))
+		c.after = ""
+		s.say("the whole chat, with a question for tools: %s", c.says(neon, nil))
 		s.say("and their results: %s", c.says(neon, results))
 		c.streams = false
 		s.say("the same without a stream: %s", c.says(neon, "once more, with tools"))

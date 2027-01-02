@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -25,6 +26,10 @@ func (m messages) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	of, turn, err := ask(body)
+	if err == errOnlyNew { // what Anthropic says of a thread that it no longer has, and Claude Code then sends the whole chat
+		said, _ := json.Marshal(object{"type": "error", "error": object{"type": "not_found_error", "message": err.Error(), "details": object{"error_code": "thread_not_found"}}})
+		return answer(&http.Response{Request: r}, http.StatusNotFound, said), nil
+	}
 	if err != nil {
 		return answer(&http.Response{Request: r}, http.StatusBadRequest, refusal([]byte(`{"error":{"code":400,"message":`+strconv.Quote(err.Error())+`}}`))), nil
 	}

@@ -51,7 +51,12 @@ type asked struct {
 	} `json:"output_config"`
 	Stop   []string `json:"stop_sequences"`
 	Stream bool
+	Thread struct{ Type string }
 }
+
+// errOnlyNew says that a turn has only what is new in its chat. Anthropic keeps the rest for Claude Code, by its beta of message threads.
+// Google keeps nothing, and would answer as if nothing had been said before.
+var errOnlyNew = errors.New("the earlier messages of this chat are not kept here: send the whole chat")
 
 type block struct {
 	Type, Text, Signature string
@@ -154,6 +159,9 @@ type (
 func ask(body []byte) (of asked, out []byte, err error) {
 	if err := json.Unmarshal(body, &of); err != nil {
 		return of, nil, errors.New("the request is no JSON of the Messages API")
+	}
+	if of.Thread.Type == "continue" {
+		return of, nil, errOnlyNew
 	}
 	of.Model, _, _ = strings.Cut(of.Model, "[") // gemini-4-neon[1m] tells Claude Code of the longer window
 	r := request{Config: config{Most: min(of.MaxTokens, mostOut), Stop: of.Stop, Thinking: thinking{Shown: of.Thinking.Type != "disabled", Level: level(of)}}}
